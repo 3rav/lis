@@ -107,8 +107,11 @@ P = diag(D, diag(s_i))
 ```
 
 Setup costs O(nnz) work and O(n) additional storage; application costs
-O(n). The application supplies the primal/dual split (contiguous fields
-in this example). It must provide an assembled, unsplit, unscaled serial
+O(n). The test application binds an explicit contiguous primal/dual split to
+its current solver before setup. The USERDEF context owns the inverse
+diagonal and stores the split, matrix identity and generation counters.
+The binding is serial and test-local, not a generic concurrent field
+configuration API. It must provide an assembled, unsplit, unscaled serial
 real-double CSR matrix with positive primal diagonal and nonnegative
 constraint regularization diagonal. The reference rejects nonfinite
 or nonpositive resulting diagonal entries, including an unregularized
@@ -119,14 +122,15 @@ The example registers `kktschur` locally through
 `lis_precon_register_ex`, uses FGMRES and releases its state through the
 registered destructor. It is not a new built-in option, does not alter
 CA-MFAMG, and does not implement a full Schur solve, contact active-set
-logic, MPI, or automatic field identification. Rebuild the preconditioner
-after changes to the matrix or field layout; the example does not
-register numerical refresh callbacks.
+logic, MPI, or automatic field identification. Rebuild the preconditioner after changes to the matrix or field layout.
+Callbacks reject a different matrix, nonzero count or structure/value
+generation. Call the matrix generation API after any direct coefficient
+edit. The example does not register numerical refresh callbacks.
 
 The default `testcondense_lis` regression exercises manufactured
 symmetric indefinite systems with zero and positive constraint
 regularization, verifies the diagonal formula, the known solution and
-the true full residual, and checks rejection of an empty constraint.
+the true full residual, and checks rejection of an empty constraint and stale matrix generation.
 These small tests establish an integration contract, not performance or
 mesh-independent convergence for realistic contact models.
 
@@ -165,7 +169,7 @@ serial loops, including the transpose scatter, and introduces no
 OpenMP race or new build dependency. It is not a general FieldSplit
 implementation or a contact active-set solver.
 
-The default regression now checks the forward and transpose
+The default regression checks the forward and transpose
 triangular equations independently using the manufactured block
 entries, verifies in-place application, and solves the original KKT
 systems with both preconditioners using identical FGMRES settings.
