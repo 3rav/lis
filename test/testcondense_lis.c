@@ -18,8 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "lis.h"
-#include "lis_precon.h"
+#include "lislib.h"
 #include "lis_solver_options.h"
 #include "lis_condense_lis.h"
 #include "lis_matrix_materialize.h"
@@ -556,6 +555,39 @@ static LIS_INT build_native_kkt(LIS_MATRIX *a,double c,int empty)
     return lis_matrix_assemble(*a);
 }
 
+#ifdef LIS_TEST_OOM
+static int check_native_kkt_oom(LIS_SOLVER solver)
+{
+    LIS_PRECON pc=NULL;
+    LIS_INT err;
+    size_t baseline,calls,target;
+    int failed=1;
+    baseline=lis_test_oom_live();
+    lis_test_oom_begin(0);
+    err=lis_precon_create(solver,&pc);
+    lis_test_oom_end();
+    calls=lis_test_oom_calls();
+    if(err){pc=NULL;goto done;}
+    lis_precon_destroy(pc);pc=NULL;
+    if(calls<7 || lis_test_oom_live()!=baseline)goto done;
+    for(target=1;target<=calls;target++)
+    {
+        lis_test_oom_begin(target);
+        err=lis_precon_create(solver,&pc);
+        lis_test_oom_end();
+        if(err)pc=NULL; /* factory frees failed context */
+        if(err!=LIS_OUT_OF_MEMORY || lis_test_oom_calls()!=target ||
+           lis_test_oom_live()!=baseline)goto done;
+    }
+    printf("NATIVE_KKT OOM cleanup PASS (%zu allocation sites)\n",calls);
+    failed=0;
+done:
+    lis_test_oom_end();
+    if(pc)lis_precon_destroy(pc);
+    return failed;
+}
+#endif
+
 /* Check the actual native action against independent block equations,
  * including its transpose, exact alias and immutable numeric snapshot. */
 static int check_native_kkt(void)
@@ -588,6 +620,9 @@ static int check_native_kkt(void)
         {
             if(lis_solver_set_option(mode?"-kkt_triangular 1":"-kkt_triangular 0",solver))
                 goto done;
+#ifdef LIS_TEST_OOM
+            if(!trial && mode && check_native_kkt_oom(solver))goto done;
+#endif
             err=lis_precon_create(solver,&pc);if(err){pc=NULL;goto done;}
             if(!pc->kkt || pc->precon_type!=LIS_PRECON_TYPE_KKT)goto done;
             solver->precon=pc;
