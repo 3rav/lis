@@ -2197,11 +2197,12 @@ LIS_INT lis_fgmres_quad(LIS_SOLVER solver)
 /* Two-pass MGS. A dependent column contributes its projected
  * coefficients but does not append another orthonormal direction. */
 static LIS_INT lis_bfg_orthogonalize(LIS_VECTOR w,LIS_VECTOR v[],
-    LIS_INT *nv,LIS_SCALAR *coeff,LIS_INT stride)
+    LIS_INT *nv,LIS_SCALAR *coeff)
 {
     LIS_INT i,j,pass,err;
     LIS_REAL before,after;
     LIS_SCALAR dot;
+    memset(coeff,0,BFG_N*sizeof(*coeff));
     err=lis_vector_nrm2(w,&before);if(err)return err;
     if(!isfinite((double)before))return LIS_BREAKDOWN;
     for(pass=0;pass<2;pass++)
@@ -2209,15 +2210,15 @@ static LIS_INT lis_bfg_orthogonalize(LIS_VECTOR w,LIS_VECTOR v[],
         {
             err=lis_vector_dot(v[i],w,&dot);if(err)return err;
             if(!isfinite((double)dot))return LIS_BREAKDOWN;
-            coeff[i*stride]+=dot;
-            if(!isfinite((double)coeff[i*stride]))return LIS_BREAKDOWN;
+            coeff[i]+=dot;
+            if(!isfinite((double)coeff[i]))return LIS_BREAKDOWN;
             err=lis_vector_axpy(-dot,v[i],w);if(err)return err;
         }
     err=lis_vector_nrm2(w,&after);if(err)return err;
     if(!isfinite((double)after))return LIS_BREAKDOWN;
     if(after==0 || after<=before*(64.0*DBL_EPSILON))return LIS_SUCCESS;
     if(*nv>=BFG_N)return LIS_ERR_ILL_ARG;
-    coeff[*nv*stride]=after;
+    coeff[*nv]=after;
     for(j=0;j<w->n;j++)v[*nv]->value[j]=w->value[j]/after;
     (*nv)++;
     return LIS_SUCCESS;
@@ -2346,6 +2347,7 @@ LIS_INT lis_solve_block_fgmres(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
     LIS_VECTOR v[BFG_N]={0},z[BFG_M]={0},r[BFG_K]={0},w[BFG_K]={0};
     LIS_SCALAR h[BFG_N][BFG_M],f[BFG_N][BFG_K],y[BFG_M][BFG_K];
     LIS_REAL bn[BFG_K],norm;
+    LIS_SCALAR projection[BFG_N];
     LIS_INT perm[BFG_M],i,j,q,nv,used,width,cap,rank,active,err;
     size_t bytes;
     if(!a || !b || !x || !directions || !block_matvecs ||
@@ -2398,8 +2400,9 @@ LIS_INT lis_solve_block_fgmres(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
         for(j=0;j<k;j++)
         {
             if(relative_residual[j]<=tol)continue;
-            err=lis_bfg_orthogonalize(r[j],v,&nv,&f[0][j],BFG_K);
+            err=lis_bfg_orthogonalize(r[j],v,&nv,projection);
             if(err)goto done;
+            for(i=0;i<nv;i++)f[i][j]=projection[i];
         }
         if(!nv){err=LIS_BREAKDOWN;goto done;}
         /* Process the current frontier together. Its width cannot
@@ -2426,8 +2429,9 @@ LIS_INT lis_solve_block_fgmres(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
             (*block_matvecs)++;
             for(q=0;q<width;q++)
             {
-                err=lis_bfg_orthogonalize(w[q],v,&nv,&h[0][used+q],BFG_M);
+                err=lis_bfg_orthogonalize(w[q],v,&nv,projection);
                 if(err)goto done;
+                for(i=0;i<nv;i++)h[i][used+q]=projection[i];
             }
             used+=width;*directions+=width;
         }
