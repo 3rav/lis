@@ -91,3 +91,41 @@ real contact snapshots before selecting a production default.
 
 Changing the public `LIS_SOLVER_STRUCT` size extends the ABI; applications
 using the struct must be rebuilt against matching LIS headers/library.
+
+
+## Independent USERDEF example for saddle-point constraints
+
+For an explicitly partitioned symmetric KKT system
+`[K G^T; G -C]`, the application may instead register a diagonal
+Schur preconditioner using the existing USERDEF lifecycle. The reference
+implementation in `test/testcondense_lis.c` uses
+
+```
+D = diag(K)
+s_i = C_ii + sum_j G_ij^2 / D_jj
+P = diag(D, diag(s_i))
+```
+
+Setup costs O(nnz) work and O(n) additional storage; application costs
+O(n). The application supplies the primal/dual split (contiguous fields
+in this example). It must provide an assembled, unsplit, unscaled serial
+real-double CSR matrix with positive primal diagonal and nonnegative
+constraint regularization diagonal. The reference rejects nonfinite
+or nonpositive resulting diagonal entries, including an unregularized
+empty constraint. These checks do not prove that the full KKT matrix is
+nonsingular or that its primal block is SPD.
+
+The example registers `kktschur` locally through
+`lis_precon_register_ex`, uses FGMRES and releases its state through the
+registered destructor. It is not a new built-in option, does not alter
+CA-MFAMG, and does not implement a full Schur solve, contact active-set
+logic, MPI, or automatic field identification. Rebuild the preconditioner
+after changes to the matrix or field layout; the example does not
+register numerical refresh callbacks.
+
+The default `testcondense_lis` regression exercises manufactured
+symmetric indefinite systems with zero and positive constraint
+regularization, verifies the diagonal formula, the known solution and
+the true full residual, and checks rejection of an empty constraint.
+These small tests establish an integration contract, not performance or
+mesh-independent convergence for realistic contact models.
