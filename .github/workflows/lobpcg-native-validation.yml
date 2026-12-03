@@ -1,0 +1,78 @@
+name: Fork native LOBPCG validation
+on:
+  push:
+    branches: [fea/production-lobpcg-validation]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [warnings, asan-ubsan, valgrind, oom, int64, openmp, mpi, complex]
+    env:
+      OMP_NUM_THREADS: "1"
+      OMP_DYNAMIC: "FALSE"
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y build-essential autoconf automake libtool libtool-bin openmpi-bin libopenmpi-dev valgrind
+      - name: Configure and compile
+        shell: bash
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          autoreconf -fiv
+          flags=(--enable-test --disable-fortran --disable-f90 --disable-saamg)
+          cc=gcc
+          cflags="-O2 -g -Wall -Wextra"
+          ldflags=""
+          if [[ "$MODE" == openmp ]]; then flags+=(--enable-omp); else flags+=(--disable-omp); fi
+          if [[ "$MODE" == mpi ]]; then flags+=(--enable-mpi); cc=mpicc; else flags+=(--disable-mpi); fi
+          case "$MODE" in
+            asan-ubsan)
+              cflags="-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined"
+              ldflags="-fsanitize=address,undefined"
+              export ASAN_OPTIONS=detect_leaks=0 ;;
+            oom) flags+=(--enable-oom-tests) ;;
+            int64) flags+=(--enable-longlong) ;;
+            complex) flags+=(--enable-complex) ;;
+          esac
+          CC="$cc" CFLAGS="$cflags" LDFLAGS="$ldflags" ./configure "${flags[@]}"
+          make -j2
+          make -C test testprojectedeigen
+      - name: Execute native regression
+        shell: bash
+        env:
+          MODE: ${{ matrix.mode }}
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: |
+          set -euo pipefail
+          if [[ "$MODE" == openmp ]]; then export OMP_NUM_THREADS=2; fi
+          if [[ "$MODE" == valgrind ]]; then
+            ./libtool --mode=execute valgrind --track-origins=yes --error-exitcode=97 --leak-check=full --errors-for-leak-kinds=definite,indirect,possible ./test/testprojectedeigen 2>&1 | tee lobpcg.log
+          elif [[ "$MODE" == mpi ]]; then
+            mpirun -n 2 ./test/testprojectedeigen 2>&1 | tee lobpcg.log
+          else
+            ./test/testprojectedeigen 2>&1 | tee lobpcg.log
+          fi
+          grep -q 'PASS: common projected eigensystem' lobpcg.log
+          if [[ "$MODE" == mpi || "$MODE" == complex ]]; then
+            ! grep -q 'NATIVE_LOBPCG case=' lobpcg.log
+          else
+            test "$(grep -c 'NATIVE_LOBPCG case=.*PASS' lobpcg.log)" -eq 6
+            grep -q 'NATIVE_LOBPCG dual residual certificate PASS' lobpcg.log
+            grep -q 'NATIVE_LOBPCG generalized modes, zero mode, B orthogonality, callback, rank and budget PASS' lobpcg.log
+          fi
+          if [[ "$MODE" == oom ]]; then grep -q 'NATIVE_LOBPCG OOM cleanup PASS' lobpcg.log; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-lobpcg-${{ matrix.mode }}
+          path: |
+            config.log
+            lobpcg.log
