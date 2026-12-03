@@ -16,7 +16,7 @@ jobs:
         run: |
           set -eu
           mkdir bundles
-          for pair in base:75685a720f5a9c8c988e4cf6bcbd042f775319dd fp32:fea/production-ilutp-fp32 adaptive:fea/production-adaptive-mfamg diagnostics:fea/production-singularity-diagnostics block-fgmres:fea/production-block-fgmres; do
+          for pair in lobpcg:c31eda8baac2a33edd8ef5de8b93d98580edbfce; do
             name=${pair%%:*}
             ref=${pair#*:}
             if [[ "$ref" == fea/* ]]; then ref="origin/$ref"; fi
