@@ -65,7 +65,6 @@
  ************************************************/
 
 #define LIS_SOLVERS_LEN                 27
-#define LIS_PRECON_TYPE_LEN            15
 
 
 LIS_SOLVER_CHECK_PARAMS lis_solver_check_params[] = {
@@ -2943,6 +2942,7 @@ LIS_INT lis_solver_sequence_precon_destroy(LIS_SOLVER solver)
 	solver->sequence_precon_matrix_type = LIS_MATRIX_NULL;
 	solver->sequence_precon_is_scaled = LIS_FALSE;
 	solver->sequence_precon_type = LIS_PRECON_TYPE_NONE;
+	solver->sequence_precon_kkt_primal = solver->sequence_precon_kkt_triangular = 0;
 	solver->sequence_precon_age = 0;
 	solver->sequence_precon_half_mode =
 		LIS_PRECON_HALF_OFF;
