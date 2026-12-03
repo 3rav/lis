@@ -1944,8 +1944,10 @@ static LIS_INT lis_lob_ritz(LIS_MATRIX a,LIS_INT k,LIS_INT rank,
         for(i=0;i<rank;i++)
             for(j=0;j<=i;j++)
             {
-                if(fabs(h[i*rank+j]/scale-h[j*rank+i]/scale)>1e-10)
-                    return LIS_BREAKDOWN;
+                /* A is symmetric by the API contract. Cancellation in
+                 * Q^T A Q can amplify the relative skew far beyond epsilon;
+                 * enforce symmetry rather than reject valid small Ritz values.
+                 * This is not a test of the full operator's symmetry. */
                 v=0.5*(h[i*rank+j]/scale)+0.5*(h[j*rank+i]/scale);
                 h[i*rank+j]=h[j*rank+i]=v;
             }
@@ -1992,11 +1994,12 @@ static LIS_INT lis_lob_ritz(LIS_MATRIX a,LIS_INT k,LIS_INT rank,
 static LIS_INT lis_lob_certify(LIS_MATRIX a,LIS_MATRIX b,LIS_INT k,
     LIS_VECTOR x[],LIS_VECTOR ax[],LIS_VECTOR bx[],LIS_VECTOR r[],
     LIS_REAL an,LIS_REAL bn,LIS_SCALAR eval[],LIS_REAL rel[],
-    LIS_REAL tol,LIS_INT *converged)
+    LIS_REAL tol,LIS_REAL physical_tol,LIS_REAL physical[],
+    LIS_INT *converged)
 {
     LIS_INT i,j,err;
     LIS_SCALAR u,v;
-    LIS_REAL rn,xn,scale;
+    LIS_REAL rn,xn,scale,axn,bxn,denom;
     *converged=1;
     err=lis_matvec_block(a,k,x,ax);if(err)return err;
     err=lis_matvec_block(b,k,x,bx);if(err)return err;
@@ -2011,6 +2014,10 @@ static LIS_INT lis_lob_certify(LIS_MATRIX a,LIS_MATRIX b,LIS_INT k,
         err=lis_vector_dot(x[j],ax[j],&u);if(err)return err;
         eval[j]=u/v;
         if(!isfinite((double)eval[j]))return LIS_BREAKDOWN;
+        err=lis_vector_nrm2(ax[j],&axn);if(err)return err;
+        err=lis_vector_nrm2(bx[j],&bxn);if(err)return err;
+        denom=axn+fabs(eval[j])*bxn;
+        if(!isfinite((double)denom))return LIS_BREAKDOWN;
         err=lis_vector_copy(ax[j],r[j]);if(err)return err;
         err=lis_vector_axpy(-eval[j],bx[j],r[j]);if(err)return err;
         err=lis_vector_nrm2(r[j],&rn);if(err)return err;
@@ -2020,22 +2027,26 @@ static LIS_INT lis_lob_certify(LIS_MATRIX a,LIS_MATRIX b,LIS_INT k,
            !isfinite((double)xn) || !(xn>0))return LIS_BREAKDOWN;
         rel[j]=scale>0?(rn/xn)/scale:rn;
         if(!isfinite((double)rel[j]))return LIS_BREAKDOWN;
-        if(rel[j]>tol)*converged=0;
+        physical[j]=denom>0?rn/denom:rn;
+        if(!isfinite((double)physical[j]))return LIS_BREAKDOWN;
+        if(rel[j]>tol || (physical_tol>0 && physical[j]>physical_tol))
+            *converged=0;
     }
     return LIS_SUCCESS;
 }
 #endif
 
 #undef __FUNC__
-#define __FUNC__ "lis_gesolve_lobpcg"
-LIS_INT lis_gesolve_lobpcg(LIS_MATRIX a,LIS_MATRIX b,LIS_INT k,
-    LIS_VECTOR x[],LIS_INT maxiter,LIS_REAL tol,LIS_LOBPCG_PRECON precon,
-    void *user_data,LIS_SCALAR eigenvalues[],LIS_REAL residuals[],
-    LIS_INT *iterations)
+#define __FUNC__ "lis_gesolve_lobpcg_ex"
+LIS_INT lis_gesolve_lobpcg_ex(LIS_MATRIX a,LIS_MATRIX b,LIS_INT k,
+    LIS_VECTOR x[],LIS_INT maxiter,LIS_REAL tol,LIS_REAL physical_tol,
+    LIS_LOBPCG_PRECON precon,void *user_data,LIS_SCALAR eigenvalues[],
+    LIS_REAL residuals[],LIS_REAL physical[],LIS_INT *iterations)
 {
 #if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX)
     (void)a;(void)b;(void)k;(void)x;(void)maxiter;(void)tol;
     (void)precon;(void)user_data;(void)eigenvalues;(void)residuals;(void)iterations;
+    (void)physical_tol;(void)physical;
     LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,"LOBPCG requires a non-MPI real build\n");
     return LIS_ERR_NOT_IMPLEMENTED;
 #else
@@ -2045,8 +2056,9 @@ LIS_INT lis_gesolve_lobpcg(LIS_MATRIX a,LIS_MATRIX b,LIS_INT k,
     LIS_REAL an,bn;
     size_t bytes;
     uintptr_t xi,xj;
-    if(!a || !b || !x || !eigenvalues || !residuals || !iterations ||
-       k<1 || k>LOB_K || maxiter<0 || !isfinite((double)tol) || !(tol>0))
+    if(!a || !b || !x || !eigenvalues || !residuals || !physical || !iterations ||
+       k<1 || k>LOB_K || maxiter<0 || !isfinite((double)tol) || !(tol>0) ||
+       !isfinite((double)physical_tol) || physical_tol<0)
         return LIS_ERR_ILL_ARG;
     if(sizeof(LIS_SCALAR)!=8 || a->nprocs!=1 || b->nprocs!=1 ||
        a->matrix_type!=LIS_MATRIX_CSR || b->matrix_type!=LIS_MATRIX_CSR ||
@@ -2068,7 +2080,7 @@ LIS_INT lis_gesolve_lobpcg(LIS_MATRIX a,LIS_MATRIX b,LIS_INT k,
             if((xi>=xj?xi-xj:xj-xi)<bytes)return LIS_ERR_ILL_ARG;
         }
     *iterations=0;
-    for(i=0;i<k;i++){eigenvalues[i]=NAN;residuals[i]=HUGE_VAL;}
+    for(i=0;i<k;i++){eigenvalues[i]=NAN;residuals[i]=physical[i]=HUGE_VAL;}
     err=lis_lob_matrix_norm(a,&an);if(err)return err;
     err=lis_lob_matrix_norm(b,&bn);if(err)return err;
     if(!(bn>0))return LIS_BREAKDOWN;
@@ -2095,7 +2107,7 @@ LIS_INT lis_gesolve_lobpcg(LIS_MATRIX a,LIS_MATRIX b,LIS_INT k,
     while(1)
     {
         err=lis_lob_certify(a,b,k,x,aq,bq,r,an,bn,eigenvalues,
-                            residuals,tol,&conv);
+                            residuals,tol,physical_tol,physical,&conv);
         if(err)goto done;
         if(conv){err=LIS_SUCCESS;goto done;}
         if(*iterations==maxiter){err=LIS_MAXITER;goto done;}
@@ -2105,7 +2117,8 @@ LIS_INT lis_gesolve_lobpcg(LIS_MATRIX a,LIS_MATRIX b,LIS_INT k,
         if(rank!=k){err=LIS_BREAKDOWN;goto done;}
         for(i=0;i<k && rank<cap;i++)
         {
-            if(residuals[i]<=tol)continue;
+            if(residuals[i]<=tol && (physical_tol==0 || physical[i]<=physical_tol))
+                continue;
             if(precon)
             {
                 err=lis_vector_set_all(0,w);if(err)goto done;
@@ -2136,4 +2149,16 @@ done:
     }
     return err;
 #endif
+}
+
+#undef __FUNC__
+#define __FUNC__ "lis_gesolve_lobpcg"
+LIS_INT lis_gesolve_lobpcg(LIS_MATRIX a,LIS_MATRIX b,LIS_INT k,
+    LIS_VECTOR x[],LIS_INT maxiter,LIS_REAL tol,LIS_LOBPCG_PRECON precon,
+    void *user_data,LIS_SCALAR eigenvalues[],LIS_REAL residuals[],
+    LIS_INT *iterations)
+{
+    LIS_REAL physical[LIS_LOBPCG_MAX_MODES];
+    return lis_gesolve_lobpcg_ex(a,b,k,x,maxiter,tol,0,precon,user_data,
+                                eigenvalues,residuals,physical,iterations);
 }
