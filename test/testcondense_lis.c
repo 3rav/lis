@@ -665,6 +665,90 @@ done:
     if(a)lis_matrix_destroy(a);
     return failed;
 }
+
+/* Application-side adaptive reuse: configure max_age only once (the setter
+ * resets the age). Never accept a stale-preconditioner result without
+ * recomputing the original residual. Reset on a failed or expensive solve,
+ * and retry exactly once with fresh state. Do not change LIS defaults. */
+static LIS_INT adaptive_mfamg_step(LIS_MATRIX a,LIS_VECTOR b,LIS_VECTOR x,
+                                  LIS_VECTOR work,LIS_SOLVER solver,
+                                  LIS_INT iteration_budget,int *retried){
+    LIS_INT err,status,it,attempt;
+    LIS_REAL bn,rn;
+    *retried=0;
+    err=lis_vector_nrm2(b,&bn);if(err)return err;
+    if(!isfinite((double)bn))return LIS_ERR_ILL_ARG;
+    for(attempt=0;attempt<2;attempt++){
+        err=lis_vector_set_all((LIS_SCALAR)0,x);if(err)return err;
+        err=lis_solve_sequence(a,b,x,solver);
+        if(!err){
+            err=lis_solver_get_status(solver,&status);if(err)return err;
+            err=lis_solver_get_iter(solver,&it);if(err)return err;
+            if(status==LIS_SUCCESS){
+                err=lis_matvec(a,x,work);if(err)return err;
+                err=lis_vector_axpy((LIS_SCALAR)-1,b,work);if(err)return err;
+                err=lis_vector_nrm2(work,&rn);if(err)return err;
+                if(isfinite((double)rn) && rn<=1e-8*(bn>0?bn:1) &&
+                   (attempt || it<=iteration_budget))
+                    return LIS_SUCCESS;
+            }
+        }
+        if(attempt)break;
+        err=lis_solver_reset_sequence(solver);if(err)return err;
+        *retried=1;
+    }
+    return LIS_FAILS;
+}
+static int check_adaptive_mfamg_reference(void){
+    LIS_MATRIX a=NULL;
+    LIS_VECTOR b=NULL,x=NULL,truth=NULL,work=NULL,z=NULL;
+    LIS_SOLVER solver=NULL;
+    LIS_INT i,k,step,age;
+    int retried,failed=1;
+    char options[]="-i fgmres -p mfamg -scale none -print none "
+                   "-maxiter 150 -restart 30 -tol 1e-10";
+    if(sizeof(LIS_SCALAR)!=sizeof(double))return 0;
+    if(build_matrix(&a,0.0) ||
+       lis_vector_duplicate(a,&b) || lis_vector_duplicate(a,&x) ||
+       lis_vector_duplicate(a,&truth) || lis_vector_duplicate(a,&work) ||
+       lis_vector_duplicate(a,&z) || lis_solver_create(&solver) ||
+       lis_vector_set_all((LIS_SCALAR)1,z) ||
+       lis_solver_set_option(options,solver) ||
+       lis_solver_set_amg_coarse_basis(solver,1,&z) ||
+       lis_solver_set_sequence_policy(solver,LIS_SEQUENCE_POLICY_MANUAL) ||
+       lis_solver_set_sequence_precon_max_age(solver,2))goto done;
+    for(step=0;step<4;step++){
+        if(step){
+            for(i=0;i<a->n;i++)for(k=a->ptr[i];k<a->ptr[i+1];k++)
+                if(a->index[k]==i)a->value[k]+=(LIS_SCALAR)0.03;
+            if(lis_matrix_mark_values_changed(a))goto done;
+        }
+        for(i=0;i<a->n;i++)truth->value[i]=(LIS_SCALAR)(1.0+sin(0.13*i+step));
+        if(lis_matvec(a,truth,b) ||
+           adaptive_mfamg_step(a,b,x,work,solver,150,&retried) ||
+           lis_solver_get_sequence_precon_age(solver,&age) ||
+           age<0 || age>2)goto done;
+        for(i=0;i<a->n;i++)
+            if(!isfinite((double)x->value[i]) ||
+               fabs((double)(x->value[i]-truth->value[i]))>1e-7)goto done;
+    }
+    /* Force the iteration-budget branch; the second certified solve is
+     * accepted even if it exceeds the budget. */
+    if(adaptive_mfamg_step(a,b,x,work,solver,0,&retried) || !retried)goto done;
+    puts("Adaptive MFAMG sequence reference: PASS");
+    failed=0;
+done:
+    if(failed)fprintf(stderr,"Adaptive MFAMG sequence reference: FAIL\n");
+    if(solver)lis_solver_destroy(solver);
+    if(z)lis_vector_destroy(z);
+    if(work)lis_vector_destroy(work);
+    if(truth)lis_vector_destroy(truth);
+    if(x)lis_vector_destroy(x);
+    if(b)lis_vector_destroy(b);
+    if(a)lis_matrix_destroy(a);
+    return failed;
+}
+
 #endif
 
 static int run(int argc,char **argv){
@@ -684,6 +768,7 @@ static int run(int argc,char **argv){
     if(!strcmp(profile,"none") && check_managed_session())return 1;
 #if !defined(USE_MPI) && !defined(USE_COMPLEX) && !defined(_COMPLEX)
     if(!strcmp(profile,"none") && check_kkt_schur_reference())return 1;
+    if(!strcmp(profile,"none") && check_adaptive_mfamg_reference())return 1;
 #endif
     if(strcmp(profile,"none") && strcmp(profile,"mfamg") &&
        strcmp(profile,"ca-mfamg") && strcmp(profile,"ilutp") &&
