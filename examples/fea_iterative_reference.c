@@ -111,17 +111,33 @@ static LIS_INT adaptive_mfamg_step(LIS_MATRIX a,LIS_VECTOR b,LIS_VECTOR x,
     }
     return last;
 }
+/* Small connected spring chain: isolate reuse from the separate
+ * experimental sparse-terminal policy. The 246-row mixed-block fixture
+ * remains in the deflation and block-CG examples. */
+static LIS_INT build_adaptive_matrix(LIS_MATRIX *a){
+    LIS_INT i,err;
+    err=lis_matrix_create(LIS_COMM_WORLD,a);if(err)return err;
+    err=lis_matrix_set_size(*a,0,32);if(err)return err;
+    for(i=0;i<32;i++){
+        err=put(*a,i,i,2.0);if(err)return err;
+        if(i>0){err=put(*a,i,i-1,-1.0);if(err)return err;}
+        if(i<31){err=put(*a,i,i+1,-1.0);if(err)return err;}
+    }
+    err=lis_matrix_set_type(*a,LIS_MATRIX_CSR);if(err)return err;
+    return lis_matrix_assemble(*a);
+}
+
 static int check_adaptive_mfamg_reference(void){
     LIS_MATRIX a=NULL;
     LIS_VECTOR b=NULL,x=NULL,truth=NULL,work=NULL,z=NULL;
     LIS_SOLVER solver=NULL;
     LIS_INT i,k,step,age;
     const LIS_INT expected_age[]={0,1,2,0};
-    int retried,failed=1;
+    int retried=RETRY_NONE,failed=1;
     char options[]="-i fgmres -p mfamg -scale none -print none "
                    "-maxiter 150 -restart 30 -tol 1e-10";
     if(sizeof(LIS_SCALAR)!=sizeof(double))return 0;
-    if(build_matrix(&a,0.0) ||
+    if(build_adaptive_matrix(&a) ||
        lis_vector_duplicate(a,&b) || lis_vector_duplicate(a,&x) ||
        lis_vector_duplicate(a,&truth) || lis_vector_duplicate(a,&work) ||
        lis_vector_duplicate(a,&z) || lis_solver_create(&solver) ||
@@ -142,7 +158,12 @@ static int check_adaptive_mfamg_reference(void){
            adaptive_mfamg_step(a,b,x,work,solver,150,0,&retried) ||
            retried!=RETRY_NONE ||
            lis_solver_get_sequence_precon_age(solver,&age) ||
-           age!=expected_age[step])goto done;
+           age!=expected_age[step]){
+            fprintf(stderr,"Adaptive MFAMG step %d: retry=%d (expected age %d)\n",
+                    (int)step,retried,(int)expected_age[step]);
+            goto done;
+        }
+        printf("Adaptive MFAMG step %d: age=%d retry=%d\n",(int)step,(int)age,retried);
     }
     /* Force the iteration-budget path, then separately corrupt a first
      * iterate to force the true-residual rejection path. */
