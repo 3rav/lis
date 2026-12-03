@@ -1,0 +1,31 @@
+name: Source bundles for local private FEA benchmark
+on:
+  push:
+    branches: [fea/private-benchmark-source-bundle]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  sources:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Package exact source trees only
+        run: |
+          set -eu
+          mkdir bundles
+          for pair in base:75685a720f5a9c8c988e4cf6bcbd042f775319dd fp32:fea/production-ilutp-fp32 adaptive:fea/production-adaptive-mfamg diagnostics:fea/production-singularity-diagnostics block-fgmres:fea/production-block-fgmres; do
+            name=${pair%%:*}
+            ref=${pair#*:}
+            if [[ "$ref" == fea/* ]]; then ref="origin/$ref"; fi
+            sha=$(git rev-parse "$ref")
+            printf '%s %s\n' "$name" "$sha" >> bundles/commits.txt
+            git archive --format=tar.gz --prefix="$name/" "$sha" > "bundles/$name.tar.gz"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lis-private-benchmark-source-trees
+          path: bundles/
+          retention-days: 7
