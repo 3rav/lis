@@ -749,6 +749,94 @@ done:
     return failed;
 }
 
+
+/* Balanced rank-one SPD coarse correction:
+ * Q = z (z^T A z)^{-1} z^T,
+ * B = (I-Q A) D^{-1} (I-A Q) + Q.
+ * The application supplies z; a nonpositive coarse energy is rejected.
+ * This is distinct from the existing flexible near-nullspace correction:
+ * B is symmetric positive definite for SPD A,D and suitable for CG.
+ * Work arrays are owned by the caller; no mutation of A or z. */
+static LIS_INT balanced_deflation(LIS_MATRIX a,LIS_VECTOR z,LIS_VECTOR az,
+                                 LIS_VECTOR dinv,LIS_VECTOR b,LIS_VECTOR x){
+    LIS_INT i,err;
+    LIS_SCALAR e,alpha,beta;
+    err=lis_vector_dot(z,az,&e);if(err)return err;
+    if(!isfinite((double)e) || !(e>0))return LIS_ERR_ILL_ARG;
+    err=lis_vector_dot(z,b,&alpha);if(err)return err;
+    alpha/=e;
+    for(i=0;i<a->n;i++){
+        if(!(dinv->value[i]>0) || !isfinite((double)dinv->value[i]))
+            return LIS_ERR_ILL_ARG;
+        x->value[i]=dinv->value[i]*(b->value[i]-alpha*az->value[i]);
+    }
+    err=lis_vector_dot(az,x,&beta);if(err)return err;
+    beta/=e;
+    for(i=0;i<a->n;i++){
+        x->value[i]+=(alpha-beta)*z->value[i];
+        if(!isfinite((double)x->value[i]))return LIS_FAILS;
+    }
+    return LIS_SUCCESS;
+}
+static int check_balanced_deflation(void){
+    LIS_MATRIX a=NULL;
+    LIS_VECTOR z=NULL,az=NULL,d=NULL,b=NULL,c=NULL,x=NULL,y=NULL;
+    LIS_INT i,k,step;
+    LIS_SCALAR lhs,rhs,energy;
+    int failed=1;
+    if(sizeof(LIS_SCALAR)!=sizeof(double))return 0;
+    if(build_matrix(&a,0.0) ||
+       lis_vector_duplicate(a,&z) || lis_vector_duplicate(a,&az) ||
+       lis_vector_duplicate(a,&d) || lis_vector_duplicate(a,&b) ||
+       lis_vector_duplicate(a,&c) || lis_vector_duplicate(a,&x) ||
+       lis_vector_duplicate(a,&y))goto done;
+    for(i=0;i<a->n;i++){
+        z->value[i]=(LIS_SCALAR)(1.0+0.1*sin(i));
+        b->value[i]=(LIS_SCALAR)cos(0.13*i);
+        c->value[i]=(LIS_SCALAR)sin(0.17*i);
+    }
+    for(step=0;step<2;step++){
+        if(step){
+            for(i=0;i<a->n;i++)for(k=a->ptr[i];k<a->ptr[i+1];k++)
+                if(a->index[k]==i)a->value[k]+=(LIS_SCALAR)0.4;
+            if(lis_matrix_mark_values_changed(a))goto done;
+        }
+        for(i=0;i<a->n;i++){
+            double diag=0;
+            for(k=a->ptr[i];k<a->ptr[i+1];k++)
+                if(a->index[k]==i)diag+=(double)a->value[k];
+            if(!(diag>0))goto done;
+            d->value[i]=(LIS_SCALAR)(1.0/diag);
+        }
+        if(lis_matvec(a,z,az) ||
+           balanced_deflation(a,z,az,d,az,x))goto done;
+        for(i=0;i<a->n;i++)
+            if(fabs((double)(x->value[i]-z->value[i]))>1e-10)goto done;
+        if(balanced_deflation(a,z,az,d,b,x) ||
+           balanced_deflation(a,z,az,d,c,y) ||
+           lis_vector_dot(b,y,&lhs) || lis_vector_dot(c,x,&rhs) ||
+           lis_vector_dot(b,x,&energy))goto done;
+        if(!isfinite((double)lhs) || !isfinite((double)rhs) ||
+           fabs((double)(lhs-rhs))>1e-10*(1+fabs((double)lhs)) ||
+           !isfinite((double)energy) || !(energy>0))goto done;
+    }
+    if(lis_vector_set_all((LIS_SCALAR)0,az) ||
+       balanced_deflation(a,z,az,d,b,x)!=LIS_ERR_ILL_ARG)goto done;
+    puts("Balanced deflation reference: PASS");
+    failed=0;
+done:
+    if(failed)fprintf(stderr,"Balanced deflation reference: FAIL\n");
+    if(y)lis_vector_destroy(y);
+    if(x)lis_vector_destroy(x);
+    if(c)lis_vector_destroy(c);
+    if(b)lis_vector_destroy(b);
+    if(d)lis_vector_destroy(d);
+    if(az)lis_vector_destroy(az);
+    if(z)lis_vector_destroy(z);
+    if(a)lis_matrix_destroy(a);
+    return failed;
+}
+
 #endif
 
 static int run(int argc,char **argv){
@@ -769,6 +857,7 @@ static int run(int argc,char **argv){
 #if !defined(USE_MPI) && !defined(USE_COMPLEX) && !defined(_COMPLEX)
     if(!strcmp(profile,"none") && check_kkt_schur_reference())return 1;
     if(!strcmp(profile,"none") && check_adaptive_mfamg_reference())return 1;
+    if(!strcmp(profile,"none") && check_balanced_deflation())return 1;
 #endif
     if(strcmp(profile,"none") && strcmp(profile,"mfamg") &&
        strcmp(profile,"ca-mfamg") && strcmp(profile,"ilutp") &&
