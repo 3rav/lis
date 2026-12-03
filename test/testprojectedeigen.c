@@ -749,6 +749,16 @@ static int check_native_lobpcg(void)
                 printf("NATIVE_LOBPCG OOM cleanup PASS (%zu sites)\n",calls);
             }
 #endif
+            /* Scaling A must not turn a nonconverged initial Ritz block
+             * into a zero residual through squared-norm underflow. */
+            for(i=0;i<a->nnz;i++)a->value[i]*=1e-200;
+            if(lis_matrix_mark_values_changed(a))goto done;
+            lob_test_initial(x);
+            err=lis_gesolve_lobpcg_ex(a,b,LOB_TEST_K,x,0,tol,1e-8,
+                NULL,NULL,eval,rel,physical,&iter);
+            if(err!=LIS_MAXITER || iter)goto done;
+            if(!(rel[0]>tol) || !(physical[0]>1e-8))goto done;
+            puts("NATIVE_LOBPCG tiny operator residual certificate PASS");
             /* Negative definite mass violates the B-inner product. */
             for(i=0;i<b->nnz;i++)b->value[i]*=-1;
             if(lis_matrix_mark_values_changed(b))goto done;

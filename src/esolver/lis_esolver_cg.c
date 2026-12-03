@@ -1839,6 +1839,24 @@ callback_failure:
 #define LOB_K LIS_LOBPCG_MAX_MODES
 #define LOB_N (3*LOB_K)
 
+/* Scaled sum of squares preserves tiny operator and residual norms. */
+static LIS_INT lis_lob_norm2(LIS_VECTOR v,LIS_REAL *norm)
+{
+    LIS_INT i;
+    double scale=0.0,ssq=1.0,a,q;
+    for(i=0;i<v->n;i++)
+    {
+        a=fabs(v->value[i]);
+        if(!isfinite(a))return LIS_BREAKDOWN;
+        if(a==0)continue;
+        if(a>scale){q=scale/a;ssq=1.0+ssq*q*q;scale=a;}
+        else{q=a/scale;ssq+=q*q;}
+    }
+    *norm=scale*sqrt(ssq);
+    return isfinite((double)*norm)?LIS_SUCCESS:LIS_BREAKDOWN;
+}
+
+
 static LIS_INT lis_lob_matrix_norm(LIS_MATRIX a,LIS_REAL *norm)
 {
     LIS_INT i,j;
@@ -1882,7 +1900,7 @@ static LIS_INT lis_lob_append(LIS_MATRIX b,LIS_VECTOR w,
     LIS_SCALAR initial,energy,dot;
     if(t>=b->n)return LIS_SUCCESS;
     if(t>=LOB_N)return LIS_ERR_ILL_ARG;
-    err=lis_vector_nrm2(w,&norm);if(err)return err;
+    err=lis_lob_norm2(w,&norm);if(err)return err;
     if(!isfinite((double)norm))return LIS_BREAKDOWN;
     if(norm==0)return LIS_SUCCESS;
     for(j=0;j<w->n;j++)q[t]->value[j]=w->value[j]/norm;
@@ -2014,14 +2032,14 @@ static LIS_INT lis_lob_certify(LIS_MATRIX a,LIS_MATRIX b,LIS_INT k,
         err=lis_vector_dot(x[j],ax[j],&u);if(err)return err;
         eval[j]=u/v;
         if(!isfinite((double)eval[j]))return LIS_BREAKDOWN;
-        err=lis_vector_nrm2(ax[j],&axn);if(err)return err;
-        err=lis_vector_nrm2(bx[j],&bxn);if(err)return err;
+        err=lis_lob_norm2(ax[j],&axn);if(err)return err;
+        err=lis_lob_norm2(bx[j],&bxn);if(err)return err;
         denom=axn+fabs(eval[j])*bxn;
         if(!isfinite((double)denom))return LIS_BREAKDOWN;
         err=lis_vector_copy(ax[j],r[j]);if(err)return err;
         err=lis_vector_axpy(-eval[j],bx[j],r[j]);if(err)return err;
-        err=lis_vector_nrm2(r[j],&rn);if(err)return err;
-        err=lis_vector_nrm2(x[j],&xn);if(err)return err;
+        err=lis_lob_norm2(r[j],&rn);if(err)return err;
+        err=lis_lob_norm2(x[j],&xn);if(err)return err;
         scale=an+fabs(eval[j])*bn;
         if(!isfinite((double)scale) || !isfinite((double)rn) ||
            !isfinite((double)xn) || !(xn>0))return LIS_BREAKDOWN;
