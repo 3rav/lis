@@ -33,6 +33,7 @@ static LIS_INT lis_precon_create_kkt(LIS_SOLVER solver,LIS_PRECON pc)
     struct LIS_KKT_STRUCT *ctx=NULL;
     LIS_INT i,j,k,n,np,ng=0,pos=0,mode,method,err=LIS_ERR_ILL_ARG;
     LIS_INT *seen=NULL;
+    const char *reason="invalid CSR";
     double d,g,s,c,w;
 
     if(!a || pc->kkt)return LIS_ERR_ILL_ARG;
@@ -51,6 +52,11 @@ static LIS_INT lis_precon_create_kkt(LIS_SOLVER solver,LIS_PRECON pc)
             "KKT Schur requires unscaled real-double serial CSR, GMRES/FGMRES/GCRODR/FGCRODR and no ADDS/FP16");
         return LIS_ERR_NOT_IMPLEMENTED;
     }
+    if(a->status<=LIS_MATRIX_ASSEMBLING)
+    {
+        LIS_SETERR(LIS_ERR_ILL_ARG,"KKT Schur requires an assembled matrix");
+        return LIS_ERR_ILL_ARG;
+    }
     if(np<=0 || np>=n || (mode!=0 && mode!=1) ||
        !a->ptr || !a->index || !a->value || a->nnz<0 ||
        a->ptr[0]!=0 || a->ptr[n]!=a->nnz)
@@ -60,22 +66,30 @@ static LIS_INT lis_precon_create_kkt(LIS_SOLVER solver,LIS_PRECON pc)
     }
     if((size_t)n>SIZE_MAX/sizeof(LIS_INT) ||
        (size_t)n>SIZE_MAX/sizeof(LIS_SCALAR))
+    {
+        LIS_SETERR(LIS_OUT_OF_MEMORY,"KKT Schur allocation size overflow");
         return LIS_OUT_OF_MEMORY;
+    }
 
     /* Validate CSR, including duplicates (which would alter squared G
      * entries), and count the strict lower-left block before allocation. */
     seen=(LIS_INT*)lis_malloc((size_t)n*sizeof(*seen),"KKT row markers");
-    if(!seen)return LIS_OUT_OF_MEMORY;
+    if(!seen)
+    {
+        LIS_SETERR(LIS_OUT_OF_MEMORY,"KKT Schur row marker allocation failed");
+        return LIS_OUT_OF_MEMORY;
+    }
     for(i=0;i<n;i++)seen[i]=-1;
     for(i=0;i<n;i++)
     {
         if(a->ptr[i]<0 || a->ptr[i+1]<a->ptr[i] || a->ptr[i+1]>a->nnz)
-            goto done;
+        {reason="invalid row pointers";goto done;}
         for(k=a->ptr[i];k<a->ptr[i+1];k++)
         {
             j=a->index[k];
-            if(j<0 || j>=n || seen[j]==i || !isfinite((double)a->value[k]))
-                goto done;
+            if(j<0 || j>=n){reason="column index out of range";goto done;}
+            if(seen[j]==i){reason="duplicate CSR column";goto done;}
+            if(!isfinite((double)a->value[k])){reason="nonfinite matrix coefficient";goto done;}
             seen[j]=i;
             if(i>=np && j<np)ng++;
         }
@@ -107,9 +121,11 @@ static LIS_INT lis_precon_create_kkt(LIS_SOLVER solver,LIS_PRECON pc)
         d=0.0;
         for(k=a->ptr[i];k<a->ptr[i+1];k++)
             if(a->index[k]==i)d=(double)a->value[k];
-        if(!(d>0.0) || !isfinite(d))goto done;
+        if(!(d>0.0) || !isfinite(d))
+        {reason="missing or nonpositive primal diagonal";goto done;}
         d=1.0/d;
-        if(!(d>0.0) || !isfinite(d))goto done;
+        if(!(d>0.0) || !isfinite(d))
+        {reason="unrepresentable inverse primal diagonal";goto done;}
         ctx->inv[i]=(LIS_SCALAR)d;
     }
     for(i=np;i<n;i++)
@@ -131,11 +147,16 @@ static LIS_INT lis_precon_create_kkt(LIS_SOLVER solver,LIS_PRECON pc)
             }
             else if(j==i)c=-g;
         }
-        if(c<0.0 || !isfinite(c))goto done;
+        /* Do not silently clamp a negative C diagonal: the caller's
+         * sign convention and Schur approximation would be altered. */
+        if(c<0.0 || !isfinite(c))
+        {reason="negative or nonfinite C diagonal";goto done;}
         s+=c;
-        if(!(s>0.0) || !isfinite(s))goto done;
+        if(!(s>0.0) || !isfinite(s))
+        {reason="nonpositive or nonfinite Schur diagonal";goto done;}
         s=1.0/s;
-        if(!(s>0.0) || !isfinite(s))goto done;
+        if(!(s>0.0) || !isfinite(s))
+        {reason="unrepresentable inverse Schur diagonal";goto done;}
         ctx->inv[i]=(LIS_SCALAR)s;
         if(mode)ctx->ptr[i-np+1]=pos;
     }
@@ -144,7 +165,9 @@ done:
     lis_free(seen);
     lis_kkt_destroy(ctx);
     if(err==LIS_ERR_ILL_ARG)
-        LIS_SETERR(err,"KKT Schur requires unique finite CSR entries, positive primal and Schur diagonals and nonnegative C diagonal");
+        LIS_SETERR2(err,"KKT Schur row %D: %s\n",i,reason);
+    else if(err==LIS_OUT_OF_MEMORY)
+        LIS_SETERR(err,"KKT Schur snapshot allocation failed or size overflow\n");
     return err;
 #endif
 }
