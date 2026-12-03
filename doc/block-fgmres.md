@@ -16,6 +16,8 @@ The optional LIS_BLOCK_FGMRES_PRECON callback receives a global
 zero-based direction index, a borrowed input vector v, a borrowed
 output vector z and application data. It writes z=M_j^-1 v without
 changing v, the matrix, vector metadata or storage ownership.
+The borrowed v is a live Arnoldi basis vector and must be treated
+as read-only; the API does not make a defensive copy.
 NULL selects identity preconditioning. A callback may vary between
 directions; its error code is propagated unchanged. Native scalar
 preconditioner profiles are not automatically used by this API.
@@ -35,6 +37,10 @@ problem for all active right-hand sides. A numerical rank-deficient
 projected problem uses a basic solution with free components zero,
 not a minimum-norm pseudoinverse. Relative rank thresholds are
 64 times binary64 machine epsilon (times projected width for QR).
+QR rank detection is relative to the largest projected column norm,
+not individually column-equilibrated; extreme scaling differences
+can cause early rank truncation. This may limit convergence, but
+physical certification still governs success.
 After each restart cycle, residuals are independently recomputed
 from the physical operator; already-converged columns are skipped in
 the next cycle. No recursive or projected residual is used to

@@ -2215,7 +2215,7 @@ static LIS_INT lis_bfg_norm2(LIS_VECTOR v,LIS_REAL *norm)
 /* Two-pass MGS. A dependent column contributes its projected
  * coefficients but does not append another orthonormal direction. */
 static LIS_INT lis_bfg_orthogonalize(LIS_VECTOR w,LIS_VECTOR v[],
-    LIS_INT *nv,LIS_SCALAR *coeff)
+    LIS_INT *nv,LIS_INT capacity,LIS_SCALAR *coeff)
 {
     LIS_INT i,j,pass,err;
     LIS_REAL before,after;
@@ -2235,7 +2235,7 @@ static LIS_INT lis_bfg_orthogonalize(LIS_VECTOR w,LIS_VECTOR v[],
     err=lis_bfg_norm2(w,&after);if(err)return err;
     if(!isfinite((double)after))return LIS_BREAKDOWN;
     if(after==0 || after<=before*(64.0*DBL_EPSILON))return LIS_SUCCESS;
-    if(*nv>=BFG_N)return LIS_ERR_ILL_ARG;
+    if(*nv>=capacity || *nv>=BFG_N)return LIS_ERR_ILL_ARG;
     coeff[*nv]=after;
     for(j=0;j<w->n;j++)v[*nv]->value[j]=w->value[j]/after;
     (*nv)++;
@@ -2418,7 +2418,7 @@ LIS_INT lis_solve_block_fgmres(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
         for(j=0;j<k;j++)
         {
             if(relative_residual[j]<=tol)continue;
-            err=lis_bfg_orthogonalize(r[j],v,&nv,projection);
+            err=lis_bfg_orthogonalize(r[j],v,&nv,restart+k,projection);
             if(err)goto done;
             for(i=0;i<nv;i++)f[i][j]=projection[i];
         }
@@ -2447,7 +2447,7 @@ LIS_INT lis_solve_block_fgmres(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
             (*block_matvecs)++;
             for(q=0;q<width;q++)
             {
-                err=lis_bfg_orthogonalize(w[q],v,&nv,projection);
+                err=lis_bfg_orthogonalize(w[q],v,&nv,restart+k,projection);
                 if(err)goto done;
                 for(i=0;i<nv;i++)h[i][used+q]=projection[i];
             }
