@@ -34,11 +34,15 @@ the hierarchy and performs at most one recovery solve with a fresh
 hierarchy. The budget is a rebuild trigger, not a hard iteration
 limit or a new stopping criterion. A fresh solve is not repeated
 solely because it exceeds the budget. The existing warm-start logic
-is retained, so recovery may require fewer iterations than a cold
-restart. API errors are returned unchanged; final iterative status
-remains available from lis_solver_get_status. A finite residual above
-the requested tolerance cannot be accepted as successful by this
-policy.
+is retained: the current iterate is reused only if its independently
+computed initial residual is finite and smaller than the zero-guess
+residual (or already zero). A nonfinite or poor iterate causes a zero
+initial guess, including on recovery. API errors are returned unchanged;
+final iterative status remains available from lis_solver_get_status.
+The adaptive acceptance gate always uses ||b-Ax||_2/||b||_2 (absolute
+||b-Ax||_2 for a zero RHS), regardless of the kernel's -conv_cond.
+A kernel success with a physical residual above the requested tolerance
+cannot be accepted as successful by this policy.
 
 The existing sequence diagnostics report attempts, retries and
 recovery rebuilds. Age-limit rebuilds are visible through the age
@@ -59,4 +63,5 @@ and library together. No new dependency or performance guarantee.
 The native regression checks a 32-row chain sequence, the ages
 0,1,2,0, a strict budget that triggers a single retry only on a stale
 solve, independent physical residuals, unchanged structure generations,
-invalid configuration and disabling the policy.
+invalid configuration, poor and nonfinite initial iterates with
+initial-residual kernel normalization, and disabling the policy.

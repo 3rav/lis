@@ -954,6 +954,21 @@ static int check_native_adaptive_mfamg(void)
         printf("NATIVE_ADAPTIVE_MFAMG step=%d age=%d retries=%d residual=%.3e PASS\n",
                (int)step,(int)age,(int)expected,(double)(rn/bn));
     }
+    /* Even with initial-residual kernel normalization, the adaptive
+     * certificate is b-relative and AUTO discards poor/nonfinite guesses. */
+    if(lis_solver_set_option("-conv_cond 0",solver))goto done;
+    for(step=0;step<2;step++)
+    {
+        if(lis_vector_set_all(step?NAN:1e6,x) ||
+           lis_solve_sequence(a,b,x,solver) ||
+           lis_solver_get_status(solver,&status) || status!=LIS_SUCCESS ||
+           !solver->sequence_diag_initial_residual_valid ||
+           solver->sequence_diag_initial_warm_start_kept ||
+           lis_matvec(a,x,r) || lis_vector_axpy(-1.0,b,r) ||
+           lis_vector_nrm2(b,&bn) || lis_vector_nrm2(r,&rn) ||
+           !(bn>0) || !isfinite((double)rn) || rn/bn>1e-10)goto done;
+    }
+    puts("NATIVE_ADAPTIVE_MFAMG poor and nonfinite warm-start certificate PASS");
     /* Unsupported profiles must not silently enable adaptive reuse. */
     if(lis_solver_set_sequence_policy(solver,LIS_SEQUENCE_POLICY_MANUAL) ||
        lis_solve_sequence(a,b,x,solver)!=LIS_ERR_NOT_IMPLEMENTED ||
