@@ -688,6 +688,17 @@ static int check_native_lobpcg(void)
         if(err || iter)goto done;
         if(t==0)
         {
+            /* Exact and partial overlap of result arrays is invalid. */
+            {
+                LIS_REAL overlap[2*LOB_TEST_K];
+                if(lis_gesolve_lobpcg_ex(a,b,LOB_TEST_K,x,0,tol,1e-8,
+                    NULL,NULL,eval,rel,rel,&iter)!=LIS_ERR_ILL_ARG ||
+                   lis_gesolve_lobpcg_ex(a,b,LOB_TEST_K,x,0,tol,1e-8,
+                    NULL,NULL,eval,overlap,overlap+1,&iter)!=LIS_ERR_ILL_ARG ||
+                   lis_gesolve_lobpcg_ex(a,b,LOB_TEST_K,x,0,tol,1e-8,
+                    NULL,NULL,(LIS_SCALAR*)overlap,overlap+1,physical,&iter)!=LIS_ERR_ILL_ARG)
+                    goto done;
+            }
             /* The normwise tolerance alone is deliberately loose. The
              * physical gate must independently prevent a false success. */
             lob_test_initial(x);

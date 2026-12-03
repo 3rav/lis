@@ -14,10 +14,11 @@ matrix symmetry or positive definiteness of the mass matrix.
 
 ```c
 LIS_SCALAR lambda[3];
-LIS_REAL residual[3];
+LIS_REAL residual[3], physical[3];
 LIS_INT iterations, rc;
-rc = lis_gesolve_lobpcg(K, M, 3, modes, 300, 1e-10,
-                       NULL, NULL, lambda, residual, &iterations);
+/* For nonzero modal targets, also request an action-relative gate. */
+rc = lis_gesolve_lobpcg_ex(K, M, 3, modes, 300, 1e-10, 1e-8,
+                         NULL, NULL, lambda, residual, physical, &iterations);
 ```
 
 The optional LIS_LOBPCG_PRECON callback receives the improvement
@@ -62,7 +63,7 @@ A zero denominator uses the absolute residual. A finite positive
 physical_tol requires both rho <= physical_tol and the normwise
 residual <= tol for success and for skipping a residual correction.
 physical_tol=0 disables this second gate, preserving the original
-API behavior. The output arrays must be disjoint. Near exact zero
+API behavior. The three output arrays must be disjoint; overlapping ranges are rejected. Near exact zero
 modes the action-relative denominator can be tiny, so this gate
 can be inappropriate; the caller selects it explicitly.
 

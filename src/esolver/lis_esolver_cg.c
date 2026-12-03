@@ -2089,6 +2089,17 @@ LIS_INT lis_gesolve_lobpcg_ex(LIS_MATRIX a,LIS_MATRIX b,LIS_INT k,
        a->ie!=b->ie || a->comm!=b->comm ||
        (size_t)a->n>SIZE_MAX/sizeof(LIS_SCALAR))
         return LIS_ERR_ILL_ARG;
+    /* All three output arrays have double elements in this build.
+     * Reject even partial overlaps before publishing any result. */
+    bytes=(size_t)k*sizeof(LIS_SCALAR);
+    {
+        uintptr_t outputs[3]={(uintptr_t)eigenvalues,(uintptr_t)residuals,
+                              (uintptr_t)physical};
+        for(i=0;i<3;i++)
+            for(j=0;j<i;j++)
+                if((outputs[i]>=outputs[j]?outputs[i]-outputs[j]:
+                    outputs[j]-outputs[i])<bytes)return LIS_ERR_ILL_ARG;
+    }
     bytes=(size_t)a->n*sizeof(LIS_SCALAR);
     for(i=0;i<k;i++)if(!lis_lob_vector_ok(a,x[i]))return LIS_ERR_ILL_ARG;
     for(i=0;i<k;i++)
