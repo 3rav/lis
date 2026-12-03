@@ -1,0 +1,78 @@
+name: Fork FEA reference validation
+on:
+  push:
+    branches: [fea/review-native-validation]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [warnings, asan-ubsan, valgrind, mpi, complex]
+    env:
+      OMP_NUM_THREADS: "1"
+      OMP_DYNAMIC: "FALSE"
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y build-essential autoconf automake libtool libtool-bin pkg-config openmpi-bin libopenmpi-dev valgrind
+      - name: Configure and build matching LIS and example
+        shell: bash
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          autoreconf -fiv
+          flags=(--enable-test --disable-fortran --disable-f90 --disable-saamg --disable-omp)
+          cflags="-O2 -g -Wall -Wextra"
+          ldflags=""
+          cc=gcc
+          case "$MODE" in
+            mpi) flags+=(--enable-mpi); cc=mpicc ;;
+            complex) flags+=(--disable-mpi --enable-complex) ;;
+            asan-ubsan)
+              flags+=(--disable-mpi)
+              cflags="-O1 -g -Wall -Wextra -fno-omit-frame-pointer -fsanitize=address,undefined"
+              ldflags="-fsanitize=address,undefined"
+              export ASAN_OPTIONS=detect_leaks=0 ;;
+            *) flags+=(--disable-mpi) ;;
+          esac
+          CC="$cc" CFLAGS="$cflags" LDFLAGS="$ldflags" ./configure "${flags[@]}"
+          make -j2
+          make -C test testcondense_lis testilutp
+          ./libtool --mode=link "$cc" -DHAVE_CONFIG_H -I. -Iinclude $cflags \
+            examples/fea_iterative_reference.c src/liblis.la -lm $ldflags -o examples/fea_iterative_reference
+      - name: Run native tests or explicit unsupported-configuration skips
+        shell: bash
+        env:
+          MODE: ${{ matrix.mode }}
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: |
+          set -euo pipefail
+          export LD_LIBRARY_PATH="$PWD/src/.libs:${LD_LIBRARY_PATH:-}"
+          if [[ "$MODE" == mpi || "$MODE" == complex ]]; then
+            # The reference code is intentionally real-double serial only.
+            # Compile the actual source and require explicit skip, never PASS.
+            for exe in test/testcondense_lis examples/fea_iterative_reference; do
+              rc=0
+              "./$exe" || rc=$?
+              test "$rc" -eq 77
+            done
+            if [[ "$MODE" == complex ]]; then
+              rc=0
+              ./test/testilutp || rc=$?
+              test "$rc" -eq 77
+            fi
+          elif [[ "$MODE" == valgrind ]]; then
+            for exe in test/testcondense_lis test/testilutp examples/fea_iterative_reference; do
+              ./libtool --mode=execute valgrind --error-exitcode=97 --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=definite,indirect,possible "./$exe"
+            done
+          else
+            ./test/testcondense_lis
+            ./test/testilutp
+            ./examples/fea_iterative_reference
+          fi
