@@ -37,7 +37,8 @@ W and previous search directions P. Dependent correction or
 previous-direction columns are dropped using a relative rank
 threshold; the initial block must have full rank. The B-inner
 product is recomputed during orthogonalization. The small projected
-symmetric problem is scaled and solved with the existing
+problem is scaled, explicitly symmetrized (the caller guarantees
+symmetry of A), and solved with the existing
 lis_eigen_projected_solve helper. Select the lowest Ritz values.
 The new P consists of the non-X part of the Ritz update, retaining
 the locally optimal recurrence. Converged residual columns do not
@@ -53,6 +54,23 @@ against 1e-9 and reports the normwise residual
 
 If the scale is zero, use the absolute residual. The row-sum norm
 scales the certificate even for a zero or nearly zero eigenvalue.
+The opt-in lis_gesolve_lobpcg_ex API additionally returns
+
+    rho = ||Ax-lambda Bx||_2 / (||Ax||_2 + |lambda| ||Bx||_2).
+
+A zero denominator uses the absolute residual. A finite positive
+physical_tol requires both rho <= physical_tol and the normwise
+residual <= tol for success and for skipping a residual correction.
+physical_tol=0 disables this second gate, preserving the original
+API behavior. The output arrays must be disjoint. Near exact zero
+modes the action-relative denominator can be tiny, so this gate
+can be inappropriate; the caller selects it explicitly.
+
+Cancellation in a highly scaled symmetric operator can cause
+relative skew in Q^T A Q even with accurate reference vectors.
+The projected matrix is symmetrized rather than rejected based on
+its relative skew. This does not certify full operator symmetry.
+
 The certificate is not an eigenvalue error bound or proof that
 no smaller eigenvalue exists: the input subspace must have adequate
 overlap with the wanted eigenspace. Repeated eigenvalues do not
@@ -60,7 +78,9 @@ require unique individual eigenvectors.
 
 ## Status and memory
 
-LIS_SUCCESS requires every physical residual <= tol.
+LIS_SUCCESS requires every normwise residual <= tol and, when
+enabled through the extended API, every action-relative residual
+<= physical_tol.
 LIS_MAXITER means the improvement budget was exhausted.
 LIS_BREAKDOWN covers rank loss of the initial block, invalid mass
 energy, nonfinite data or failure of the local projected solve.
