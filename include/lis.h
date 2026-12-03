@@ -1210,6 +1210,8 @@ struct LIS_SOLVER_STRUCT
 	/* Opt-in symbolic complete-fill LU; appended, existing offsets unchanged. */
 	LIS_INT ilutp_symbolic, ilutp_md, ilutp_reuse;
 	LIS_INT sequence_precon_ilutp_symbolic, sequence_precon_ilutp_md, sequence_precon_ilutp_reuse;
+	/* Opt-in symmetric two-sided near-nullspace correction. */
+	LIS_INT near_nullspace_balanced;
 };
 typedef struct LIS_SOLVER_STRUCT *LIS_SOLVER;
 
@@ -1686,6 +1688,8 @@ extern LIS_INT lis_vector_export_real64_tolerant(
 	extern LIS_INT lis_solver_get_rhs_compatibility_tolerance(
 	    LIS_SOLVER solver, LIS_REAL *tolerance);
 	extern LIS_INT lis_solver_set_near_nullspace(LIS_SOLVER solver, LIS_INT nvec, LIS_VECTOR vectors[]);
+	/* 0: existing correction, 1: balanced SPD Jacobi correction. */
+	extern LIS_INT lis_solver_set_near_nullspace_balanced(LIS_SOLVER solver, LIS_INT enabled);
 	/* Equal labels may aggregate; differing labels define contact boundaries. */
 	extern LIS_INT lis_solver_set_mfamg_contact_partition(LIS_SOLVER solver,
 		LIS_INT nlocal, const LIS_INT *partition);
