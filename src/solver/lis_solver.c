@@ -5008,11 +5008,16 @@ static LIS_INT lis_solve_kernel_impl(LIS_MATRIX A, LIS_VECTOR b, LIS_VECTOR x, L
 	      solver->options[LIS_OPTIONS_PPRECON]==
 	          LIS_PRECON_TYPE_MFAMG) )
 	{
+            /* Balanced setup validates the actual Jacobi factor. The
+             * solve kernel does not publish precon until later. */
+            LIS_PRECON saved_precon=solver->precon;
+            if(solver->near_nullspace_balanced)solver->precon=precon;
 	        err =
 	                lis_solver_near_nullspace_coarse_setup(
 	                        solver,
 	                        solver->A,
 	                        scale);
+            solver->precon=saved_precon;
 
 	        if( err )
 	        {
