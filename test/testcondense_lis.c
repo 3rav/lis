@@ -968,7 +968,7 @@ static int check_block2_cg(void){
         }
         if(lis_matvec_block(a,2,truth,b) ||
            block2_cg(a,b,x,100,1e-10,&fallback) ||
-           (trial && !fallback))goto done;
+           ((trial!=0)!=(fallback!=0)))goto done;
         for(j=0;j<2;j++)for(i=0;i<a->n;i++)
             if(!isfinite((double)x[j]->value[i]) ||
                fabs((double)(x[j]->value[i]-truth[j]->value[i]))>1e-8)goto done;
@@ -1034,7 +1034,9 @@ static int check_lopcg_mfamg(void){
     for(i=0;i<3;i++)
         if(lis_vector_duplicate(a,&q[i]) || lis_vector_duplicate(a,&aq[i]))goto done;
     if(lis_vector_set_all((LIS_SCALAR)1,z) ||
-       lis_solver_set_amg_coarse_basis(solver,1,&z))goto done;
+       lis_solver_set_amg_coarse_basis(solver,1,&z) ||
+       lis_solver_set_matrix(a,solver))goto done;
+    /* The basis setter resets borrowed solve references. */
     solver->precision=LIS_PRECISION_DOUBLE;
     err=lis_precon_create(solver,&pc);if(err){pc=NULL;goto done;}
     solver->precon=pc;
