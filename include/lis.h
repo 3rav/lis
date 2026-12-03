@@ -1808,6 +1808,14 @@ extern LIS_INT lis_vector_export_real64_tolerant(
             LIS_INT maxiter,LIS_REAL tol,LIS_LOBPCG_PRECON precon,
             void *user_data,LIS_SCALAR eigenvalues[],LIS_REAL residuals[],
             LIS_INT *iterations);
+        /* Optional independent action-relative residual gate.
+         * physical_tol=0 disables the gate (both residuals are still returned).
+         * All output arrays must have nmodes disjoint entries. */
+        extern LIS_INT lis_gesolve_lobpcg_ex(
+            LIS_MATRIX A,LIS_MATRIX B,LIS_INT nmodes,LIS_VECTOR x[],
+            LIS_INT maxiter,LIS_REAL tol,LIS_REAL physical_tol,
+            LIS_LOBPCG_PRECON precon,void *user_data,LIS_SCALAR eigenvalues[],
+            LIS_REAL residuals[],LIS_REAL physical_residuals[],LIS_INT *iterations);
 /* Generic, conservative matrix-pair generalized eigensolver session.
  * The session owns both CSR caches and the eigensolver.  A previous
  * eigensolver is fully retired before either cache changes. Only the
