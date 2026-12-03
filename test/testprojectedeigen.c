@@ -637,7 +637,8 @@ static int check_native_lobpcg(void)
     LIS_VECTOR x[LOB_TEST_K]={0},ax=NULL,bx=NULL,r=NULL,alias[LOB_TEST_K];
     LIS_INT i,j,t,k,iter,err=0;
     LIS_SCALAR eval[LOB_TEST_K],dot;
-    LIS_REAL rel[LOB_TEST_K],rn,xn,an,bn,rowsum,shift,expected,cert;
+    LIS_REAL rel[LOB_TEST_K],physical[LOB_TEST_K],rn,xn,an,bn,rowsum,shift,expected,cert;
+    LIS_REAL axn,bxn;
     const double pi=acos(-1.0),tol=1e-10;
     LOB_TEST_CONTEXT ctx;
     int failed=1;
@@ -687,6 +688,33 @@ static int check_native_lobpcg(void)
         if(err || iter)goto done;
         if(t==0)
         {
+            /* The normwise tolerance alone is deliberately loose. The
+             * physical gate must independently prevent a false success. */
+            lob_test_initial(x);
+            err=lis_gesolve_lobpcg_ex(a,b,LOB_TEST_K,x,0,1.0,1e-14,
+                NULL,NULL,eval,rel,physical,&iter);
+            if(err!=LIS_MAXITER || iter)goto done;
+            for(j=0;j<LOB_TEST_K;j++)
+            {
+                if(lis_matvec(a,x[j],ax) || lis_matvec(b,x[j],bx) ||
+                   lis_vector_nrm2(ax,&axn) || lis_vector_nrm2(bx,&bxn) ||
+                   lis_vector_copy(ax,r) || lis_vector_axpy(-eval[j],bx,r) ||
+                   lis_vector_nrm2(r,&rn))goto done;
+                cert=rn/(axn+fabs(eval[j])*bxn);
+                if(rel[j]>1.0 || !isfinite((double)physical[j]) ||
+                   fabs(physical[j]-cert)>1e-13)goto done;
+            }
+            if(lis_gesolve_lobpcg_ex(a,b,LOB_TEST_K,x,0,1.0,-1.0,
+                NULL,NULL,eval,rel,physical,&iter)!=LIS_ERR_ILL_ARG)goto done;
+            if(lis_gesolve_lobpcg_ex(a,b,LOB_TEST_K,x,0,1.0,NAN,
+                NULL,NULL,eval,rel,physical,&iter)!=LIS_ERR_ILL_ARG)goto done;
+            lob_test_initial(x);
+            err=lis_gesolve_lobpcg_ex(a,b,LOB_TEST_K,x,300,tol,1e-8,
+                NULL,NULL,eval,rel,physical,&iter);
+            if(err || iter<=0)goto done;
+            for(j=0;j<LOB_TEST_K;j++)
+                if(rel[j]>tol || physical[j]>1e-8)goto done;
+            puts("NATIVE_LOBPCG dual residual certificate PASS");
             lob_test_initial(x);
             err=lis_gesolve_lobpcg(a,b,LOB_TEST_K,x,0,tol,NULL,NULL,eval,rel,&iter);
             if(err!=LIS_MAXITER || iter)goto done;
