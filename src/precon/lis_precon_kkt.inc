@@ -96,8 +96,9 @@ static LIS_INT lis_precon_create_kkt(LIS_SOLVER solver,LIS_PRECON pc)
         if(ng)
         {
             ctx->index=(LIS_INT*)lis_malloc((size_t)ng*sizeof(*ctx->index),"KKT G indices");
+            if(!ctx->index){err=LIS_OUT_OF_MEMORY;goto done;}
             ctx->value=(LIS_SCALAR*)lis_malloc((size_t)ng*sizeof(*ctx->value),"KKT G values");
-            if(!ctx->index || !ctx->value){err=LIS_OUT_OF_MEMORY;goto done;}
+            if(!ctx->value){err=LIS_OUT_OF_MEMORY;goto done;}
         }
         ctx->ptr[0]=0;
     }
