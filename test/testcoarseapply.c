@@ -2672,6 +2672,77 @@ check_scaled_multimode(void)
 
 
 #if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+/* Two floating chains, weakly coupled and shifted by 1e-8.
+ * Their mixed constant modes have small positive energy relative to A.
+ * A coarse-relative symmetry test is inappropriate after cancellation. */
+static int check_balanced_low_energy(void)
+{
+    LIS_MATRIX A=NULL;
+    LIS_VECTOR z[2]={NULL,NULL},az=NULL,x=NULL;
+    LIS_SOLVER solver=NULL;
+    LIS_PRECON pc=NULL;
+    LIS_INT i,j,k,err=0;
+    double left,right,diag;
+    int failed=1;
+    if(sizeof(LIS_SCALAR)!=8)return 0;
+    if(lis_matrix_create(LIS_COMM_WORLD,&A) ||
+       lis_matrix_set_size(A,0,TEST_N))goto done;
+    for(i=0;i<TEST_N;i++)
+    {
+        left=i==0?0.0:(i==TEST_N/2?1e-8:1.0);
+        right=i==TEST_N-1?0.0:(i==TEST_N/2-1?1e-8:1.0);
+        diag=1e-8+left+right;
+        if(lis_matrix_set_value(LIS_INS_VALUE,i,i,diag,A))goto done;
+        if(i>0 && lis_matrix_set_value(LIS_INS_VALUE,i,i-1,-left,A))goto done;
+        if(i+1<TEST_N && lis_matrix_set_value(LIS_INS_VALUE,i,i+1,-right,A))goto done;
+    }
+    if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
+       lis_vector_duplicate(A,&z[0]) || lis_vector_duplicate(A,&z[1]) ||
+       lis_vector_duplicate(A,&az) || lis_vector_duplicate(A,&x) ||
+       lis_solver_create(&solver))goto done;
+    for(i=0;i<TEST_N;i++)
+    {
+        z[0]->value[i]=i<TEST_N/2?1.0:0.3;
+        z[1]->value[i]=i<TEST_N/2?0.17:1.0;
+    }
+    if(lis_solver_set_option("-i cg -p jacobi -scale none",solver) ||
+       lis_solver_set_near_nullspace(solver,2,z) ||
+       lis_solver_set_near_nullspace_balanced(solver,LIS_TRUE) ||
+       lis_solver_set_matrix(A,solver))goto done;
+    err=lis_precon_create(solver,&pc);if(err){pc=NULL;goto done;}
+    solver->precon=pc;
+    err=lis_solver_near_nullspace_coarse_setup(solver,A,LIS_SCALE_NONE);
+    if(err)goto done;
+    for(j=0;j<2;j++)
+    {
+        if(lis_matvec(A,z[j],az) || lis_psolve(solver,az,x))goto done;
+        for(i=0;i<TEST_N;i++)
+            if(!isfinite((double)x->value[i]) ||
+               fabs(x->value[i]-z[j]->value[i])>1e-6)goto done;
+    }
+    /* A one-sided perturbation is much larger than operator roundoff. */
+    i=TEST_N/2-1;
+    for(k=A->ptr[i];k<A->ptr[i+1];k++)
+        if(A->index[k]==i+1)break;
+    if(k==A->ptr[i+1])goto done;
+    A->value[k]+=1e-6;
+    if(lis_matrix_mark_values_changed(A) ||
+       lis_solver_near_nullspace_coarse_setup(solver,A,LIS_SCALE_NONE)!=LIS_BREAKDOWN ||
+       solver->near_nullspace_coarse)goto done;
+    puts("NATIVE_BALANCED low-energy modes and coarse skew rejection PASS");
+    failed=0;
+done:
+    if(failed)fprintf(stderr,"NATIVE_BALANCED low-energy FAIL err=%d\n",(int)err);
+    if(pc){if(solver)solver->precon=NULL;lis_precon_destroy(pc);}
+    if(solver)lis_solver_destroy(solver);
+    if(x)lis_vector_destroy(x);
+    if(az)lis_vector_destroy(az);
+    if(z[1])lis_vector_destroy(z[1]);
+    if(z[0])lis_vector_destroy(z[0]);
+    if(A)lis_matrix_destroy(A);
+    return failed;
+}
+
 static int check_balanced_multimode(void)
 {
     LIS_MATRIX A=NULL;
@@ -2832,6 +2903,7 @@ main(
         check_scaled_multimode();
 #if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
     failed |= check_balanced_multimode();
+    failed |= check_balanced_low_energy();
 #endif
 
     if(failed)

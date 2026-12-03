@@ -32,10 +32,13 @@ The solver owns copies of the input basis. Setup normalizes each
 mode, computes AZ and E using the existing block matvec, and
 factorizes the symmetric coarse matrix by Cholesky. A relative pivot
 threshold of 64 * DBL_EPSILON * nmodes times the largest absolute
-coarse entry rejects numerical rank deficiency or nonpositive energy.
-No absolute energy threshold is used. Coarse asymmetry above the
-same relative tolerance is rejected. Ill-conditioned or nearly
-dependent bases should be cleaned by the caller.
+coarse entry rejects numerical rank deficiency. For normalized basis
+vectors the coarse skew and positive Cholesky pivots also use an
+operator-scale roundoff floor of 16 * DBL_EPSILON * sqrt(nrows)
+times the maximum absolute CSR row sum of A. This avoids rejecting
+small positive coarse energies merely because AZ contains cancellation,
+while rejecting energies at the physical operator's roundoff floor.
+Ill-conditioned or nearly dependent bases should be cleaned by the caller.
 
 Apply uses the existing workspace, two small coarse triangular
 solves, one Jacobi application and stored AZ for the second
@@ -59,4 +62,6 @@ rebuild library and applications together. USERDEF IDs are unchanged.
 The native regression covers two nonorthogonal modes, BAZ=Z,
 bilinear symmetry, positive energy, forward/adjoint and in-place
 agreement, stale generation rejection, rank-deficient basis,
-CG and FGMRES physical residuals, and disabling the new mode.
+CG and FGMRES physical residuals, disabling the new mode, and a
+weakly coupled two-mode low-energy fixture with a separate coarse skew
+rejection check.

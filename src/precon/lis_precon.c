@@ -1330,7 +1330,10 @@ LIS_INT lis_psolve_dispatch(LIS_SOLVER solver, LIS_VECTOR b, LIS_VECTOR x)
                 if(precon_type!=LIS_PRECON_TYPE_JACOBI ||
                    !solver->near_nullspace_coarse ||
                    !solver->near_nullspace_coarse->balanced)
+                {
+                        LIS_SETERR(LIS_ERR_ILL_ARG,"balanced preconditioner requires ready Jacobi coarse state\n");
                         return LIS_ERR_ILL_ARG;
+                }
                 return lis_solver_near_nullspace_apply(solver,b,x,psolve);
         }
 

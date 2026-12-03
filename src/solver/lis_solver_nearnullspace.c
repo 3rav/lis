@@ -312,15 +312,18 @@ lis_solver_near_nullspace_factor(
 
 
 /* The balanced mode uses a symmetric positive coarse operator.
- * Normalize basis vectors before forming E, and use relative pivots
- * (not an absolute threshold) to detect numerical rank deficiency. */
+ * Normalized basis vectors permit an operator-scale roundoff floor
+ * in addition to relative coarse pivots. */
 #if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
 #undef __FUNC__
 #define __FUNC__ "lis_balanced_coarse_factor"
-static LIS_INT lis_balanced_coarse_factor(LIS_INT n,LIS_SCALAR *e,LIS_SCALAR *l)
+static LIS_INT lis_balanced_coarse_factor(LIS_INT n,LIS_SCALAR *e,LIS_SCALAR *l,
+                                           double operator_scale,LIS_INT rows)
 {
     LIS_INT i,j,k;
-    double d,scale=0.0,a,b,tol;
+    double d,scale=0.0,a,b,tol,roundoff;
+    if(!(operator_scale>0) || !isfinite(operator_scale) || rows<=0)goto fail;
+    roundoff=16.0*DBL_EPSILON*sqrt((double)rows);
     for(i=0;i<n;i++)
         for(j=0;j<n;j++)
         {
@@ -335,13 +338,16 @@ static LIS_INT lis_balanced_coarse_factor(LIS_INT n,LIS_SCALAR *e,LIS_SCALAR *l)
         {
             a=(double)e[(size_t)i*n+j];
             b=(double)e[(size_t)j*n+i];
-            if(fabs(a/scale-b/scale)>tol)goto fail;
+            /* E may be tiny due to cancellation in AZ. Scale the
+             * symmetry check by A, not by the cancelled coarse energy. */
+            if(fabs(a/operator_scale-b/operator_scale)>roundoff)goto fail;
             d=0.5*a+0.5*b;
             for(k=0;k<j;k++)
                 d-=l[(size_t)i*n+k]*l[(size_t)j*n+k];
             if(i==j)
             {
-                if(!isfinite(d) || !(d/scale>tol))goto fail;
+                if(!isfinite(d) || !(d/scale>tol) ||
+                   !(d/operator_scale>roundoff))goto fail;
                 l[(size_t)i*n+j]=sqrt(d);
             }
             else
@@ -1140,7 +1146,25 @@ lis_solver_near_nullspace_coarse_setup(
 
 #if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
     if(coarse->balanced)
-        err=lis_balanced_coarse_factor(k,coarse->E,coarse->LU);
+    {
+        double operator_scale=0.0,row;
+        LIS_INT entry;
+        /* The maximum absolute CSR row sum bounds the physical
+         * operator scale (also for duplicate stored entries). */
+        for(i=0;i<n;i++)
+        {
+            row=0.0;
+            for(entry=A->ptr[i];entry<A->ptr[i+1];entry++)
+                row+=fabs(A->value[entry]);
+            if(!isfinite(row))
+            {
+                LIS_SETERR(LIS_BREAKDOWN,"nonfinite balanced operator row norm\n");
+                err=LIS_BREAKDOWN;goto fail;
+            }
+            if(row>operator_scale)operator_scale=row;
+        }
+        err=lis_balanced_coarse_factor(k,coarse->E,coarse->LU,operator_scale,n);
+    }
     else
 #endif
         err=lis_solver_near_nullspace_factor(k,coarse->LU,coarse->pivots);
