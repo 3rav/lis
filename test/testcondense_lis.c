@@ -837,6 +837,151 @@ done:
     return failed;
 }
 
+
+/* Solve a symmetric positive 2x2 Gram system for two right-hand sides.
+ * Reject rank loss rather than divide by a nearly zero pivot. */
+static int block2_solve(const double h[4],const double g[4],double t[4]){
+    double scale=fmax(fabs(h[0]),fabs(h[3])),a,b,d,p;
+    int j;
+    if(!(scale>0) || !isfinite(scale))return 1;
+    a=h[0]/scale;b=0.5*(h[1]/scale+h[2]/scale);d=h[3]/scale;
+    if(!(a>1e-13))return 1;
+    p=d-b*(b/a);
+    if(!(p>1e-13) || !isfinite(p))return 1;
+    for(j=0;j<2;j++){
+        t[2+j]=(g[2+j]/scale-(b/a)*(g[j]/scale))/p;
+        t[j]=(g[j]/scale-b*t[2+j])/a;
+        if(!isfinite(t[j]) || !isfinite(t[2+j]))return 1;
+    }
+    return 0;
+}
+static LIS_INT block2_gram(LIS_VECTOR a[2],LIS_VECTOR b[2],double g[4]){
+    LIS_INT i,j,err;
+    LIS_SCALAR v;
+    for(i=0;i<2;i++)for(j=0;j<2;j++){
+        err=lis_vector_dot(a[i],b[j],&v);if(err)return err;
+        g[2*i+j]=(double)v;
+        if(!isfinite(g[2*i+j]))return LIS_FAILS;
+    }
+    return LIS_SUCCESS;
+}
+/* Two-RHS unpreconditioned block CG reference for SPD systems. Rank loss
+ * (including dependent RHS or one early converged column) falls back to
+ * independent native CG solves. Success requires true residual checks. */
+static LIS_INT block2_cg(LIS_MATRIX a,LIS_VECTOR b[2],LIS_VECTOR x[2],
+                         LIS_INT limit,double tol,int *fallback){
+    LIS_VECTOR r[2]={NULL,NULL},p[2]={NULL,NULL},q[2]={NULL,NULL};
+    LIS_SOLVER scalar=NULL;
+    LIS_INT i,j,k,step,err=LIS_SUCCESS,status;
+    double g[4],next[4],h[4],alpha[4],beta[4],v0,v1;
+    LIS_REAL bn[2],rn;
+    *fallback=0;
+    for(j=0;j<2;j++){
+        if((err=lis_vector_duplicate(a,&r[j])) ||
+           (err=lis_vector_duplicate(a,&p[j])) ||
+           (err=lis_vector_duplicate(a,&q[j])) ||
+           (err=lis_vector_set_all((LIS_SCALAR)0,x[j])) ||
+           (err=lis_vector_copy(b[j],r[j])) ||
+           (err=lis_vector_copy(r[j],p[j])) ||
+           (err=lis_vector_nrm2(b[j],&bn[j])))goto done;
+    }
+    if((err=block2_gram(r,r,g)))goto done;
+    for(step=0;step<limit;step++){
+        if(sqrt(fmax(0,g[0]))<=tol*(bn[0]>0?bn[0]:1) &&
+           sqrt(fmax(0,g[3]))<=tol*(bn[1]>0?bn[1]:1))break;
+        if((err=lis_matvec_block(a,2,p,q)) ||
+           (err=block2_gram(p,q,h)))goto done;
+        if(block2_solve(h,g,alpha)){*fallback=1;break;}
+        for(i=0;i<a->n;i++)for(j=0;j<2;j++){
+            x[j]->value[i]+=p[0]->value[i]*alpha[j]+p[1]->value[i]*alpha[2+j];
+            r[j]->value[i]-=q[0]->value[i]*alpha[j]+q[1]->value[i]*alpha[2+j];
+        }
+        if((err=block2_gram(r,r,next)))goto done;
+        if(sqrt(fmax(0,next[0]))<=tol*(bn[0]>0?bn[0]:1) &&
+           sqrt(fmax(0,next[3]))<=tol*(bn[1]>0?bn[1]:1))break;
+        if(block2_solve(g,next,beta)){*fallback=1;break;}
+        for(i=0;i<a->n;i++){
+            v0=(double)p[0]->value[i];v1=(double)p[1]->value[i];
+            p[0]->value[i]=r[0]->value[i]+v0*beta[0]+v1*beta[2];
+            p[1]->value[i]=r[1]->value[i]+v0*beta[1]+v1*beta[3];
+        }
+        memcpy(g,next,sizeof(g));
+    }
+    /* Always certify against the original matrix before success. */
+    for(j=0;j<2;j++){
+        if((err=lis_matvec(a,x[j],q[j])) ||
+           (err=lis_vector_axpy((LIS_SCALAR)-1,b[j],q[j])) ||
+           (err=lis_vector_nrm2(q[j],&rn)))goto done;
+        if(!isfinite((double)rn) || rn>tol*(bn[j]>0?bn[j]:1))*fallback=1;
+    }
+    if(*fallback){
+        char opts[128];
+        if(snprintf(opts,sizeof(opts),"-i cg -p none -scale none -print none "
+           "-maxiter %d -tol %.17g",(int)limit,tol)>=(int)sizeof(opts)){
+            err=LIS_ERR_ILL_ARG;goto done;
+        }
+        if((err=lis_solver_create(&scalar)) ||
+           (err=lis_solver_set_option(opts,scalar)))goto done;
+        for(k=0;k<2;k++){
+            if((err=lis_vector_set_all((LIS_SCALAR)0,x[k])) ||
+               (err=lis_solve(a,b[k],x[k],scalar)) ||
+               (err=lis_solver_get_status(scalar,&status)))goto done;
+            if(status!=LIS_SUCCESS){err=LIS_FAILS;goto done;}
+        }
+    }
+    for(j=0;j<2;j++){
+        if((err=lis_matvec(a,x[j],q[j])) ||
+           (err=lis_vector_axpy((LIS_SCALAR)-1,b[j],q[j])) ||
+           (err=lis_vector_nrm2(q[j],&rn)))goto done;
+        if(!isfinite((double)rn) || rn>2*tol*(bn[j]>0?bn[j]:1)){
+            err=LIS_FAILS;goto done;
+        }
+    }
+done:
+    if(scalar)lis_solver_destroy(scalar);
+    for(j=0;j<2;j++){
+        if(q[j])lis_vector_destroy(q[j]);
+        if(p[j])lis_vector_destroy(p[j]);
+        if(r[j])lis_vector_destroy(r[j]);
+    }
+    return err;
+}
+static int check_block2_cg(void){
+    LIS_MATRIX a=NULL;
+    LIS_VECTOR b[2]={NULL,NULL},x[2]={NULL,NULL},truth[2]={NULL,NULL};
+    LIS_INT i,j,trial;
+    int fallback,failed=1;
+    if(sizeof(LIS_SCALAR)!=sizeof(double))return 0;
+    if(build_matrix(&a,0.0))goto done;
+    for(j=0;j<2;j++)
+        if(lis_vector_duplicate(a,&b[j]) || lis_vector_duplicate(a,&x[j]) ||
+           lis_vector_duplicate(a,&truth[j]))goto done;
+    for(trial=0;trial<2;trial++){
+        for(i=0;i<a->n;i++){
+            truth[0]->value[i]=(LIS_SCALAR)sin(0.13*i+0.1);
+            truth[1]->value[i]=trial?2*truth[0]->value[i]:
+                (LIS_SCALAR)cos(0.17*i);
+        }
+        if(lis_matvec_block(a,2,truth,b) ||
+           block2_cg(a,b,x,100,1e-10,&fallback) ||
+           (trial && !fallback))goto done;
+        for(j=0;j<2;j++)for(i=0;i<a->n;i++)
+            if(!isfinite((double)x[j]->value[i]) ||
+               fabs((double)(x[j]->value[i]-truth[j]->value[i]))>1e-8)goto done;
+    }
+    puts("Two-RHS block CG reference and dependent RHS fallback: PASS");
+    failed=0;
+done:
+    if(failed)fprintf(stderr,"Two-RHS block CG reference: FAIL\n");
+    for(j=0;j<2;j++){
+        if(truth[j])lis_vector_destroy(truth[j]);
+        if(x[j])lis_vector_destroy(x[j]);
+        if(b[j])lis_vector_destroy(b[j]);
+    }
+    if(a)lis_matrix_destroy(a);
+    return failed;
+}
+
 #endif
 
 static int run(int argc,char **argv){
@@ -858,6 +1003,7 @@ static int run(int argc,char **argv){
     if(!strcmp(profile,"none") && check_kkt_schur_reference())return 1;
     if(!strcmp(profile,"none") && check_adaptive_mfamg_reference())return 1;
     if(!strcmp(profile,"none") && check_balanced_deflation())return 1;
+    if(!strcmp(profile,"none") && check_block2_cg())return 1;
 #endif
     if(strcmp(profile,"none") && strcmp(profile,"mfamg") &&
        strcmp(profile,"ca-mfamg") && strcmp(profile,"ilutp") &&
