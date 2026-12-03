@@ -590,6 +590,88 @@ done:
 
 /* Check the actual native action against independent block equations,
  * including its transpose, exact alias and immutable numeric snapshot. */
+/* Deliberately edit assembled CSR storage to exercise the setup validator.
+ * A diagonal block system also exercises ng==0 and split endpoints. */
+static int check_native_kkt_input_guards(void)
+{
+    LIS_MATRIX a=NULL;
+    LIS_SOLVER solver=NULL;
+    LIS_PRECON pc=NULL;
+    LIS_VECTOR b=NULL,x=NULL;
+    LIS_INT i,j,np,err,old_index,old_status;
+    LIS_SCALAR old_value;
+    int failed=1;
+    const char *profile="-i fgmres -p kkt -kkt_primal 4 -kkt_triangular 1 -scale none";
+    const char *rejected[]={"-i bicg","-adds true","-precon_half 1",
+        "-scale jacobi","-p hybrid -hybrid_p kkt"};
+    if(build_native_kkt(&a,0.25,0) || lis_solver_create(&solver) ||
+       lis_solver_set_option((char*)profile,solver) ||
+       lis_solver_set_matrix(a,solver))goto done;
+    for(i=0;i<(LIS_INT)(sizeof(rejected)/sizeof(rejected[0]));i++)
+    {
+        if(lis_solver_set_option_replace((char*)profile,solver) ||
+           lis_solver_set_option((char*)rejected[i],solver) ||
+           lis_solver_set_matrix(a,solver))goto done;
+        err=lis_precon_create(solver,&pc);if(err)pc=NULL;
+        if(err!=LIS_ERR_NOT_IMPLEMENTED)goto done;
+    }
+    if(lis_solver_set_option_replace((char*)profile,solver) ||
+       lis_solver_set_matrix(a,solver) ||
+       lis_solver_set_option("-kkt_primal -1",solver)==LIS_SUCCESS ||
+       lis_solver_set_option("-kkt_primal 999999999999999999999",solver)==LIS_SUCCESS)
+        goto done;
+    old_index=a->index[1];a->index[1]=a->index[0];
+    err=lis_precon_create(solver,&pc);if(err)pc=NULL;
+    a->index[1]=old_index;
+    if(err!=LIS_ERR_ILL_ARG)goto done;
+    old_value=a->value[0];a->value[0]=(LIS_SCALAR)NAN;
+    err=lis_precon_create(solver,&pc);if(err)pc=NULL;
+    a->value[0]=old_value;
+    if(err!=LIS_ERR_ILL_ARG)goto done;
+    old_status=a->status;a->status=LIS_MATRIX_ASSEMBLING;
+    err=lis_precon_create(solver,&pc);if(err)pc=NULL;
+    a->status=old_status;
+    if(err!=LIS_ERR_ILL_ARG)goto done;
+    lis_solver_destroy(solver);solver=NULL;
+    lis_matrix_destroy(a);a=NULL;
+    for(np=1;np<=3;np+=2)
+    {
+        if(lis_matrix_create(LIS_COMM_WORLD,&a) ||
+           lis_matrix_set_size(a,0,4))goto done;
+        for(j=0;j<4;j++)
+            if(lis_matrix_set_value(LIS_INS_VALUE,j,j,j<np?2.0:-3.0,a))goto done;
+        if(lis_matrix_set_type(a,LIS_MATRIX_CSR) || lis_matrix_assemble(a) ||
+           lis_solver_create(&solver) ||
+           lis_solver_set_option(np==1?
+               "-i fgmres -p kkt -kkt_primal 1 -kkt_triangular 1 -scale none":
+               "-i fgmres -p kkt -kkt_primal 3 -kkt_triangular 1 -scale none",solver) ||
+           lis_solver_set_matrix(a,solver) ||
+           lis_vector_duplicate(a,&b) || lis_vector_duplicate(a,&x))goto done;
+        err=lis_precon_create(solver,&pc);if(err){pc=NULL;goto done;}
+        solver->precon=pc;
+        for(j=0;j<4;j++)b->value[j]=j<np?2.0:-3.0;
+        if(lis_psolve_dispatch(solver,b,x))goto done;
+        for(j=0;j<4;j++)if(fabs(x->value[j]-1.0)>1e-12)goto done;
+        if(lis_psolveh_dispatch(solver,b,x))goto done;
+        for(j=0;j<4;j++)if(fabs(x->value[j]-1.0)>1e-12)goto done;
+        solver->precon=NULL;lis_precon_destroy(pc);pc=NULL;
+        lis_vector_destroy(x);x=NULL;
+        lis_vector_destroy(b);b=NULL;
+        lis_solver_destroy(solver);solver=NULL;
+        lis_matrix_destroy(a);a=NULL;
+    }
+    puts("NATIVE_KKT input/config guards and empty G PASS");
+    failed=0;
+done:
+    if(failed)fprintf(stderr,"NATIVE_KKT input guards FAIL\n");
+    if(pc){if(solver)solver->precon=NULL;lis_precon_destroy(pc);}
+    if(solver)lis_solver_destroy(solver);
+    if(x)lis_vector_destroy(x);
+    if(b)lis_vector_destroy(b);
+    if(a)lis_matrix_destroy(a);
+    return failed;
+}
+
 static int check_native_kkt(void)
 {
     LIS_MATRIX a=NULL,bad=NULL;
@@ -687,7 +769,18 @@ static int check_native_kkt(void)
            lis_vector_nrm2(b,&bn) || lis_vector_nrm2(r,&rn) ||
            !(bn>0) || !isfinite((double)rn) || rn/bn>1e-10 ||
            solver->sequence_precon_value_generation!=vg)goto done;
-        if(lis_solver_reset_sequence(solver))goto done;
+        /* An existing cached KKT snapshot must not bypass method validation. */
+        if(lis_solver_set_option("-i cg",solver))goto done;
+        {
+            LIS_PRECON borrowed=NULL;
+            err=lis_solver_sequence_prepare_precon(a,solver,&borrowed);
+            if(err!=LIS_ERR_NOT_IMPLEMENTED || borrowed || solver->sequence_precon)
+                goto done;
+        }
+        if(lis_solver_reset_sequence(solver) ||
+           solver->sequence_precon_kkt_primal || solver->sequence_precon_kkt_triangular)
+            goto done;
+        puts("NATIVE_KKT cached method switch rejected PASS");
         if(lis_solver_set_option_replace((char*)profile,solver) ||
            solver->kkt_triangular!=0 || solver->kkt_primal!=4 ||
            lis_solver_set_matrix(a,solver))goto done;
@@ -738,6 +831,7 @@ int main(int argc,char **argv){
     puts("LIS condensation integration: SKIP (MPI / complex)");
 #else
     status=check_native_kkt();
+    if(!status && sizeof(LIS_SCALAR)==8)status=check_native_kkt_input_guards();
     if(!status)status=run(argc,argv);
 #endif
     lis_finalize();
