@@ -325,7 +325,7 @@ extern "C" {
 #define LIS_PRECONNAME_MAX 10
 #define LIS_PRECON_REGISTER_MAX 10
 
-#define LIS_PRECON_TYPE_LEN 14
+#define LIS_PRECON_TYPE_LEN 15
 #define LIS_PRECON_TYPE_NONE 0
 #define LIS_PRECON_TYPE_JACOBI 1
 #define LIS_PRECON_TYPE_ILU 2
@@ -340,6 +340,7 @@ extern "C" {
 #define LIS_PRECON_TYPE_ADDS 11
 #define LIS_PRECON_TYPE_MFAMG 12
 #define LIS_PRECON_TYPE_MFAMG_ILUTP 13
+#define LIS_PRECON_TYPE_KKT 14
 #define LIS_PRECON_TYPE_USERDEF LIS_PRECON_TYPE_LEN
 
 /* Sequence policy selection. */
@@ -969,6 +970,8 @@ struct LIS_PRECON_STRUCT
 	LIS_INT ilutp_symbolic_factor;
 	LIS_INT ilutp_symbolic_valid;
 	struct LIS_ILUTP_REUSE_STRUCT *ilutp_reuse;
+	/* Built-in saddle-point preconditioner owns an immutable snapshot. */
+	struct LIS_KKT_STRUCT *kkt;
 };
 typedef struct LIS_PRECON_STRUCT *LIS_PRECON;
 
@@ -1210,6 +1213,9 @@ struct LIS_SOLVER_STRUCT
 	/* Opt-in symbolic complete-fill LU; appended, existing offsets unchanged. */
 	LIS_INT ilutp_symbolic, ilutp_md, ilutp_reuse;
 	LIS_INT sequence_precon_ilutp_symbolic, sequence_precon_ilutp_md, sequence_precon_ilutp_reuse;
+	/* Contiguous KKT field split and Schur variant (0 diagonal, 1 lower). */
+	LIS_INT kkt_primal, kkt_triangular;
+	LIS_INT sequence_precon_kkt_primal, sequence_precon_kkt_triangular;
 };
 typedef struct LIS_SOLVER_STRUCT *LIS_SOLVER;
 
