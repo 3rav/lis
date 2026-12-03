@@ -23,6 +23,8 @@
 #include "lis_matrix_materialize.h"
 #include "lis_precon.h"
 #include "lis_esolver.h"
+#include "lis_matrix_graph.h"
+#include "lis_nullspace_candidates.h"
 
 #define NP 240
 #define NQ 6
@@ -1095,6 +1097,77 @@ done:
     return failed;
 }
 
+
+/* Algebraic diagnostic example. The application supplies a candidate
+ * (here scalar translation), not an inferred rigid-body basis. A component
+ * count or zero diagonal is not a rank estimate. Exact modes are certified
+ * with A*q, and a zero row is reported independently. */
+static int check_fea_singularity_diagnostics(void){
+    enum { NN=5 };
+    LIS_MATRIX a=NULL;
+    LIS_SOLVER solver=NULL;
+    LIS_VECTOR z=NULL,q=NULL,aq=NULL;
+    LIS_INT labels[NN],components,i,k,dim,zero_rows=0;
+    LIS_COMPONENT_NULLSPACE_DIAGNOSTICS diag;
+    LIS_REAL norm;
+    double row_sum,max_row=0.0;
+    int failed=1;
+    if(sizeof(LIS_SCALAR)!=sizeof(double))return 0;
+    if(lis_matrix_create(LIS_COMM_WORLD,&a) ||
+       lis_matrix_set_size(a,0,NN))goto done;
+    /* A free spring, an anchored spring and an isolated DOF. */
+    if(put(a,0,0,1.0) || put(a,0,1,-1.0) ||
+       put(a,1,0,-1.0) || put(a,1,1,1.0) ||
+       put(a,2,2,2.0) || put(a,2,3,-1.0) ||
+       put(a,3,2,-1.0) || put(a,3,3,1.0) ||
+       put(a,4,4,0.0) ||
+       lis_matrix_set_type(a,LIS_MATRIX_CSR) ||
+       lis_matrix_assemble(a))goto done;
+    for(i=0;i<NN;i++){
+        row_sum=0;
+        for(k=a->ptr[i];k<a->ptr[i+1];k++){
+            if(!isfinite((double)a->value[k]))goto done;
+            row_sum+=fabs((double)a->value[k]);
+        }
+        if(row_sum==0.0){
+            printf("FEA diagnostic: zero algebraic row %d\n",(int)i);
+            zero_rows++;
+            if(i!=4)goto done;
+        }
+        max_row=fmax(max_row,row_sum);
+    }
+    if(zero_rows!=1 || !(max_row>0) ||
+       lis_matrix_connected_components(a,(LIS_REAL)0,labels,&components) ||
+       components!=3 || labels[0]!=labels[1] || labels[2]!=labels[3] ||
+       labels[0]==labels[2] || labels[4]==labels[0] || labels[4]==labels[2])
+        goto done;
+    if(lis_solver_create(&solver) || lis_vector_duplicate(a,&z) ||
+       lis_vector_duplicate(a,&q) || lis_vector_duplicate(a,&aq) ||
+       lis_vector_set_all((LIS_SCALAR)1,z) ||
+       lis_solver_classify_component_nullspace_candidates(a,solver,1,&z,
+          (LIS_REAL)0,(LIS_REAL)max_row,(LIS_REAL)1e-12,(LIS_REAL)1e-8,
+          LIS_NULLSPACE_CANDIDATE_BIND_LEFT,&diag) ||
+       diag.component_count!=3 || diag.localized_candidate_count!=3 ||
+       diag.classifier.exact_count!=2 ||
+       lis_solver_get_nullspace_dim(solver,&dim) || dim!=2)goto done;
+    for(i=0;i<dim;i++){
+        if(lis_solver_copy_nullspace_vector(solver,i,q) ||
+           lis_matvec(a,q,aq) || lis_vector_nrm2(aq,&norm) ||
+           !isfinite((double)norm) || norm>1e-11)goto done;
+    }
+    printf("FEA diagnostics: %d components, %d zero row, %d certified candidate modes\n",
+           (int)components,zero_rows,(int)dim);
+    failed=0;
+done:
+    if(failed)fprintf(stderr,"FEA singularity diagnostics: FAIL\n");
+    if(solver)lis_solver_destroy(solver);
+    if(aq)lis_vector_destroy(aq);
+    if(q)lis_vector_destroy(q);
+    if(z)lis_vector_destroy(z);
+    if(a)lis_matrix_destroy(a);
+    return failed;
+}
+
 #endif
 
 static int run(int argc,char **argv){
@@ -1118,6 +1191,7 @@ static int run(int argc,char **argv){
     if(!strcmp(profile,"none") && check_balanced_deflation())return 1;
     if(!strcmp(profile,"none") && check_block2_cg())return 1;
     if(!strcmp(profile,"none") && check_lopcg_mfamg())return 1;
+    if(!strcmp(profile,"none") && check_fea_singularity_diagnostics())return 1;
 #endif
     if(strcmp(profile,"none") && strcmp(profile,"mfamg") &&
        strcmp(profile,"ca-mfamg") && strcmp(profile,"ilutp") &&
