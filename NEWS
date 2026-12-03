@@ -1,0 +1,8 @@
+Native KKT Schur preconditioner (development)
+
+- Adds opt-in -p kkt (built-in type 14), -kkt_primal and -kkt_triangular.
+- ABI: the solver and preconditioner structures grow; rebuild LIS and
+  dependent applications together. The first USERDEF preconditioner
+  identifier changes from 14 to 15. Use symbolic registration IDs,
+  not hard-coded numeric values. Existing built-in IDs are unchanged.
+
