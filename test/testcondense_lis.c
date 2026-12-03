@@ -21,6 +21,8 @@
 #include "lis.h"
 #include "lis_condense_lis.h"
 #include "lis_matrix_materialize.h"
+#include "lis_precon.h"
+#include "lis_esolver.h"
 
 #define NP 240
 #define NQ 6
@@ -388,6 +390,120 @@ done:
     return failed;
 }
 
+#if !defined(USE_MPI) && !defined(USE_COMPLEX) && !defined(_COMPLEX)
+/* Single-vector locally optimal preconditioned CG (LOBPCG block size 1),
+ * standard symmetric eigenproblem only. The projected solve is LIS's
+ * existing dense symmetric helper; MFAMG is the fixed preconditioner.
+ * This is a reference driver, not a new public eigensolver or generalized
+ * mass-metric/block implementation. */
+static LIS_INT lopcg_orthogonalize(LIS_VECTOR v,LIS_VECTOR q[3],LIS_INT n){
+    LIS_INT i,pass,err;
+    LIS_SCALAR dot;
+    LIS_REAL norm,original;
+    err=lis_vector_nrm2(v,&original);if(err)return err;
+    if(!isfinite((double)original) || !(original>0))return LIS_BREAKDOWN;
+    for(pass=0;pass<2;pass++)for(i=0;i<n;i++){
+        err=lis_vector_dot(q[i],v,&dot);if(err)return err;
+        err=lis_vector_axpy(-dot,q[i],v);if(err)return err;
+    }
+    err=lis_vector_nrm2(v,&norm);if(err)return err;
+    if(!isfinite((double)norm) || norm<=1e-12*original)return LIS_BREAKDOWN;
+    return lis_vector_scale((LIS_SCALAR)(1.0/norm),v);
+}
+static int check_lopcg_mfamg(void){
+    enum { NN=32 };
+    LIS_MATRIX a=NULL;
+    LIS_SOLVER solver=NULL;
+    LIS_PRECON pc=NULL;
+    LIS_VECTOR q[3]={NULL,NULL,NULL},aq[3]={NULL,NULL,NULL},r=NULL,z=NULL;
+    LIS_INT i,j,k,m,step,err,nsweep,best;
+    LIS_SCALAR lambda,dot,projected[9],eval[3],coeff[9];
+    LIS_REAL rn,projected_error;
+    double expected=2.0-2.0*cos(acos(-1.0)/(NN+1));
+    int failed=1,have_p=0;
+    char options[]="-i fgmres -p mfamg -scale none -print none";
+    if(sizeof(LIS_SCALAR)!=sizeof(double))return 0;
+    if(lis_matrix_create(LIS_COMM_WORLD,&a) ||
+       lis_matrix_set_size(a,0,NN))goto done;
+    for(i=0;i<NN;i++){
+        if(put(a,i,i,2.0))goto done;
+        if(i>0 && put(a,i,i-1,-1.0))goto done;
+        if(i+1<NN && put(a,i,i+1,-1.0))goto done;
+    }
+    if(lis_matrix_set_type(a,LIS_MATRIX_CSR) ||
+       lis_matrix_assemble(a) || lis_solver_create(&solver) ||
+       lis_solver_set_option(options,solver) ||
+       lis_solver_set_matrix(a,solver) ||
+       lis_vector_duplicate(a,&r) || lis_vector_duplicate(a,&z))goto done;
+    for(i=0;i<3;i++)
+        if(lis_vector_duplicate(a,&q[i]) || lis_vector_duplicate(a,&aq[i]))goto done;
+    if(lis_vector_set_all((LIS_SCALAR)1,z) ||
+       lis_solver_set_amg_coarse_basis(solver,1,&z) ||
+       lis_solver_set_matrix(a,solver))goto done;
+    /* The basis setter resets borrowed solve references. */
+    solver->precision=LIS_PRECISION_DOUBLE;
+    err=lis_precon_create(solver,&pc);if(err){pc=NULL;goto done;}
+    solver->precon=pc;
+    for(i=0;i<NN;i++)q[0]->value[i]=(LIS_SCALAR)(1.0+0.1*sin(i+0.3));
+    if(lopcg_orthogonalize(q[0],q,0))goto done;
+    for(step=0;step<150;step++){
+        if(lis_matvec(a,q[0],aq[0]) ||
+           lis_vector_dot(q[0],aq[0],&lambda) ||
+           lis_vector_copy(aq[0],r) ||
+           lis_vector_axpy(-lambda,q[0],r) ||
+           lis_vector_nrm2(r,&rn))goto done;
+        if(!isfinite((double)lambda) || !isfinite((double)rn))goto done;
+        if(rn<=1e-9){
+            if(fabs((double)lambda-expected)>1e-8)goto done;
+            printf("LOPCG + MFAMG: PASS, lambda %.12g residual %.3e steps %d\n",
+                   (double)lambda,(double)rn,(int)step);
+            failed=0;goto done;
+        }
+        if(lis_psolve(solver,r,q[1]) || lopcg_orthogonalize(q[1],q,1))goto done;
+        m=2;
+        if(have_p){
+            err=lopcg_orthogonalize(q[2],q,2);
+            if(!err)m=3;
+            else if(err!=LIS_BREAKDOWN)goto done;
+        }
+        for(i=1;i<m;i++)if(lis_matvec(a,q[i],aq[i]))goto done;
+        for(i=0;i<m;i++)for(j=i;j<m;j++){
+            if(lis_vector_dot(q[i],aq[j],&dot))goto done;
+            projected[i*m+j]=projected[j*m+i]=dot;
+        }
+        nsweep=0;projected_error=0;
+        if(lis_eigen_projected_solve(m,projected,eval,coeff,&nsweep,
+                                     &projected_error))goto done;
+        best=0;
+        for(i=0;i<m;i++){
+            if(!isfinite((double)eval[i]))goto done;
+            if(eval[i]<eval[best])best=i;
+        }
+        for(i=0;i<NN;i++){
+            dot=0;
+            for(k=1;k<m;k++)dot+=coeff[k*m+best]*q[k]->value[i];
+            q[0]->value[i]=coeff[best]*q[0]->value[i]+dot;
+            q[2]->value[i]=dot;
+        }
+        have_p=1;
+        if(lopcg_orthogonalize(q[0],q,0))goto done;
+    }
+done:
+    if(failed)fprintf(stderr,"LOPCG + MFAMG reference: FAIL\n");
+    if(solver)solver->precon=NULL;
+    if(pc)lis_precon_destroy(pc);
+    if(solver)lis_solver_destroy(solver);
+    for(i=0;i<3;i++){
+        if(aq[i])lis_vector_destroy(aq[i]);
+        if(q[i])lis_vector_destroy(q[i]);
+    }
+    if(z)lis_vector_destroy(z);
+    if(r)lis_vector_destroy(r);
+    if(a)lis_matrix_destroy(a);
+    return failed;
+}
+#endif
+
 static int run(int argc,char **argv){
     LIS_MATRIX a=NULL,s=NULL;
     LIS_VECTOR xtrue=NULL,b=NULL,g=NULL,u=NULL,xfull=NULL;
@@ -403,6 +519,9 @@ static int run(int argc,char **argv){
 
     make_map();
     if(!strcmp(profile,"none") && check_managed_session())return 1;
+#if !defined(USE_MPI) && !defined(USE_COMPLEX) && !defined(_COMPLEX)
+    if(!strcmp(profile,"none") && check_lopcg_mfamg())return 1;
+#endif
     if(strcmp(profile,"none") && strcmp(profile,"mfamg") &&
        strcmp(profile,"ca-mfamg") && strcmp(profile,"ilutp") &&
        strcmp(profile,"mfamg_ilutp") && strcmp(profile,"ca-mfamg_ilutp")){
