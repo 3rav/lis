@@ -360,6 +360,16 @@ static int check_block_cg(void)
     if(lis_solve_block_cg(a,1,b,x,0,tol,&steps,scalar,rel)!=LIS_MAXITER ||
        steps || scalar[0] || fabs(rel[0]-1.0)>1e-14)goto done;
     puts("NATIVE_BLOCK_CG tiny residual certificate PASS");
+    /* Restore SPD A=I and exercise the recurrence itself. A Gram
+     * product of this RHS underflows; this must fail closed. */
+    for(i=0;i<40;i++)
+        for(k=a->ptr[i];k<a->ptr[i+1];k++)
+            a->value[k]=a->index[k]==i?1.0:0.0;
+    b[0]->value[0]=1e-170;
+    if(lis_matrix_mark_values_changed(a) ||
+       lis_solve_block_cg(a,1,b,x,10,tol,&steps,scalar,rel)!=LIS_BREAKDOWN ||
+       steps || scalar[0] || fabs(rel[0]-1.0)>1e-14)goto done;
+    puts("NATIVE_BLOCK_CG Gram underflow fails closed PASS");
     puts("NATIVE_BLOCK_CG independent, dependent, zero RHS, warm start, budget and guards PASS");
     failed=0;
 done:

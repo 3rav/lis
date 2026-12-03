@@ -28,6 +28,13 @@ form P_new=R_new+P Beta. Small dense systems are solved using
 Cholesky, with relative pivot and symmetry checks. No explicit
 matrix inverse is formed. A relative threshold of 64 times double
 machine epsilon times block width detects numerical rank loss.
+Gram matrices are not column-equilibrated: very differently scaled
+RHS may trigger the bounded scalar fallback earlier than necessary.
+This is a robustness policy, not a guarantee of block acceleration.
+Residual norms use a scaled sum of squares; the recurrence still uses
+ordinary FP64 dot products. At extreme scales those products can
+underflow or overflow, resulting in a numerical breakdown rather than
+false success. Rescale the problem if necessary.
 
 If the residual block loses rank or any column reaches its recursive
 tolerance, the algorithm certifies every physical residual and
@@ -76,5 +83,6 @@ The block-matvec regression also exercises the native Block CG API:
 three independent RHS with actual block steps, dependent RHS with
 scalar recovery, zero RHS, exact warm start, width one, alias and
 argument rejection, zero and one-step budgets, negative curvature,
-and physical residual certification. OOM-enabled builds inject
+physical residual certification with a tiny RHS, and fail-closed
+Gram underflow at a positive iteration budget. OOM-enabled builds inject
 failures into every observed workspace allocation.
