@@ -129,3 +129,46 @@ regularization, verifies the diagonal formula, the known solution and
 the true full residual, and checks rejection of an empty constraint.
 These small tests establish an integration contract, not performance or
 mesh-independent convergence for realistic contact models.
+
+
+### Lower triangular variant
+
+The same diagonal factors can also be used with the nonsymmetric
+lower block-triangular preconditioner
+
+```
+P_L = [ D   0 ]
+      [ G  -S ],   S = diag(s_i).
+
+P_L^{-1} b:
+    x_u = D^{-1} b_u
+    x_l = S^{-1} (G x_u - b_l)
+
+P_L^{-T} b:
+    x_l = -S^{-1} b_l
+    x_u = D^{-1} (b_u - G^T x_l)
+```
+
+The example registers this separately as `kkttri`, with a distinct
+transpose callback. Both actions traverse the lower coupling block
+from the same CSR matrix, use the same diagonal state, and support
+exact input/output aliasing. No extra vector allocation or inner
+iteration is necessary during application. The setup assumptions of
+the diagonal example apply, including unique CSR entries and an
+unchanged matrix snapshot. The application cost increases from O(n)
+to O(n + nnz(G)) work (or O(n + nnz of the dual rows) for the actual
+CSR traversal). The extra persistent storage is still O(n).
+
+The triangular preconditioner is not SPD: use a nonsymmetric
+Krylov method such as FGMRES, not CG or MINRES. The example uses
+serial loops, including the transpose scatter, and introduces no
+OpenMP race or new build dependency. It is not a general FieldSplit
+implementation or a contact active-set solver.
+
+The default regression now checks the forward and transpose
+triangular equations independently using the manufactured block
+entries, verifies in-place application, and solves the original KKT
+systems with both preconditioners using identical FGMRES settings.
+It logs iteration counts and independently recomputed full residuals;
+it deliberately does not require the triangular method to converge
+faster on a six-DOF example.
