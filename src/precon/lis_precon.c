@@ -868,6 +868,7 @@ LIS_INT lis_precon_init(LIS_PRECON precon)
 
 	LIS_DEBUG_FUNC_IN;
 
+	/* Includes kkt and all other owned optional contexts. */
 	memset(precon,0,sizeof(struct LIS_PRECON_STRUCT));
 
 	LIS_DEBUG_FUNC_OUT;
