@@ -2,7 +2,11 @@ name: Fork FEA reference validation
 on:
   push:
     branches: [fea/review-native-validation]
+
   workflow_dispatch:
+concurrency:
+  group: fea-reference-validation-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -42,7 +46,7 @@ jobs:
           esac
           CC="$cc" CFLAGS="$cflags" LDFLAGS="$ldflags" ./configure "${flags[@]}"
           make -j2
-          make -C test testcondense_lis testilutp
+          make -C test testcondense_lis testilutp testsolveroptionreplace
           ./libtool --mode=link "$cc" -DHAVE_CONFIG_H -I. -Iinclude $cflags \
             examples/fea_iterative_reference.c src/liblis.la -lm $ldflags -o examples/fea_iterative_reference
       - name: Run native tests or explicit unsupported-configuration skips
@@ -68,10 +72,11 @@ jobs:
               test "$rc" -eq 77
             fi
           elif [[ "$MODE" == valgrind ]]; then
-            for exe in test/testcondense_lis test/testilutp examples/fea_iterative_reference; do
-              ./libtool --mode=execute valgrind --error-exitcode=97 --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=definite,indirect,possible "./$exe"
+            for exe in test/testsolveroptionreplace test/testcondense_lis test/testilutp examples/fea_iterative_reference; do
+              ./libtool --mode=execute valgrind --error-exitcode=97 --track-origins=yes --leak-check=full --show-leak-kinds=all --errors-for-leak-kinds=definite,indirect,possible "./$exe"
             done
           else
+            ./test/testsolveroptionreplace
             ./test/testcondense_lis
             ./test/testilutp
             ./examples/fea_iterative_reference
