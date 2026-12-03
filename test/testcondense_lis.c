@@ -18,7 +18,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "lis.h"
+#include "lislib.h"
+#include "lis_solver_options.h"
 #include "lis_condense_lis.h"
 #include "lis_matrix_materialize.h"
 
@@ -877,6 +878,417 @@ done:
     if(a)lis_matrix_destroy(a);
     return failed;
 }
+
+#if !defined(USE_MPI) && !defined(USE_COMPLEX) && !defined(_COMPLEX)
+#define KKT_TEST_N 6
+#define KKT_TEST_NP 4
+static LIS_INT build_native_kkt(LIS_MATRIX *a,double c,int empty)
+{
+    const double dense[6][6]={
+        {4,-1,0,0,1,0},{-1,5,0,0,-1,0},
+        {0,0,6,-1,0,2},{0,0,-1,7,0,-1},
+        {1,-1,0,0,-c,0},{0,0,2,-1,0,-c}
+    };
+    LIS_INT i,j,err;
+    *a=NULL;
+    err=lis_matrix_create(LIS_COMM_WORLD,a);if(err)return err;
+    err=lis_matrix_set_size(*a,0,KKT_TEST_N);if(err)return err;
+    for(i=0;i<KKT_TEST_N;i++)
+        for(j=0;j<KKT_TEST_N;j++)
+            if(dense[i][j]!=0 && !(empty && (i==5 || j==5)))
+            {
+                err=lis_matrix_set_value(LIS_INS_VALUE,i,j,dense[i][j],*a);
+                if(err)return err;
+            }
+    err=lis_matrix_set_type(*a,LIS_MATRIX_CSR);if(err)return err;
+    return lis_matrix_assemble(*a);
+}
+
+#ifdef LIS_TEST_OOM
+static int check_native_kkt_oom(LIS_SOLVER solver)
+{
+    LIS_PRECON pc=NULL;
+    LIS_INT err;
+    size_t baseline,calls,target;
+    int failed=1;
+    baseline=lis_test_oom_live();
+    lis_test_oom_begin(0);
+    err=lis_precon_create(solver,&pc);
+    lis_test_oom_end();
+    calls=lis_test_oom_calls();
+    if(err){pc=NULL;goto done;}
+    lis_precon_destroy(pc);pc=NULL;
+    if(calls<7 || lis_test_oom_live()!=baseline)goto done;
+    for(target=1;target<=calls;target++)
+    {
+        lis_test_oom_begin(target);
+        err=lis_precon_create(solver,&pc);
+        lis_test_oom_end();
+        if(err)pc=NULL; /* factory frees failed context */
+        if(err!=LIS_OUT_OF_MEMORY || lis_test_oom_calls()!=target ||
+           lis_test_oom_live()!=baseline)goto done;
+    }
+    printf("NATIVE_KKT OOM cleanup PASS (%zu allocation sites)\n",calls);
+    failed=0;
+done:
+    lis_test_oom_end();
+    if(pc)lis_precon_destroy(pc);
+    return failed;
+}
+#endif
+
+/* Check the actual native action against independent block equations,
+ * including its transpose, exact alias and immutable numeric snapshot. */
+/* Deliberately edit assembled CSR storage to exercise the setup validator.
+ * A diagonal block system also exercises ng==0 and split endpoints. */
+static int check_native_kkt_input_guards(void)
+{
+    LIS_MATRIX a=NULL;
+    LIS_SOLVER solver=NULL;
+    LIS_PRECON pc=NULL;
+    LIS_VECTOR b=NULL,x=NULL;
+    LIS_INT i,j,np,err,old_index,old_status;
+    LIS_SCALAR old_value;
+    int failed=1;
+    const char *profile="-i fgmres -p kkt -kkt_primal 4 -kkt_triangular 1 -scale none";
+    const char *rejected[]={"-i bicg","-adds true","-precon_half 1",
+        "-scale jacobi","-p hybrid -hybrid_p kkt"};
+    if(build_native_kkt(&a,0.25,0) || lis_solver_create(&solver) ||
+       lis_solver_set_option((char*)profile,solver) ||
+       lis_solver_set_matrix(a,solver))goto done;
+    for(i=0;i<(LIS_INT)(sizeof(rejected)/sizeof(rejected[0]));i++)
+    {
+        /* The typed half-storage policy survives profile replacement.
+         * Reset it explicitly so each negative case is independent. */
+        if(lis_solver_set_precon_half(solver,LIS_PRECON_HALF_OFF) ||
+           lis_solver_set_option_replace((char*)profile,solver) ||
+           lis_solver_set_option((char*)rejected[i],solver) ||
+           lis_solver_set_matrix(a,solver))goto done;
+        err=lis_precon_create(solver,&pc);if(err)pc=NULL;
+        if(err!=LIS_ERR_NOT_IMPLEMENTED)goto done;
+    }
+    if(lis_solver_set_option_replace((char*)profile,solver) ||
+       lis_solver_set_matrix(a,solver) ||
+       lis_solver_set_option("-kkt_primal -1",solver)==LIS_SUCCESS ||
+       lis_solver_set_option("-kkt_primal 999999999999999999999",solver)==LIS_SUCCESS)
+        goto done;
+    old_index=a->index[1];a->index[1]=a->index[0];
+    err=lis_precon_create(solver,&pc);if(err)pc=NULL;
+    a->index[1]=old_index;
+    if(err!=LIS_ERR_ILL_ARG)goto done;
+    old_value=a->value[0];a->value[0]=(LIS_SCALAR)NAN;
+    err=lis_precon_create(solver,&pc);if(err)pc=NULL;
+    a->value[0]=old_value;
+    if(err!=LIS_ERR_ILL_ARG)goto done;
+    old_status=a->status;a->status=LIS_MATRIX_ASSEMBLING;
+    err=lis_precon_create(solver,&pc);if(err)pc=NULL;
+    a->status=old_status;
+    if(err!=LIS_ERR_ILL_ARG)goto done;
+    lis_solver_destroy(solver);solver=NULL;
+    lis_matrix_destroy(a);a=NULL;
+    for(np=1;np<=3;np+=2)
+    {
+        if(lis_matrix_create(LIS_COMM_WORLD,&a) ||
+           lis_matrix_set_size(a,0,4))goto done;
+        for(j=0;j<4;j++)
+            if(lis_matrix_set_value(LIS_INS_VALUE,j,j,j<np?2.0:-3.0,a))goto done;
+        if(lis_matrix_set_type(a,LIS_MATRIX_CSR) || lis_matrix_assemble(a) ||
+           lis_solver_create(&solver) ||
+           lis_solver_set_option(np==1?
+               "-i fgmres -p kkt -kkt_primal 1 -kkt_triangular 1 -scale none":
+               "-i fgmres -p kkt -kkt_primal 3 -kkt_triangular 1 -scale none",solver) ||
+           lis_solver_set_matrix(a,solver) ||
+           lis_vector_duplicate(a,&b) || lis_vector_duplicate(a,&x))goto done;
+        err=lis_precon_create(solver,&pc);if(err){pc=NULL;goto done;}
+        solver->precon=pc;
+        for(j=0;j<4;j++)b->value[j]=j<np?2.0:-3.0;
+        if(lis_psolve_dispatch(solver,b,x))goto done;
+        for(j=0;j<4;j++)if(fabs(x->value[j]-1.0)>1e-12)goto done;
+        if(lis_psolveh_dispatch(solver,b,x))goto done;
+        for(j=0;j<4;j++)if(fabs(x->value[j]-1.0)>1e-12)goto done;
+        solver->precon=NULL;lis_precon_destroy(pc);pc=NULL;
+        lis_vector_destroy(x);x=NULL;
+        lis_vector_destroy(b);b=NULL;
+        lis_solver_destroy(solver);solver=NULL;
+        lis_matrix_destroy(a);a=NULL;
+    }
+    puts("NATIVE_KKT input/config guards and empty G PASS");
+    failed=0;
+done:
+    if(failed)fprintf(stderr,"NATIVE_KKT input guards FAIL\n");
+    if(pc){if(solver)solver->precon=NULL;lis_precon_destroy(pc);}
+    if(solver)lis_solver_destroy(solver);
+    if(x)lis_vector_destroy(x);
+    if(b)lis_vector_destroy(b);
+    if(a)lis_matrix_destroy(a);
+    return failed;
+}
+
+static int check_native_kkt(void)
+{
+    LIS_MATRIX a=NULL,bad=NULL;
+    LIS_SOLVER solver=NULL;
+    LIS_PRECON pc=NULL;
+    LIS_VECTOR b=NULL,x=NULL,truth=NULL,r=NULL,alias=NULL;
+    LIS_INT trial,mode,adj,i,j,k,err=0,status;
+    LIS_UNSIGNED_INT sg,vg,sg0,vg0;
+    LIS_REAL bn,rn;
+    double c,p[6][6],v,old;
+    int failed=1;
+    const char *profile="-i fgmres -p kkt -kkt_primal 4 -kkt_triangular 0 "
+                        "-scale none -print none -maxiter 80 -restart 10 -tol 1e-12";
+    if(sizeof(LIS_SCALAR)!=8)return 0;
+    for(trial=0;trial<2;trial++)
+    {
+        c=trial?0.25:0.0;
+        if(build_native_kkt(&a,c,0) || lis_solver_create(&solver) ||
+           lis_vector_duplicate(a,&b) || lis_vector_duplicate(a,&x) ||
+           lis_vector_duplicate(a,&truth) || lis_vector_duplicate(a,&r) ||
+           lis_vector_duplicate(a,&alias) ||
+           lis_solver_set_option((char*)profile,solver) ||
+           lis_solver_set_matrix(a,solver) ||
+           lis_solver_set_sequence_policy(solver,LIS_SEQUENCE_POLICY_AUTO))goto done;
+        if(solver->options[LIS_OPTIONS_PRECON]!=LIS_PRECON_TYPE_KKT ||
+           solver->kkt_primal!=4 || solver->kkt_triangular!=0)goto done;
+        for(mode=0;mode<2;mode++)
+        {
+            if(lis_solver_set_option(mode?"-kkt_triangular 1":"-kkt_triangular 0",solver))
+                goto done;
+#ifdef LIS_TEST_OOM
+            if(!trial && mode && check_native_kkt_oom(solver))goto done;
+#endif
+            err=lis_precon_create(solver,&pc);if(err){pc=NULL;goto done;}
+            if(!pc->kkt || pc->precon_type!=LIS_PRECON_TYPE_KKT)goto done;
+            solver->precon=pc;
+            memset(p,0,sizeof(p));
+            p[0][0]=4;p[1][1]=5;p[2][2]=6;p[3][3]=7;
+            p[4][4]=(mode?-1:1)*(c+1.0/4+1.0/5);
+            p[5][5]=(mode?-1:1)*(c+4.0/6+1.0/7);
+            if(mode){p[4][0]=1;p[4][1]=-1;p[5][2]=2;p[5][3]=-1;}
+            for(i=0;i<6;i++)b->value[i]=(LIS_SCALAR)(i+0.5);
+            for(adj=0;adj<2;adj++)
+            {
+                err=adj?lis_psolveh_dispatch(solver,b,x):lis_psolve_dispatch(solver,b,x);
+                if(err || lis_vector_copy(b,alias))goto done;
+                err=adj?lis_psolveh_dispatch(solver,alias,alias):
+                        lis_psolve_dispatch(solver,alias,alias);
+                if(err)goto done;
+                for(i=0;i<6;i++)
+                {
+                    v=0;
+                    for(j=0;j<6;j++)v+=(adj?p[j][i]:p[i][j])*x->value[j];
+                    if(!isfinite(v) || fabs(v-b->value[i])>1e-12 ||
+                       fabs(x->value[i]-alias->value[i])>1e-12)goto done;
+                }
+            }
+            if(mode)
+            {
+                /* Old context must not read changed values of borrowed A. */
+                if(lis_psolve_dispatch(solver,b,x))goto done;
+                for(k=a->ptr[4];k<a->ptr[5];k++)if(a->index[k]==0)break;
+                if(k==a->ptr[5])goto done;
+                old=a->value[k];a->value[k]*=2;
+                if(lis_matrix_mark_values_changed(a) ||
+                   lis_psolve_dispatch(solver,b,alias))goto done;
+                for(i=0;i<6;i++)
+                    if(fabs(x->value[i]-alias->value[i])>1e-12)goto done;
+                a->value[k]=old;
+                if(lis_matrix_mark_values_changed(a))goto done;
+            }
+            solver->precon=NULL;lis_precon_destroy(pc);pc=NULL;
+            for(i=0;i<6;i++)truth->value[i]=(LIS_SCALAR)(i+1);
+            if(lis_matvec(a,truth,b) || lis_vector_set_all(0,x) ||
+               lis_solve_sequence(a,b,x,solver) ||
+               lis_solver_get_status(solver,&status) || status!=LIS_SUCCESS ||
+               lis_matvec(a,x,r) || lis_vector_axpy(-1.0,b,r) ||
+               lis_vector_nrm2(b,&bn) || lis_vector_nrm2(r,&rn) ||
+               !(bn>0) || !isfinite((double)rn) || rn/bn>1e-10 ||
+               !solver->sequence_precon || !solver->sequence_precon->kkt ||
+               solver->sequence_precon_kkt_triangular!=mode)goto done;
+            printf("NATIVE_KKT mode=%d C=%g residual=%.3e PASS\n",(int)mode,c,(double)(rn/bn));
+        }
+        /* Change numeric diagonal while retaining the pattern and use AUTO. */
+        if(lis_matrix_get_generation(a,&sg0,&vg0))goto done;
+        for(k=a->ptr[0];k<a->ptr[1];k++)if(a->index[k]==0)break;
+        if(k==a->ptr[1])goto done;
+        a->value[k]+=0.5;
+        if(lis_matrix_mark_values_changed(a) ||
+           lis_matrix_get_generation(a,&sg,&vg) || sg!=sg0 || vg==vg0 ||
+           lis_matvec(a,truth,b) || lis_vector_set_all(0,x) ||
+           lis_solve_sequence(a,b,x,solver) ||
+           lis_solver_get_status(solver,&status) || status!=LIS_SUCCESS ||
+           lis_matvec(a,x,r) || lis_vector_axpy(-1.0,b,r) ||
+           lis_vector_nrm2(b,&bn) || lis_vector_nrm2(r,&rn) ||
+           !(bn>0) || !isfinite((double)rn) || rn/bn>1e-10 ||
+           solver->sequence_precon_value_generation!=vg)goto done;
+        /* An existing cached KKT snapshot must not bypass method validation. */
+        if(lis_solver_set_option("-i cg",solver))goto done;
+        {
+            LIS_PRECON borrowed=NULL;
+            err=lis_solver_sequence_prepare_precon(a,solver,&borrowed);
+            if(err!=LIS_ERR_NOT_IMPLEMENTED || borrowed || solver->sequence_precon)
+                goto done;
+        }
+        if(lis_solver_reset_sequence(solver) ||
+           solver->sequence_precon_kkt_primal || solver->sequence_precon_kkt_triangular)
+            goto done;
+        puts("NATIVE_KKT cached method switch rejected PASS");
+        if(lis_solver_set_option_replace((char*)profile,solver) ||
+           solver->kkt_triangular!=0 || solver->kkt_primal!=4 ||
+           lis_solver_set_matrix(a,solver))goto done;
+        if(lis_solver_set_option("-kkt_primal 0",solver)==LIS_SUCCESS ||
+           lis_solver_set_option("-kkt_triangular 2",solver)==LIS_SUCCESS)goto done;
+        if(lis_solver_set_option("-kkt_primal 6",solver))goto done;
+        err=lis_precon_create(solver,&pc);if(err)pc=NULL;
+        if(err!=LIS_ERR_ILL_ARG)goto done;
+        if(lis_solver_set_option("-kkt_primal 4 -i cg",solver))goto done;
+        err=lis_precon_create(solver,&pc);if(err)pc=NULL;
+        if(err!=LIS_ERR_NOT_IMPLEMENTED)goto done;
+        if(lis_solver_set_option("-i fgmres",solver) ||
+           build_native_kkt(&bad,0,1) || lis_solver_set_matrix(bad,solver))goto done;
+        err=lis_precon_create(solver,&pc);if(err)pc=NULL;
+        if(err!=LIS_ERR_ILL_ARG)goto done;
+        lis_solver_destroy(solver);solver=NULL;
+        lis_matrix_destroy(bad);bad=NULL;
+        lis_vector_destroy(alias);alias=NULL;
+        lis_vector_destroy(r);r=NULL;
+        lis_vector_destroy(truth);truth=NULL;
+        lis_vector_destroy(x);x=NULL;
+        lis_vector_destroy(b);b=NULL;
+        lis_matrix_destroy(a);a=NULL;
+    }
+    puts("NATIVE_KKT adjoint, alias, snapshot, AUTO refresh and guards PASS");
+    failed=0;
+done:
+    if(failed)fprintf(stderr,"NATIVE_KKT FAIL err=%d\n",(int)err);
+    if(pc){if(solver)solver->precon=NULL;lis_precon_destroy(pc);}
+    if(solver)lis_solver_destroy(solver);
+    if(bad)lis_matrix_destroy(bad);
+    if(alias)lis_vector_destroy(alias);
+    if(r)lis_vector_destroy(r);
+    if(truth)lis_vector_destroy(truth);
+    if(x)lis_vector_destroy(x);
+    if(b)lis_vector_destroy(b);
+    if(a)lis_matrix_destroy(a);
+    return failed;
+}
+#endif
+
+
+#if !defined(USE_MPI) && !defined(USE_COMPLEX) && !defined(_COMPLEX)
+static LIS_INT build_adaptive_chain(LIS_MATRIX *a)
+{
+    LIS_INT i,err;
+    err=lis_matrix_create(LIS_COMM_WORLD,a);if(err)return err;
+    err=lis_matrix_set_size(*a,0,32);if(err)return err;
+    for(i=0;i<32;i++)
+    {
+        err=lis_matrix_set_value(LIS_INS_VALUE,i,i,2.0,*a);if(err)return err;
+        if(i>0){err=lis_matrix_set_value(LIS_INS_VALUE,i,i-1,-1.0,*a);if(err)return err;}
+        if(i<31){err=lis_matrix_set_value(LIS_INS_VALUE,i,i+1,-1.0,*a);if(err)return err;}
+    }
+    err=lis_matrix_set_type(*a,LIS_MATRIX_CSR);if(err)return err;
+    return lis_matrix_assemble(*a);
+}
+
+static int check_native_adaptive_mfamg(void)
+{
+    LIS_MATRIX a=NULL;
+    LIS_VECTOR b=NULL,x=NULL,truth=NULL,r=NULL,z=NULL;
+    LIS_SOLVER solver=NULL;
+    LIS_INT i,k,step,age,status,expected;
+    LIS_UNSIGNED_INT sg,vg,old_sg,old_vg;
+    LIS_REAL bn,rn;
+    int failed=1;
+    const LIS_INT ages[]={0,1,2,0,0,0};
+    const char *profile="-i fgmres -p mfamg -scale none -print none "
+                        "-maxiter 150 -restart 30 -tol 1e-10";
+    if(sizeof(LIS_SCALAR)!=8)return 0;
+    if(build_adaptive_chain(&a) ||
+       lis_vector_duplicate(a,&b) || lis_vector_duplicate(a,&x) ||
+       lis_vector_duplicate(a,&truth) || lis_vector_duplicate(a,&r) ||
+       lis_vector_duplicate(a,&z) || lis_solver_create(&solver) ||
+       lis_vector_set_all(1,z) ||
+       lis_solver_set_option((char*)profile,solver) ||
+       lis_solver_set_amg_coarse_basis(solver,1,&z) ||
+       lis_solver_set_sequence_policy(solver,LIS_SEQUENCE_POLICY_AUTO) ||
+       lis_solver_set_sequence_mfamg_adaptive(solver,2,150))goto done;
+    if(lis_solver_set_sequence_mfamg_adaptive(solver,0,1)!=LIS_ERR_ILL_ARG ||
+       lis_solver_set_sequence_mfamg_adaptive(solver,-1,1)!=LIS_ERR_ILL_ARG)
+        goto done;
+    for(step=0;step<6;step++)
+    {
+        /* Reconfigure only once: fresh solves must not retry even when
+         * they exceed the quality budget. The next stale solve must. */
+        if(step==4 && lis_solver_set_sequence_mfamg_adaptive(solver,2,1))
+            goto done;
+        if(step)
+        {
+            if(lis_matrix_get_generation(a,&old_sg,&old_vg))goto done;
+            for(i=0;i<a->n;i++)
+                for(k=a->ptr[i];k<a->ptr[i+1];k++)
+                    if(a->index[k]==i)a->value[k]+=(LIS_SCALAR)0.03;
+            if(lis_matrix_mark_values_changed(a) ||
+               lis_matrix_get_generation(a,&sg,&vg) || sg!=old_sg || vg==old_vg)
+                goto done;
+        }
+        for(i=0;i<a->n;i++)truth->value[i]=(LIS_SCALAR)(1.0+sin(0.13*i+step));
+        if(lis_matvec(a,truth,b) || lis_vector_set_all(0,x) ||
+           lis_solve_sequence(a,b,x,solver) ||
+           lis_solver_get_status(solver,&status) || status!=LIS_SUCCESS ||
+           lis_solver_get_sequence_precon_age(solver,&age) || age!=ages[step] ||
+           lis_matvec(a,x,r) || lis_vector_axpy(-1.0,b,r) ||
+           lis_vector_nrm2(b,&bn) || lis_vector_nrm2(r,&rn) ||
+           !(bn>0) || !isfinite((double)rn) || rn/bn>1e-10)goto done;
+        expected=(step==5)?1:0;
+        if(solver->sequence_diag_attempts!=1+expected ||
+           solver->sequence_diag_retries!=expected ||
+           solver->sequence_diag_precon_rebuilds!=expected)goto done;
+        if(step==4 && solver->iter<=1)goto done;
+        if(!age && lis_matrix_get_generation(a,&sg,&vg))goto done;
+        if(!age && (solver->sequence_precon_structure_generation!=sg ||
+                    solver->sequence_precon_value_generation!=vg))goto done;
+        printf("NATIVE_ADAPTIVE_MFAMG step=%d age=%d retries=%d residual=%.3e PASS\n",
+               (int)step,(int)age,(int)expected,(double)(rn/bn));
+    }
+    /* Even with initial-residual kernel normalization, the adaptive
+     * certificate is b-relative and AUTO discards poor/nonfinite guesses. */
+    if(lis_solver_set_option("-conv_cond 0",solver))goto done;
+    for(step=0;step<2;step++)
+    {
+        if(lis_vector_set_all(step?NAN:1e6,x) ||
+           lis_solve_sequence(a,b,x,solver) ||
+           lis_solver_get_status(solver,&status) || status!=LIS_SUCCESS ||
+           !solver->sequence_diag_initial_residual_valid ||
+           solver->sequence_diag_initial_warm_start_kept ||
+           lis_matvec(a,x,r) || lis_vector_axpy(-1.0,b,r) ||
+           lis_vector_nrm2(b,&bn) || lis_vector_nrm2(r,&rn) ||
+           !(bn>0) || !isfinite((double)rn) || rn/bn>1e-10)goto done;
+    }
+    puts("NATIVE_ADAPTIVE_MFAMG poor and nonfinite warm-start certificate PASS");
+    /* Unsupported profiles must not silently enable adaptive reuse. */
+    if(lis_solver_set_sequence_policy(solver,LIS_SEQUENCE_POLICY_MANUAL) ||
+       lis_solve_sequence(a,b,x,solver)!=LIS_ERR_NOT_IMPLEMENTED ||
+       lis_solver_set_sequence_policy(solver,LIS_SEQUENCE_POLICY_AUTO) ||
+       lis_solver_set_sequence_mfamg_adaptive(solver,0,0) ||
+       lis_vector_set_all(0,x) || lis_solve_sequence(a,b,x,solver) ||
+       lis_solver_get_status(solver,&status) || status!=LIS_SUCCESS ||
+       lis_solver_get_sequence_precon_age(solver,&age) || age!=0)goto done;
+    puts("NATIVE_ADAPTIVE_MFAMG age bound, budget retry and disable PASS");
+    failed=0;
+done:
+    if(failed)fprintf(stderr,"NATIVE_ADAPTIVE_MFAMG FAIL\n");
+    if(solver)lis_solver_destroy(solver);
+    if(z)lis_vector_destroy(z);
+    if(r)lis_vector_destroy(r);
+    if(truth)lis_vector_destroy(truth);
+    if(x)lis_vector_destroy(x);
+    if(b)lis_vector_destroy(b);
+    if(a)lis_matrix_destroy(a);
+    return failed;
+}
+#endif
+
 int main(int argc,char **argv){
     int status;
     if(lis_initialize(&argc,&argv)!=LIS_SUCCESS)return 1;
@@ -885,7 +1297,10 @@ int main(int argc,char **argv){
     status=77; /* Automake treats exit code 77 as a genuine SKIP. */
     puts("LIS condensation integration: SKIP (MPI / complex)");
 #else
-    status=run(argc,argv);
+    status=check_native_kkt();
+    if(!status && sizeof(LIS_SCALAR)==8)status=check_native_kkt_input_guards();
+    if(!status)status=check_native_adaptive_mfamg();
+    if(!status)status=run(argc,argv);
 #endif
     lis_finalize();
     return status;

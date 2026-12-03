@@ -304,6 +304,11 @@ extern "C" {
 #define LIS_PRECISION_QUAD 1
 #define LIS_PRECISION_SWITCH 2
 
+/* ILUTP mode, independent of solver arithmetic. */
+#define LIS_ILUTP_OFF         0
+#define LIS_ILUTP_FP64        1
+#define LIS_ILUTP_FP32        2
+
 /*
  * Storage precision policy for supported preconditioners.
  *
@@ -325,7 +330,7 @@ extern "C" {
 #define LIS_PRECONNAME_MAX 10
 #define LIS_PRECON_REGISTER_MAX 10
 
-#define LIS_PRECON_TYPE_LEN 14
+#define LIS_PRECON_TYPE_LEN 15
 #define LIS_PRECON_TYPE_NONE 0
 #define LIS_PRECON_TYPE_JACOBI 1
 #define LIS_PRECON_TYPE_ILU 2
@@ -340,6 +345,7 @@ extern "C" {
 #define LIS_PRECON_TYPE_ADDS 11
 #define LIS_PRECON_TYPE_MFAMG 12
 #define LIS_PRECON_TYPE_MFAMG_ILUTP 13
+#define LIS_PRECON_TYPE_KKT 14
 #define LIS_PRECON_TYPE_USERDEF LIS_PRECON_TYPE_LEN
 
 /* Sequence policy selection. */
@@ -969,6 +975,10 @@ struct LIS_PRECON_STRUCT
 	LIS_INT ilutp_symbolic_factor;
 	LIS_INT ilutp_symbolic_valid;
 	struct LIS_ILUTP_REUSE_STRUCT *ilutp_reuse;
+	/* Optional packed ILUTP numeric rows; index pattern and D remain FP64. */
+	float *ilutp_fp32_l, *ilutp_fp32_u;
+	/* Built-in saddle-point preconditioner owns an immutable snapshot. */
+	struct LIS_KKT_STRUCT *kkt;
 };
 typedef struct LIS_PRECON_STRUCT *LIS_PRECON;
 
@@ -1180,7 +1190,7 @@ struct LIS_SOLVER_STRUCT
 	LIS_INT sequence_precon_ilut_ras_overlap;
 	LIS_INT sequence_precon_ilut_ras_domains;
 	LIS_INT sequence_precon_ilut_schur;
-	/* Opt-in real-double serial ILUTP. Defaults off; tau defaults 0.5. */
+	/* ILUTP mode: 0 off, 1 FP64, 2 packed FP32 L/U. Tau defaults 0.5. */
 	LIS_INT ilutp_enabled;
 	LIS_REAL ilutp_threshold;
 	LIS_INT sequence_precon_ilutp_enabled;
@@ -1210,6 +1220,13 @@ struct LIS_SOLVER_STRUCT
 	/* Opt-in symbolic complete-fill LU; appended, existing offsets unchanged. */
 	LIS_INT ilutp_symbolic, ilutp_md, ilutp_reuse;
 	LIS_INT sequence_precon_ilutp_symbolic, sequence_precon_ilutp_md, sequence_precon_ilutp_reuse;
+	/* Contiguous KKT field split and Schur variant (0 diagonal, 1 lower). */
+	LIS_INT kkt_primal, kkt_triangular;
+	LIS_INT sequence_precon_kkt_primal, sequence_precon_kkt_triangular;
+	/* Optional AUTO MFAMG reuse policy, independent of manual max age. */
+	LIS_INT sequence_mfamg_max_age, sequence_mfamg_iteration_budget;
+	/* Opt-in symmetric two-sided near-nullspace correction. */
+	LIS_INT near_nullspace_balanced;
 };
 typedef struct LIS_SOLVER_STRUCT *LIS_SOLVER;
 
@@ -1686,6 +1703,8 @@ extern LIS_INT lis_vector_export_real64_tolerant(
 	extern LIS_INT lis_solver_get_rhs_compatibility_tolerance(
 	    LIS_SOLVER solver, LIS_REAL *tolerance);
 	extern LIS_INT lis_solver_set_near_nullspace(LIS_SOLVER solver, LIS_INT nvec, LIS_VECTOR vectors[]);
+	/* 0: existing correction, 1: balanced SPD Jacobi correction. */
+	extern LIS_INT lis_solver_set_near_nullspace_balanced(LIS_SOLVER solver, LIS_INT enabled);
 	/* Equal labels may aggregate; differing labels define contact boundaries. */
 	extern LIS_INT lis_solver_set_mfamg_contact_partition(LIS_SOLVER solver,
 		LIS_INT nlocal, const LIS_INT *partition);
@@ -1748,6 +1767,8 @@ extern LIS_INT lis_vector_export_real64_tolerant(
 	extern LIS_INT lis_solver_set_num_threads(LIS_SOLVER solver, LIS_INT num_threads);
 	extern LIS_INT lis_solver_get_num_threads(LIS_SOLVER solver, LIS_INT *num_threads);
 	extern LIS_INT lis_solver_set_sequence_precon_max_age(LIS_SOLVER solver, LIS_INT max_age);
+	/* (0,0) disables; positive values enable bounded adaptive MFAMG reuse. */
+	extern LIS_INT lis_solver_set_sequence_mfamg_adaptive(LIS_SOLVER solver, LIS_INT max_age, LIS_INT iteration_budget);
 	extern LIS_INT lis_solver_get_sequence_precon_max_age(LIS_SOLVER solver, LIS_INT *max_age);
 	extern LIS_INT lis_solver_get_sequence_precon_age(LIS_SOLVER solver, LIS_INT *age);
         extern LIS_INT lis_solver_get_rhistory(LIS_SOLVER solver, LIS_VECTOR v);
