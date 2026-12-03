@@ -388,6 +388,182 @@ done:
     return failed;
 }
 
+
+#if !defined(USE_MPI) && !defined(USE_COMPLEX) && !defined(_COMPLEX)
+/* Reference USERDEF preconditioner for a symmetric saddle-point system
+ * [K G^T; G -C] with caller-supplied contiguous primal/dual split.
+ * P = diag(D, diag(C + G D^{-1} G^T)), D = diag(K).
+ * This is a diagonal Schur approximation, not a direct factorization.
+ * No global solver options, ABI changes or automatic field detection. */
+static LIS_INT kkt_diagonal_build(LIS_MATRIX a,LIS_INT np,LIS_VECTOR *out){
+    LIS_VECTOR inv=NULL;
+    LIS_INT i,j,k,err;
+    double d,v;
+    *out=NULL;
+    if(!a || a->nprocs!=1 || a->matrix_type!=LIS_MATRIX_CSR ||
+       a->is_scaled || a->is_splited || !a->ptr || !a->index || !a->value ||
+       np<=0 || np>=a->n || sizeof(LIS_SCALAR)!=sizeof(double))
+        return LIS_ERR_ILL_ARG;
+    err=lis_vector_duplicate(a,&inv);if(err)return err;
+    for(i=0;i<np;i++){
+        d=0.0;
+        for(k=a->ptr[i];k<a->ptr[i+1];k++){
+            v=(double)a->value[k];
+            if(!isfinite(v))goto invalid;
+            if(a->index[k]==i)d+=v;
+        }
+        if(!(d>0.0) || !isfinite(d))goto invalid;
+        d=1.0/d;
+        if(!(d>0.0) || !isfinite(d))goto invalid;
+        inv->value[i]=(LIS_SCALAR)d;
+    }
+    for(i=np;i<a->n;i++){
+        double c=0.0;
+        d=0.0;
+        for(k=a->ptr[i];k<a->ptr[i+1];k++){
+            j=a->index[k];v=(double)a->value[k];
+            if(j<0 || j>=a->n || !isfinite(v))goto invalid;
+            if(j<np)d+=v*(v*(double)inv->value[j]);
+            else if(j==i)c-=v;
+        }
+        if(c<0.0 || !isfinite(c))goto invalid;
+        d+=c;
+        if(!(d>0.0) || !isfinite(d))goto invalid;
+        d=1.0/d;
+        if(!(d>0.0) || !isfinite(d))goto invalid;
+        inv->value[i]=(LIS_SCALAR)d;
+    }
+    *out=inv;
+    return LIS_SUCCESS;
+invalid:
+    lis_vector_destroy(inv);
+    return LIS_ERR_ILL_ARG;
+}
+
+/* The split is supplied by the application; four is the manufactured
+ * example's primal count, not a convention inferred from matrix entries. */
+#define KKT_NP 4
+#define KKT_N 6
+static LIS_INT kkt_diagonal_create(LIS_SOLVER solver,LIS_PRECON precon){
+    LIS_VECTOR inv=NULL;
+    LIS_INT err=kkt_diagonal_build(solver->A,KKT_NP,&inv);
+    if(err)return err;
+    err=lis_precon_set_user_data(precon,inv);
+    if(err)lis_vector_destroy(inv);
+    return err;
+}
+static LIS_INT kkt_diagonal_apply(LIS_SOLVER solver,LIS_VECTOR b,LIS_VECTOR x){
+    void *data=NULL;
+    LIS_VECTOR inv;
+    LIS_INT i,err=lis_precon_get_user_data(solver->precon,&data);
+    if(err)return err;
+    inv=(LIS_VECTOR)data;
+    if(!inv || b->n!=inv->n || x->n!=inv->n)return LIS_ERR_ILL_ARG;
+    for(i=0;i<inv->n;i++)x->value[i]=inv->value[i]*b->value[i];
+    return LIS_SUCCESS;
+}
+static LIS_INT kkt_diagonal_destroy(LIS_PRECON precon){
+    void *data=NULL;
+    LIS_INT err=lis_precon_get_user_data(precon,&data);
+    if(err)return err;
+    err=lis_precon_set_user_data(precon,NULL);
+    if(!err && data)lis_vector_destroy((LIS_VECTOR)data);
+    return err;
+}
+
+static LIS_INT build_kkt(LIS_MATRIX *a,double c,int missing_constraint){
+    LIS_INT i,err;
+    const double g[2][KKT_NP]={{1.0,-1.0,0.0,0.0},{0.0,0.0,2.0,-1.0}};
+    err=lis_matrix_create(LIS_COMM_WORLD,a);if(err)return err;
+    err=lis_matrix_set_size(*a,0,KKT_N);if(err)return err;
+    for(i=0;i<KKT_NP;i++){
+        err=put(*a,i,i,4.0+(double)i);if(err)return err;
+        if(i+1<KKT_NP){
+            err=put(*a,i,i+1,-1.0);if(err)return err;
+            err=put(*a,i+1,i,-1.0);if(err)return err;
+        }
+        for(LIS_INT j=0;j<2;j++)if(g[j][i]!=0.0 && !(missing_constraint && j==1)){
+            err=put(*a,KKT_NP+j,i,g[j][i]);if(err)return err;
+            err=put(*a,i,KKT_NP+j,g[j][i]);if(err)return err;
+        }
+    }
+    for(i=KKT_NP;i<KKT_N;i++){
+        err=put(*a,i,i,-c);if(err)return err;
+    }
+    err=lis_matrix_set_type(*a,LIS_MATRIX_CSR);if(err)return err;
+    return lis_matrix_assemble(*a);
+}
+
+static int check_kkt_schur_reference(void){
+    LIS_MATRIX a=NULL;
+    LIS_VECTOR inv=NULL,b=NULL,x=NULL,truth=NULL,ax=NULL;
+    LIS_SOLVER solver=NULL;
+    LIS_INT i,status,err;
+    int trial,failed=1;
+    double rn,bn,c,want;
+    char options[]="-i fgmres -p kktschur -scale none -print none "
+                   "-maxiter 60 -restart 10 -tol 1e-12";
+    if(sizeof(LIS_SCALAR)!=sizeof(double))return 0;
+    err=lis_precon_register_ex("kktschur",kkt_diagonal_create,
+        kkt_diagonal_apply,kkt_diagonal_apply,kkt_diagonal_destroy);
+    if(err)goto done;
+    for(trial=0;trial<2;trial++){
+        c=trial?0.25:0.0;
+        err=build_kkt(&a,c,0);if(err)goto done;
+        err=kkt_diagonal_build(a,KKT_NP,&inv);if(err)goto done;
+        for(i=0;i<KKT_N;i++){
+            want=i<KKT_NP?1.0/(4.0+(double)i):
+                (i==KKT_NP?1.0/(c+1.0/4.0+1.0/5.0):
+                 1.0/(c+4.0/6.0+1.0/7.0));
+            if(!isfinite((double)inv->value[i]) ||
+               fabs((double)inv->value[i]-want)>1e-13)goto done;
+        }
+        err=lis_vector_duplicate(a,&b);if(err)goto done;
+        err=lis_vector_duplicate(a,&x);if(err)goto done;
+        err=lis_vector_duplicate(a,&truth);if(err)goto done;
+        err=lis_vector_duplicate(a,&ax);if(err)goto done;
+        for(i=0;i<KKT_N;i++)truth->value[i]=(LIS_SCALAR)(i+1);
+        err=lis_matvec(a,truth,b);if(err)goto done;
+        err=lis_solver_create(&solver);if(err)goto done;
+        err=lis_solver_set_option(options,solver);if(err)goto done;
+        err=lis_solve(a,b,x,solver);if(err)goto done;
+        err=lis_solver_get_status(solver,&status);if(err || status!=LIS_SUCCESS)goto done;
+        err=lis_matvec(a,x,ax);if(err)goto done;
+        rn=bn=0.0;
+        for(i=0;i<KKT_N;i++){
+            rn=hypot(rn,(double)(b->value[i]-ax->value[i]));
+            bn=hypot(bn,(double)b->value[i]);
+            if(!isfinite((double)x->value[i]) ||
+               fabs((double)(x->value[i]-truth->value[i]))>1e-8)goto done;
+        }
+        if(!isfinite(rn) || !(bn>0.0) || rn/bn>1e-10)goto done;
+        printf("KKT diagonal Schur (C=%g): PASS, true residual %.3e\n",c,rn/bn);
+        lis_solver_destroy(solver);solver=NULL;
+        lis_vector_destroy(inv);inv=NULL;
+        lis_vector_destroy(b);b=NULL;
+        lis_vector_destroy(x);x=NULL;
+        lis_vector_destroy(truth);truth=NULL;
+        lis_vector_destroy(ax);ax=NULL;
+        lis_matrix_destroy(a);a=NULL;
+    }
+    /* A disconnected, unregularized multiplier must not yield 1/0. */
+    err=build_kkt(&a,0.0,1);if(err)goto done;
+    if(kkt_diagonal_build(a,KKT_NP,&inv)!=LIS_ERR_ILL_ARG || inv)goto done;
+    puts("KKT diagonal Schur rejects empty constraint: PASS");
+    failed=0;
+done:
+    if(failed)fprintf(stderr,"KKT diagonal Schur reference: FAIL\n");
+    if(solver)lis_solver_destroy(solver);
+    if(inv)lis_vector_destroy(inv);
+    if(b)lis_vector_destroy(b);
+    if(x)lis_vector_destroy(x);
+    if(truth)lis_vector_destroy(truth);
+    if(ax)lis_vector_destroy(ax);
+    if(a)lis_matrix_destroy(a);
+    return failed;
+}
+#endif
+
 static int run(int argc,char **argv){
     LIS_MATRIX a=NULL,s=NULL;
     LIS_VECTOR xtrue=NULL,b=NULL,g=NULL,u=NULL,xfull=NULL;
@@ -403,6 +579,9 @@ static int run(int argc,char **argv){
 
     make_map();
     if(!strcmp(profile,"none") && check_managed_session())return 1;
+#if !defined(USE_MPI) && !defined(USE_COMPLEX) && !defined(_COMPLEX)
+    if(!strcmp(profile,"none") && check_kkt_schur_reference())return 1;
+#endif
     if(strcmp(profile,"none") && strcmp(profile,"mfamg") &&
        strcmp(profile,"ca-mfamg") && strcmp(profile,"ilutp") &&
        strcmp(profile,"mfamg_ilutp") && strcmp(profile,"ca-mfamg_ilutp")){
