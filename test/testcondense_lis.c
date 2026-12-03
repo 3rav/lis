@@ -409,7 +409,7 @@ static LIS_INT kkt_diagonal_build(LIS_MATRIX a,LIS_INT np,LIS_VECTOR *out){
         d=0.0;
         for(k=a->ptr[i];k<a->ptr[i+1];k++){
             v=(double)a->value[k];
-            if(!isfinite(v))goto invalid;
+            if(!isfinite(v) || a->index[k]<0 || a->index[k]>=a->n)goto invalid;
             if(a->index[k]==i)d+=v;
         }
         if(!(d>0.0) || !isfinite(d))goto invalid;
@@ -440,26 +440,81 @@ invalid:
     return LIS_ERR_ILL_ARG;
 }
 
-/* The split is supplied by the application; four is the manufactured
- * example's primal count, not a convention inferred from matrix entries. */
+/* This test application binds a split to its current solver before solve.
+ * Registration is global, but the resulting context is instance-owned.
+ * The application binding is intentionally serial and test-local. */
 #define KKT_NP 4
 #define KKT_N 6
+typedef struct {
+    LIS_MATRIX matrix;
+    LIS_INT np,nnz;
+    LIS_UNSIGNED_INT structure_generation,value_generation;
+    LIS_VECTOR inv;
+} kkt_context;
+static struct {
+    LIS_SOLVER solver;
+    LIS_INT np;
+} kkt_binding;
+
+static LIS_INT kkt_context_build(LIS_MATRIX a,LIS_INT np,kkt_context **out){
+    kkt_context *ctx;
+    LIS_INT err;
+    *out=NULL;
+    ctx=calloc(1,sizeof(*ctx));
+    if(!ctx)return LIS_OUT_OF_MEMORY;
+    err=kkt_diagonal_build(a,np,&ctx->inv);
+    if(err){free(ctx);return err;}
+    err=lis_matrix_get_generation(a,&ctx->structure_generation,
+                                     &ctx->value_generation);
+    if(err){lis_vector_destroy(ctx->inv);free(ctx);return err;}
+    ctx->matrix=a;ctx->np=np;ctx->nnz=a->nnz;
+    *out=ctx;
+    return LIS_SUCCESS;
+}
+static void kkt_context_free(kkt_context *ctx){
+    if(ctx){if(ctx->inv)lis_vector_destroy(ctx->inv);free(ctx);}
+}
+static LIS_INT kkt_context_validate(const kkt_context *ctx,LIS_MATRIX a){
+    LIS_UNSIGNED_INT sg,vg;
+    LIS_INT err;
+    if(!ctx || !a || a!=ctx->matrix || a->nnz!=ctx->nnz ||
+       a->matrix_type!=LIS_MATRIX_CSR || a->is_scaled || a->is_splited ||
+       a->nprocs!=1 || a->n!=ctx->inv->n)return LIS_ERR_ILL_ARG;
+    err=lis_matrix_get_generation(a,&sg,&vg);if(err)return err;
+    return (sg==ctx->structure_generation && vg==ctx->value_generation)?
+        LIS_SUCCESS:LIS_ERR_ILL_ARG;
+}
 static LIS_INT kkt_diagonal_create(LIS_SOLVER solver,LIS_PRECON precon){
-    LIS_VECTOR inv=NULL;
-    LIS_INT err=kkt_diagonal_build(solver->A,KKT_NP,&inv);
+    kkt_context *ctx=NULL;
+    LIS_INT err;
+    if(solver!=kkt_binding.solver)return LIS_ERR_ILL_ARG;
+    err=kkt_context_build(solver->A,kkt_binding.np,&ctx);
     if(err)return err;
-    err=lis_precon_set_user_data(precon,inv);
-    if(err)lis_vector_destroy(inv);
+    err=lis_precon_set_user_data(precon,ctx);
+    if(err)kkt_context_free(ctx);
+    return err;
+}
+static LIS_INT kkt_get_context(LIS_SOLVER solver,kkt_context **out){
+    void *data=NULL;
+    LIS_INT err;
+    *out=NULL;
+    if(!solver || !solver->precon)return LIS_ERR_ILL_ARG;
+    err=lis_precon_get_user_data(solver->precon,&data);
+    if(err)return err;
+    err=kkt_context_validate((kkt_context*)data,solver->A);
+    if(!err)*out=(kkt_context*)data;
     return err;
 }
 static LIS_INT kkt_diagonal_apply(LIS_SOLVER solver,LIS_VECTOR b,LIS_VECTOR x){
-    void *data=NULL;
-    LIS_VECTOR inv;
-    LIS_INT i,err=lis_precon_get_user_data(solver->precon,&data);
+    kkt_context *ctx;
+    LIS_INT i,err=kkt_get_context(solver,&ctx);
     if(err)return err;
-    inv=(LIS_VECTOR)data;
-    if(!inv || b->n!=inv->n || x->n!=inv->n)return LIS_ERR_ILL_ARG;
-    for(i=0;i<inv->n;i++)x->value[i]=inv->value[i]*b->value[i];
+    if(!b || !x || !b->value || !x->value ||
+       b->n!=ctx->inv->n || x->n!=ctx->inv->n)return LIS_ERR_ILL_ARG;
+    for(i=0;i<ctx->inv->n;i++){
+        x->value[i]=ctx->inv->value[i]*b->value[i];
+        if(!isfinite((double)x->value[i]))return LIS_FAILS;
+    }
     return LIS_SUCCESS;
 }
 static LIS_INT kkt_diagonal_destroy(LIS_PRECON precon){
@@ -467,10 +522,9 @@ static LIS_INT kkt_diagonal_destroy(LIS_PRECON precon){
     LIS_INT err=lis_precon_get_user_data(precon,&data);
     if(err)return err;
     err=lis_precon_set_user_data(precon,NULL);
-    if(!err && data)lis_vector_destroy((LIS_VECTOR)data);
+    if(!err)kkt_context_free((kkt_context*)data);
     return err;
 }
-
 
 /* Lower block-triangular approximation:
  * P = [D 0; G -S], where S is the positive diagonal approximation.
@@ -515,16 +569,16 @@ static LIS_INT kkt_triangular_action(LIS_MATRIX a,LIS_VECTOR inv,LIS_INT np,
     return LIS_SUCCESS;
 }
 static LIS_INT kkt_triangular_apply(LIS_SOLVER solver,LIS_VECTOR b,LIS_VECTOR x){
-    void *data=NULL;
-    LIS_INT err=lis_precon_get_user_data(solver->precon,&data);
+    kkt_context *ctx;
+    LIS_INT err=kkt_get_context(solver,&ctx);
     if(err)return err;
-    return kkt_triangular_action(solver->A,(LIS_VECTOR)data,KKT_NP,b,x,0);
+    return kkt_triangular_action(ctx->matrix,ctx->inv,ctx->np,b,x,0);
 }
 static LIS_INT kkt_triangular_applyh(LIS_SOLVER solver,LIS_VECTOR b,LIS_VECTOR x){
-    void *data=NULL;
-    LIS_INT err=lis_precon_get_user_data(solver->precon,&data);
+    kkt_context *ctx;
+    LIS_INT err=kkt_get_context(solver,&ctx);
     if(err)return err;
-    return kkt_triangular_action(solver->A,(LIS_VECTOR)data,KKT_NP,b,x,1);
+    return kkt_triangular_action(ctx->matrix,ctx->inv,ctx->np,b,x,1);
 }
 
 /* Independently check P x = b and P^T x = b using the manufactured
@@ -587,6 +641,7 @@ static LIS_INT build_kkt(LIS_MATRIX *a,double c,int missing_constraint){
 static int check_kkt_schur_reference(void){
     LIS_MATRIX a=NULL;
     LIS_VECTOR inv=NULL,b=NULL,x=NULL,truth=NULL,ax=NULL;
+    kkt_context *snapshot=NULL;
     LIS_SOLVER solver=NULL;
     LIS_INT i,status,err,iters;
     int trial,method,failed=1;
@@ -626,7 +681,10 @@ static int check_kkt_schur_reference(void){
             err=lis_vector_set_all((LIS_SCALAR)0,x);if(err)goto done;
             err=lis_solver_create(&solver);if(err)goto done;
             err=lis_solver_set_option(options,solver);if(err)goto done;
-            err=lis_solve(a,b,x,solver);if(err)goto done;
+            kkt_binding.solver=solver;kkt_binding.np=KKT_NP;
+            err=lis_solve(a,b,x,solver);
+            kkt_binding.solver=NULL;
+            if(err)goto done;
             err=lis_solver_get_status(solver,&status);if(err || status!=LIS_SUCCESS)goto done;
             err=lis_matvec(a,x,ax);if(err)goto done;
             rn=bn=0.0;
@@ -642,6 +700,13 @@ static int check_kkt_schur_reference(void){
                    names[method],c,rn/bn,(int)iters);
             lis_solver_destroy(solver);solver=NULL;
         }
+        /* Generation invalidation must reject a stale snapshot even when
+         * matrix identity, dimensions and nonzero count are unchanged. */
+        if(kkt_context_build(a,KKT_NP,&snapshot) ||
+           kkt_context_validate(snapshot,a) ||
+           lis_matrix_mark_values_changed(a) ||
+           kkt_context_validate(snapshot,a)!=LIS_ERR_ILL_ARG)goto done;
+        kkt_context_free(snapshot);snapshot=NULL;
         lis_vector_destroy(inv);inv=NULL;
         lis_vector_destroy(b);b=NULL;
         lis_vector_destroy(x);x=NULL;
@@ -656,6 +721,8 @@ static int check_kkt_schur_reference(void){
     failed=0;
 done:
     if(failed)fprintf(stderr,"KKT diagonal Schur reference: FAIL\n");
+    kkt_binding.solver=NULL;
+    kkt_context_free(snapshot);
     if(solver)lis_solver_destroy(solver);
     if(inv)lis_vector_destroy(inv);
     if(b)lis_vector_destroy(b);
