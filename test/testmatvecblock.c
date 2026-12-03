@@ -365,6 +365,13 @@ static int check_block_fgmres(void)
     if(lis_matrix_mark_values_changed(a) || lis_vector_set_all(0,x[0]) ||
        lis_solve_block_fgmres(a,1,b,x,12,12,tol,NULL,NULL,
            &steps,&batches,rel)!=LIS_BREAKDOWN)goto done;
+    /* A nonzero tiny RHS must not pass a zero-budget residual check. */
+    if(lis_vector_set_all(0,b[0]) || lis_vector_set_all(0,x[0]))goto done;
+    b[0]->value[0]=1e-200;
+    if(lis_solve_block_fgmres(a,1,b,x,0,12,tol,NULL,NULL,
+        &steps,&batches,rel)!=LIS_MAXITER || steps || batches ||
+        fabs(rel[0]-1.0)>1e-14)goto done;
+    puts("NATIVE_BLOCK_FGMRES tiny residual certificate PASS");
     puts("NATIVE_BLOCK_FGMRES flexible, deflation, warm start, budget, callback error and guards PASS");
     failed=0;
 done:

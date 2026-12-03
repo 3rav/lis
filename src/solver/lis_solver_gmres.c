@@ -2194,6 +2194,24 @@ LIS_INT lis_fgmres_quad(LIS_SOLVER solver)
 #define BFG_M LIS_BLOCK_FGMRES_MAX_RESTART
 #define BFG_N (BFG_K+BFG_M)
 
+/* Scaled sum of squares preserves tiny nonzero residuals. */
+static LIS_INT lis_bfg_norm2(LIS_VECTOR v,LIS_REAL *norm)
+{
+    LIS_INT i;
+    double scale=0.0,ssq=1.0,a,q;
+    for(i=0;i<v->n;i++)
+    {
+        a=fabs(v->value[i]);
+        if(!isfinite(a))return LIS_BREAKDOWN;
+        if(a==0)continue;
+        if(a>scale){q=scale/a;ssq=1.0+ssq*q*q;scale=a;}
+        else{q=a/scale;ssq+=q*q;}
+    }
+    *norm=scale*sqrt(ssq);
+    return isfinite((double)*norm)?LIS_SUCCESS:LIS_BREAKDOWN;
+}
+
+
 /* Two-pass MGS. A dependent column contributes its projected
  * coefficients but does not append another orthonormal direction. */
 static LIS_INT lis_bfg_orthogonalize(LIS_VECTOR w,LIS_VECTOR v[],
@@ -2203,7 +2221,7 @@ static LIS_INT lis_bfg_orthogonalize(LIS_VECTOR w,LIS_VECTOR v[],
     LIS_REAL before,after;
     LIS_SCALAR dot;
     memset(coeff,0,BFG_N*sizeof(*coeff));
-    err=lis_vector_nrm2(w,&before);if(err)return err;
+    err=lis_bfg_norm2(w,&before);if(err)return err;
     if(!isfinite((double)before))return LIS_BREAKDOWN;
     for(pass=0;pass<2;pass++)
         for(i=0;i<*nv;i++)
@@ -2214,7 +2232,7 @@ static LIS_INT lis_bfg_orthogonalize(LIS_VECTOR w,LIS_VECTOR v[],
             if(!isfinite((double)coeff[i]))return LIS_BREAKDOWN;
             err=lis_vector_axpy(-dot,v[i],w);if(err)return err;
         }
-    err=lis_vector_nrm2(w,&after);if(err)return err;
+    err=lis_bfg_norm2(w,&after);if(err)return err;
     if(!isfinite((double)after))return LIS_BREAKDOWN;
     if(after==0 || after<=before*(64.0*DBL_EPSILON))return LIS_SUCCESS;
     if(*nv>=BFG_N)return LIS_ERR_ILL_ARG;
@@ -2307,7 +2325,7 @@ static LIS_INT lis_bfg_residual(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
     {
         err=lis_vector_scale(-1.0,r[i]);if(err)return err;
         err=lis_vector_axpy(1.0,b[i],r[i]);if(err)return err;
-        err=lis_vector_nrm2(r[i],&norm);if(err)return err;
+        err=lis_bfg_norm2(r[i],&norm);if(err)return err;
         rel[i]=bn[i]>0?norm/bn[i]:norm;
         if(!isfinite((double)rel[i]))return LIS_BREAKDOWN;
     }
@@ -2374,7 +2392,7 @@ LIS_INT lis_solve_block_fgmres(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
     for(j=0;j<k;j++)relative_residual[j]=HUGE_VAL;
     for(j=0;j<k;j++)
     {
-        err=lis_vector_nrm2(b[j],&bn[j]);if(err)goto done;
+        err=lis_bfg_norm2(b[j],&bn[j]);if(err)goto done;
         if(!isfinite((double)bn[j])){err=LIS_BREAKDOWN;goto done;}
         err=lis_vector_duplicate(a,&r[j]);if(err)goto done;
     }
@@ -2422,7 +2440,7 @@ LIS_INT lis_solve_block_fgmres(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
                 }
                 else err=lis_vector_copy(v[used+q],z[used+q]);
                 if(err)goto done;
-                err=lis_vector_nrm2(z[used+q],&norm);if(err)goto done;
+                err=lis_bfg_norm2(z[used+q],&norm);if(err)goto done;
                 if(!isfinite((double)norm)){err=LIS_BREAKDOWN;goto done;}
             }
             err=lis_matvec_block(a,width,z+used,w);if(err)goto done;
