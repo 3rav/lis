@@ -324,6 +324,7 @@ LIS_INT lis_solver_init(LIS_SOLVER solver)
 	solver->sequence_precon_mfamg_vcycle_smooth_steps = 1;
 	solver->sequence_precon_mfamg_deep_sibling_merge = 0;
 	solver->near_nullspace_coarse = NULL;
+	solver->near_nullspace_balanced = LIS_FALSE;
 	solver->recycle_u = NULL;
 	solver->recycle_zu = NULL;
 	solver->recycle_c = NULL;
@@ -2214,6 +2215,20 @@ LIS_INT lis_solver_set_near_nullspace(
 	return LIS_SUCCESS;
 }
 
+
+#undef __FUNC__
+#define __FUNC__ "lis_solver_set_near_nullspace_balanced"
+LIS_INT lis_solver_set_near_nullspace_balanced(LIS_SOLVER solver,LIS_INT enabled)
+{
+    LIS_INT err;
+    if(!solver || (enabled!=LIS_FALSE && enabled!=LIS_TRUE))
+        return LIS_ERR_ILL_ARG;
+    if(solver->near_nullspace_balanced==enabled)return LIS_SUCCESS;
+    err=lis_solver_near_nullspace_coarse_destroy(solver);
+    if(err)return err;
+    solver->near_nullspace_balanced=enabled;
+    return LIS_SUCCESS;
+}
 
 /* The explicit basis is independent of the near-nullspace coarse state. */
 static void lis_solver_free_amg_basis(LIS_VECTOR *basis,LIS_INT n)
@@ -4594,7 +4609,7 @@ static LIS_INT lis_solve_kernel_impl(LIS_MATRIX A, LIS_VECTOR b, LIS_VECTOR x, L
         if(null_issues & LIS_NULLSPACE_CONFIG_NEAR_COMBINATION)
         {
             LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,
-                "near-nullspace two-level correction currently requires FGMRES, FGCRO-DR or MFAMG\n");
+                "near-nullspace correction requires FGMRES, FGCRO-DR or MFAMG; balanced mode requires CG/FGMRES with unscaled Jacobi and a basis\n");
             solver->retcode=LIS_ERR_NOT_IMPLEMENTED;
             return LIS_ERR_NOT_IMPLEMENTED;
         }
