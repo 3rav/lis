@@ -471,6 +471,96 @@ static LIS_INT kkt_diagonal_destroy(LIS_PRECON precon){
     return err;
 }
 
+
+/* Lower block-triangular approximation:
+ * P = [D 0; G -S], where S is the positive diagonal approximation.
+ * The transpose callback applies P^{-T}, NOT P^{-1}. Both use the
+ * same lower CSR block, so they are adjoints even in floating point
+ * up to rounding. No additional storage or inner solve is required.
+ * The matrix and inverse diagonal must refer to the same snapshot. */
+static LIS_INT kkt_triangular_action(LIS_MATRIX a,LIS_VECTOR inv,LIS_INT np,
+                                    LIS_VECTOR b,LIS_VECTOR x,int transpose){
+    LIS_INT i,j,k;
+    LIS_SCALAR v;
+    if(!a || !inv || !b || !x || np<=0 || np>=a->n ||
+       a->matrix_type!=LIS_MATRIX_CSR || a->is_scaled || a->is_splited ||
+       a->nprocs!=1 || !a->ptr || !a->index || !a->value ||
+       inv->n!=a->n || b->n!=a->n || x->n!=a->n ||
+       !inv->value || !b->value || !x->value)return LIS_ERR_ILL_ARG;
+    if(!transpose){
+        for(i=0;i<np;i++)x->value[i]=inv->value[i]*b->value[i];
+        for(i=np;i<a->n;i++){
+            v=-b->value[i];
+            for(k=a->ptr[i];k<a->ptr[i+1];k++){
+                j=a->index[k];
+                if(j<0 || j>=a->n)return LIS_ERR_ILL_ARG;
+                if(j<np)v+=a->value[k]*x->value[j];
+            }
+            x->value[i]=inv->value[i]*v;
+        }
+    }else{
+        for(i=np;i<a->n;i++)x->value[i]=-inv->value[i]*b->value[i];
+        for(i=0;i<np;i++)x->value[i]=b->value[i];
+        for(i=np;i<a->n;i++){
+            for(k=a->ptr[i];k<a->ptr[i+1];k++){
+                j=a->index[k];
+                if(j<0 || j>=a->n)return LIS_ERR_ILL_ARG;
+                if(j<np)x->value[j]-=a->value[k]*x->value[i];
+            }
+        }
+        for(i=0;i<np;i++)x->value[i]*=inv->value[i];
+    }
+    for(i=0;i<a->n;i++)
+        if(!isfinite((double)x->value[i]))return LIS_FAILS;
+    return LIS_SUCCESS;
+}
+static LIS_INT kkt_triangular_apply(LIS_SOLVER solver,LIS_VECTOR b,LIS_VECTOR x){
+    void *data=NULL;
+    LIS_INT err=lis_precon_get_user_data(solver->precon,&data);
+    if(err)return err;
+    return kkt_triangular_action(solver->A,(LIS_VECTOR)data,KKT_NP,b,x,0);
+}
+static LIS_INT kkt_triangular_applyh(LIS_SOLVER solver,LIS_VECTOR b,LIS_VECTOR x){
+    void *data=NULL;
+    LIS_INT err=lis_precon_get_user_data(solver->precon,&data);
+    if(err)return err;
+    return kkt_triangular_action(solver->A,(LIS_VECTOR)data,KKT_NP,b,x,1);
+}
+
+/* Independently check P x = b and P^T x = b using the manufactured
+ * block entries, not the CSR traversal used in the implementation.
+ * Also check exact input/output aliasing, supported by the loop order. */
+static int check_kkt_triangular_action(LIS_MATRIX a,LIS_VECTOR inv,
+                                       LIS_VECTOR b,LIS_VECTOR x,LIS_VECTOR work,
+                                       double c){
+    const double g[2][KKT_NP]={{1.0,-1.0,0.0,0.0},{0.0,0.0,2.0,-1.0}};
+    const double schur[2]={c+1.0/4.0+1.0/5.0,c+4.0/6.0+1.0/7.0};
+    LIS_INT i,j;
+    int transpose;
+    double v;
+    for(i=0;i<KKT_N;i++)b->value[i]=(LIS_SCALAR)(i+1);
+    for(transpose=0;transpose<2;transpose++){
+        if(kkt_triangular_action(a,inv,KKT_NP,b,x,transpose))return 1;
+        for(i=0;i<KKT_NP;i++){
+            v=(4.0+(double)i)*(double)x->value[i];
+            if(transpose)for(j=0;j<2;j++)
+                v+=g[j][i]*(double)x->value[KKT_NP+j];
+            if(!isfinite(v) || fabs(v-(double)b->value[i])>1e-12)return 1;
+        }
+        for(i=0;i<2;i++){
+            v=-schur[i]*(double)x->value[KKT_NP+i];
+            if(!transpose)for(j=0;j<KKT_NP;j++)
+                v+=g[i][j]*(double)x->value[j];
+            if(!isfinite(v) || fabs(v-(double)b->value[KKT_NP+i])>1e-12)return 1;
+        }
+        if(lis_vector_copy(b,work) ||
+           kkt_triangular_action(a,inv,KKT_NP,work,work,transpose))return 1;
+        for(i=0;i<KKT_N;i++)
+            if(fabs((double)(work->value[i]-x->value[i]))>1e-13)return 1;
+    }
+    return 0;
+}
+
 static LIS_INT build_kkt(LIS_MATRIX *a,double c,int missing_constraint){
     LIS_INT i,err;
     const double g[2][KKT_NP]={{1.0,-1.0,0.0,0.0},{0.0,0.0,2.0,-1.0}};
@@ -498,14 +588,17 @@ static int check_kkt_schur_reference(void){
     LIS_MATRIX a=NULL;
     LIS_VECTOR inv=NULL,b=NULL,x=NULL,truth=NULL,ax=NULL;
     LIS_SOLVER solver=NULL;
-    LIS_INT i,status,err;
-    int trial,failed=1;
+    LIS_INT i,status,err,iters;
+    int trial,method,failed=1;
     double rn,bn,c,want;
-    char options[]="-i fgmres -p kktschur -scale none -print none "
-                   "-maxiter 60 -restart 10 -tol 1e-12";
+    const char *names[]={"kktschur","kkttri"};
+    char options[128];
     if(sizeof(LIS_SCALAR)!=sizeof(double))return 0;
     err=lis_precon_register_ex("kktschur",kkt_diagonal_create,
         kkt_diagonal_apply,kkt_diagonal_apply,kkt_diagonal_destroy);
+    if(err)goto done;
+    err=lis_precon_register_ex("kkttri",kkt_diagonal_create,
+        kkt_triangular_apply,kkt_triangular_applyh,kkt_diagonal_destroy);
     if(err)goto done;
     for(trial=0;trial<2;trial++){
         c=trial?0.25:0.0;
@@ -522,23 +615,33 @@ static int check_kkt_schur_reference(void){
         err=lis_vector_duplicate(a,&x);if(err)goto done;
         err=lis_vector_duplicate(a,&truth);if(err)goto done;
         err=lis_vector_duplicate(a,&ax);if(err)goto done;
+        if(check_kkt_triangular_action(a,inv,b,x,ax,c))goto done;
         for(i=0;i<KKT_N;i++)truth->value[i]=(LIS_SCALAR)(i+1);
         err=lis_matvec(a,truth,b);if(err)goto done;
-        err=lis_solver_create(&solver);if(err)goto done;
-        err=lis_solver_set_option(options,solver);if(err)goto done;
-        err=lis_solve(a,b,x,solver);if(err)goto done;
-        err=lis_solver_get_status(solver,&status);if(err || status!=LIS_SUCCESS)goto done;
-        err=lis_matvec(a,x,ax);if(err)goto done;
-        rn=bn=0.0;
-        for(i=0;i<KKT_N;i++){
-            rn=hypot(rn,(double)(b->value[i]-ax->value[i]));
-            bn=hypot(bn,(double)b->value[i]);
-            if(!isfinite((double)x->value[i]) ||
-               fabs((double)(x->value[i]-truth->value[i]))>1e-8)goto done;
+        for(method=0;method<2;method++){
+            if(snprintf(options,sizeof(options),
+                "-i fgmres -p %s -scale none -print none "
+                "-maxiter 60 -restart 10 -tol 1e-12",names[method])>=
+                (int)sizeof(options))goto done;
+            err=lis_vector_set_all((LIS_SCALAR)0,x);if(err)goto done;
+            err=lis_solver_create(&solver);if(err)goto done;
+            err=lis_solver_set_option(options,solver);if(err)goto done;
+            err=lis_solve(a,b,x,solver);if(err)goto done;
+            err=lis_solver_get_status(solver,&status);if(err || status!=LIS_SUCCESS)goto done;
+            err=lis_matvec(a,x,ax);if(err)goto done;
+            rn=bn=0.0;
+            for(i=0;i<KKT_N;i++){
+                rn=hypot(rn,(double)(b->value[i]-ax->value[i]));
+                bn=hypot(bn,(double)b->value[i]);
+                if(!isfinite((double)x->value[i]) ||
+                   fabs((double)(x->value[i]-truth->value[i]))>1e-8)goto done;
+            }
+            if(!isfinite(rn) || !(bn>0.0) || rn/bn>1e-10)goto done;
+            err=lis_solver_get_iter(solver,&iters);if(err)goto done;
+            printf("KKT %s (C=%g): PASS, true residual %.3e, iterations %d\n",
+                   names[method],c,rn/bn,(int)iters);
+            lis_solver_destroy(solver);solver=NULL;
         }
-        if(!isfinite(rn) || !(bn>0.0) || rn/bn>1e-10)goto done;
-        printf("KKT diagonal Schur (C=%g): PASS, true residual %.3e\n",c,rn/bn);
-        lis_solver_destroy(solver);solver=NULL;
         lis_vector_destroy(inv);inv=NULL;
         lis_vector_destroy(b);b=NULL;
         lis_vector_destroy(x);x=NULL;
