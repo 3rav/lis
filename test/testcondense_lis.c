@@ -609,7 +609,10 @@ static int check_native_kkt_input_guards(void)
        lis_solver_set_matrix(a,solver))goto done;
     for(i=0;i<(LIS_INT)(sizeof(rejected)/sizeof(rejected[0]));i++)
     {
-        if(lis_solver_set_option_replace((char*)profile,solver) ||
+        /* The typed half-storage policy survives profile replacement.
+         * Reset it explicitly so each negative case is independent. */
+        if(lis_solver_set_precon_half(solver,LIS_PRECON_HALF_OFF) ||
+           lis_solver_set_option_replace((char*)profile,solver) ||
            lis_solver_set_option((char*)rejected[i],solver) ||
            lis_solver_set_matrix(a,solver))goto done;
         err=lis_precon_create(solver,&pc);if(err)pc=NULL;
