@@ -56,7 +56,7 @@ static int fp32_copy_rows(LIS_MATRIX_ILU a,LIS_INT n,LIS_INT **ptr,
     *ptr=(LIS_INT*)calloc((size_t)n+1,sizeof(**ptr));
     if(!*ptr)return 1;
     for(i=0;i<(size_t)n;i++){
-        /* This reference is bounded to the small test case N. */
+        /* This reference is bounded to at most 32 test rows. */
         if(a->nnz[i]<0 || a->nnz[i]>=n)return 1;
         total+=(size_t)a->nnz[i];
         (*ptr)[i+1]=(LIS_INT)total;
@@ -79,7 +79,7 @@ static int fp32_copy_rows(LIS_MATRIX_ILU a,LIS_INT n,LIS_INT **ptr,
 }
 static int fp32_ref_pack(LIS_PRECON pc,LIS_INT n,ilutp_fp32_ref *f){
     LIS_INT i;
-    if(n!=N || !pc || !pc->L || !pc->U || !pc->D ||
+    if(n<=0 || n>32 || !pc || !pc->L || !pc->U || !pc->D ||
        !pc->ilut_perm || !pc->ilutp_colperm || !pc->ilut_row_scale)return 1;
     f->n=n;
     if(fp32_copy_rows(pc->L,n,&f->lp,&f->li,&f->lv,1) ||
@@ -141,20 +141,46 @@ static int fp32_ref_apply(ilutp_fp32_ref *f,LIS_VECTOR b,LIS_VECTOR x,int adj){
     }
     return 0;
 }
-static int check_fp32_snapshot(LIS_PRECON pc,LIS_VECTOR b,LIS_VECTOR bt,LIS_VECTOR x){
+static int check_fp32_snapshot(LIS_SOLVER solver,LIS_PRECON pc,
+                               LIS_VECTOR b,LIS_VECTOR bt,int exact_case){
     ilutp_fp32_ref f={0};
-    LIS_INT i;
+    LIS_VECTOR native=NULL,packed=NULL;
+    LIS_PRECON saved=solver->precon;
+    LIS_INT i,err,n=b->n;
+    double dn,nn,v;
+    size_t coefficients;
     int adj,failed=1;
     if(sizeof(LIS_SCALAR)!=sizeof(double))return 0;
-    if(fp32_ref_pack(pc,N,&f))goto done;
+    if(fp32_ref_pack(pc,n,&f) ||
+       lis_vector_duplicate(solver->A,&native) ||
+       lis_vector_duplicate(solver->A,&packed))goto done;
+    solver->precon=pc;
     for(adj=0;adj<2;adj++){
-        if(fp32_ref_apply(&f,adj?bt:b,x,adj))goto done;
-        for(i=0;i<N;i++)
-            if(!isfinite((double)x->value[i]) ||
-               fabs((double)(x->value[i]-truth[i]))>2e-6)goto done;
+        LIS_VECTOR input=adj?bt:b;
+        err=adj?lis_psolveh_ilut_csr(solver,input,native):
+                lis_psolve_ilut_csr(solver,input,native);
+        if(err || fp32_ref_apply(&f,input,packed,adj))goto done;
+        dn=nn=0;
+        for(i=0;i<n;i++){
+            v=(double)packed->value[i];
+            if(!isfinite(v) || !isfinite((double)native->value[i]))goto done;
+            dn=hypot(dn,v-(double)native->value[i]);
+            nn=hypot(nn,(double)native->value[i]);
+            if(exact_case && fabs(v-(double)truth[i])>2e-6)goto done;
+        }
+        /* The native incomplete factor is the oracle, not the exact
+         * solution of A. Compare relative 2-norm defects. */
+        if(!isfinite(dn) || !isfinite(nn) || dn>2e-6*fmax(nn,1e-30))goto done;
     }
+    coefficients=(size_t)f.lp[n]+(size_t)f.up[n];
+    if(!coefficients || sizeof(float)>=sizeof(double))goto done;
+    printf("FP32 snapshot (%d rows): L/U coefficient payload %zu vs %zu bytes; native factors retained\n",
+           (int)n,coefficients*sizeof(float),coefficients*sizeof(double));
     failed=0;
 done:
+    solver->precon=saved;
+    if(packed)lis_vector_destroy(packed);
+    if(native)lis_vector_destroy(native);
     fp32_ref_free(&f);
     if(failed)fprintf(stderr,"FP32 ILUTP factor snapshot failed\n");
     return failed;
@@ -244,7 +270,7 @@ static int run_one(LIS_INT rcm, LIS_INT scale, LIS_INT equil, LIS_INT full)
             goto cleanup;
         }
     }
-    if(check_fp32_snapshot(pc,b,bt,x))goto cleanup;
+    if(check_fp32_snapshot(solver,pc,b,bt,1))goto cleanup;
 #ifdef _OPENMP
     if(!rcm && !scale)
     {
@@ -472,6 +498,8 @@ static int check_fgmres_sequence(void)
        solver->sequence_precon->ilutp_colperm==NULL)
         goto cleanup;
     first=solver->sequence_precon;
+    /* Arbitrary RHS for both actions on an actual incomplete factor. */
+    if(check_fp32_snapshot(solver,first,b,b,0))goto cleanup;
     err=lis_vector_set_all((LIS_SCALAR)0.0,x);if(err)goto cleanup;
     err=lis_solve_sequence(A,b,x,solver);if(err)goto cleanup;
     if(solver->retcode!=LIS_SUCCESS || !solution_close(x,truth) ||
