@@ -354,6 +354,12 @@ static int check_block_cg(void)
     if(lis_matrix_mark_values_changed(a) || lis_vector_set_all(0,x[0]) ||
        lis_solve_block_cg(a,1,b,x,100,tol,&steps,scalar,rel)!=LIS_BREAKDOWN)
         goto done;
+    /* A nonzero tiny RHS must not pass a zero-budget residual check. */
+    if(lis_vector_set_all(0,b[0]) || lis_vector_set_all(0,x[0]))goto done;
+    b[0]->value[0]=1e-200;
+    if(lis_solve_block_cg(a,1,b,x,0,tol,&steps,scalar,rel)!=LIS_MAXITER ||
+       steps || scalar[0] || fabs(rel[0]-1.0)>1e-14)goto done;
+    puts("NATIVE_BLOCK_CG tiny residual certificate PASS");
     puts("NATIVE_BLOCK_CG independent, dependent, zero RHS, warm start, budget and guards PASS");
     failed=0;
 done:

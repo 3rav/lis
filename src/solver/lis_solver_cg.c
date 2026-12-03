@@ -1515,6 +1515,24 @@ callback_failure:
 #if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
 #define BCG_WIDTH LIS_BLOCK_CG_MAX_RHS
 
+/* Scaled sum of squares: do not certify a nonzero tiny residual as zero. */
+static LIS_INT lis_bcg_norm2(LIS_VECTOR v,LIS_REAL *norm)
+{
+    LIS_INT i;
+    double scale=0.0,ssq=1.0,a,q;
+    for(i=0;i<v->n;i++)
+    {
+        a=fabs(v->value[i]);
+        if(!isfinite(a))return LIS_BREAKDOWN;
+        if(a==0)continue;
+        if(a>scale){q=scale/a;ssq=1.0+ssq*q*q;scale=a;}
+        else{q=a/scale;ssq+=q*q;}
+    }
+    *norm=scale*sqrt(ssq);
+    return isfinite((double)*norm)?LIS_SUCCESS:LIS_BREAKDOWN;
+}
+
+
 /* Solve H C = G by Cholesky. A relative pivot threshold detects
  * numerical rank loss without an absolute scale assumption.
  * Inputs are small row-major k-by-k matrices. */
@@ -1595,7 +1613,7 @@ static LIS_INT lis_bcg_residual(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
     {
         err=lis_vector_scale(-1.0,r[j]);if(err)return err;
         err=lis_vector_axpy(1.0,b[j],r[j]);if(err)return err;
-        err=lis_vector_nrm2(r[j],&norm);if(err)return err;
+        err=lis_bcg_norm2(r[j],&norm);if(err)return err;
         rel[j]=bn[j]>0?norm/bn[j]:norm;
         if(!isfinite((double)rel[j]))return LIS_BREAKDOWN;
     }
@@ -1617,7 +1635,7 @@ static LIS_INT lis_bcg_segment(LIS_MATRIX a,LIS_INT k,LIS_VECTOR x[],
     *steps=0;
     for(j=0;j<k;j++)
     {
-        err=lis_vector_nrm2(r[j],&norm);if(err)return err;
+        err=lis_bcg_norm2(r[j],&norm);if(err)return err;
         rel=bn[j]>0?norm/bn[j]:norm;
         if(!isfinite((double)rel))return LIS_BREAKDOWN;
         if(rel<=tol)return LIS_SUCCESS;
@@ -1642,7 +1660,7 @@ static LIS_INT lis_bcg_segment(LIS_MATRIX a,LIS_INT k,LIS_VECTOR x[],
         (*steps)++;
         for(j=0;j<k;j++)
         {
-            err=lis_vector_nrm2(r[j],&norm);if(err)return err;
+            err=lis_bcg_norm2(r[j],&norm);if(err)return err;
             rel=bn[j]>0?norm/bn[j]:norm;
             if(!isfinite((double)rel))return LIS_BREAKDOWN;
             if(rel<=tol)return LIS_SUCCESS;
@@ -1713,7 +1731,7 @@ LIS_INT lis_solve_block_cg(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
         LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,"block CG requires unscaled real-double serial CSR\n");
         return LIS_ERR_NOT_IMPLEMENTED;
     }
-    if(a->status<=LIS_MATRIX_ASSEMBLING || a->n<=0 ||
+    if(a->label!=LIS_LABEL_MATRIX || a->status<=LIS_MATRIX_ASSEMBLING || a->n<=0 ||
        a->n!=a->gn || (size_t)a->n>SIZE_MAX/sizeof(LIS_SCALAR))
         return LIS_ERR_ILL_ARG;
     bytes=(size_t)a->n*sizeof(LIS_SCALAR);
@@ -1733,7 +1751,7 @@ LIS_INT lis_solve_block_cg(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
     }
     for(j=0;j<k;j++)
     {
-        err=lis_vector_nrm2(b[j],&bn[j]);if(err)goto fail;
+        err=lis_bcg_norm2(b[j],&bn[j]);if(err)goto fail;
         if(!isfinite((double)bn[j])){err=LIS_BREAKDOWN;goto fail;}
         err=lis_vector_duplicate(a,&r[j]);if(err)goto fail;
         err=lis_vector_duplicate(a,&p[j]);if(err)goto fail;
