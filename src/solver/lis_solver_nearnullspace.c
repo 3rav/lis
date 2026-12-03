@@ -752,8 +752,8 @@ lis_solver_near_nullspace_coarse_setup(
             return LIS_ERR_NOT_IMPLEMENTED;
         }
 #if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
-        /* Check the actual base factor as well as current A's diagonal.
-         * Positive Jacobi storage is required even for manual stale reuse. */
+        /* Positive actual Jacobi storage is required even for manual stale
+         * reuse. Full SPD of the physical operator is a caller contract. */
         if(!solver->precon || solver->precon->precon_type!=LIS_PRECON_TYPE_JACOBI ||
            !solver->precon->D || solver->precon->D->n!=A->n)
             return LIS_ERR_ILL_ARG;
