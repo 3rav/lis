@@ -10,9 +10,12 @@ and mixed finite element formulations:
 The caller supplies the number of primal unknowns through
 `-kkt_primal NP`. Unknowns must be arranged contiguously, with all
 primal DOFs first and all multiplier DOFs last. No automatic field
-detection is attempted. K and C are assumed symmetric, and the
+detection is attempted. The default split of zero is invalid for KKT:
+the caller must explicitly supply a positive split strictly below n. K and C are assumed symmetric, and the
 upper-right block is assumed to be the transpose of the lower-left
-block. The implementation does not certify symmetry, definiteness,
+block. The upper-right block is checked for valid finite CSR entries
+but is not used in the approximation; off-diagonal entries of K and C
+are also ignored numerically. The implementation does not certify symmetry, definiteness,
 rank or invertibility of the full system.
 
 Let D = diag(K), S = diag(C + G D^-1 G^T). The implementation
@@ -46,15 +49,16 @@ Schur solver. There is no guarantee of iteration reduction.
 The initial implementation supports non-MPI, real-double, unscaled,
 assembled, unsplit CSR and GMRES, FGMRES, GCRO-DR and FGCRO-DR.
 Use `-scale none`; complex, extended-precision, ADDS, FP16 and
-nested Hybrid are not supported. CG/MINRES are intentionally excluded
-until their saddle-point compatibility is tested. This is a diagonal
+nested Hybrid are not supported. CG and MINRES are intentionally unsupported in this initial scope,
+including the SPD diagonal variant that could be useful with MINRES. This is a diagonal
 approximation, not a primal multigrid solver or full Schur complement.
 
 Sequence configuration comparison includes the split and Schur mode.
 AUTO rebuilds the owned snapshot after a numerical matrix change.
 The existing bounded manual stale-age policy may reuse the old
 snapshot coherently: the apply never reads current matrix values.
-No in-place numeric update of the snapshot is provided.
+No in-place numeric update of the snapshot is provided. A change to
+the iterative method, field split or mode invalidates cached state.
 
 The built-in type list is extended by one entry and the first USERDEF
 numeric ID shifts by one. The solver and preconditioner structs have
@@ -68,5 +72,9 @@ mix library and header versions.
 regularized and unregularized saddle-point systems. It independently
 checks block equations, transpose, aliasing, snapshot ownership,
 physical residuals, numerical sequence refresh, option parsing and
-invalid split/empty constraint rejection. MPI and complex builds
+invalid split/empty constraint rejection. Additional cases exercise
+cached method changes, duplicate/nonfinite CSR entries, unassembled
+input, unsupported configurations, empty G and boundary splits.
+The existing condensation integration test also covers these KKT cases.
+MPI and complex builds
 skip these numerical cases.
