@@ -10,8 +10,9 @@ No new public option, structure field, dependency or default change.
 The complete L/U pattern and permutation are built serially first.
 The existing #287 dependency scheduler then operates on already
 permuted CSR with the same row kernel and no second permutation.
-A temporary plan is freed on success or error; the refresh session
-retains its own schedule (no transfer/caching of the initial plan yet).
+A completed dependency plan is optionally transferred to the owning
+preconditioner; its original CSR snapshot is attached after the original
+matrix is restored. Refresh can reuse that plan without rebuilding levels.
 Optional schedule/scratch allocation failure falls back before any
 numeric writes; a numerical failure is propagated and partial factors
 are destroyed. The existing 64 MiB parallel scratch budget applies.
@@ -27,3 +28,20 @@ the existing ND and refresh regression tests. Measurements are
 in-process smoke timings, not independent benchmark repetitions.
 Real private FEA data are not included. Frequency remains constrained
 by factor memory.
+
+## Adaptive initial scheduling (second experiment)
+
+The initial-only scheduler estimates each row's work from its factor
+entries, input row length and the sum of U-row lengths for dependencies.
+It chooses a team size by estimated saved work, bounds it by available
+processors and scratch capacity, and groups unprofitable levels into
+serial runs. Static scheduling is used for balanced levels; dynamic
+single-row tasks are used only for highly skewed ones. Each group has
+its own error slot so the implicit OpenMP barrier suffices; no extra
+barrier is required before checking the error. The #287 refresh kernel
+is unchanged. These fixed heuristics are not calibrated timing models.
+
+`INITIAL_PLAN` reports requested/selected/actual team size and estimated
+work, and `INITIAL_PLAN_HANDOFF` reports successful schedule transfer.
+Serial fallback before numerical writes and partial-factor cleanup on
+numeric error are unchanged. No ThreadSanitizer qualification claimed.

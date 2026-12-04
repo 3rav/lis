@@ -156,7 +156,7 @@ static LIS_INT lis_ilutp_numeric_row(LIS_MATRIX A,LIS_MATRIX_ILU L,LIS_MATRIX_IL
 }
 #if defined(LIS_ILUTP_EXPERIMENTAL_PARALLEL_INITIAL) && defined(_OPENMP) && !defined(USE_MPI)
 static LIS_INT lis_ilutp_experimental_initial(LIS_MATRIX A,LIS_MATRIX_ILU L,
-    LIS_MATRIX_ILU U,LIS_VECTOR D,int *ran);
+    LIS_MATRIX_ILU U,LIS_VECTOR D,LIS_PRECON owner,int *ran);
 #endif
 static LIS_INT lis_ilutp_full_symbolic(LIS_SOLVER solver,LIS_PRECON precon,uint64_t limit)
 {
@@ -240,7 +240,7 @@ static LIS_INT lis_ilutp_full_symbolic(LIS_SOLVER solver,LIS_PRECON precon,uint6
 #endif
 #if defined(LIS_ILUTP_EXPERIMENTAL_PARALLEL_INITIAL) && defined(_OPENMP) && !defined(USE_MPI)
     if(solver->ilutp_reuse==2 && sizeof(LIS_INT)==4 && sizeof(LIS_SCALAR)==8) {
-        err=lis_ilutp_experimental_initial(A,L,U,D,&ran);
+        err=lis_ilutp_experimental_initial(A,L,U,D,precon,&ran);
         if(err)goto done;
     }
 #endif

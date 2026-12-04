@@ -148,20 +148,171 @@ static LIS_INT reuse_level_refresh(LIS_ILUTP_REUSE c,LIS_MATRIX A,
     free(scratch);return err;
 }
 #ifdef LIS_ILUTP_EXPERIMENTAL_PARALLEL_INITIAL
-/* Borrow unpublished factor rows; the temporary schedule owns only its
- * offsets and row list. Refresh retains its existing independent cache. */
+/* Upper-bound work proxy: the numeric row visits U[j] for each L[i,j].
+ * Values can skip zero multipliers, so this is not a FLOP/time estimate.
+ * Use doubles to avoid integer overflow for unusually large graphs. */
+typedef struct {
+    double work, largest;
+} initial_level_cost;
+
+static double initial_level_gain(const initial_level_cost *cost,LIS_INT width,int threads)
+{
+    double ideal, overhead;
+    if(width<threads || threads<2)return 0.0;
+    ideal=cost->work/threads;
+    if(ideal<cost->largest)ideal=cost->largest;
+    overhead=2048.0+256.0*threads;
+    return cost->work-ideal-overhead;
+}
+
+/* Initial-only adaptation. Keep the existing refresh scheduler untouched.
+ * Each group owns an error slot written only in that group. The implicit
+ * worksharing/single barrier publishes the slot and completed factors.
+ * Reading an old group slot cannot race with writes in the next group. */
+static LIS_INT initial_adaptive_numeric(LIS_ILUTP_REUSE c,LIS_MATRIX A,
+    LIS_MATRIX_ILU L,LIS_MATRIX_ILU U,LIS_VECTOR D,int requested,int *ran)
+{
+    LIS_INT n=c->n,l,q,i,j,k,rc=LIS_SUCCESS;
+    LIS_INT *errors=NULL;
+    initial_level_cost *cost=NULL;
+    LIS_SCALAR *scratch=NULL;
+    int threads=requested,best=1,t,parallel_levels=0,actual_team=0;
+    double best_gain=0.0,total_work=0.0;
+    size_t max_threads=(size_t)64*1024*1024/sizeof(*scratch)/(size_t)n;
+    *ran=0;
+    if(threads>omp_get_num_procs())threads=omp_get_num_procs();
+    if((size_t)threads>max_threads)threads=(int)max_threads;
+    if(threads<2)return LIS_SUCCESS;
+    rc=reuse_build_levels(c,L);
+    if(rc==LIS_OUT_OF_MEMORY)return LIS_SUCCESS;
+    if(rc)return rc;
+    cost=calloc((size_t)c->level_count,sizeof(*cost));
+    if(!cost)return LIS_SUCCESS;
+    for(l=0;l<c->level_count;l++) {
+        for(q=c->level_offset[l];q<c->level_offset[l+1];q++) {
+            double work;
+            i=c->level_rows[q];
+            work=1.0+(double)L->nnz[i]+(double)U->nnz[i]+(double)(A->ptr[i+1]-A->ptr[i]);
+            for(k=0;k<L->nnz[i];k++) {
+                j=L->index[i][k];
+                work+=(double)U->nnz[j];
+            }
+            cost[l].work+=work;
+            if(work>cost[l].largest)cost[l].largest=work;
+        }
+        total_work+=cost[l].work;
+    }
+    /* Estimate saved work after a conservative per-level and team charge.
+     * Thresholds are experimental, not calibrated wall-clock predictions. */
+    for(t=2;t<=threads;t++) {
+        double gain=-8192.0*t;
+        for(l=0;l<c->level_count;l++) {
+            double g=initial_level_gain(&cost[l],c->level_offset[l+1]-c->level_offset[l],t);
+            if(g>0.0)gain+=g;
+        }
+        if(gain>best_gain){best_gain=gain;best=t;}
+    }
+    if(best<2)goto done;
+    for(l=0;l<c->level_count;l++)
+        if(initial_level_gain(&cost[l],c->level_offset[l+1]-c->level_offset[l],best)>0.0)parallel_levels++;
+    errors=calloc((size_t)c->level_count,sizeof(*errors));
+    scratch=calloc((size_t)n*(size_t)best,sizeof(*scratch));
+    if(!errors||!scratch)goto done;
+    *ran=1;
+#pragma omp parallel num_threads(best) shared(actual_team)
+    {
+        LIS_INT lev=0,group,begin,end,pos,row,err,failed;
+        int team=omp_get_num_threads();
+        LIS_SCALAR *w=scratch+(size_t)omp_get_thread_num()*(size_t)n;
+#pragma omp single nowait
+        actual_team=team;
+        while(lev<c->level_count) {
+            group=lev;
+            begin=c->level_offset[lev];end=c->level_offset[lev+1];
+            if(initial_level_gain(&cost[lev],end-begin,team)<=0.0) {
+                do {lev++;end=c->level_offset[lev];}
+                while(lev<c->level_count &&
+                      initial_level_gain(&cost[lev],c->level_offset[lev+1]-end,team)<=0.0);
+#pragma omp single
+                {
+                    for(pos=begin;pos<end;pos++) {
+                        row=c->level_rows[pos];
+                        err=lis_ilutp_numeric_row(A,L,U,D,row,w,NULL,NULL);
+                        if(err){errors[group]=err;break;}
+                    }
+                }
+            } else {
+                /* Static assignment for fairly balanced levels. Dynamic
+                 * single-row tasks only when row work is highly skewed. */
+                int skew=cost[lev].largest*(end-begin)>4.0*cost[lev].work;
+                lev++;
+                failed=0;
+                if(skew) {
+#pragma omp for schedule(dynamic,1)
+                    for(pos=begin;pos<end;pos++) {
+                        if(failed)continue;
+                        row=c->level_rows[pos];
+                        err=lis_ilutp_numeric_row(A,L,U,D,row,w,NULL,NULL);
+                        if(err){
+                            failed=1;
+#pragma omp critical(lis_ilutp_initial_error)
+                            {if(!errors[group])errors[group]=err;}
+                        }
+                    }
+                } else {
+#pragma omp for schedule(static)
+                    for(pos=begin;pos<end;pos++) {
+                        if(failed)continue;
+                        row=c->level_rows[pos];
+                        err=lis_ilutp_numeric_row(A,L,U,D,row,w,NULL,NULL);
+                        if(err){
+                            failed=1;
+#pragma omp critical(lis_ilutp_initial_error)
+                            {if(!errors[group])errors[group]=err;}
+                        }
+                    }
+                }
+            }
+            if(errors[group])break;
+        }
+    }
+    for(l=0;l<c->level_count;l++)if(errors[l]){rc=errors[l];break;}
+ done:
+#ifdef LIS_ILUTP_EXPERIMENTAL_INITIAL_TRACE
+    printf("INITIAL_PLAN n=%d requested=%d selected=%d actual=%d levels=%d parallel_levels=%d work=%.0f gain=%.0f ran=%d\n",
+           (int)n,requested,best,actual_team,(int)c->level_count,parallel_levels,total_work,best_gain,*ran);
+#else
+    (void)actual_team;(void)parallel_levels;(void)total_work;
+#endif
+    free(cost);free(errors);free(scratch);
+    return rc;
+}
+
+/* A successful temporary plan may be moved to the owning preconditioner.
+ * Its original CSR snapshot is attached later, after ordered_create has
+ * restored solver->A. On error the normal preconditioner destroy path
+ * releases any pending plan. No globally shared cache or public field. */
 static LIS_INT lis_ilutp_experimental_initial(LIS_MATRIX A,LIS_MATRIX_ILU L,
-    LIS_MATRIX_ILU U,LIS_VECTOR D,int *ran)
+    LIS_MATRIX_ILU U,LIS_VECTOR D,LIS_PRECON owner,int *ran)
 {
     struct LIS_ILUTP_REUSE_STRUCT plan={0};
-    struct LIS_PRECON_STRUCT view={0};
     int threads=omp_get_max_threads();
     LIS_INT rc;
     *ran=0;
     if(threads<2 || threads>64)return LIS_SUCCESS;
     plan.n=A->n;
-    view.L=L;view.U=U;view.D=D;
-    rc=reuse_level_refresh(&plan,A,&view,NULL,threads,ran);
+    rc=initial_adaptive_numeric(&plan,A,L,U,D,threads,ran);
+    if(!rc && plan.level_offset && !owner->ilutp_reuse) {
+        LIS_ILUTP_REUSE saved=malloc(sizeof(*saved));
+        if(saved) {
+            *saved=plan;
+            owner->ilutp_reuse=saved;
+            plan.level_offset=NULL;plan.level_rows=NULL;
+#ifdef LIS_ILUTP_EXPERIMENTAL_INITIAL_TRACE
+            printf("INITIAL_PLAN_HANDOFF n=%d levels=%d\n",(int)A->n,(int)saved->level_count);
+#endif
+        }
+    }
     free(plan.level_offset);free(plan.level_rows);
     return rc;
 }
@@ -264,11 +415,18 @@ void lis_ilutp_destroy_attached(LIS_PRECON p) {
 static LIS_INT reuse_attach(LIS_SOLVER s,LIS_PRECON p) {
     LIS_MATRIX A=s->A; LIS_ILUTP_REUSE c;
     if(!s->ilutp_reuse || !reuse_config(s) || !reuse_matrix(A))return LIS_SUCCESS;
-    if(p->precon_type!=LIS_PRECON_TYPE_ILUT || p->ilutp_reuse || !p->ilutp_symbolic_factor || !p->ilutp_symbolic_valid || !p->ilut_perm || !p->ilutp_colperm || p->ilutp_swap_count || p->half)return LIS_SUCCESS;
-    c=calloc(1,sizeof(*c));if(!c)return LIS_OUT_OF_MEMORY;
+    if(p->precon_type!=LIS_PRECON_TYPE_ILUT || !p->ilutp_symbolic_factor || !p->ilutp_symbolic_valid || !p->ilut_perm || !p->ilutp_colperm || p->ilutp_swap_count || p->half)return LIS_SUCCESS;
+    c=p->ilutp_reuse;
+    if(c && c->ptr && c->index)return LIS_SUCCESS;
+    if(c) {
+        /* Pending initial plan owns no CSR snapshot or factors yet. */
+        if(c->n!=A->n || c->ptr || c->index || c->factors)return LIS_ERR_ILL_ARG;
+    } else {
+        c=calloc(1,sizeof(*c));if(!c)return LIS_OUT_OF_MEMORY;
+    }
     c->n=A->n;c->nnz=A->nnz;
     c->ptr=malloc(((size_t)c->n+1)*sizeof(LIS_INT));c->index=malloc((size_t)c->nnz*sizeof(LIS_INT));
-    if(!c->ptr||!c->index){lis_ilutp_reuse_destroy(c);return LIS_OUT_OF_MEMORY;}
+    if(!c->ptr||!c->index){p->ilutp_reuse=NULL;lis_ilutp_reuse_destroy(c);return LIS_OUT_OF_MEMORY;}
     memcpy(c->ptr,A->ptr,((size_t)c->n+1)*sizeof(LIS_INT));memcpy(c->index,A->index,(size_t)c->nnz*sizeof(LIS_INT));
     c->factors=p;p->ilutp_reuse=c;
     return LIS_SUCCESS;
