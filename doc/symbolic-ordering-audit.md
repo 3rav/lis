@@ -56,3 +56,33 @@ does not authorize an equally large numerical allocation.
 
 No private engineering data, permutations or measurements are included.
 The tools do not introduce a METIS dependency into LIS itself.
+
+
+## Numerical reference
+
+With a built static real-double int32 non-MPI LIS library, compile:
+
+```bash
+gcc -O2 -fopenmp -I BUILD/include -I BUILD tools/lis_ordered_worker.c \
+  BUILD/src/.libs/liblis.a -lm -o ordered_worker
+OMP_NUM_THREADS=1 OMP_DYNAMIC=FALSE OPENBLAS_NUM_THREADS=1 \
+  python tools/numeric_order_audit.py ./ordered_worker A.mtx A.nd.perm --log nd.log
+```
+
+Omit `-fopenmp` for a library built without OpenMP. The driver applies
+an external symmetric new-to-old permutation, creates a manufactured
+right-hand side, disables internal MD, and uses the existing symbolic
+full LU implementation with a 64 million off-diagonal entry guard.
+It certifies both original-operator residual and known solution error
+after undoing the permutation. The worker's binary input protocol is
+for trusted local inputs produced by the Python driver only. For
+`--binary` input, the matrix file must contain native-endian int32
+dimension, entry count, row offsets and column indices, followed by
+FP64 values. The actual operator must meet the existing symbolic LU
+structural and numerical requirements.
+
+The worker setup timer excludes the external ordering and permutation,
+and its reported RSS does not include the Python parent. Compare full
+end-to-end costs separately; the guard is not a hard memory cap.
+This is a linear-system reference experiment, not a native ND option,
+eigensolver, or guarantee that any given ordering is numerically stable.
