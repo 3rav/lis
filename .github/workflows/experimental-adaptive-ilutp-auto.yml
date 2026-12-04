@@ -1,0 +1,45 @@
+name: Experimental adaptive AUTO ILUTP validation
+on:
+  push:
+    branches:
+      - experiment/auto-adaptive-symbolic-ilutp-20261204
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        build: [release, sanitize]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure and build static LIS
+        shell: bash
+        run: |
+          set -euxo pipefail
+          if [[ ! -x ./configure ]]; then autoreconf -fi; fi
+          flags="-O2 -DNDEBUG"
+          if [[ "${{ matrix.build }}" == sanitize ]]; then
+            flags="-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer"
+          fi
+          ./configure --enable-omp --disable-shared CFLAGS="$flags" LDFLAGS="$flags"
+          make -j2
+      - name: Numeric refresh regression
+        shell: bash
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1
+          OMP_DYNAMIC: "FALSE"
+        run: |
+          set -euxo pipefail
+          flags="-O2 -DNDEBUG"
+          if [[ "${{ matrix.build }}" == sanitize ]]; then
+            flags="-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -no-pie"
+          fi
+          gcc $flags -fopenmp -Iinclude -I. test/testilutpauto.c src/.libs/liblis.a \
+            -Wl,--wrap=lis_precon_create -Wl,--wrap=lis_precon_update_ilut_frozen -lm -o sequence-audit
+          export OMP_NUM_THREADS=1
+          timeout 120 ./sequence-audit
