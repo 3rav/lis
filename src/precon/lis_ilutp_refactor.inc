@@ -147,6 +147,25 @@ static LIS_INT reuse_level_refresh(LIS_ILUTP_REUSE c,LIS_MATRIX A,
     }
     free(scratch);return err;
 }
+#ifdef LIS_ILUTP_EXPERIMENTAL_PARALLEL_INITIAL
+/* Borrow unpublished factor rows; the temporary schedule owns only its
+ * offsets and row list. Refresh retains its existing independent cache. */
+static LIS_INT lis_ilutp_experimental_initial(LIS_MATRIX A,LIS_MATRIX_ILU L,
+    LIS_MATRIX_ILU U,LIS_VECTOR D,int *ran)
+{
+    struct LIS_ILUTP_REUSE_STRUCT plan={0};
+    struct LIS_PRECON_STRUCT view={0};
+    int threads=omp_get_max_threads();
+    LIS_INT rc;
+    *ran=0;
+    if(threads<2 || threads>64)return LIS_SUCCESS;
+    plan.n=A->n;
+    view.L=L;view.U=U;view.D=D;
+    rc=reuse_level_refresh(&plan,A,&view,NULL,threads,ran);
+    free(plan.level_offset);free(plan.level_rows);
+    return rc;
+}
+#endif
 #endif
 
 static int reuse_config(LIS_SOLVER s) {

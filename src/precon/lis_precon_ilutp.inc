@@ -154,9 +154,15 @@ static LIS_INT lis_ilutp_numeric_row(LIS_MATRIX A,LIS_MATRIX_ILU L,LIS_MATRIX_IL
         }
     return LIS_SUCCESS;
 }
-static LIS_INT lis_ilutp_full_symbolic(LIS_MATRIX A,LIS_PRECON precon,uint64_t limit)
+#if defined(LIS_ILUTP_EXPERIMENTAL_PARALLEL_INITIAL) && defined(_OPENMP) && !defined(USE_MPI)
+static LIS_INT lis_ilutp_experimental_initial(LIS_MATRIX A,LIS_MATRIX_ILU L,
+    LIS_MATRIX_ILU U,LIS_VECTOR D,int *ran);
+#endif
+static LIS_INT lis_ilutp_full_symbolic(LIS_SOLVER solver,LIS_PRECON precon,uint64_t limit)
 {
+    LIS_MATRIX A=solver->A;
     LIS_INT n=A->n,i,j,k,t,m,lo,hi,mid,err=LIS_SUCCESS;
+    int ran=0;
     LIS_INT *parent=NULL,*mark=NULL,*reach=NULL,*count=NULL,*perm=NULL;
     LIS_MATRIX_ILU L=NULL,U=NULL;
     LIS_VECTOR D=NULL;
@@ -226,11 +232,27 @@ static LIS_INT lis_ilutp_full_symbolic(LIS_MATRIX A,LIS_PRECON precon,uint64_t l
     for(i=0;i<n;i++) for(t=0;t<L->nnz[i];t++) {
         j=L->index[i][t]; U->index[j][count[j]++]=i;
     }
-    /* Recovered scalar numerical row kernel, shared with refactorization. */
-    for(i=0;i<n;i++) {
+    /* Serial symbolic construction is unchanged. The scheduler operates
+     * on already permuted CSR; only pre-write setup failures may fall back. */
+#ifdef LIS_ILUTP_EXPERIMENTAL_INITIAL_TRACE
+    {
+        double numeric_start=lis_wtime();
+#endif
+#if defined(LIS_ILUTP_EXPERIMENTAL_PARALLEL_INITIAL) && defined(_OPENMP) && !defined(USE_MPI)
+    if(solver->ilutp_reuse==2 && sizeof(LIS_INT)==4 && sizeof(LIS_SCALAR)==8) {
+        err=lis_ilutp_experimental_initial(A,L,U,D,&ran);
+        if(err)goto done;
+    }
+#endif
+    if(!ran) for(i=0;i<n;i++) {
         err=lis_ilutp_numeric_row(A,L,U,D,i,w,NULL,NULL);
         if(err) goto done;
     }
+#ifdef LIS_ILUTP_EXPERIMENTAL_INITIAL_TRACE
+        printf("INITIAL_NUMERIC n=%d reuse=%d parallel_path=%d seconds=%.9f\n",
+            (int)n,(int)solver->ilutp_reuse,ran,lis_wtime()-numeric_start);
+    }
+#endif
     precon->L=L;L=NULL;precon->U=U;U=NULL;precon->D=D;D=NULL;
     precon->ilutp_colperm=perm;perm=NULL;precon->ilutp_swap_count=0;
     precon->ilutp_symbolic_factor=1;
@@ -344,7 +366,7 @@ lis_precon_create_ilutp_csr(LIS_SOLVER solver,LIS_PRECON precon)
     }
     if(full && tau==0.0 && solver->ilutp_symbolic)
     {
-        err=lis_ilutp_full_symbolic(A,precon,fill_limit);
+        err=lis_ilutp_full_symbolic(solver,precon,fill_limit);
         /* Explicit symbolic selection never silently falls back to dynamic LU. */
         return err;
     }
