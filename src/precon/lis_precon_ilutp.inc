@@ -220,14 +220,12 @@ static LIS_INT lis_ilutp_bounded_trim(LIS_MATRIX A,LIS_INT i,
  * reciprocal diagonal stay binary64. Each eliminated row reads only
  * previously published rounded U coefficients. Use the rounded L
  * multiplier for the update, matching the stored L coefficient. */
-static LIS_INT lis_ilutp_symbolic_fp32_numeric(LIS_MATRIX A,LIS_MATRIX_ILU L,
+static LIS_INT lis_ilutp_symbolic_fp32_row(LIS_MATRIX A,LIS_MATRIX_ILU L,
     LIS_MATRIX_ILU U,LIS_VECTOR D,LIS_SCALAR *w,float *lv,float *uv,
-    const size_t *up,LIS_INT *mask)
+    const size_t *up,LIS_INT *mask,LIS_INT i,size_t pos)
 {
-    LIS_INT i,j,k,t,c;
-    size_t pos=0;
-    if(mask)for(i=0;i<A->n;i++)mask[i]=-1;
-    for(i=0;i<A->n;i++) {
+    LIS_INT j,k,t,c;
+    {
         LIS_SCALAR f,pivot;
         if(mask) {
             mask[i]=i;
@@ -260,6 +258,166 @@ static LIS_INT lis_ilutp_symbolic_fp32_numeric(LIS_MATRIX A,LIS_MATRIX_ILU L,
     }
     return LIS_SUCCESS;
 }
+static LIS_INT lis_ilutp_symbolic_fp32_numeric(LIS_MATRIX A,LIS_MATRIX_ILU L,
+    LIS_MATRIX_ILU U,LIS_VECTOR D,LIS_SCALAR *w,float *lv,float *uv,
+    const size_t *up,LIS_INT *mask)
+{
+    LIS_INT i,rc;
+    size_t pos=0;
+    if(mask)for(i=0;i<A->n;i++)mask[i]=-1;
+    for(i=0;i<A->n;i++){
+        rc=lis_ilutp_symbolic_fp32_row(A,L,U,D,w,lv,uv,up,mask,i,pos);
+        if(rc)return rc;
+        pos+=(size_t)L->nnz[i];
+    }
+    return LIS_SUCCESS;
+}
+#if defined(_OPENMP) && defined(LIS_ILUTP_EXPERIMENTAL_PARALLEL_PACKED)
+typedef struct {
+    double work,largest;
+} packed_level_cost;
+
+static double packed_gain(packed_level_cost c,LIS_INT width,int team)
+{
+    double ideal;
+    if(team<2||width<team)return 0;
+    ideal=c.work/team;
+    if(ideal<c.largest)ideal=c.largest;
+    return c.work-ideal-(2048.0+256.0*team);
+}
+
+/* Temporary schedule for the retained L pattern, independent of the
+ * complete-fill reuse session. Each row owns disjoint packed slices.
+ * Optional allocations are completed before touching numeric factors.
+ * The 64 MiB limit covers both private dense rows and private masks. */
+static LIS_INT lis_ilutp_parallel_packed(LIS_MATRIX A,LIS_MATRIX_ILU L,
+    LIS_MATRIX_ILU U,LIS_VECTOR D,float *lv,float *uv,const size_t *up,int *ran)
+{
+    LIS_INT n=A->n,i,j,k,l,count=0,rc=LIS_SUCCESS;
+    LIS_INT *level=NULL,*offset=NULL,*rows=NULL,*cursor=NULL,*errors=NULL,*mask=NULL;
+    size_t *lp=NULL,max_team;
+    LIS_SCALAR *scratch=NULL;
+    packed_level_cost *cost=NULL;
+    int requested=omp_get_max_threads(),team=requested,best=1,t,actual=0,parallel_levels=0;
+    double best_gain=0;
+    *ran=0;
+    if(n<=0||team<2||team>64||omp_in_parallel())return LIS_SUCCESS;
+    if(team>omp_get_num_procs())team=omp_get_num_procs();
+    max_team=(size_t)64*1024*1024/(sizeof(*scratch)+sizeof(*mask))/(size_t)n;
+    if((size_t)team>max_team)team=(int)max_team;
+    if(team<2||(size_t)n>=SIZE_MAX/sizeof(*lp)||(size_t)n>=SIZE_MAX/sizeof(*offset))return LIS_SUCCESS;
+    level=malloc((size_t)n*sizeof(*level));offset=calloc((size_t)n+1,sizeof(*offset));
+    rows=malloc((size_t)n*sizeof(*rows));cursor=malloc((size_t)n*sizeof(*cursor));
+    lp=malloc(((size_t)n+1)*sizeof(*lp));
+    if(!level||!offset||!rows||!cursor||!lp)goto done;
+    lp[0]=0;
+    for(i=0;i<n;i++){
+        l=0;
+        for(k=0;k<L->nnz[i];k++){
+            j=L->index[i][k];
+            if(j<0||j>=i){rc=LIS_ERR_ILL_ARG;goto done;}
+            if(level[j]+1>l)l=level[j]+1;
+        }
+        level[i]=l;offset[l+1]++;
+        if(l+1>count)count=l+1;
+        lp[i+1]=lp[i]+(size_t)L->nnz[i];
+    }
+    if(lp[n]!=up[n]){rc=LIS_ERR_ILL_ARG;goto done;}
+    for(l=0;l<count;l++){offset[l+1]+=offset[l];cursor[l]=offset[l];}
+    for(i=0;i<n;i++)rows[cursor[level[i]]++]=i;
+    if((size_t)count>SIZE_MAX/sizeof(*cost))goto done;
+    cost=calloc((size_t)count,sizeof(*cost));
+    if(!cost)goto done;
+    for(i=0;i<n;i++){
+        double work=1.0+L->nnz[i]+U->nnz[i]+(A->ptr[i+1]-A->ptr[i]);
+        for(k=0;k<L->nnz[i];k++)work+=(double)U->nnz[L->index[i][k]];
+        l=level[i];cost[l].work+=work;
+        if(work>cost[l].largest)cost[l].largest=work;
+    }
+    for(t=2;t<=team;t++){
+        double gain=-8192.0*t;
+        for(l=0;l<count;l++){
+            double g=packed_gain(cost[l],offset[l+1]-offset[l],t);
+            if(g>0)gain+=g;
+        }
+        if(gain>best_gain){best_gain=gain;best=t;}
+    }
+    if(best<2)goto done;
+    for(l=0;l<count;l++)if(packed_gain(cost[l],offset[l+1]-offset[l],best)>0)parallel_levels++;
+    errors=calloc((size_t)count,sizeof(*errors));
+    scratch=calloc((size_t)n*(size_t)best,sizeof(*scratch));
+    mask=malloc((size_t)n*(size_t)best*sizeof(*mask));
+    if(!errors||!scratch||!mask)goto done;
+    *ran=1;
+#pragma omp parallel num_threads(best) shared(actual)
+    {
+        LIS_INT lev=0,group,begin,end,pos,row,err,failed,z;
+        int workers=omp_get_num_threads();
+        size_t shift=(size_t)omp_get_thread_num()*(size_t)n;
+        LIS_SCALAR *w=scratch+shift;
+        LIS_INT *marks=mask+shift;
+        for(z=0;z<n;z++)marks[z]=-1;
+#pragma omp single nowait
+        {actual=workers;}
+        while(lev<count){
+            group=lev;begin=offset[lev];end=offset[lev+1];
+            if(packed_gain(cost[lev],end-begin,workers)<=0){
+                do {lev++;end=offset[lev];}
+                while(lev<count&&packed_gain(cost[lev],offset[lev+1]-end,workers)<=0);
+#pragma omp single
+                {
+                    for(pos=begin;pos<end;pos++){
+                        row=rows[pos];
+                        err=lis_ilutp_symbolic_fp32_row(A,L,U,D,w,lv,uv,up,marks,row,lp[row]);
+                        if(err){errors[group]=err;break;}
+                    }
+                }
+            }else{
+                int skew=cost[lev].largest*(end-begin)>4.0*cost[lev].work;
+                lev++;failed=0;
+                if(skew){
+#pragma omp for schedule(dynamic,1)
+                    for(pos=begin;pos<end;pos++){
+                        if(failed)continue;
+                        row=rows[pos];
+                        err=lis_ilutp_symbolic_fp32_row(A,L,U,D,w,lv,uv,up,marks,row,lp[row]);
+                        if(err){
+                            failed=1;
+#pragma omp critical(lis_ilutp_packed_error)
+                            {if(!errors[group])errors[group]=err;}
+                        }
+                    }
+                }else{
+#pragma omp for schedule(static)
+                    for(pos=begin;pos<end;pos++){
+                        if(failed)continue;
+                        row=rows[pos];
+                        err=lis_ilutp_symbolic_fp32_row(A,L,U,D,w,lv,uv,up,marks,row,lp[row]);
+                        if(err){
+                            failed=1;
+#pragma omp critical(lis_ilutp_packed_error)
+                            {if(!errors[group])errors[group]=err;}
+                        }
+                    }
+                }
+            }
+            if(errors[group])break;
+        }
+    }
+    for(l=0;l<count;l++)if(errors[l]){rc=errors[l];break;}
+ done:
+#ifdef LIS_ILUTP_EXPERIMENTAL_PACKED_TRACE
+    printf("PACKED_PLAN n=%d requested=%d selected=%d actual=%d levels=%d parallel_levels=%d ran=%d rc=%d\n",
+        (int)n,requested,best,actual,(int)count,parallel_levels,*ran,(int)rc);
+#else
+    (void)actual;(void)parallel_levels;
+#endif
+    free(level);free(offset);free(rows);free(cursor);free(lp);free(cost);
+    free(errors);free(scratch);free(mask);
+    return rc;
+}
+#endif
+
 #endif
 static LIS_INT lis_ilutp_full_symbolic(LIS_MATRIX A,LIS_PRECON precon,uint64_t limit,int bounded,int packed32)
 {
@@ -371,6 +529,14 @@ static LIS_INT lis_ilutp_full_symbolic(LIS_MATRIX A,LIS_PRECON precon,uint64_t l
         up[0]=0;
         for(i=0;i<n;i++)up[i+1]=up[i]+(size_t)U->nnz[i];
         if(up[n]!=half){err=LIS_ERR_ILL_ARG;goto done;}
+#if defined(_OPENMP) && defined(LIS_ILUTP_EXPERIMENTAL_PARALLEL_PACKED)
+        if(bounded) {
+            int ran=0;
+            err=lis_ilutp_parallel_packed(A,L,U,D,lv,uv,up,&ran);
+            if(err)goto done;
+            if(!ran)err=lis_ilutp_symbolic_fp32_numeric(A,L,U,D,w,lv,uv,up,mark);
+        } else
+#endif
         err=lis_ilutp_symbolic_fp32_numeric(A,L,U,D,w,lv,uv,up,bounded?mark:NULL);
         if(err)goto done;
         precon->ilutp_fp32_l=lv;lv=NULL;precon->ilutp_fp32_u=uv;uv=NULL;
