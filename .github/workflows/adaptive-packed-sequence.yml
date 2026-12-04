@@ -128,7 +128,58 @@ jobs:
             OMP_NUM_THREADS=$t ./test/testsequence | tee "sequence-$t.log"
             grep -q '^ADAPTIVE_PACKED_PILOT_STOP PASSED' "sequence-$t.log"
             grep -q '^ADAPTIVE_PACKED_POLICY_TRANSITIONS PASSED' "sequence-$t.log"
-            grep -q '^ADAPTIVE_PACKED_SEQUENCE PASSED' "sequence-$t.log"
+            grep -q 'ADAPTIVE_PACKED_SEQUENCE PASSED "sequence-$t.log"
+            grep -q '^ADAPTIVE_SYMBOLIC_ILUTP PASSED' "sequence-$t.log"
+          done
+      - name: Multithread local tuning
+        if: matrix.mode == 'openmp'
+        env:
+          CFLAGS: ${{ matrix.cflags }} -fopenmp
+          LDFLAGS: ${{ matrix.ldflags }}
+        run: |
+          set -euxo pipefail
+          gcc $CFLAGS $LDFLAGS -DHAVE_CONFIG_H -Iinclude -Wall -Wextra -Werror tools/ilutp_budget_worker.c src/.libs/liblis.a -lm -o budget-worker
+          python3 tools/test_ilutp_budget_tune.py
+          python3 - <<'PY'
+          w=12
+          n=w**3
+          edges=[]
+          for i in range(n):
+              if i%w!=w-1:edges.append((i+1,i+2))
+              if i//w%w!=w-1:edges.append((i+1,i+w+1))
+              if i<n-w*w:edges.append((i+1,i+w*w+1))
+          with open('grid.mtx','w') as f:
+              f.write('%%MatrixMarket matrix coordinate real symmetric\n')
+              f.write(f'{n} {n} {n+len(edges)}\n')
+              for i in range(1,n+1):f.write(f'{i} {i} 6.01\n')
+              for i,j in edges:f.write(f'{j} {i} -1\n')
+          PY
+          python3 tools/ilutp_budget_tune.py grid.mtx --worker ./budget-worker --memory-gib .5 --precision fp32 --ordering budget --threads 1 2 4 --max-trials 9 --output thread-tune.json
+          python3 - <<'PY'
+          import json
+          r=json.load(open('thread-tune.json'))
+          assert len(r['trials'])==9
+          assert all(t['accepted'] for t in r['trials']),r['trials']
+          assert {t['threads'] for t in r['trials']}=={1,2,4}
+          assert r['environment']['OMP_NUM_THREADS']==str(r['selected']['threads'])
+          print('PASS nine certified thread tuning trials')
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: parallel-bounded-fp32-${{ matrix.mode }}
+          path: |
+            refresh-rss.log
+            cached-refresh-*.log
+            sequence-*.log
+            packed-*.log
+            thread-tune.json
+            reach-*.log
+            budget-order.log
+            *-factors.log
+            *.hash
+          if-no-files-found: ignore
+ "sequence-$t.log"
             grep -q '^ADAPTIVE_SYMBOLIC_ILUTP PASSED' "sequence-$t.log"
           done
       - name: Multithread local tuning
