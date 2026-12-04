@@ -52,6 +52,7 @@ jobs:
           ./configure --enable-test --disable-fortran --disable-f90 --disable-saamg --disable-mpi --disable-shared $CONFIGURE_OPTIONS
           make -j2
           gcc $CFLAGS $LDFLAGS -DHAVE_CONFIG_H -Iinclude -Wall -Wextra -Werror test/testilutp_parallel_initial.c src/.libs/liblis.a -Wl,--wrap=calloc -lm -o initial-audit
+          gcc $CFLAGS $LDFLAGS -DHAVE_CONFIG_H -Iinclude -Wall -Wextra -Werror test/bench_ilutp_parallel_initial.c src/.libs/liblis.a -lm -o initial-bench
           gcc $CFLAGS $LDFLAGS -Iinclude -Wall -Wextra -Werror test/test_native_nd_solver.c src/.libs/liblis.a -lm -o nd-solver
           gcc $CFLAGS $LDFLAGS -Iinclude test/testilutp_symbolic.c src/.libs/liblis.a -Wl,--wrap=lis_precon_create -Wl,--wrap=lis_precon_update_ilut_frozen -lm -o sequence-audit
       - name: First factorization and numerical equivalence
@@ -67,6 +68,7 @@ jobs:
             if [[ "$t" != 1 ]]; then
               grep -q 'INITIAL_NUMERIC .*reuse=2 parallel_path=1' "initial-$t.log"
               grep -q 'INITIAL_NUMERIC .*reuse=2 parallel_path=0' "initial-$t.log"
+              grep -q 'PASS initial plan reused by first refresh' "initial-$t.log"
             fi
           done
       - name: Existing ND and refresh regressions
@@ -80,6 +82,26 @@ jobs:
           fi
       - name: Standard regression suite
         run: make -j2 check
+      - name: Isolated process benchmark (three repetitions)
+        if: matrix.mode == 'openmp'
+        shell: bash
+        run: |
+          set -euxo pipefail
+          { lscpu; nproc; cat /sys/fs/cgroup/cpu.max || true; gcc --version; } > initial-benchmark.log
+          for rep in 0 1 2; do
+            for model in blocks grid16 grid20; do
+              for t in 1 2 4 8; do
+                for offset in 0 1 2 3; do
+                  mode=$(( (rep+offset)%4 ))
+                  md=$((1+mode/2))
+                  reuse=$((1+mode%2))
+                  echo "BENCH_PROCESS rep=$rep model=$model threads=$t md=$md reuse=$reuse" | tee -a initial-benchmark.log
+                  OMP_NUM_THREADS=$t OMP_PROC_BIND=close OMP_PLACES=cores /usr/bin/time -f 'BENCH_RSS peak_kib=%M elapsed_s=%e' ./initial-bench "$model" "$md" "$reuse" 2>&1 | tee -a initial-benchmark.log
+                done
+              done
+            done
+          done
+          test "$(grep -c '^BENCH_RESULT ' initial-benchmark.log)" -eq 144
       - uses: actions/upload-artifact@v4
         if: always()
         with:

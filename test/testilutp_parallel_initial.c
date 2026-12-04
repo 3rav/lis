@@ -5,11 +5,12 @@
 #include <stdlib.h>
 #include <math.h>
 #include <string.h>
-static int armed, fail_scratch, attempted;
+static int armed, fail_scratch, attempted, plan_builds;
 static size_t rows;
 extern void *__real_calloc(size_t,size_t);
 void *__wrap_calloc(size_t n,size_t s)
 {
+    if(armed && s==sizeof(LIS_INT) && n==rows+1)++plan_builds;
     if(armed && s==sizeof(LIS_SCALAR) && n>rows && n%rows==0 && n/rows<=64) {
         ++attempted;
         if(fail_scratch)return NULL;
@@ -68,10 +69,20 @@ static int run(int ordering,int grid)
         start=lis_wtime();status=lis_precon_create(s,&p);setup=lis_wtime()-start;armed=0;
         OK(status);CK(ref&&p&&ref->ilutp_symbolic_valid&&p->ilutp_symbolic_valid);
 #if defined(_OPENMP) && defined(LIS_ILUTP_EXPERIMENTAL_PARALLEL_INITIAL)
-        if(!grid && omp_get_max_threads()>1 && omp_get_max_threads()<=64)CK(attempted>0);
+        if(!grid && omp_get_max_threads()>1 && omp_get_max_threads()<=64 && omp_get_num_procs()>1)CK(attempted>0);
 #endif
         CK(same(ref,p,n));
-        printf("SETUP graph=%s md=%d reuse=2 step=%d scratch_attempts=%d forced_fail=%d seconds=%.9f\n",grid?"grid":"blocks",ordering,(int)step,attempted,fail_scratch,setup);
+#ifdef _OPENMP
+        if(attempted && !grid) {
+            /* An initial plan was built, even if scratch allocation failed.
+             * No level-offset allocation is allowed on the first refresh. */
+            plan_builds=0;fail_scratch=0;armed=1;
+            status=lis_precon_update_ilut_frozen(s,p);armed=0;
+            OK(status);CK(plan_builds==0&&same(ref,p,n));
+            puts("PASS initial plan reused by first refresh");
+        }
+#endif
+        printf("SETUP graph=%s md=%d reuse=2 step=%d scratch_attempts=%d forced_fail=%d seconds=%.9f\n",grid?"grid":"blocks",ordering,(int)step,attempted,step==2,setup);
         fill=0;for(i=0;i<n;i++)fill+=(unsigned long long)p->L->nnz[i]+p->U->nnz[i];
         if(grid&&ordering==2)CK(fill==144534);
         OK(lis_matvec(A,t,b));OK(lis_vector_set_all(0,x));

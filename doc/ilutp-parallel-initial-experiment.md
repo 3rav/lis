@@ -45,3 +45,15 @@ is unchanged. These fixed heuristics are not calibrated timing models.
 work, and `INITIAL_PLAN_HANDOFF` reports successful schedule transfer.
 Serial fallback before numerical writes and partial-factor cleanup on
 numeric error are unchanged. No ThreadSanitizer qualification claimed.
+
+## Independent-process benchmark
+
+`test/bench_ilutp_parallel_initial.c` generates 64 dense 160-row blocks,
+7-point 16^3 and 20^3 grids (24^3 is also accepted). The workflow runs
+three independent processes per model, ordering, reuse mode and
+requested thread count (1, 2, 4, 8). One preconditioner is retained for
+three certified solves; log setup, first numeric pass, refresh and solve
+means, fill, team selection and process peak RSS via GNU time. The
+explicit factor-entry cap is 12 million for all variants. No private FEA
+data are used. The shared CI runner is suitable for exploratory timings,
+not a stable machine or a universal performance claim.

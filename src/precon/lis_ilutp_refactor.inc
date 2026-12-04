@@ -225,7 +225,7 @@ static LIS_INT initial_adaptive_numeric(LIS_ILUTP_REUSE c,LIS_MATRIX A,
         int team=omp_get_num_threads();
         LIS_SCALAR *w=scratch+(size_t)omp_get_thread_num()*(size_t)n;
 #pragma omp single nowait
-        actual_team=team;
+        {actual_team=team;}
         while(lev<c->level_count) {
             group=lev;
             begin=c->level_offset[lev];end=c->level_offset[lev+1];
@@ -302,7 +302,7 @@ static LIS_INT lis_ilutp_experimental_initial(LIS_MATRIX A,LIS_MATRIX_ILU L,
     if(threads<2 || threads>64)return LIS_SUCCESS;
     plan.n=A->n;
     rc=initial_adaptive_numeric(&plan,A,L,U,D,threads,ran);
-    if(!rc && plan.level_offset && !owner->ilutp_reuse) {
+    if(!rc && plan.level_offset && owner->precon_type==LIS_PRECON_TYPE_ILUT && !owner->ilutp_reuse) {
         LIS_ILUTP_REUSE saved=malloc(sizeof(*saved));
         if(saved) {
             *saved=plan;
