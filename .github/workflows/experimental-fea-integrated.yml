@@ -1,0 +1,55 @@
+name: Experimental integrated FEA validation
+on:
+  push:
+    branches:
+      - experiment/fea-integrated-auto-union-levels-20261204
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        build: [release, sanitize]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure and build static LIS
+        shell: bash
+        run: |
+          set -euxo pipefail
+          if [[ ! -x ./configure ]]; then autoreconf -fi; fi
+          flags="-O2 -DNDEBUG"
+          if [[ "${{ matrix.build }}" == sanitize ]]; then
+            flags="-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer"
+          fi
+          ./configure --enable-omp --disable-shared CFLAGS="$flags" LDFLAGS="$flags"
+          make -j2
+      - name: Component and combined FEA regressions
+        shell: bash
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1
+          OMP_DYNAMIC: "FALSE"
+        run: |
+          set -euxo pipefail
+          flags="-O2 -DNDEBUG"
+          if [[ "${{ matrix.build }}" == sanitize ]]; then
+            flags="-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -no-pie"
+          fi
+          for test in testcsrunion testilutpauto testilutp_symbolic testfeaintegration; do
+            gcc $flags -fopenmp -Iinclude -I. "test/$test.c" src/.libs/liblis.a \
+              -Wl,--wrap=lis_precon_create -Wl,--wrap=lis_precon_update_ilut_frozen -lm -o "$test.audit"
+          done
+          for enabled in 0 1; do
+            export LIS_EXPERIMENT_ILUTP_CACHED_LEVEL_REFRESH="$enabled"
+            for threads in 1 4; do
+              export OMP_NUM_THREADS="$threads"
+              for test in testcsrunion testilutpauto testilutp_symbolic testfeaintegration; do
+                echo "TEST=$test LEVELS=$enabled THREADS=$threads"
+                timeout 120 "./$test.audit"
+              done
+            done
+          done
