@@ -75,7 +75,7 @@ int main(int argc,char **argv)
     inspect=!strcmp(argv[1],"inspect");
     if((inspect&&argc!=3)||(!inspect&&(strcmp(argv[1],"solve")||argc!=10)))return 2;
     if(!inspect) {
-        md=(LIS_INT)parse_int(argv[4],1,2);mode=(LIS_INT)parse_int(argv[5],1,2);
+        md=(LIS_INT)parse_int(argv[4],1,3);mode=(LIS_INT)parse_int(argv[5],1,2);
         cap=(LIS_INT)parse_int(argv[6],1,INT32_MAX);
         maxiter=(LIS_INT)parse_int(argv[7],1,1000000);
         restart=(LIS_INT)parse_int(argv[8],2,10000);

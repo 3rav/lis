@@ -99,7 +99,7 @@ def main():
     p.add_argument("--multipliers", type=int, nargs="+", default=[1,4,16])
     p.add_argument("--include-max", action="store_true", help="also trial maximum factor payload cap")
     p.add_argument("--precision", choices=["both","fp32","fp64"], default="both")
-    p.add_argument("--ordering", choices=["both","nd","md"], default="both")
+    p.add_argument("--ordering", choices=["both","nd","md","budget","all"], default="both")
     p.add_argument("--threads", type=int, nargs="+", default=[1])
     p.add_argument("--expected-solves", type=int, default=1)
     p.add_argument("--max-trials", type=int, default=12)
@@ -142,7 +142,7 @@ def main():
         return finish(1)
     report["input"] = {"n":n,"nnz":nnz,"offdiag":input_entries}
     modes = [2,1] if a.precision=="both" else [2 if a.precision=="fp32" else 1]
-    orders = [2,1] if a.ordering=="both" else [2 if a.ordering=="nd" else 1]
+    orders = {"both":[2,1],"nd":[2],"md":[1],"budget":[3],"all":[3,2,1]}[a.ordering]
     base = list(candidates(input_entries,memory,a.factor_fraction,
                               sorted(set(a.multipliers)),modes,orders,a.include_max))
     # Compare each requested thread count before moving to the next cap.
