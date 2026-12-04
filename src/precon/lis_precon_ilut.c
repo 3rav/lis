@@ -1723,6 +1723,9 @@ static LIS_INT lis_ilut_factor_apply(LIS_SOLVER solver,LIS_VECTOR rhs,
         LIS_INT k; LIS_SCALAR *x=sol->value; LIS_MATRIX_ILU L=pc->L,U=pc->U;
         memcpy(x,rhs->value,(size_t)n*sizeof(*x));
         if(!adjoint) {
+#if defined(_OPENMP) && !defined(USE_MPI) && defined(LIS_ILUTP_EXPERIMENTAL_PARALLEL_INITIAL) && defined(LIS_ILUTP_EXPERIMENTAL_PARALLEL_SOLVE)
+            if(reuse_parallel_triangular(solver,pc,x))return LIS_SUCCESS;
+#endif
             for(i=0;i<n;i++) {LIS_SCALAR v=x[i];for(k=0;k<L->nnz[i];k++) v-=L->value[i][k]*x[L->index[i][k]];x[i]=v;}
             for(i=n;i-->0;) {LIS_SCALAR v=x[i];for(k=0;k<U->nnz[i];k++) v-=U->value[i][k]*x[U->index[i][k]];x[i]=pc->D->value[i]*v;}
         } else {

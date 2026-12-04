@@ -46,6 +46,12 @@ typedef struct LIS_ILUTP_REUSE_STRUCT {
 #if defined(LIS_ILUTP_EXPERIMENTAL_PARALLEL_INITIAL)
     initial_level_cost *numeric_cost;
     double numeric_work;
+    int numeric_team_cap,numeric_best,numeric_parallel_levels;
+    double numeric_gain;
+#ifdef LIS_ILUTP_EXPERIMENTAL_PARALLEL_SOLVE
+    initial_level_cost *tri_cost;
+    int tri_team_cap,tri_best,tri_reported;
+#endif
 #endif
 #endif
 } *LIS_ILUTP_REUSE;
@@ -185,7 +191,7 @@ static LIS_INT initial_adaptive_numeric(LIS_ILUTP_REUSE c,LIS_MATRIX A,
     LIS_INT *errors=NULL;
     initial_level_cost *cost=NULL;
     LIS_SCALAR *scratch=NULL;
-    int threads=requested,best=1,t,parallel_levels=0,actual_team=0;
+    int threads=requested,best=1,t,parallel_levels=0,actual_team=0,cached_cost=c->numeric_cost!=NULL;
     double best_gain=0.0,total_work=0.0;
     size_t max_threads=(size_t)64*1024*1024/sizeof(*scratch)/(size_t)n;
     *ran=0;
@@ -219,6 +225,10 @@ static LIS_INT initial_adaptive_numeric(LIS_ILUTP_REUSE c,LIS_MATRIX A,
     } else total_work=c->numeric_work;
     /* Estimate saved work after a conservative per-level and team charge.
      * Thresholds are experimental, not calibrated wall-clock predictions. */
+    if(c->numeric_team_cap==threads) {
+        best=c->numeric_best;best_gain=c->numeric_gain;
+        parallel_levels=c->numeric_parallel_levels;
+    } else {
     for(t=2;t<=threads;t++) {
         double gain=-8192.0*t;
         for(l=0;l<c->level_count;l++) {
@@ -227,9 +237,12 @@ static LIS_INT initial_adaptive_numeric(LIS_ILUTP_REUSE c,LIS_MATRIX A,
         }
         if(gain>best_gain){best_gain=gain;best=t;}
     }
-    if(best<2)goto done;
     for(l=0;l<c->level_count;l++)
         if(initial_level_gain(&cost[l],c->level_offset[l+1]-c->level_offset[l],best)>0.0)parallel_levels++;
+    c->numeric_team_cap=threads;c->numeric_best=best;
+    c->numeric_gain=best_gain;c->numeric_parallel_levels=parallel_levels;
+    }
+    if(best<2)goto done;
     errors=calloc((size_t)c->level_count,sizeof(*errors));
     scratch=calloc((size_t)n*(size_t)best,sizeof(*scratch));
     if(!errors||!scratch)goto done;
@@ -294,10 +307,10 @@ static LIS_INT initial_adaptive_numeric(LIS_ILUTP_REUSE c,LIS_MATRIX A,
     for(l=0;l<c->level_count;l++)if(errors[l]){rc=errors[l];break;}
  done:
 #ifdef LIS_ILUTP_EXPERIMENTAL_INITIAL_TRACE
-    printf("%s_PLAN n=%d requested=%d selected=%d actual=%d levels=%d parallel_levels=%d work=%.0f gain=%.0f ran=%d\n",
-           perm?"REFRESH":"INITIAL",(int)n,requested,best,actual_team,(int)c->level_count,parallel_levels,total_work,best_gain,*ran);
+    printf("%s_PLAN n=%d requested=%d selected=%d actual=%d levels=%d parallel_levels=%d work=%.0f gain=%.0f ran=%d cached_cost=%d\n",
+           perm?"REFRESH":"INITIAL",(int)n,requested,best,actual_team,(int)c->level_count,parallel_levels,total_work,best_gain,*ran,cached_cost);
 #else
-    (void)actual_team;(void)parallel_levels;(void)total_work;
+    (void)actual_team;(void)parallel_levels;(void)total_work;(void)cached_cost;
 #endif
     free(errors);free(scratch);
     return rc;
@@ -331,6 +344,116 @@ static LIS_INT lis_ilutp_experimental_initial(LIS_MATRIX A,LIS_MATRIX_ILU L,
     free(plan.level_offset);free(plan.level_rows);free(plan.numeric_cost);
     return rc;
 }
+#ifdef LIS_ILUTP_EXPERIMENTAL_PARALLEL_SOLVE
+/* U's structural pattern is exactly the transpose of L in symbolic
+ * complete-fill LU. Reverse L levels therefore form a valid U schedule.
+ * Use gather only: each worker writes x[row], never another row.
+ * The existing adjoint scatter path is deliberately left serial. */
+static double tri_gain(const initial_level_cost *c,LIS_INT width,int threads)
+{
+    double ideal;
+    if(threads<2||width<threads)return 0.0;
+    ideal=c->work/threads;
+    if(ideal<c->largest)ideal=c->largest;
+    return c->work-ideal-(512.0+128.0*threads);
+}
+
+static void tri_row(LIS_MATRIX_ILU F,const LIS_SCALAR *d,LIS_SCALAR *x,LIS_INT row)
+{
+    LIS_INT k;
+    LIS_SCALAR v=x[row];
+    for(k=0;k<F->nnz[row];k++)v-=F->value[row][k]*x[F->index[row][k]];
+    x[row]=d?d[row]*v:v;
+}
+
+/* Return 1 only after completing both substitutions. All optional
+ * allocations and plan decisions precede any modification to x.
+ * The same preconditioner must be externally serialized, as before. */
+static int reuse_parallel_triangular(LIS_SOLVER s,LIS_PRECON p,LIS_SCALAR *x)
+{
+    LIS_ILUTP_REUSE c=p->ilutp_reuse;
+    LIS_INT l,q,row,levels;
+    int requested=omp_get_max_threads(),best=1,t;
+    double best_gain=0.0;
+    if(s->ilutp_reuse!=2 || !c || c->factors!=p ||
+       !c->ptr || c->n!=s->A->n || requested<2 || requested>64 ||
+       omp_in_parallel())return 0;
+    if(requested>omp_get_num_procs())requested=omp_get_num_procs();
+    if(requested<2 || reuse_build_levels(c,p->L))return 0;
+    levels=c->level_count;
+    if(!c->tri_cost) {
+        initial_level_cost *cost;
+        if((size_t)levels>SIZE_MAX/sizeof(*cost)/2)return 0;
+        cost=calloc((size_t)levels*2,sizeof(*cost));
+        if(!cost)return 0;
+        for(l=0;l<levels;l++)for(q=c->level_offset[l];q<c->level_offset[l+1];q++) {
+            double lower,upper;
+            row=c->level_rows[q];
+            lower=1.0+p->L->nnz[row];upper=1.0+p->U->nnz[row];
+            cost[l].work+=lower;cost[levels+l].work+=upper;
+            if(lower>cost[l].largest)cost[l].largest=lower;
+            if(upper>cost[levels+l].largest)cost[levels+l].largest=upper;
+        }
+        c->tri_cost=cost;
+    }
+    if(c->tri_team_cap==requested)best=c->tri_best;
+    else {
+        for(t=2;t<=requested;t++) {
+            double gain=-4096.0*t;
+            for(l=0;l<levels;l++) {
+                LIS_INT width=c->level_offset[l+1]-c->level_offset[l];
+                double g=tri_gain(&c->tri_cost[l],width,t);
+                if(g>0.0)gain+=g;
+                g=tri_gain(&c->tri_cost[levels+l],width,t);
+                if(g>0.0)gain+=g;
+            }
+            if(gain>best_gain){best_gain=gain;best=t;}
+        }
+        c->tri_team_cap=requested;c->tri_best=best;c->tri_reported=0;
+    }
+    if(best<2)return 0;
+#pragma omp parallel num_threads(best)
+    {
+        int pass,team=omp_get_num_threads();
+        for(pass=0;pass<2;pass++) {
+            LIS_MATRIX_ILU F=pass?p->U:p->L;
+            const LIS_SCALAR *d=pass?p->D->value:NULL;
+            const initial_level_cost *cost=c->tri_cost+(pass?levels:0);
+            LIS_INT lev=pass?levels-1:0,dir=pass?-1:1;
+            while(lev>=0 && lev<levels) {
+                LIS_INT begin=c->level_offset[lev],end=c->level_offset[lev+1];
+                LIS_INT pos;
+                if(tri_gain(&cost[lev],end-begin,team)>0.0) {
+#pragma omp for schedule(static)
+                    for(pos=begin;pos<end;pos++)tri_row(F,d,x,c->level_rows[pos]);
+                    lev+=dir;
+                } else {
+                    LIS_INT first=lev,last;
+                    do {lev+=dir;}
+                    while(lev>=0 && lev<levels &&
+                          tri_gain(&cost[lev],c->level_offset[lev+1]-c->level_offset[lev],team)<=0.0);
+                    last=lev-dir;
+#pragma omp single
+                    {
+                        LIS_INT v=first;
+                        for(;;v+=dir) {
+                            for(pos=c->level_offset[v];pos<c->level_offset[v+1];pos++)
+                                tri_row(F,d,x,c->level_rows[pos]);
+                            if(v==last)break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+#ifdef LIS_ILUTP_EXPERIMENTAL_INITIAL_TRACE
+    if(!c->tri_reported)printf("TRIANGULAR_PLAN n=%d requested=%d selected=%d ran=1\n",
+                               (int)c->n,requested,best);
+#endif
+    c->tri_reported=1;
+    return 1;
+}
+#endif
 #endif
 #endif
 
@@ -357,6 +480,9 @@ void lis_ilutp_reuse_destroy(LIS_ILUTP_REUSE c) {
     free(c->level_offset);free(c->level_rows);
 #ifdef LIS_ILUTP_EXPERIMENTAL_PARALLEL_INITIAL
     free(c->numeric_cost);
+#ifdef LIS_ILUTP_EXPERIMENTAL_PARALLEL_SOLVE
+    free(c->tri_cost);
+#endif
 #endif
 #endif
     free(c->ptr);free(c->index);free(c);

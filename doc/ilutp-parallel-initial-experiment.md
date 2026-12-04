@@ -70,3 +70,18 @@ summaries and levels. A value-only update cannot invalidate these
 structural estimates. Scratch and group error buffers remain per call;
 optional allocation failures still fall back before writes. The original
 refresh scheduler remains available when this extra flag is omitted.
+
+## Experimental parallel triangular substitution
+
+Define `LIS_ILUTP_EXPERIMENTAL_PARALLEL_SOLVE` with the initial flag.
+Only ordinary (non-adjoint) application of valid symbolic complete-fill
+factors in reuse mode 2 is eligible. Forward gather uses L dependency
+levels; backward gather uses the same levels in reverse because U's
+pattern is the structural transpose of L. Row arithmetic is unchanged.
+Each group has a single implicit barrier; narrow/unprofitable groups
+run on one worker. Per-level triangular work summaries and the selected
+team are cached in the private session; optional allocation failure,
+nested parallel context or insufficient work retains the serial path.
+Adjoint substitution, symbolic construction, and permutation/scaling
+remain serial. No new public API or option. The cost thresholds remain
+experimental and may not improve end-to-end solve time.
