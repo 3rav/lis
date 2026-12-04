@@ -1,7 +1,7 @@
 name: Symbolic complete-fill LU regression
 on:
   push:
-    branches: [feature/ilutp-symbolic-refactor]
+    branches: [ci/pr-native-nested-dissection-v2-20261204]
     paths:
       - 'src/precon/**'
       - 'src/solver/**'
@@ -46,6 +46,10 @@ jobs:
             flags: ''
             cflags: '-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer'
             ldflags: '-fsanitize=address,undefined'
+          - mode: sanitizer-openmp
+            flags: '--enable-omp'
+            cflags: '-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer'
+            ldflags: '-fopenmp -fsanitize=address,undefined -no-pie'
     env:
       OMP_NUM_THREADS: '1'
       OMP_DYNAMIC: 'FALSE'
