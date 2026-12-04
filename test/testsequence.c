@@ -273,6 +273,173 @@ done:
     return failed;
 }
 
+#if defined(LIS_ILUTP_EXPERIMENTAL_ADAPTIVE_PACKED_SEQUENCE) && defined(LIS_ILUTP_EXPERIMENTAL_PACKED_REFRESH) && defined(LIS_ILUTP_EXPERIMENTAL_DIRECT_FP32) && defined(LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN) && !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+static int check_adaptive_packed_pilot(void)
+{
+    const LIS_INT n=24;
+    const char *options="-i fgmres -p ilut -ilutp 2 -ilutp_full 0 -ilutp_threshold 0 -ilutp_full_limit 10000 -ilutp_symbolic 2 -ilutp_md 1 -ilutp_reuse 1 -scale none -tol 1e-10 -maxiter 40 -restart 32 -print mem";
+    LIS_MATRIX a=NULL;
+    LIS_VECTOR b=NULL,x=NULL,r=NULL;
+    LIS_SOLVER s=NULL,ref=NULL;
+    LIS_SEQUENCE_DIAGNOSTICS diag;
+    LIS_PRECON factor=NULL;
+    LIS_INT i,status,iter;
+    LIS_REAL r4,r8,bn,rn;
+    int failed=1;
+    if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8)return 0;
+    AUTO_OK(lis_matrix_create(LIS_COMM_WORLD,&a));
+    AUTO_OK(lis_matrix_set_size(a,0,n));
+    for(i=0;i<n;i++)AUTO_OK(lis_matrix_set_value(LIS_INS_VALUE,i,i,1.0,a));
+    AUTO_OK(lis_matrix_set_type(a,LIS_MATRIX_CSR));AUTO_OK(lis_matrix_assemble(a));
+    AUTO_OK(lis_vector_duplicate(a,&b));AUTO_OK(lis_vector_duplicate(a,&x));AUTO_OK(lis_vector_duplicate(a,&r));
+    AUTO_OK(lis_vector_set_all(1,b));AUTO_OK(lis_vector_set_all(0,x));
+    AUTO_OK(lis_solver_create(&s));AUTO_OK(lis_solver_set_option((char*)options,s));
+    AUTO_OK(lis_solver_set_sequence_policy(s,LIS_SEQUENCE_POLICY_AUTO));
+    AUTO_OK(lis_solver_set_sequence_precon_refresh_policy(s,LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP));
+    AUTO_OK(lis_solver_set_sequence_precon_max_age(s,3));
+    AUTO_OK(lis_solve_sequence(a,b,x,s));AUTO_OK(lis_solver_get_status(s,&status));AUTO_CHECK(status==LIS_SUCCESS);
+    factor=s->sequence_precon;AUTO_CHECK(factor&&factor->ilutp_reuse&&factor->ilutp_fp32_l&&factor->ilutp_fp32_u);
+    /* Independent reference owns its own identity factor. */
+    AUTO_OK(lis_solver_create(&ref));AUTO_OK(lis_solver_set_option((char*)options,ref));
+    AUTO_OK(lis_vector_set_all(0,x));AUTO_OK(lis_solve_sequence(a,b,x,ref));
+    AUTO_OK(lis_solver_get_status(ref,&status));AUTO_CHECK(status==LIS_SUCCESS&&ref->sequence_precon);
+    for(i=0;i<n;i++)a->value[a->ptr[i]]=pow(1000.0,(double)i/(n-1));
+    AUTO_OK(lis_matrix_mark_values_changed(a));
+    AUTO_OK(lis_vector_set_all(0,x));AUTO_OK(lis_solve_kernel(a,b,x,ref,ref->sequence_precon));
+    AUTO_OK(lis_solver_get_status(ref,&status));AUTO_OK(lis_solver_get_iter(ref,&iter));
+    AUTO_CHECK(status==LIS_SUCCESS&&iter>8&&iter<=40);
+    r4=ref->rhistory[4];r8=ref->rhistory[8];
+    AUTO_CHECK(isfinite((double)r4)&&isfinite((double)r8)&&r4>0&&r8>0.25*r4);
+    printf("PILOT_REFERENCE iter=%d r4=%.12g r8=%.12g ratio=%.12g\n",(int)iter,(double)r4,(double)r8,(double)(r8/r4));
+    AUTO_OK(lis_vector_set_all(0,x));AUTO_OK(lis_solve_sequence(a,b,x,s));
+    AUTO_OK(lis_solver_get_status(s,&status));AUTO_OK(lis_solver_get_sequence_diagnostics(s,&diag));
+    AUTO_CHECK(status==LIS_SUCCESS&&diag.attempts==2&&diag.retries==1&&diag.first_retcode==LIS_MAXITER);
+    AUTO_CHECK(s->sequence_precon==factor&&s->sequence_precon_age==0&&s->sequence_precon_value_generation==a->value_generation);
+    AUTO_OK(lis_matvec(a,x,r));AUTO_OK(lis_vector_axpy(-1,b,r));AUTO_OK(lis_vector_nrm2(b,&bn));AUTO_OK(lis_vector_nrm2(r,&rn));
+    AUTO_CHECK(bn>0&&rn/bn<1e-10);
+    puts("ADAPTIVE_PACKED_PILOT_STOP PASSED");
+    /* Multiple right-hand sides at the same changed generation consume age.
+     * Switching either policy must not carry the old age or factors over. */
+    for(i=0;i<n;i++)a->value[a->ptr[i]]*=1.01;
+    AUTO_OK(lis_matrix_mark_values_changed(a));
+    for(i=1;i<=2;i++) {
+        AUTO_OK(lis_vector_set_all(i,b));AUTO_OK(lis_vector_set_all(0,x));
+        AUTO_OK(lis_solve_sequence(a,b,x,s));AUTO_OK(lis_solver_get_status(s,&status));
+        AUTO_CHECK(status==LIS_SUCCESS&&s->sequence_precon==factor&&s->sequence_precon_age==i);
+    }
+    AUTO_OK(lis_solver_set_sequence_precon_refresh_policy(s,LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP));
+    AUTO_CHECK(s->sequence_precon==factor&&s->sequence_precon_age==2);
+    AUTO_OK(lis_solver_set_sequence_precon_refresh_policy(s,LIS_SEQUENCE_PRECON_REFRESH_FROZEN_PATTERN));
+    AUTO_CHECK(!s->sequence_precon&&!s->precon&&s->sequence_precon_age==0);
+    AUTO_OK(lis_vector_set_all(0,x));AUTO_OK(lis_solve_sequence(a,b,x,s));
+    AUTO_OK(lis_solver_get_status(s,&status));AUTO_CHECK(status==LIS_SUCCESS&&s->sequence_precon);
+    AUTO_OK(lis_solver_set_sequence_precon_refresh_policy(s,LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP));
+    AUTO_CHECK(!s->sequence_precon&&!s->precon&&s->sequence_precon_age==0);
+    AUTO_OK(lis_vector_set_all(0,x));AUTO_OK(lis_solve_sequence(a,b,x,s));
+    AUTO_OK(lis_solver_get_status(s,&status));AUTO_CHECK(status==LIS_SUCCESS&&s->sequence_precon);
+    for(i=0;i<n;i++)a->value[a->ptr[i]]*=1.01;
+    AUTO_OK(lis_matrix_mark_values_changed(a));AUTO_OK(lis_vector_set_all(0,x));
+    AUTO_OK(lis_solve_sequence(a,b,x,s));AUTO_OK(lis_solver_get_status(s,&status));
+    AUTO_CHECK(status==LIS_SUCCESS&&s->sequence_precon_age==1);
+    AUTO_OK(lis_solver_set_sequence_policy(s,LIS_SEQUENCE_POLICY_AUTO));
+    AUTO_CHECK(s->sequence_precon&&s->sequence_precon_age==1);
+    AUTO_OK(lis_solver_set_sequence_policy(s,LIS_SEQUENCE_POLICY_MANUAL));
+    AUTO_CHECK(!s->sequence_precon&&!s->precon&&s->sequence_precon_age==0);
+    AUTO_OK(lis_solver_set_sequence_precon_refresh_policy(s,LIS_SEQUENCE_PRECON_REFRESH_FROZEN_PATTERN));
+    AUTO_OK(lis_vector_set_all(0,x));AUTO_OK(lis_solve_sequence(a,b,x,s));
+    AUTO_OK(lis_solver_get_status(s,&status));AUTO_CHECK(status==LIS_SUCCESS&&s->sequence_precon&&s->sequence_precon_age==0);
+    puts("ADAPTIVE_PACKED_POLICY_TRANSITIONS PASSED");failed=0;
+done:
+    if(ref)lis_solver_destroy(ref);if(s)lis_solver_destroy(s);
+    if(b)lis_vector_destroy(b);if(x)lis_vector_destroy(x);if(r)lis_vector_destroy(r);if(a)lis_matrix_destroy(a);
+    return failed;
+}
+
+
+/* Nonempty packed factors, bounded-age refresh and failed-update rebuild.
+ * Value-generation changes must be reported by the caller. */
+static int check_adaptive_packed_sequence(void)
+{
+    LIS_MATRIX a=NULL;
+    LIS_VECTOR b=NULL,x=NULL,t=NULL,r=NULL;
+    LIS_SOLVER s=NULL;
+    LIS_PRECON factor=NULL;
+    LIS_SEQUENCE_DIAGNOSTICS diag;
+    LIS_UNSIGNED_INT generation=0;
+    LIS_SCALAR saved[46];
+    float *lv=NULL,*uv=NULL;
+    LIS_INT i,k,step,status,rc;
+    LIS_REAL bn,rn;
+    int failed=1;
+    if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8)return 0;
+    AUTO_OK(lis_matrix_create(LIS_COMM_WORLD,&a));
+    AUTO_OK(lis_matrix_set_size(a,0,16));
+    for(i=0;i<16;i++){
+        if(i)AUTO_OK(lis_matrix_set_value(LIS_INS_VALUE,i,i-1,-1.0,a));
+        AUTO_OK(lis_matrix_set_value(LIS_INS_VALUE,i,i,6.0+i*0.1,a));
+        if(i<15)AUTO_OK(lis_matrix_set_value(LIS_INS_VALUE,i,i+1,-0.5,a));
+    }
+    AUTO_OK(lis_matrix_set_type(a,LIS_MATRIX_CSR));AUTO_OK(lis_matrix_assemble(a));
+    AUTO_CHECK(a->nnz==46);
+    AUTO_OK(lis_vector_duplicate(a,&b));AUTO_OK(lis_vector_duplicate(a,&x));
+    AUTO_OK(lis_vector_duplicate(a,&t));AUTO_OK(lis_vector_duplicate(a,&r));
+    for(i=0;i<16;i++)t->value[i]=0.5+i*0.13;
+    AUTO_OK(lis_solver_create(&s));
+    AUTO_OK(lis_solver_set_option("-i fgmres -p ilut -ilutp 2 -ilutp_full 0 -ilutp_threshold 0 -ilutp_full_limit 10000 -ilutp_symbolic 2 -ilutp_md 2 -ilutp_reuse 1 -scale none -tol 1e-12 -maxiter 40 -restart 20 -print none",s));
+    AUTO_OK(lis_solver_set_sequence_policy(s,LIS_SEQUENCE_POLICY_AUTO));
+    AUTO_OK(lis_solver_set_sequence_precon_refresh_policy(s,LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP));
+    AUTO_OK(lis_solver_set_sequence_precon_max_age(s,1));
+    for(step=0;step<3;step++){
+        if(step){
+            for(k=0;k<a->nnz;k++)a->value[k]*=2.0;
+            AUTO_OK(lis_matrix_mark_values_changed(a));
+        }
+        AUTO_OK(lis_matvec(a,t,b));AUTO_OK(lis_vector_set_all(0,x));
+        AUTO_OK(lis_solve_sequence(a,b,x,s));AUTO_OK(lis_solver_get_status(s,&status));
+        AUTO_OK(lis_solver_get_sequence_diagnostics(s,&diag));
+        AUTO_CHECK(status==LIS_SUCCESS&&diag.true_residual_valid&&diag.true_relative_residual<=1e-12);
+        AUTO_CHECK(s->sequence_precon&&s->sequence_precon->ilutp_reuse&&s->sequence_precon->ilutp_symbolic_valid);
+        if(!step){
+            factor=s->sequence_precon;generation=a->value_generation;
+            lv=factor->ilutp_fp32_l;uv=factor->ilutp_fp32_u;
+            AUTO_CHECK(lv&&uv);
+        }
+        AUTO_CHECK(s->sequence_precon==factor&&factor->ilutp_fp32_l==lv&&factor->ilutp_fp32_u==uv);
+        AUTO_CHECK(s->sequence_precon_age==(step==1?1:0));
+        AUTO_CHECK(s->sequence_precon_value_generation==(step==1?generation:a->value_generation));
+        AUTO_CHECK(diag.attempts==1&&diag.retries==0);
+        AUTO_OK(lis_matvec(a,x,r));AUTO_OK(lis_vector_axpy(-1,b,r));
+        AUTO_OK(lis_vector_nrm2(b,&bn));AUTO_OK(lis_vector_nrm2(r,&rn));
+        AUTO_CHECK(bn>0&&isfinite((double)rn)&&rn/bn<1e-12);
+    }
+    /* Force eager refresh at age limit; zero pivots must retire state. */
+    for(k=0;k<a->nnz;k++){saved[k]=a->value[k];a->value[k]=0;}
+    AUTO_OK(lis_matrix_mark_values_changed(a));
+    s->sequence_precon_age=s->sequence_precon_max_age;
+    AUTO_OK(lis_vector_set_all(1,b));AUTO_OK(lis_vector_set_all(0,x));
+    rc=lis_solve_sequence(a,b,x,s);AUTO_OK(lis_solver_get_status(s,&status));
+    AUTO_CHECK((rc!=LIS_SUCCESS||status!=LIS_SUCCESS)&&!s->sequence_precon&&!s->precon);
+    for(k=0;k<a->nnz;k++)a->value[k]=saved[k];
+    AUTO_OK(lis_matrix_mark_values_changed(a));AUTO_OK(lis_matvec(a,t,b));AUTO_OK(lis_vector_set_all(0,x));
+    AUTO_OK(lis_solve_sequence(a,b,x,s));AUTO_OK(lis_solver_get_status(s,&status));
+    AUTO_CHECK(status==LIS_SUCCESS&&s->sequence_precon&&s->sequence_precon->ilutp_symbolic_valid);
+    factor=s->sequence_precon;
+    AUTO_OK(lis_solver_set_option("-ilutp_reuse 0",s));
+    AUTO_CHECK(lis_solve_sequence(a,b,x,s)==LIS_ERR_NOT_IMPLEMENTED&&s->sequence_precon==factor);
+    AUTO_OK(lis_solver_set_option("-ilutp_reuse 1",s));
+    AUTO_OK(lis_vector_set_all(0,b));AUTO_OK(lis_vector_set_all(0,x));
+    AUTO_OK(lis_solve_sequence(a,b,x,s));AUTO_OK(lis_solver_get_status(s,&status));
+    AUTO_OK(lis_solver_get_sequence_diagnostics(s,&diag));
+    AUTO_CHECK(status==LIS_SUCCESS&&diag.true_residual_valid&&diag.true_relative_residual==0);
+    puts("ADAPTIVE_PACKED_SEQUENCE PASSED");failed=0;
+done:
+    if(s)lis_solver_destroy(s);
+    if(b)lis_vector_destroy(b);if(x)lis_vector_destroy(x);
+    if(t)lis_vector_destroy(t);if(r)lis_vector_destroy(r);if(a)lis_matrix_destroy(a);
+    return failed;
+}
+#endif
+
 #undef AUTO_OK
 #undef AUTO_CHECK
 #else
@@ -1934,6 +2101,10 @@ cleanup:
 
 	failed |= check_adaptive_ilutp();
 	failed |= check_adaptive_ilutp_pilot();
+#if defined(LIS_ILUTP_EXPERIMENTAL_ADAPTIVE_PACKED_SEQUENCE) && defined(LIS_ILUTP_EXPERIMENTAL_PACKED_REFRESH) && defined(LIS_ILUTP_EXPERIMENTAL_DIRECT_FP32) && defined(LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN) && !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+    failed |= check_adaptive_packed_pilot();
+    failed |= check_adaptive_packed_sequence();
+#endif
 	failed |= check_native_nd_solver();
 	lis_finalize();
 

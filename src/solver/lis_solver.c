@@ -2830,6 +2830,19 @@ static LIS_INT lis_solver_check_user_matrix(LIS_MATRIX A, LIS_SOLVER solver,
 	return LIS_SUCCESS;
 }
 
+/* Keep packed AUTO opt-in independent of the existing full FP64 policy.
+ * The remainder of the sequence validation enforces the common solver,
+ * matrix, scaling and tolerance restrictions. */
+static int lis_sequence_packed_mode(LIS_SOLVER s)
+{
+#if defined(LIS_ILUTP_EXPERIMENTAL_ADAPTIVE_PACKED_SEQUENCE) && defined(LIS_ILUTP_EXPERIMENTAL_PACKED_REFRESH) && defined(LIS_ILUTP_EXPERIMENTAL_DIRECT_FP32) && defined(LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN) && !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+    return s->ilutp_enabled==LIS_ILUTP_FP32 && !s->ilutp_full &&
+        s->ilutp_symbolic==2 && s->ilutp_reuse==1 &&
+        s->ilutp_md>=1 && s->ilutp_md<=3 && s->ilutp_full_limit>0;
+#else
+    (void)s;return 0;
+#endif
+}
 static LIS_INT lis_solver_sequence_precon_config_matches(
 	LIS_SOLVER solver)
 {
@@ -3072,7 +3085,9 @@ LIS_INT lis_solver_sequence_prepare_precon(
               solver->sequence_policy==LIS_SEQUENCE_POLICY_AUTO &&
               precon_type==LIS_PRECON_TYPE_ILUT &&
               solver->sequence_precon->ilutp_reuse &&
-              !solver->sequence_precon->ilutp_fp32_l && !solver->sequence_precon->ilutp_fp32_u &&
+              ((!solver->sequence_precon->ilutp_fp32_l && !solver->sequence_precon->ilutp_fp32_u) ||
+               (lis_sequence_packed_mode(solver) && solver->sequence_precon->ilutp_fp32_l &&
+                solver->sequence_precon->ilutp_fp32_u)) &&
               solver->sequence_precon->ilutp_symbolic_valid &&
               solver->sequence_precon_age<solver->sequence_precon_max_age)
            {
@@ -4145,13 +4160,14 @@ LIS_INT lis_solve_sequence_with_precon_matrix(
            solver->options[LIS_OPTIONS_ADDS] || solver->nullspace_dim ||
            solver->near_nullspace_dim || solver->near_nullspace_balanced ||
            solver->setup || solver->convergence || solver->monitor ||
-           solver->ilutp_enabled!=LIS_ILUTP_FP64 || !solver->ilutp_full ||
-           !solver->ilutp_symbolic || !solver->ilutp_md || !solver->ilutp_reuse ||
+           (!(solver->ilutp_enabled==LIS_ILUTP_FP64 && solver->ilutp_full &&
+              solver->ilutp_symbolic && solver->ilutp_md && solver->ilutp_reuse) &&
+            !lis_sequence_packed_mode(solver)) ||
            solver->ilutp_threshold!=0.0 || solver->ilut_rcm || solver->ilut_row_scale ||
            solver->ilut_equil || solver->ilut_ras_overlap>=0 || solver->ilut_schur ||
            solver->precon_half_mode!=LIS_PRECON_HALF_OFF)
         {
-            LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,"adaptive symbolic ILUTP requires AUTO FGMRES/full MD reuse, unscaled real-double serial CSR and positive max age");
+            LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,"adaptive symbolic ILUTP requires AUTO FGMRES, compatible symbolic reuse, unscaled real-double serial CSR and positive max age");
             solver->retcode=LIS_ERR_NOT_IMPLEMENTED;
             return LIS_ERR_NOT_IMPLEMENTED;
         }
