@@ -1,0 +1,46 @@
+name: Public sparse matrix qualification
+on:
+  push:
+    branches: [experiment/ilutp-public-matrix-qualification]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  public:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [bcsstk01, bcsstk14, bcsstk18, c-55, aug2d]
+        ranking: [index, numeric]
+    env:
+      OMP_NUM_THREADS: '1'
+      OMP_DYNAMIC: 'FALSE'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y build-essential autoconf automake libtool libtool-bin time python3 curl
+      - name: Build bounded packed worker
+        run: |
+          set -euxo pipefail
+          FLAGS="-O2 -g -DLIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN -DLIS_ILUTP_EXPERIMENTAL_DIRECT_FP32 -DLIS_ILUTP_EXPERIMENTAL_PARALLEL_PACKED -DLIS_ILUTP_EXPERIMENTAL_PARALLEL_PACKED_SOLVE -DLIS_ILUTP_EXPERIMENTAL_FAST_REACH -DLIS_ILUTP_EXPERIMENTAL_BUDGET_ORDER -DLIS_ILUTP_EXPERIMENTAL_ADAPTIVE_FILL -DLIS_ILUTP_EXPERIMENTAL_PACKED_REFRESH -DLIS_ILUTP_EXPERIMENTAL_CACHED_PACKED_REFRESH -DLIS_ILUTP_EXPERIMENTAL_ADAPTIVE_PACKED_SEQUENCE"
+          if [[ "${{ matrix.ranking }}" == numeric ]]; then FLAGS="$FLAGS -DLIS_ILUTP_EXPERIMENTAL_NUMERIC_FILL"; fi
+          CFLAGS="$FLAGS" LDFLAGS="-fopenmp" ./configure --enable-test --disable-fortran --disable-f90 --disable-saamg --disable-mpi --disable-shared --enable-omp
+          make -j2
+          gcc $FLAGS -fopenmp -DHAVE_CONFIG_H -Iinclude -Wall -Wextra -Werror tools/ilutp_budget_worker.c src/.libs/liblis.a -lm -o budget-worker
+          python3 tools/test_ilutp_budget_tune.py
+      - name: Public matrix trials
+        run: |
+          set -euxo pipefail
+          python3 tools/qualify_public_ilutp.py "${{ matrix.name }}" --worker ./budget-worker --workdir public-results --ranking "${{ matrix.ranking }}" --memory-gib 2 --timeout 45 --threads 1 4 --multipliers 1 4 16 --repetitions 2 --tol 1e-10
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: public-${{ matrix.name }}-${{ matrix.ranking }}
+          path: public-results/*.json
+          if-no-files-found: warn

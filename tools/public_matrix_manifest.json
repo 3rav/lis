@@ -1,0 +1,52 @@
+[
+  {
+    "group": "HB",
+    "name": "bcsstk01",
+    "n": 48,
+    "nnz": 400,
+    "kind": "SPD stiffness",
+    "condition": 882336.3,
+    "source": "https://sparse.tamu.edu/HB/bcsstk01",
+    "archive": "https://suitesparse-collection-website.herokuapp.com/MM/HB/bcsstk01.tar.gz"
+  },
+  {
+    "group": "HB",
+    "name": "bcsstk14",
+    "n": 1806,
+    "nnz": 63454,
+    "kind": "SPD stiffness",
+    "condition": 11923240000,
+    "source": "https://sparse.tamu.edu/HB/bcsstk14",
+    "archive": "https://suitesparse-collection-website.herokuapp.com/MM/HB/bcsstk14.tar.gz"
+  },
+  {
+    "group": "HB",
+    "name": "bcsstk18",
+    "n": 11948,
+    "nnz": 149090,
+    "kind": "SPD stiffness",
+    "condition": 345999500000,
+    "source": "https://sparse.tamu.edu/HB/bcsstk18",
+    "archive": "https://suitesparse-collection-website.herokuapp.com/MM/HB/bcsstk18.tar.gz"
+  },
+  {
+    "group": "GHS_indef",
+    "name": "c-55",
+    "n": 32780,
+    "nnz": 403450,
+    "kind": "full-rank indefinite",
+    "condition": 474433400,
+    "source": "https://sparse.tamu.edu/GHS_indef/c-55",
+    "archive": "https://suitesparse-collection-website.herokuapp.com/MM/GHS_indef/c-55.tar.gz"
+  },
+  {
+    "group": "GHS_indef",
+    "name": "aug2d",
+    "n": 29008,
+    "nnz": 76832,
+    "kind": "rank deficient",
+    "condition": 4.14321e+39,
+    "source": "https://sparse.tamu.edu/GHS_indef/aug2d",
+    "archive": "https://suitesparse-collection-website.herokuapp.com/MM/GHS_indef/aug2d.tar.gz"
+  }
+]
