@@ -154,6 +154,9 @@ static LIS_INT lis_ilutp_numeric_row(LIS_MATRIX A,LIS_MATRIX_ILU L,LIS_MATRIX_IL
         }
     return LIS_SUCCESS;
 }
+#if defined(LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN) && defined(LIS_ILUTP_EXPERIMENTAL_FAST_REACH)
+#include "lis_ilut_bounded_reach.inc"
+#endif
 #ifdef LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN
 /* A fixed incomplete pattern requires masked updates. The complete-fill
  * kernel assumes closure, so using it here would leave stale workspace.
@@ -427,6 +430,14 @@ static LIS_INT lis_ilutp_full_symbolic(LIS_MATRIX A,LIS_PRECON precon,uint64_t l
     LIS_VECTOR D=NULL;
     LIS_SCALAR *w=NULL;
     uint64_t used=0;
+#if defined(LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN) && defined(LIS_ILUTP_EXPERIMENTAL_FAST_REACH)
+    lis_bounded_reach_plan fast_plan={0};
+    int fast_reach=0;
+#endif
+#ifdef LIS_ILUTP_EXPERIMENTAL_REACH_TRACE
+    uint64_t full_visits=0;
+    double symbolic_start=lis_wtime();
+#endif
 #if defined(LIS_ILUTP_EXPERIMENTAL_DIRECT_FP32) && !defined(USE_MPI)
     float *lv=NULL,*uv=NULL;
     size_t *up=NULL,half;
@@ -471,6 +482,15 @@ static LIS_INT lis_ilutp_full_symbolic(LIS_MATRIX A,LIS_PRECON precon,uint64_t l
     w=lis_malloc((size_t)n*sizeof(*w),"symbolic LU workspace");
     if(!parent||!mark||!reach||!count||!perm||!w) {err=LIS_OUT_OF_MEMORY;goto done;}
     for(i=0;i<n;i++) {parent[i]=-1; mark[i]=-1; count[i]=0; perm[i]=i; w[i]=0;}
+#if defined(LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN) && defined(LIS_ILUTP_EXPERIMENTAL_FAST_REACH)
+    if(bounded) {
+        /* Zero optional budget needs no elimination tree at all. */
+        fast_reach=!extra || !br_build(n,A->ptr,A->index,parent,mark,&fast_plan);
+        /* br_build borrows mark for ancestor compression. Reset it
+         * before row selection, and reset parent on allocation fallback. */
+        for(i=0;i<n;i++){mark[i]=-1;if(!fast_reach)parent[i]=-1;}
+    }
+#endif
     if((err=lis_matrix_ilu_create(n,1,&L)) || (err=lis_matrix_ilu_create(n,1,&U)) ||
        (err=lis_matrix_ilu_setCR(L)) || (err=lis_matrix_ilu_setCR(U)) ||
        (err=lis_vector_duplicate(A,&D))) goto done;
@@ -479,6 +499,15 @@ static LIS_INT lis_ilutp_full_symbolic(LIS_MATRIX A,LIS_PRECON precon,uint64_t l
     /* Compute elimination tree and each lower row pattern. Every visited
      * node is a structural lower entry. Parent always exceeds child. */
     for(i=0;i<n;i++) {
+#if defined(LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN) && defined(LIS_ILUTP_EXPERIMENTAL_FAST_REACH)
+        if(fast_reach) {
+            uint64_t quota=extra/(uint64_t)n+((uint64_t)i<extra%(uint64_t)n);
+            m=br_row(&fast_plan,parent,A->ptr,A->index,i,quota,mark,reach);
+            if(m<0){err=LIS_ERR_ILL_ARG;goto done;}
+            if(m)qsort(reach,(size_t)m,sizeof(*reach),lis_ilutp_cmp_index);
+        } else
+#endif
+        {
         m=0; mark[i]=i;
         for(k=A->ptr[i];k<A->ptr[i+1] && A->index[k]<i;k++) {
             j=A->index[k];
@@ -488,6 +517,9 @@ static LIS_INT lis_ilutp_full_symbolic(LIS_MATRIX A,LIS_PRECON precon,uint64_t l
                 j=parent[j];
             }
         }
+#ifdef LIS_ILUTP_EXPERIMENTAL_REACH_TRACE
+        full_visits+=(uint64_t)m;
+#endif
         if(m)qsort(reach,(size_t)m,sizeof(*reach),lis_ilutp_cmp_index);
 #ifdef LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN
         if(bounded) {
@@ -495,6 +527,7 @@ static LIS_INT lis_ilutp_full_symbolic(LIS_MATRIX A,LIS_PRECON precon,uint64_t l
             m=lis_ilutp_bounded_trim(A,i,reach,m,quota);
         }
 #endif
+        }
         if((uint64_t)m>(limit-used)/2) {err=LIS_OUT_OF_MEMORY;goto done;}
         used+=2*(uint64_t)m;
         if(m) {
@@ -516,6 +549,20 @@ static LIS_INT lis_ilutp_full_symbolic(LIS_MATRIX A,LIS_PRECON precon,uint64_t l
     for(i=0;i<n;i++) for(t=0;t<L->nnz[i];t++) {
         j=L->index[i][t]; U->index[j][count[j]++]=i;
     }
+#ifdef LIS_ILUTP_EXPERIMENTAL_REACH_TRACE
+    printf("REACH_PHASE n=%d fill=%llu full_visits=%llu seconds=%.9f",
+        (int)n,(unsigned long long)used,(unsigned long long)full_visits,lis_wtime()-symbolic_start);
+#if defined(LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN) && defined(LIS_ILUTP_EXPERIMENTAL_FAST_REACH)
+    printf(" fast=%d segments=%llu heap_pops=%llu",fast_reach,
+        (unsigned long long)fast_plan.segments,(unsigned long long)fast_plan.pops);
+#else
+    printf(" fast=0 segments=0 heap_pops=0");
+#endif
+    putchar('\n');
+#endif
+#if defined(LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN) && defined(LIS_ILUTP_EXPERIMENTAL_FAST_REACH)
+    br_destroy(&fast_plan);
+#endif
 #if defined(LIS_ILUTP_EXPERIMENTAL_DIRECT_FP32) && !defined(USE_MPI)
     if(packed32) {
         if(used/2>SIZE_MAX/sizeof(float)||(size_t)n>=SIZE_MAX/sizeof(*up)) {
@@ -558,6 +605,9 @@ static LIS_INT lis_ilutp_full_symbolic(LIS_MATRIX A,LIS_PRECON precon,uint64_t l
     precon->ilutp_symbolic_factor=1;
     precon->ilutp_symbolic_valid=1;
  done:
+#if defined(LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN) && defined(LIS_ILUTP_EXPERIMENTAL_FAST_REACH)
+    br_destroy(&fast_plan);
+#endif
 #if defined(LIS_ILUTP_EXPERIMENTAL_DIRECT_FP32) && !defined(USE_MPI)
     lis_free(lv);lis_free(uv);lis_free(up);
 #endif
