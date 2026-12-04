@@ -1,0 +1,91 @@
+name: Experimental parallel initial numeric factorization
+on:
+  push:
+    branches: [experiment/ilutp-parallel-initial-factorization]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: serial
+            flags: ''
+            cflags: '-O2 -g'
+            ldflags: ''
+          - mode: openmp
+            flags: '--enable-omp'
+            cflags: '-O2 -g'
+            ldflags: '-fopenmp'
+          - mode: sanitizer
+            flags: ''
+            cflags: '-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer'
+            ldflags: '-fsanitize=address,undefined -no-pie'
+          - mode: sanitizer-openmp
+            flags: '--enable-omp'
+            cflags: '-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer'
+            ldflags: '-fopenmp -fsanitize=address,undefined -no-pie'
+    env:
+      OMP_NUM_THREADS: '1'
+      OMP_DYNAMIC: 'FALSE'
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y build-essential autoconf automake libtool libtool-bin
+      - name: Build experimental library and tests
+        env:
+          CONFIGURE_OPTIONS: ${{ matrix.flags }}
+          CFLAGS: ${{ matrix.cflags }} -DLIS_ILUTP_EXPERIMENTAL_PARALLEL_INITIAL -DLIS_ILUTP_EXPERIMENTAL_INITIAL_TRACE
+          LDFLAGS: ${{ matrix.ldflags }}
+        run: |
+          set -euxo pipefail
+          ./configure --enable-test --disable-fortran --disable-f90 --disable-saamg --disable-mpi --disable-shared $CONFIGURE_OPTIONS
+          make -j2
+          gcc $CFLAGS $LDFLAGS -DHAVE_CONFIG_H -Iinclude -Wall -Wextra -Werror test/testilutp_parallel_initial.c src/.libs/liblis.a -Wl,--wrap=calloc -lm -o initial-audit
+          gcc $CFLAGS $LDFLAGS -Iinclude -Wall -Wextra -Werror test/test_native_nd_solver.c src/.libs/liblis.a -lm -o nd-solver
+          gcc $CFLAGS $LDFLAGS -Iinclude test/testilutp_symbolic.c src/.libs/liblis.a -Wl,--wrap=lis_precon_create -Wl,--wrap=lis_precon_update_ilut_frozen -lm -o sequence-audit
+      - name: First factorization and numerical equivalence
+        shell: bash
+        run: |
+          set -euxo pipefail
+          threads="1"
+          if [[ "${{ matrix.flags }}" == --enable-omp ]]; then threads="1 2 4 8"; fi
+          for t in $threads; do
+            OMP_NUM_THREADS=$t ./initial-audit 2>&1 | tee "initial-$t.log"
+            test "$(grep -c 'PASS initial graph=' "initial-$t.log")" -eq 12
+            test "$(grep -c 'PASS initial zero pivot cleanup' "initial-$t.log")" -eq 4
+            if [[ "$t" != 1 ]]; then
+              grep -q 'INITIAL_NUMERIC .*reuse=2 parallel_path=1' "initial-$t.log"
+              grep -q 'INITIAL_NUMERIC .*reuse=2 parallel_path=0' "initial-$t.log"
+            fi
+          done
+      - name: Existing ND and refresh regressions
+        run: |
+          set -euxo pipefail
+          ./nd-solver 2>&1 | tee nd.log
+          grep -q 'PASS strict ND win n=1728' nd.log
+          ./sequence-audit 2>&1 | tee refresh.log
+          if [[ "${{ matrix.flags }}" == --enable-omp ]]; then
+            OMP_NUM_THREADS=4 ./sequence-audit 2>&1 | tee refresh-omp4.log
+          fi
+      - name: Standard regression suite
+        run: make -j2 check
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: initial-experiment-${{ matrix.mode }}
+          path: |
+            initial-*.log
+            nd.log
+            refresh*.log
+          if-no-files-found: ignore
