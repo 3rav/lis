@@ -80,12 +80,27 @@ static int run(int ordering,int grid)
             status=lis_precon_update_ilut_frozen(s,p);armed=0;
             OK(status);CK(plan_builds==0&&same(ref,p,n));
             puts("PASS initial plan reused by first refresh");
+#ifdef LIS_ILUTP_EXPERIMENTAL_ADAPTIVE_REFRESH
+            attempted=0;plan_builds=0;fail_scratch=1;armed=1;
+            status=lis_precon_update_ilut_frozen(s,p);armed=0;fail_scratch=0;
+            OK(status);CK(attempted>0&&plan_builds==0&&same(ref,p,n));
+            puts("PASS adaptive refresh scratch failure uses serial fallback");
+#endif
         }
 #endif
         printf("SETUP graph=%s md=%d reuse=2 step=%d scratch_attempts=%d forced_fail=%d seconds=%.9f\n",grid?"grid":"blocks",ordering,(int)step,attempted,step==2,setup);
         fill=0;for(i=0;i<n;i++)fill+=(unsigned long long)p->L->nnz[i]+p->U->nnz[i];
         if(grid&&ordering==2)CK(fill==144534);
         OK(lis_matvec(A,t,b));OK(lis_vector_set_all(0,x));
+        /* Compare ordinary and adjoint preconditioner applications
+         * using identical factors and RHS, without changing the session. */
+        s->precon=p;s->ilutp_reuse=1;
+        OK(lis_psolve_ilut_csr(s,b,r));s->ilutp_reuse=2;
+        OK(lis_psolve_ilut_csr(s,b,x));CK(!memcmp(x->value,r->value,(size_t)n*sizeof(LIS_SCALAR)));
+        s->ilutp_reuse=1;OK(lis_psolveh_ilut_csr(s,b,r));s->ilutp_reuse=2;
+        OK(lis_psolveh_ilut_csr(s,b,x));CK(!memcmp(x->value,r->value,(size_t)n*sizeof(LIS_SCALAR)));
+        s->precon=NULL;puts("PASS triangular and adjoint reference equivalence");
+        OK(lis_vector_set_all(0,x));
         OK(lis_solve_kernel(A,b,x,s,p));OK(lis_solver_get_status(s,&status));CK(status==LIS_SUCCESS);
         OK(lis_matvec(A,x,r));OK(lis_vector_axpy(-1,b,r));OK(lis_vector_nrm2(b,&bn));OK(lis_vector_nrm2(r,&rn));CK(bn>0&&isfinite(rn)&&rn/bn<1e-12);
         OK(lis_vector_copy(x,r));OK(lis_vector_axpy(-1,t,r));OK(lis_vector_nrm2(r,&en));OK(lis_vector_nrm2(t,&tn));CK(tn>0&&isfinite(en)&&en/tn<1e-11);

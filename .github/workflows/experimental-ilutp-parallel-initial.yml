@@ -8,7 +8,7 @@ permissions:
 jobs:
   qualify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
@@ -45,7 +45,7 @@ jobs:
       - name: Build experimental library and tests
         env:
           CONFIGURE_OPTIONS: ${{ matrix.flags }}
-          CFLAGS: ${{ matrix.cflags }} -DLIS_ILUTP_EXPERIMENTAL_PARALLEL_INITIAL -DLIS_ILUTP_EXPERIMENTAL_INITIAL_TRACE
+          CFLAGS: ${{ matrix.cflags }} -DLIS_ILUTP_EXPERIMENTAL_PARALLEL_INITIAL -DLIS_ILUTP_EXPERIMENTAL_ADAPTIVE_REFRESH -DLIS_ILUTP_EXPERIMENTAL_PARALLEL_SOLVE -DLIS_ILUTP_EXPERIMENTAL_INITIAL_TRACE
           LDFLAGS: ${{ matrix.ldflags }}
         run: |
           set -euxo pipefail
@@ -65,10 +65,13 @@ jobs:
             OMP_NUM_THREADS=$t ./initial-audit 2>&1 | tee "initial-$t.log"
             test "$(grep -c 'PASS initial graph=' "initial-$t.log")" -eq 12
             test "$(grep -c 'PASS initial zero pivot cleanup' "initial-$t.log")" -eq 4
+            test "$(grep -c 'PASS triangular and adjoint reference equivalence' "initial-$t.log")" -eq 12
             if [[ "$t" != 1 ]]; then
               grep -q 'INITIAL_NUMERIC .*reuse=2 parallel_path=1' "initial-$t.log"
               grep -q 'INITIAL_NUMERIC .*reuse=2 parallel_path=0' "initial-$t.log"
               grep -q 'PASS initial plan reused by first refresh' "initial-$t.log"
+              grep -q 'PASS adaptive refresh scratch failure uses serial fallback' "initial-$t.log"
+              grep -q 'REFRESH_PLAN .*cached_cost=1' "initial-$t.log"
             fi
           done
       - name: Existing ND and refresh regressions
@@ -89,7 +92,7 @@ jobs:
           set -euxo pipefail
           { lscpu; nproc; cat /sys/fs/cgroup/cpu.max || true; gcc --version; } > initial-benchmark.log
           for rep in 0 1 2; do
-            for model in blocks grid16 grid20; do
+            for model in blocks grid20 grid24 grid30; do
               for t in 1 2 4 8; do
                 for offset in 0 1 2 3; do
                   mode=$(( (rep+offset)%4 ))
@@ -101,7 +104,9 @@ jobs:
               done
             done
           done
-          test "$(grep -c '^BENCH_RESULT ' initial-benchmark.log)" -eq 144
+          test "$(grep -c '^BENCH_RESULT ' initial-benchmark.log)" -eq 192
+          test "$(grep -c '^BENCH_APPLY ' initial-benchmark.log)" -eq 192
+          grep -q '^TRIANGULAR_PLAN .*ran=1' initial-benchmark.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:

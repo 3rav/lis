@@ -85,3 +85,17 @@ nested parallel context or insufficient work retains the serial path.
 Adjoint substitution, symbolic construction, and permutation/scaling
 remain serial. No new public API or option. The cost thresholds remain
 experimental and may not improve end-to-end solve time.
+
+## Extended qualification
+
+The third experiment repeats the independent-process benchmark for
+blocks and 20^3, 24^3 and 30^3 seven-point grids: 192 processes with
+three certified solves each. Use the same explicit 20 million entry
+cap in every case (a fill cap, not a byte memory cap). On the first
+factorization each process compares ordinary and adjoint application
+with the serial result on identical factors, and reports mean warmed
+ordinary apply time for 12 repetitions per path. The earlier 12M cap
+would reject the previously audited 30^3 MD ordering (12,161,234
+entries). The expanded cap is intentional and affects only this lab
+benchmark. The workflow enables all three experimental flags. Refresh
+allocation fallback and cached-cost reuse are separately checked.

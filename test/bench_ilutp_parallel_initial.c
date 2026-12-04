@@ -14,13 +14,13 @@ int main(int argc,char **argv)
     LIS_VECTOR b=NULL,x=NULL,t=NULL,r=NULL;
     LIS_INT *ptr=NULL,*idx=NULL,i,j,k,n,nz=0,cap,status;
     LIS_SCALAR *val=NULL;
-    int blocks,w,ordering,reuse,step,ret=1,init=0;
+    int blocks,w,ordering,reuse,step,rep,ret=1,init=0;
     char option[128];const char *name;
-    double start,setup=0,refresh=0,solve=0,maxres=0,maxerr=0;
+    double start,setup=0,refresh=0,solve=0,maxres=0,maxerr=0,apply_serial=0,apply_selected=0;
     LIS_REAL bn,rn,en,tn;
     unsigned long long fill=0;
-    if(argc!=4){fprintf(stderr,"usage: %s {blocks|grid16|grid20|grid24} {1|2} {1|2}\n",argv[0]);return 2;}
-    name=argv[1];blocks=!strcmp(name,"blocks");w=!strcmp(name,"grid16")?16:!strcmp(name,"grid20")?20:!strcmp(name,"grid24")?24:0;
+    if(argc!=4){fprintf(stderr,"usage: %s {blocks|grid16|grid20|grid24|grid30} {1|2} {1|2}\n",argv[0]);return 2;}
+    name=argv[1];blocks=!strcmp(name,"blocks");w=!strcmp(name,"grid16")?16:!strcmp(name,"grid20")?20:!strcmp(name,"grid24")?24:!strcmp(name,"grid30")?30:0;
     ordering=atoi(argv[2]);reuse=atoi(argv[3]);
     if((!blocks&&!w)||(ordering!=1&&ordering!=2)||(reuse!=1&&reuse!=2))return 2;
     n=blocks?64*160:w*w*w;
@@ -53,7 +53,7 @@ int main(int argc,char **argv)
     OK(lis_matrix_create(LIS_COMM_WORLD,&A));OK(lis_matrix_set_size(A,0,n));
     OK(lis_matrix_set_csr_external(nz,ptr,idx,val,A));OK(lis_matrix_assemble(A));
     OK(lis_solver_create(&s));
-    OK(lis_solver_set_option("-i fgmres -p ilut -ilutp 1 -ilutp_full 1 -ilutp_threshold 0 -ilutp_full_limit 12000000 -ilutp_symbolic 1 -scale none -tol 1e-12 -maxiter 30 -print none",s));
+    OK(lis_solver_set_option("-i fgmres -p ilut -ilutp 1 -ilutp_full 1 -ilutp_threshold 0 -ilutp_full_limit 20000000 -ilutp_symbolic 1 -scale none -tol 1e-12 -maxiter 30 -print none",s));
     snprintf(option,sizeof(option),"-ilutp_md %d -ilutp_reuse %d",ordering,reuse);
     OK(lis_solver_set_option(option,s));OK(lis_solver_set_matrix(A,s));
     OK(lis_vector_duplicate(A,&b));OK(lis_vector_duplicate(A,&x));OK(lis_vector_duplicate(A,&t));OK(lis_vector_duplicate(A,&r));
@@ -70,6 +70,25 @@ int main(int argc,char **argv)
             for(i=0;i<n;i++)fill+=(unsigned long long)pc->L->nnz[i]+pc->U->nnz[i];
         }
         OK(lis_matvec(A,t,b));OK(lis_vector_set_all(0,x));
+        if(!step) {
+            /* Warm both paths before timing. Reuse 1 forces serial even
+             * with identical factors; no numerical refresh is involved. */
+            s->precon=pc;s->ilutp_reuse=1;OK(lis_psolve_ilut_csr(s,b,r));
+            s->ilutp_reuse=reuse;OK(lis_psolve_ilut_csr(s,b,x));
+            CK(!memcmp(x->value,r->value,(size_t)n*sizeof(LIS_SCALAR)));
+            s->ilutp_reuse=1;start=lis_wtime();
+            for(rep=0;rep<12;rep++)OK(lis_psolve_ilut_csr(s,b,r));
+            apply_serial=(lis_wtime()-start)/12;
+            s->ilutp_reuse=reuse;start=lis_wtime();
+            for(rep=0;rep<12;rep++)OK(lis_psolve_ilut_csr(s,b,x));
+            apply_selected=(lis_wtime()-start)/12;
+            CK(!memcmp(x->value,r->value,(size_t)n*sizeof(LIS_SCALAR)));
+            s->ilutp_reuse=1;OK(lis_psolveh_ilut_csr(s,b,r));
+            s->ilutp_reuse=reuse;OK(lis_psolveh_ilut_csr(s,b,x));
+            CK(!memcmp(x->value,r->value,(size_t)n*sizeof(LIS_SCALAR)));
+            printf("BENCH_APPLY model=%s md=%d reuse=%d serial_s=%.9g selected_s=%.9g exact=1\n",name,ordering,reuse,apply_serial,apply_selected);
+            s->precon=NULL;OK(lis_vector_set_all(0,x));
+        }
         start=lis_wtime();OK(lis_solve_kernel(A,b,x,s,pc));solve+=lis_wtime()-start;
         OK(lis_solver_get_status(s,&status));CK(status==LIS_SUCCESS);
         OK(lis_matvec(A,x,r));OK(lis_vector_axpy(-1,b,r));OK(lis_vector_nrm2(b,&bn));OK(lis_vector_nrm2(r,&rn));CK(bn>0&&isfinite(rn)&&rn/bn<1e-12);
