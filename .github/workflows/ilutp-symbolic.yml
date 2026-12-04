@@ -1,7 +1,7 @@
 name: Symbolic complete-fill LU regression
 on:
   push:
-    branches: [feature/ilutp-symbolic-refactor]
+    branches: [ci/review-pr288-strict-nd-win-20261204]
     paths:
       - 'src/precon/**'
       - 'src/solver/**'
@@ -46,6 +46,10 @@ jobs:
             flags: ''
             cflags: '-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer'
             ldflags: '-fsanitize=address,undefined'
+          - mode: sanitizer-openmp
+            flags: '--enable-omp'
+            cflags: '-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer'
+            ldflags: '-fopenmp -fsanitize=address,undefined -no-pie'
     env:
       OMP_NUM_THREADS: '1'
       OMP_DYNAMIC: 'FALSE'
@@ -92,8 +96,10 @@ jobs:
           fi
           gcc $CFLAGS $LDFLAGS -Wall -Wextra -Werror -Iinclude -Isrc/precon test/test_native_nd_solver.c src/.libs/liblis.a -lm -o nd-solver
           ./nd-solver | tee sequence-audit-nd-solver.log
+          grep -q "^PASS strict ND win" sequence-audit-nd-solver.log
           if [[ "$CONFIGURE_OPTIONS" == --enable-omp ]]; then
             OMP_NUM_THREADS=4 ./nd-solver | tee sequence-audit-nd-solver-omp4.log
+            grep -q "^PASS strict ND win" sequence-audit-nd-solver-omp4.log
           fi
       - name: Check ABI migration with baseline and matching clients
         if: matrix.mode == 'serial'
