@@ -1,0 +1,40 @@
+name: Standalone symbolic ordering audit
+on:
+  push:
+    branches: [experiment/symbolic-ordering-audit-20261204]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [none, metis5]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Dependencies
+        run: |
+          sudo apt-get update -o Acquire::Retries=3
+          sudo apt-get install -y build-essential libmetis-dev python3-numpy python3-scipy
+      - name: Configure LIS headers
+        run: ./configure --disable-fortran --disable-f90 --disable-saamg --disable-mpi --disable-shared
+      - name: Build and verify independent symbolic reference
+        shell: bash
+        run: |
+          set -euxo pipefail
+          extra=()
+          testargs=()
+          if [[ "${{ matrix.backend }}" == metis5 ]]; then
+            extra=(-DHAVE_METIS5 -lmetis)
+            testargs=(--metis)
+          fi
+          gcc -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections \
+            -Iinclude -Isrc/precon tools/lis_ordering_audit.c \
+            "${extra[@]}" -lm -o ordering_audit
+          /usr/bin/python3 tools/test_ordering_audit.py ./ordering_audit "${testargs[@]}"
+          /usr/bin/python3 tools/test_ordering_invalid.py ./ordering_audit
