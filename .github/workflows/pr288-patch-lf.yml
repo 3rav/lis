@@ -1,0 +1,44 @@
+name: Verify LF patch for PR 288
+on:
+  push:
+    branches: [ci/review-pr288-strict-nd-win-20261204]
+    paths: ['.github/workflows/pr288-patch-lf.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify-patch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Export and verify exact PR diff
+        shell: bash
+        run: |
+          set -euxo pipefail
+          base=e319b838246cf330f49d5b1f5adb9884769bf59d
+          target=67a0088f2dfe7d762a912009ade49fb9258914f1
+          patch="$PWD/lis-pr288-develop-67a0088.patch"
+          git -c core.autocrlf=false diff --binary --full-index "$base" "$target" > "$patch"
+          test -s "$patch"
+          if LC_ALL=C grep -q $'\r' "$patch"; then
+            echo 'Unexpected CR in patch'; exit 1
+          fi
+          test "$(tail -c 1 "$patch" | od -An -tu1 | tr -d '[:space:]')" = 10
+          git -c core.autocrlf=false worktree add --detach patch-base "$base"
+          git -C patch-base -c core.autocrlf=false apply --index --check "$patch"
+          git -C patch-base -c core.autocrlf=false apply --index "$patch"
+          git -C patch-base diff --cached --exit-code "$target" --
+          git -C patch-base diff --exit-code --
+          sha256sum "$patch" | tee lis-pr288-develop-67a0088.sha256
+          echo 'PASS LF-only patch, final newline, git apply --check and exact target tree'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pr288-verified-lf-patch
+          path: |
+            lis-pr288-develop-67a0088.patch
+            lis-pr288-develop-67a0088.sha256
+          if-no-files-found: error
