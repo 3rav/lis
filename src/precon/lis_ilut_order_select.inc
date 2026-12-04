@@ -117,3 +117,118 @@ static LIS_INT lis_ilut_nd_select(LIS_MATRIX A, LIS_INT *perm, uint64_t limit)
     free(md_perm);
     return err;
 }
+
+#if defined(LIS_ILUTP_EXPERIMENTAL_BUDGET_ORDER) && defined(LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN) && defined(LIS_ILUTP_EXPERIMENTAL_FAST_REACH)
+typedef struct { uint64_t fill,work; LIS_INT levels; } bounded_order_score;
+
+/* Score the actual quota-limited pattern, not full symbolic fill.
+ * U is the transpose of retained L: the sum of squared U row lengths
+ * counts potential inner updates exactly (before numeric zero skips).
+ * Additional storage is O(n+input nnz), not O(full reach). */
+static LIS_INT bounded_score(LIS_MATRIX A,const LIS_INT *perm,uint64_t extra,
+    bounded_order_score *score)
+{
+    LIS_INT n=A->n,i,j,k,m,len,old,l,rc=LIS_OUT_OF_MEMORY;
+    LIS_INT *ptr=NULL,*idx=NULL,*inv=NULL,*parent=NULL,*mark=NULL,*out=NULL,*upper=NULL,*levels=NULL;
+    lis_bounded_reach_plan plan={0};
+    memset(score,0,sizeof(*score));
+    if((size_t)n>=SIZE_MAX/sizeof(LIS_INT)||(size_t)A->nnz>SIZE_MAX/sizeof(LIS_INT))return LIS_OUT_OF_MEMORY;
+    ptr=malloc(((size_t)n+1)*sizeof(*ptr));
+    idx=malloc((size_t)(A->nnz?A->nnz:1)*sizeof(*idx));
+    inv=malloc((size_t)n*sizeof(*inv));parent=malloc((size_t)n*sizeof(*parent));
+    mark=malloc((size_t)n*sizeof(*mark));out=malloc((size_t)n*sizeof(*out));
+    upper=calloc((size_t)n,sizeof(*upper));levels=malloc((size_t)n*sizeof(*levels));
+    if(!ptr||!idx||!inv||!parent||!mark||!out||!upper||!levels)goto done;
+    for(i=0;i<n;i++)inv[i]=-1;
+    for(i=0;i<n;i++){
+        old=perm[i];if(old<0||old>=n||inv[old]>=0){rc=LIS_ERR_ILL_ARG;goto done;}
+        inv[old]=i;
+    }
+    ptr[0]=0;
+    for(i=0;i<n;i++){
+        old=perm[i];len=0;
+        for(k=A->ptr[old];k<A->ptr[old+1];k++){
+            j=inv[A->index[k]];if(j<i)idx[ptr[i]+len++]=j;
+        }
+        if(len)qsort(idx+ptr[i],(size_t)len,sizeof(*idx),lis_ilutp_cmp_index);
+        ptr[i+1]=ptr[i]+len;
+    }
+    if(extra&&br_build(n,ptr,idx,parent,mark,&plan))goto done;
+    for(i=0;i<n;i++)mark[i]=-1;
+    for(i=0;i<n;i++){
+        uint64_t quota=extra/(uint64_t)n+((uint64_t)i<extra%(uint64_t)n);
+        m=br_row(&plan,parent,ptr,idx,i,quota,mark,out);
+        if(m<0){rc=LIS_ERR_ILL_ARG;goto done;}
+        score->fill+=2*(uint64_t)m;
+        l=1;
+        for(k=0;k<m;k++){
+            j=out[k];upper[j]++;
+            if(levels[j]+1>l)l=levels[j]+1;
+        }
+        levels[i]=l;if(l>score->levels)score->levels=l;
+    }
+    score->work=score->fill;
+    for(i=0;i<n;i++)score->work+=(uint64_t)upper[i]*(uint64_t)upper[i];
+    rc=LIS_SUCCESS;
+done:
+    br_destroy(&plan);
+    free(ptr);free(idx);free(inv);free(parent);free(mark);free(out);free(upper);free(levels);
+    return rc;
+}
+static int bounded_better(bounded_order_score a,bounded_order_score b)
+{
+    if(a.work!=b.work)return a.work<b.work;
+    if(a.levels!=b.levels)return a.levels<b.levels;
+    return a.fill<b.fill;
+}
+
+/* Mode 3 compares natural and raw native ND on retained structure only.
+ * Never calls complete-fill counting or MD. This is a different policy
+ * from guarded mode 2, not a guarantee of better convergence.
+ * Natural is always an available permutation after validation. */
+static LIS_INT lis_ilut_budget_order(LIS_MATRIX A,LIS_INT *perm,uint64_t limit)
+{
+    LIS_INT n=A->n,i,k,rc,other,*candidate=NULL;
+    uint64_t mandatory=0,extra;
+    bounded_order_score natural={0},nd={0};
+    int groups,ndrc,selected=0;
+#ifdef LIS_ILUTP_EXPERIMENTAL_REACH_TRACE
+    double start=lis_wtime();
+#endif
+    if(sizeof(LIS_INT)!=4||sizeof(int)!=4||n<=0||n>=INT_MAX||A->nnz<0||!perm)return LIS_ERR_ILL_ARG;
+    ndrc=nd_validate((int)n,(int)A->nnz,(const int*)A->ptr,(const int*)A->index);
+    if(ndrc==3)return LIS_ERR_NOT_IMPLEMENTED;
+    if(ndrc)return LIS_ERR_ILL_ARG;
+    for(i=0;i<n;i++){
+        perm[i]=i;
+        for(k=A->ptr[i];k<A->ptr[i+1]&&A->index[k]<i;k++)mandatory++;
+    }
+    if(mandatory>limit/2)return LIS_OUT_OF_MEMORY;
+    extra=limit/2-mandatory;
+    rc=bounded_score(A,perm,extra,&natural);
+    if(rc==LIS_OUT_OF_MEMORY)return LIS_SUCCESS;
+    if(rc)return rc;
+    candidate=malloc((size_t)n*sizeof(*candidate));
+    if(!candidate)return LIS_SUCCESS;
+    ndrc=native_nd_compressed_impl((int)n,(int)A->nnz,(const int*)A->ptr,
+        (const int*)A->index,(int*)candidate,NULL,&groups,1);
+    if(ndrc==1)goto done;
+    if(ndrc){free(candidate);return ndrc==3?LIS_ERR_NOT_IMPLEMENTED:LIS_ERR_ILL_ARG;}
+    other=bounded_score(A,candidate,extra,&nd);
+    if(other==LIS_OUT_OF_MEMORY)goto done;
+    if(other){free(candidate);return other;}
+    if(bounded_better(nd,natural)){
+        memcpy(perm,candidate,(size_t)n*sizeof(*perm));selected=1;
+    }
+#ifdef LIS_ILUTP_EXPERIMENTAL_REACH_TRACE
+    printf("BUDGET_ORDER n=%d cap=%llu natural_fill=%llu natural_work=%llu natural_levels=%d nd_fill=%llu nd_work=%llu nd_levels=%d selected=%s seconds=%.9f\n",
+        (int)n,(unsigned long long)limit,(unsigned long long)natural.fill,
+        (unsigned long long)natural.work,(int)natural.levels,(unsigned long long)nd.fill,
+        (unsigned long long)nd.work,(int)nd.levels,selected?"native":"natural",lis_wtime()-start);
+#else
+    (void)selected;
+#endif
+done:
+    free(candidate);return LIS_SUCCESS;
+}
+#endif

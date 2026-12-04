@@ -6082,7 +6082,10 @@ LIS_INT lis_solver_set_option2(char* arg1, char *arg2, LIS_SOLVER solver)
 	{
 		LIS_INT enabled;
 		if(!arg2 || (strcmp(arg2,"0") && strcmp(arg2,"1") &&
-#ifdef LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN
+#if defined(LIS_ILUTP_EXPERIMENTAL_BUDGET_ORDER) && defined(LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN) && defined(LIS_ILUTP_EXPERIMENTAL_FAST_REACH)
+           ((strcmp(arg1,"-ilutp_md") || strcmp(arg2,"3")) &&
+            ((strcmp(arg1,"-ilutp_md") && strcmp(arg1,"-ilutp_symbolic")) || strcmp(arg2,"2")))))
+#elif defined(LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN)
 		   ((strcmp(arg1,"-ilutp_md") && strcmp(arg1,"-ilutp_symbolic")) || strcmp(arg2,"2"))))
 #else
 		   (strcmp(arg1,"-ilutp_md") || strcmp(arg2,"2"))))

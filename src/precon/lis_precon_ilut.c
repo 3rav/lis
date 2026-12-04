@@ -548,8 +548,16 @@ lis_ilut_ordered_create(LIS_SOLVER solver, LIS_PRECON precon)
         if(solver->ilutp_full_limit)limit=(uint64_t)solver->ilutp_full_limit;
         /* Ordering is scored by complete fill independently of the
          * incomplete factor-entry budget. */
-        if(bounded)limit=INT32_MAX;
-        err=md==2?lis_ilut_nd_select(A,perm,limit):lis_ilut_min_degree(A,perm,limit);
+#if defined(LIS_ILUTP_EXPERIMENTAL_BUDGET_ORDER) && defined(LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN) && defined(LIS_ILUTP_EXPERIMENTAL_FAST_REACH)
+        if(md==3){
+            if(!bounded){err=LIS_ERR_NOT_IMPLEMENTED;goto cleanup;}
+            err=lis_ilut_budget_order(A,perm,limit);
+        } else
+#endif
+        {
+            if(bounded)limit=INT32_MAX;
+            err=md==2?lis_ilut_nd_select(A,perm,limit):lis_ilut_min_degree(A,perm,limit);
+        }
         if(err)goto cleanup;
     } else if(solver->ilut_rcm)
     {
@@ -784,6 +792,11 @@ LIS_INT lis_precon_create_ilut(LIS_SOLVER solver, LIS_PRECON precon)
 	LIS_INT	err;
 	LIS_MATRIX A,B;
     int bounded=0;
+#if defined(LIS_ILUTP_EXPERIMENTAL_BUDGET_ORDER) && defined(LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN) && defined(LIS_ILUTP_EXPERIMENTAL_FAST_REACH)
+    if(solver->ilutp_md==3 && solver->ilutp_symbolic!=2)return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    if(solver->ilutp_md==3)return LIS_ERR_NOT_IMPLEMENTED;
+#endif
 #ifdef LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN
     bounded=solver->ilutp_symbolic==2;
     if(bounded && (solver->ilutp_full || solver->ilutp_reuse ||
