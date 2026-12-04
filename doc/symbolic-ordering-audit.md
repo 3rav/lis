@@ -86,3 +86,28 @@ and its reported RSS does not include the Python parent. Compare full
 end-to-end costs separately; the guard is not a hard memory cap.
 This is a linear-system reference experiment, not a native ND option,
 eigensolver, or guarantee that any given ordering is numerically stable.
+
+
+## Dependency-level shape
+
+To estimate the parallelism exposed by a complete-fill permutation
+without storing its factor pattern, run:
+
+```bash
+gcc -O2 -Wall -Wextra -Werror tools/lis_level_shape_audit.c -o level_shape_audit
+python tools/test_level_shape.py ./level_shape_audit
+timeout 120 ./level_shape_audit A.graph A.nd.perm
+```
+
+The independent test computes symbolic clique elimination on small
+graphs, including disconnected vertices, and compares fill counts and
+all reported level statistics for natural and shuffled orders.
+The C audit computes the longest dependency chain in row count,
+maximum level width, and numbers of rows on levels of width at
+least 4 or 8. These correspond to the current narrow-level grouping
+thresholds for two and four threads, respectively. It traverses the
+full symbolic reach and allocates only O(n) auxiliary memory in
+addition to the input graph; use an external timeout for large or
+dense graphs. It is not a bound on elapsed factorization time, work,
+memory bandwidth, or actual parallel speedup. Different levels and
+rows can have radically different arithmetic costs.
