@@ -1,0 +1,74 @@
+name: Native nested dissection experiment
+on:
+  push:
+    branches: [experiment/native-nested-dissection-20261204]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: serial
+            flags: ''
+            cflags: '-O2 -g'
+            ldflags: ''
+          - mode: openmp
+            flags: '--enable-omp'
+            cflags: '-O2 -g'
+            ldflags: '-fopenmp'
+          - mode: sanitize
+            flags: '--enable-omp'
+            cflags: '-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer'
+            ldflags: '-fsanitize=address,undefined -no-pie'
+    env:
+      OMP_NUM_THREADS: '1'
+      OMP_DYNAMIC: 'FALSE'
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Standalone graph regression (C only)
+        env:
+          CFLAGS: ${{ matrix.cflags }}
+          LDFLAGS: ${{ matrix.ldflags }}
+        run: |
+          set -euxo pipefail
+          gcc $CFLAGS $LDFLAGS -Wall -Wextra -Werror -Isrc/precon test/test_native_nd.c -o nd-graph
+          ./nd-graph
+      - name: Build LIS
+        env:
+          CFLAGS: ${{ matrix.cflags }}
+          LDFLAGS: ${{ matrix.ldflags }}
+        run: |
+          ./configure --enable-test --disable-fortran --disable-f90 --disable-saamg --disable-mpi --disable-shared ${{ matrix.flags }}
+          make -j2
+      - name: Native ordering integration and refresh
+        env:
+          CFLAGS: ${{ matrix.cflags }}
+          LDFLAGS: ${{ matrix.ldflags }}
+        run: |
+          set -euxo pipefail
+          gcc $CFLAGS $LDFLAGS -Wall -Wextra -Werror -Iinclude -Isrc/precon test/test_native_nd_solver.c src/.libs/liblis.a -lm -o nd-solver
+          ./nd-solver
+          if [[ "${{ matrix.flags }}" == --enable-omp ]]; then
+            OMP_NUM_THREADS=4 ./nd-solver
+          fi
+      - name: Standard regression suite
+        if: matrix.mode != 'sanitize'
+        run: make -j2 check
+      - name: Check distribution manifest
+        if: matrix.mode == 'serial'
+        run: |
+          set -euxo pipefail
+          make distdir
+          d=$(find . -maxdepth 1 -type d -name 'lis-*' -print -quit)
+          test -f "$d/src/precon/lis_ilut_nested_dissection.inc"
+          test -f "$d/test/test_native_nd.c"
+          test -f "$d/test/test_native_nd_solver.c"

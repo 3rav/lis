@@ -4,7 +4,8 @@ This proposal extracts the recovered RC32 scalar symbolic factorization,
 exact minimum-degree ordering, direct permuted CSR assembly and numerical
 refresh. It does not import the historical benchmark archive or GLI patches.
 
-Configuration (all new options default to 0, accept only 0/1):
+Configuration (all new options default to 0; `-ilutp_symbolic` and
+`-ilutp_reuse` accept 0/1, `-ilutp_md` accepts 0/1/2):
 
     -i fgmres -p ilut -ilutp 1 -ilutp_full 1 -ilutp_threshold 0
     -ilutp_symbolic 1 -ilutp_md 1 -ilutp_reuse 1
@@ -265,3 +266,50 @@ numeric recovery, invalid tolerance, unsupported solver selection,
 policy changes, singular refresh cleanup and zero RHS certification.
 This is not a universal performance guarantee; rejected pilot work must
 be included in any benchmark.
+
+
+## Experimental native nested dissection
+
+Set `-ilutp_md 2` instead of `-ilutp_md 1` to select the native
+separator ordering. Mode 0 remains natural, mode 1 retains the
+existing minimum-degree ordering. The feature is opt-in. The existing
+configuration snapshot includes the ordering value; changing it
+invalidates a retained sequence cache. No new public fields, external
+libraries or build dependencies are introduced.
+
+The implementation verifies sorted, duplicate-free symmetric CSR
+structure, compresses adjacent vertices with exactly equal closed
+neighborhoods into weighted groups (a hash only filters candidates),
+and orders the quotient by recursive connected-component separation
+and twelve deterministic BFS separator trials. Separators are placed
+after their children. Unnecessary separator vertices can be reassigned
+without a cross edge. Small leaves use a weighted local degree
+heuristic with explicit induced fill and a static boundary penalty.
+A component without a suitable balanced BFS cut remains in its
+existing order. The original matrix values, pattern and numbering are
+not changed by the ordering; the existing symmetric permutation and
+symbolic full LU implementation handle the numerical factorization.
+
+Before allocating the permuted matrix and factor rows, an O(n)
+workspace reach traversal counts both factor off-diagonals and
+rejects orders beyond the existing full-fill entry limit. The limit
+does not bound total process memory or ordering workspace. The
+quotient graph requires O(n + nnz) temporary storage and is freed
+before numerical setup. This is a deterministic heuristic, not
+an optimal separator algorithm; it may yield more fill than MD,
+and the cost of ordering and symbolic preflight must be included
+in timing. There is no numerical pivoting guarantee or automatic
+fallback to a different ordering. The supported scope remains
+real-double int32 non-MPI, structurally symmetric sorted CSR and
+the existing complete-fill symbolic ILUTP requirements.
+
+Standalone C graph tests cover separator invariants, true-twin
+compression, deterministic permutations, malformed CSR and exact
+fill counts against independent explicit clique elimination.
+Integration tests compare predicted counts with actual factors,
+certify original residual and known solution error, exercise numeric
+refresh, cap rejection and mode changes. The branch CI adds no
+dependencies beyond the existing compiler and build tools.
+
+This experimental implementation is not yet a qualified production
+PR and is not an eigensolver or parallel initial factorization.
