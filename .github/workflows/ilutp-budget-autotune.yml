@@ -1,0 +1,73 @@
+name: Local ILUTP budget autotune
+on:
+  push:
+    branches: [experiment/ilutp-budget-autotune]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y build-essential autoconf automake libtool libtool-bin time python3
+      - name: Build and verify policy
+        run: |
+          set -euxo pipefail
+          CFLAGS="-O2 -g -DLIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN -DLIS_ILUTP_EXPERIMENTAL_DIRECT_FP32" ./configure --enable-test --disable-fortran --disable-f90 --disable-saamg --disable-mpi --disable-shared
+          make -j2
+          gcc -O2 -DHAVE_CONFIG_H -Iinclude -Wall -Wextra -Werror tools/ilutp_budget_worker.c src/.libs/liblis.a -lm -o budget-worker
+          python3 tools/test_ilutp_budget_tune.py
+      - name: Generate Matrix Market fixtures
+        run: |
+          python3 - <<'PY'
+          w=12
+          n=w**3
+          edges=[]
+          for i in range(n):
+              if i%w!=w-1:edges.append((i+1,i+2))
+              if i//w%w!=w-1:edges.append((i+1,i+w+1))
+              if i<n-w*w:edges.append((i+1,i+w*w+1))
+          with open('grid.mtx','w') as f:
+              f.write('%%MatrixMarket matrix coordinate real symmetric\n')
+              f.write(f'{n} {n} {n+len(edges)}\n')
+              for i in range(1,n+1):f.write(f'{i} {i} 6.01\n')
+              for i,j in edges:f.write(f'{j} {i} -1\n')
+          with open('asymmetric.mtx','w') as f:
+              f.write('%%MatrixMarket matrix coordinate real general\n2 2 3\n1 1 4\n2 2 4\n1 2 -1\n')
+          PY
+      - name: End-to-end memory-limited tuning
+        run: |
+          set -euxo pipefail
+          python3 tools/ilutp_budget_tune.py grid.mtx --worker ./budget-worker --memory-gib .25 --output grid-tune.json
+          python3 - <<'PY'
+          import json
+          r=json.load(open('grid-tune.json'))
+          assert r['input']=={'n':1728,'nnz':11232,'offdiag':9504},r['input']
+          assert len(r['trials'])==12
+          assert all(t['accepted'] for t in r['trials']),r['trials']
+          assert all(t['residual']<=1e-12 and t['known_error']<1e-9 for t in r['trials'])
+          assert r['selected']==min(r['trials'],key=lambda t:(t['score_s'],t['peak_kib'],t['cap']))
+          print('PASS 12 certified trials and minimum measured cost selection')
+          PY
+          if python3 tools/ilutp_budget_tune.py grid.mtx --worker ./budget-worker --memory-gib .25 --factor-fraction .00001 --output low-budget.json; then exit 1; fi
+          if python3 tools/ilutp_budget_tune.py asymmetric.mtx --worker ./budget-worker --memory-gib .25 --output asymmetric.json; then exit 1; fi
+          if python3 tools/ilutp_budget_tune.py grid.mtx --worker ./budget-worker --memory-gib .25 --maxiter 1 --max-trials 1 --output nonconvergence.json; then exit 1; fi
+          python3 - <<'PY'
+          import json
+          for p in ('low-budget.json','asymmetric.json','nonconvergence.json'):
+              r=json.load(open(p))
+              assert r['selected'] is None,p
+          print('PASS insufficient budget, asymmetric matrix and nonconvergence rejection')
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: budget-autotune-fixtures
+          path: '*.json'
