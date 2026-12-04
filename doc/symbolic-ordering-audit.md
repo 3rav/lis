@@ -26,14 +26,16 @@ by the reference scripts. Graph preparation preserves stored positions,
 symmetrizes the structural graph and removes diagonal entries. The
 binary input format is native-endian int32 n, nnz, row offsets and
 column indices. Only trusted locally prepared graphs should be passed
-to the C audit; it assumes symmetric input. RCM uses SciPy's ordering,
+to the C audit. The C program checks row syntax, structural symmetry,
+permutation validity and numeric fill-cap syntax. RCM uses SciPy's ordering,
 not LIS's own RCM implementation. RCM timing in the C program measures
 loading the permutation, not computing it.
 
-For optional nested dissection, compile with -DHAVE_METIS4 and link
-an available METIS 4.x library built with int32 idxtype and the
-seven-argument METIS_NodeND API. Do not use this declaration with
-METIS 5.x. Then run:
+For optional nested dissection using a current int32 METIS 5.x library,
+compile with `-DHAVE_METIS5` and link `-lmetis` (header metis.h must be
+available). The legacy `-DHAVE_METIS4` mode instead requires the
+seven-argument METIS_NodeND API and an int32 METIS 4.x library. Do not
+mix the two ABIs. Then run:
 
 ```bash
 ./ordering_audit A.graph nd 512000000 A.nd.perm
@@ -42,7 +44,9 @@ python tools/test_ordering_audit.py ./ordering_audit --metis
 
 The optional output permutation uses new-to-old indexing. The public
 test independently counts fill by explicit clique elimination on
-small connected graphs and checks cap rejection. This is a symbolic
+small connected graphs and checks cap rejection. Run
+`python tools/test_ordering_invalid.py ./ordering_audit` for malformed
+input and empty graph checks. This is a symbolic
 prediction for no-pivot complete-fill LU, not a proof of numerical
 stability or solve convergence. Symmetrizing a graph for analysis
 does not change the actual operator supplied to a numerical solver.
