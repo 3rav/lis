@@ -24,6 +24,7 @@ class Policy(unittest.TestCase):
         self.assertTrue(good["accepted"])
         self.assertEqual(good["score_s"],7)
         self.assertIsNone(good["known_error"])
+        self.assertFalse(tune.evaluate(raw,2,2,200,100,200000,1e-12,10,3,2)["accepted"])
         for bad in ({"returncode":1},{"returncode":124},{"peak_kib":201},{"peak_kib":None},
                     {"stdout":raw["stdout"].replace("residual=1e-13","residual=1e-2")},
                     {"stdout":raw["stdout"].replace("fill=180","fill=201")},

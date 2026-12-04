@@ -10,6 +10,9 @@
 #include <string.h>
 #include <errno.h>
 #include <limits.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 #define CK(q) do {if(!(q)){fprintf(stderr,"TUNE_FAIL line=%d check=%s\n",__LINE__,#q);goto done;}}while(0)
 #define OK(q) do {LIS_INT err=(q);if(err){fprintf(stderr,"TUNE_FAIL line=%d rc=%d\n",__LINE__,(int)err);goto done;}}while(0)
@@ -20,6 +23,44 @@ static long parse_int(const char *s,long low,long high)
     if(errno||end==s||*end||v<low||v>high)return -1;
     return v;
 }
+/* Sort only column/value pairs within a row. Do not combine duplicate
+ * positions or alter numerical values. The worker exclusively owns A. */
+typedef struct { LIS_INT col; LIS_SCALAR value; } budget_entry;
+static int budget_cmp(const void *a,const void *b)
+{
+    LIS_INT x=((const budget_entry*)a)->col,y=((const budget_entry*)b)->col;
+    return (x>y)-(x<y);
+}
+static LIS_INT budget_sort_csr(LIS_MATRIX A)
+{
+    LIS_INT i,k,n=A->n,longest=0;
+    budget_entry *row;
+    if(A->ptr[0]!=0||A->ptr[n]!=A->nnz)return LIS_ERR_ILL_ARG;
+    for(i=0;i<n;i++){
+        LIS_INT len;
+        if(A->ptr[i]<0||A->ptr[i+1]<A->ptr[i]||A->ptr[i+1]>A->nnz)return LIS_ERR_ILL_ARG;
+        len=A->ptr[i+1]-A->ptr[i];
+        if(len>longest)longest=len;
+    }
+    if(!longest)return LIS_SUCCESS;
+    if((size_t)longest>SIZE_MAX/sizeof(*row))return LIS_OUT_OF_MEMORY;
+    row=malloc((size_t)longest*sizeof(*row));
+    if(!row)return LIS_OUT_OF_MEMORY;
+    for(i=0;i<n;i++){
+        LIS_INT begin=A->ptr[i],len=A->ptr[i+1]-begin;
+        int sorted=1;
+        for(k=1;k<len;k++)if(A->index[begin+k-1]>=A->index[begin+k]){sorted=0;break;}
+        if(sorted)continue;
+        for(k=0;k<len;k++){
+            row[k].col=A->index[begin+k];row[k].value=A->value[begin+k];
+        }
+        qsort(row,(size_t)len,sizeof(*row),budget_cmp);
+        for(k=0;k<len;k++){
+            A->index[begin+k]=row[k].col;A->value[begin+k]=row[k].value;
+        }
+    }
+    free(row);return LIS_SUCCESS;
+}
 int main(int argc,char **argv)
 {
     LIS_MATRIX A=NULL,P=NULL;LIS_SOLVER s=NULL;LIS_PRECON pc=NULL;
@@ -28,7 +69,7 @@ int main(int argc,char **argv)
     uint64_t input=0,fill=0;
     LIS_REAL bn,rn,en,tn;
     double tol=0,start,setup,solve,residual,error=-1.0;
-    int inspect,generated=0,init=0,ret=1;
+    int inspect,generated=0,init=0,ret=1,threads=1;
     char option[256],*end=NULL;
     if(argc<3)return 2;
     inspect=!strcmp(argv[1],"inspect");
@@ -43,6 +84,9 @@ int main(int argc,char **argv)
            end==argv[9]||*end||!isfinite(tol)||tol<=0||tol>=1)return 2;
     }
     {int ac=1;char *av[]={argv[0],NULL};char **args=av;OK(lis_initialize(&ac,&args));init=1;}
+#ifdef _OPENMP
+    threads=omp_get_max_threads();
+#endif
     CK(sizeof(LIS_INT)==4&&sizeof(LIS_SCALAR)==8);
     OK(lis_matrix_create(LIS_COMM_WORLD,&A));OK(lis_input_matrix(A,argv[2]));
     if(A->matrix_type!=LIS_MATRIX_CSR){
@@ -52,6 +96,7 @@ int main(int argc,char **argv)
     n=A->n;
     CK(n>0&&A->gn==n&&A->nprocs==1&&A->is==0&&A->ptr&&A->index&&A->value);
     CK(A->ptr[0]==0&&A->ptr[n]==A->nnz);
+    OK(budget_sort_csr(A));
     for(i=0;i<n;i++){
         CK(A->ptr[i]>=0&&A->ptr[i]<=A->ptr[i+1]&&A->ptr[i+1]<=A->nnz);
         for(k=A->ptr[i];k<A->ptr[i+1];k++){
@@ -107,8 +152,8 @@ int main(int argc,char **argv)
         OK(lis_vector_nrm2(r,&en));OK(lis_vector_nrm2(t,&tn));
         CK(tn>0&&isfinite((double)en));error=(double)(en/tn);
     }
-    printf("TUNE_RESULT md=%d mode=%d cap=%d fill=%" PRIu64 " setup_s=%.17g solve_s=%.17g iter=%d solver_status=%d residual=%.17g known_error=%.17g\n",
-       (int)md,(int)mode,(int)cap,fill,setup,solve,(int)it,(int)status,residual,error);
+    printf("TUNE_RESULT threads=%d md=%d mode=%d cap=%d fill=%" PRIu64 " setup_s=%.17g solve_s=%.17g iter=%d solver_status=%d residual=%.17g known_error=%.17g\n",
+       threads,(int)md,(int)mode,(int)cap,fill,setup,solve,(int)it,(int)status,residual,error);
     CK(status==LIS_SUCCESS&&residual<=tol);ret=0;
 done:
     if(s)s->precon=NULL;

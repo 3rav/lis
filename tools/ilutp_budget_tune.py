@@ -17,12 +17,12 @@ def fields(out, prefix):
         return {}
     return dict(re.findall(r"(\w+)=([^\s]+)", lines[0]))
 
-def run_trial(cmd, memory_bytes, timeout):
+def run_trial(cmd, memory_bytes, timeout, threads=1):
     def limit():
         _, hard = resource.getrlimit(resource.RLIMIT_AS)
         ceiling = memory_bytes if hard == resource.RLIM_INFINITY else min(memory_bytes, hard)
         resource.setrlimit(resource.RLIMIT_AS, (ceiling, ceiling))
-    env = dict(os.environ, OMP_NUM_THREADS="1", OMP_DYNAMIC="FALSE")
+    env = dict(os.environ, OMP_NUM_THREADS=str(threads), OMP_DYNAMIC="FALSE")
     with tempfile.TemporaryDirectory() as d:
         rssfile = pathlib.Path(d) / "rss"
         argv = ["/usr/bin/time", "-f", "%M", "-o", str(rssfile), *cmd]
@@ -60,13 +60,15 @@ def candidates(input_entries, memory_bytes, fraction, multipliers, modes, orders
                     seen.add(key)
                     yield key
 
-def evaluate(raw, md, mode, cap, input_entries, budget, tol, maxiter, expected):
+def evaluate(raw, md, mode, cap, input_entries, budget, tol, maxiter, expected, threads=1):
     info = fields(raw["stdout"], "TUNE_RESULT")
     if raw["returncode"] != 0:
         return {"accepted": False, "reason": "timeout" if raw["returncode"] == 124 else "worker_failed"}
     try:
         if [int(info[k]) for k in ("md","mode","cap")] != [md,mode,cap]:
             raise ValueError("configuration mismatch")
+        if int(info.get("threads", "1")) != threads:
+            raise ValueError("thread configuration mismatch")
         fill, it, status = (int(info[k]) for k in ("fill","iter","solver_status"))
         setup, solve, residual, error = (float(info[k]) for k in ("setup_s","solve_s","residual","known_error"))
         if not (all(math.isfinite(v) for v in (setup,solve,residual,error))
@@ -98,6 +100,7 @@ def main():
     p.add_argument("--include-max", action="store_true", help="also trial maximum factor payload cap")
     p.add_argument("--precision", choices=["both","fp32","fp64"], default="both")
     p.add_argument("--ordering", choices=["both","nd","md"], default="both")
+    p.add_argument("--threads", type=int, nargs="+", default=[1])
     p.add_argument("--expected-solves", type=int, default=1)
     p.add_argument("--max-trials", type=int, default=12)
     p.add_argument("--timeout", type=int, default=180)
@@ -109,7 +112,8 @@ def main():
     if not (0 < a.memory_gib <= 1024 and 0 < a.factor_fraction <= 1
             and 0 < a.tol < 1 and 1 <= a.maxiter <= 1000000 and 2 <= a.restart <= 10000
             and 1 <= a.expected_solves <= 1000000 and 1 <= a.max_trials <= 100
-            and 1 <= a.timeout <= 86400 and all(1 <= v <= 2147483647 for v in a.multipliers)):
+            and 1 <= a.timeout <= 86400 and all(1 <= v <= 64 for v in a.threads)
+            and all(1 <= v <= 2147483647 for v in a.multipliers)):
         p.error("invalid limits")
     if not a.matrix.is_file() or not a.worker.is_file() or (a.rhs and not a.rhs.is_file()):
         p.error("matrix, worker or RHS does not exist")
@@ -139,15 +143,18 @@ def main():
     report["input"] = {"n":n,"nnz":nnz,"offdiag":input_entries}
     modes = [2,1] if a.precision=="both" else [2 if a.precision=="fp32" else 1]
     orders = [2,1] if a.ordering=="both" else [2 if a.ordering=="nd" else 1]
-    configs = list(candidates(input_entries,memory,a.factor_fraction,
+    base = list(candidates(input_entries,memory,a.factor_fraction,
                               sorted(set(a.multipliers)),modes,orders,a.include_max))
+    # Compare each requested thread count before moving to the next cap.
+    configs = [(md,mode,cap,t) for md,mode,cap in base for t in sorted(set(a.threads))]
     report["candidate_count"] = len(configs)
-    for md, mode, cap in configs[:a.max_trials]:
+    report["requested_thread_counts"] = sorted(set(a.threads))
+    for md, mode, cap, threads in configs[:a.max_trials]:
         cmd = [worker,"solve",matrix,rhs,str(md),str(mode),str(cap),
                str(a.maxiter),str(a.restart),str(a.tol)]
-        raw = run_trial(cmd,memory,a.timeout)
-        result = evaluate(raw,md,mode,cap,input_entries,memory,a.tol,a.maxiter,a.expected_solves)
-        trial = {"md":md,"mode":mode,"cap":cap,"peak_kib":raw["peak_kib"],
+        raw = run_trial(cmd,memory,a.timeout,threads)
+        result = evaluate(raw,md,mode,cap,input_entries,memory,a.tol,a.maxiter,a.expected_solves,threads)
+        trial = {"threads":threads,"md":md,"mode":mode,"cap":cap,"peak_kib":raw["peak_kib"],
                  "returncode":raw["returncode"],**result}
         if not result["accepted"]:
             trial["log"] = raw
@@ -157,6 +164,7 @@ def main():
     if accepted:
         report["selected"] = min(accepted,key=lambda t:(t["score_s"],t["peak_kib"],t["cap"]))
         t = report["selected"]
+        report["environment"] = {"OMP_NUM_THREADS": str(t["threads"]), "OMP_DYNAMIC": "FALSE"}
         report["solver_options"] = ("-i fgmres -p ilut -ilutp_full 0 -ilutp_threshold 0 "
              "-ilutp_symbolic 2 -ilutp_reuse 0 -scale none "
              f"-ilutp_md {t['md']} -ilutp {t['mode']} -ilutp_full_limit {t['cap']} "
