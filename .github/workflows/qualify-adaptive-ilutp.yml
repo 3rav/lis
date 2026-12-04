@@ -1,0 +1,75 @@
+name: Adaptive symbolic ILUTP PR qualification
+on:
+  push:
+    branches: [ci/pr-adaptive-symbolic-ilutp-20261204]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: serial
+            flags: ''
+            cflags: '-O2 -g'
+            ldflags: ''
+          - mode: openmp
+            flags: '--enable-omp'
+            cflags: '-O2 -g'
+            ldflags: '-fopenmp'
+          - mode: sanitize
+            flags: '--enable-omp'
+            cflags: '-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer'
+            ldflags: '-fsanitize=address,undefined -no-pie'
+          - mode: complex
+            flags: '--enable-complex'
+            cflags: '-O2 -g'
+            ldflags: ''
+    env:
+      OMP_NUM_THREADS: '1'
+      OMP_DYNAMIC: 'FALSE'
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build from tracked makefiles
+        env:
+          CFLAGS: ${{ matrix.cflags }}
+          LDFLAGS: ${{ matrix.ldflags }}
+        run: |
+          set -euxo pipefail
+          ./configure --enable-test --disable-fortran --disable-f90 --disable-saamg --disable-mpi --disable-shared ${{ matrix.flags }}
+          make -j2
+      - name: Adaptive AUTO sequence regression
+        run: |
+          set -euxo pipefail
+          make -C test check TESTS=testsequence
+          if [[ "${{ matrix.mode }}" == openmp || "${{ matrix.mode }}" == sanitize ]]; then
+            OMP_NUM_THREADS=4 ./test/testsequence
+          fi
+      - name: Standard regression suite
+        if: matrix.mode == 'serial' || matrix.mode == 'openmp'
+        run: make -j2 check
+      - name: Distribution manifest
+        if: matrix.mode == 'serial'
+        run: |
+          set -euxo pipefail
+          make distdir
+          d=$(find . -maxdepth 1 -type d -name 'lis-*' -print -quit)
+          test -f "$d/doc/ilutp-symbolic.md"
+          grep -q LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP "$d/doc/ilutp-symbolic.md"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: adaptive-ilutp-${{ matrix.mode }}-logs
+          path: |
+            test/test-suite.log
+            test/testsequence.log
+            config.log
+          if-no-files-found: ignore
