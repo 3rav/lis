@@ -96,10 +96,10 @@ jobs:
           fi
           gcc $CFLAGS $LDFLAGS -Wall -Wextra -Werror -Iinclude -Isrc/precon test/test_native_nd_solver.c src/.libs/liblis.a -lm -o nd-solver
           ./nd-solver | tee sequence-audit-nd-solver.log
-          grep -q "^PASS strict ND win" sequence-audit-nd-solver.log
+          grep -q "PASS strict ND win n=1728" sequence-audit-nd-solver.log
           if [[ "$CONFIGURE_OPTIONS" == --enable-omp ]]; then
             OMP_NUM_THREADS=4 ./nd-solver | tee sequence-audit-nd-solver-omp4.log
-            grep -q "^PASS strict ND win" sequence-audit-nd-solver-omp4.log
+            grep -q "PASS strict ND win n=1728" sequence-audit-nd-solver-omp4.log
           fi
       - name: Check ABI migration with baseline and matching clients
         if: matrix.mode == 'serial'
