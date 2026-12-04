@@ -1,0 +1,89 @@
+name: Bounded symbolic incomplete LU pattern
+on:
+  push:
+    branches: [experiment/ilutp-bounded-symbolic-pattern]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: serial
+            flags: ''
+            cflags: '-O2 -g'
+            ldflags: ''
+          - mode: openmp
+            flags: '--enable-omp'
+            cflags: '-O2 -g'
+            ldflags: '-fopenmp'
+          - mode: sanitizer
+            flags: ''
+            cflags: '-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer'
+            ldflags: '-fsanitize=address,undefined -no-pie'
+          - mode: sanitizer-openmp
+            flags: '--enable-omp'
+            cflags: '-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer'
+            ldflags: '-fopenmp -fsanitize=address,undefined -no-pie'
+    env:
+      OMP_NUM_THREADS: '1'
+      OMP_DYNAMIC: 'FALSE'
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y build-essential autoconf automake libtool libtool-bin
+      - name: Build experimental library
+        env:
+          CFLAGS: ${{ matrix.cflags }} -DLIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN
+          LDFLAGS: ${{ matrix.ldflags }}
+          CONFIGURE_OPTIONS: ${{ matrix.flags }}
+        run: |
+          set -euxo pipefail
+          ./configure --enable-test --disable-fortran --disable-f90 --disable-saamg --disable-mpi --disable-shared $CONFIGURE_OPTIONS
+          make -j2
+          gcc $CFLAGS $LDFLAGS -DHAVE_CONFIG_H -Iinclude -Wall -Wextra -Werror test/testilutp_bounded_pattern.c src/.libs/liblis.a -lm -o bounded-audit
+          gcc $CFLAGS $LDFLAGS -Iinclude test/test_native_nd_solver.c src/.libs/liblis.a -lm -o nd-solver
+      - name: Correctness and exact entry limits
+        run: |
+          set -euxo pipefail
+          for md in 1 2; do
+            for sign in 0 1; do
+              for budget in 0 1 4; do
+                ./bounded-audit "$md" 4 "$sign" "$budget"
+                ./bounded-audit "$md" 12 "$sign" "$budget"
+              done
+            done
+          done
+          ./nd-solver
+          make -j2 check
+      - name: Independent process budget and RSS sweep
+        if: matrix.mode == 'serial'
+        run: |
+          set -euxo pipefail
+          for rep in 0 1 2; do
+            for w in 20 30; do
+              for md in 1 2; do
+                for budget in 1 4 16 0; do
+                  echo "RUN rep=$rep w=$w md=$md budget=$budget" | tee -a bounded-rss.log
+                  /usr/bin/time -f 'RSS peak_kib=%M elapsed_s=%e' ./bounded-audit "$md" "$w" 0 "$budget" 2>&1 | tee -a bounded-rss.log
+                done
+              done
+            done
+          done
+          test "$(grep -c '^PASS bounded md=' bounded-rss.log)" -eq 48
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bounded-pattern-${{ matrix.mode }}
+          path: bounded-rss.log
+          if-no-files-found: ignore
