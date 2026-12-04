@@ -40,7 +40,15 @@ static int check_nd_case(int w,int mode)
     CK(!native_nd_count((int)n,(const int*)A->ptr,(const int*)A->index,perm,UINT64_MAX,&predicted));
     OK(lis_solver_create(&s));OK(lis_solver_set_option("-i fgmres -p ilut -ilutp 1 -ilutp_full 1 -ilutp_threshold 0 -ilutp_full_limit 1000000 -ilutp_symbolic 1 -ilutp_md 2 -ilutp_reuse 1 -scale none -tol 1e-12 -maxiter 30 -print none",s));
     CK(s->ilutp_md==2);
+#if defined(LIS_ILUTP_EXPERIMENTAL_BUDGET_ORDER) && defined(LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN) && defined(LIS_ILUTP_EXPERIMENTAL_FAST_REACH)
+    OK(lis_solver_set_option("-ilutp_md 3",s));CK(s->ilutp_md==3);
+    OK(lis_solver_set_matrix(A,s));
+    CK(lis_precon_create(s,&pc)==LIS_ERR_NOT_IMPLEMENTED&&pc==NULL);
+    OK(lis_solver_set_option("-ilutp_md 2",s));
+#else
     CK(lis_solver_set_option("-ilutp_md 3",s)==LIS_ERR_ILL_ARG&&s->ilutp_md==2);
+#endif
+    CK(lis_solver_set_option("-ilutp_md 4",s)==LIS_ERR_ILL_ARG&&s->ilutp_md==2);
     OK(lis_solver_set_matrix(A,s));OK(lis_vector_duplicate(A,&b));OK(lis_vector_duplicate(A,&x));OK(lis_vector_duplicate(A,&t));OK(lis_vector_duplicate(A,&r));
     for(i=0;i<n;i++)t->value[i]=0.5+0.1*(i%13);
     /* Independent numerical MD setup provides the comparison baseline. */
