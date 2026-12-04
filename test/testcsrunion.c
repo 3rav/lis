@@ -1,0 +1,18 @@
+#include "lis_config.h"
+#include "lislib.h"
+#include <stdio.h>
+#include <math.h>
+extern LIS_INT lis_matrix_csr_union_step(LIS_MATRIX,LIS_MATRIX,LIS_INT,LIS_MATRIX*,LIS_INT*);
+#define CK(c) do{if(!(c)){fprintf(stderr,"FAIL %d %s\n",__LINE__,#c);goto done;}}while(0)
+#define OK(c) CK((c)==LIS_SUCCESS)
+static int creates,refreshes;
+extern LIS_INT __real_lis_precon_create(LIS_SOLVER,LIS_PRECON*);
+extern LIS_INT __real_lis_precon_update_ilut_frozen(LIS_SOLVER,LIS_PRECON);
+LIS_INT __wrap_lis_precon_create(LIS_SOLVER s,LIS_PRECON*p){creates++;return __real_lis_precon_create(s,p);}
+LIS_INT __wrap_lis_precon_update_ilut_frozen(LIS_SOLVER s,LIS_PRECON p){refreshes++;return __real_lis_precon_update_ilut_frozen(s,p);}
+static LIS_INT mat(int mode,LIS_MATRIX *a){LIS_INT err; if((err=lis_matrix_create(LIS_COMM_WORLD,a))||(err=lis_matrix_set_size(*a,0,4)))return err;for(int i=0;i<4;i++){if((err=lis_matrix_set_value(LIS_INS_VALUE,i,i,6.0+mode+i,*a)))return err;}int i=mode==1?1:0,j=i+1;if((err=lis_matrix_set_value(LIS_INS_VALUE,i,j,0.2+mode,*a))||(err=lis_matrix_set_value(LIS_INS_VALUE,j,i,0.3+mode,*a))||(err=lis_matrix_set_type(*a,LIS_MATRIX_CSR)))return err;err=lis_matrix_assemble(*a);if(err)return err;return lis_matrix_sort_csr(*a);}
+int main(int argc,char **argv){LIS_MATRIX a=NULL,b=NULL,c=NULL,u=NULL,next=NULL;LIS_SOLVER s=NULL;LIS_VECTOR rhs=NULL,x=NULL,t=NULL,r=NULL;LIS_INT added,st;LIS_UNSIGNED_INT sg,vg,sg2,vg2;int ret=1;LIS_PRECON pc=NULL;OK(lis_initialize(&argc,&argv));OK(mat(0,&a));OK(mat(1,&b));OK(mat(2,&c));OK(lis_matrix_csr_union_step(NULL,a,20,&u,&added));CK(u&&added==6);OK(lis_matrix_get_generation(u,&sg,&vg));CK(lis_matrix_csr_union_step(u,b,6,&next,&added)==LIS_OUT_OF_MEMORY&&!next&&!added);OK(lis_matrix_get_generation(u,&sg2,&vg2));CK(sg==sg2&&vg==vg2&&u->nnz==6);OK(lis_matrix_csr_union_step(u,b,20,&next,&added));CK(next&&added==2&&u->nnz==6&&next->nnz==8);lis_matrix_destroy(u);u=next;next=NULL;
+OK(lis_solver_create(&s));OK(lis_solver_set_option("-i fgmres -p ilut -ilutp 1 -ilutp_full 1 -ilutp_threshold 0 -ilutp_full_limit 10000 -ilutp_symbolic 1 -ilutp_md 1 -ilutp_reuse 1 -scale none -tol 1e-12 -maxiter 40 -print none",s));OK(lis_solver_set_sequence_policy(s,LIS_SEQUENCE_POLICY_AUTO));OK(lis_solver_set_sequence_precon_refresh_policy(s,LIS_SEQUENCE_PRECON_REFRESH_FROZEN_PATTERN));OK(lis_vector_duplicate(u,&rhs));OK(lis_vector_duplicate(u,&x));OK(lis_vector_duplicate(u,&t));OK(lis_vector_duplicate(u,&r));for(int i=0;i<4;i++)t->value[i]=0.5+i;
+for(int step=0;step<2;step++){LIS_MATRIX current=step?c:b;if(step){OK(lis_matrix_get_generation(u,&sg,&vg));OK(lis_matrix_csr_union_step(u,current,20,&next,&added));CK(!next&&!added&&u->nnz==8);OK(lis_matrix_get_generation(u,&sg2,&vg2));CK(sg==sg2&&vg2==vg+1);}OK(lis_matvec(current,t,rhs));OK(lis_vector_set_all(0,x));OK(lis_solve_sequence(u,rhs,x,s));OK(lis_solver_get_status(s,&st));CK(st==LIS_SUCCESS&&s->sequence_precon&&s->sequence_precon->ilutp_reuse);if(step)CK(s->sequence_precon==pc);else pc=s->sequence_precon;CK(creates==1&&refreshes==step);OK(lis_matvec(current,x,r));OK(lis_vector_axpy(-1,rhs,r));LIS_REAL bn,rn;OK(lis_vector_nrm2(rhs,&bn));OK(lis_vector_nrm2(r,&rn));CK(bn>0&&rn/bn<1e-12);printf("PASS step=%d original_residual=%.17g\n",step,(double)(rn/bn));}
+CK(lis_matrix_csr_union_step(u,u,20,&next,&added)==LIS_ERR_ILL_ARG&&!next&&!added);puts("PASS union growth, subset refresh, cap, ownership and generation");ret=0;
+done:if(s)lis_solver_destroy(s);if(rhs)lis_vector_destroy(rhs);if(x)lis_vector_destroy(x);if(t)lis_vector_destroy(t);if(r)lis_vector_destroy(r);if(a)lis_matrix_destroy(a);if(b)lis_matrix_destroy(b);if(c)lis_matrix_destroy(c);if(u)lis_matrix_destroy(u);if(next)lis_matrix_destroy(next);lis_finalize();return ret;}

@@ -360,6 +360,7 @@ extern "C" {
 #define LIS_SEQUENCE_PRECON_REFRESH_SAFE 0
 #define LIS_SEQUENCE_PRECON_REFRESH_FROZEN_PATTERN 1
 #define LIS_SEQUENCE_PRECON_REFRESH_JACOBI_NUMERIC 2
+#define LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP 3
 
 #define LIS_MATRIX_ASSEMBLING 0
 #define LIS_MATRIX_CSR 1
@@ -1590,6 +1591,8 @@ extern LIS_INT lis_vector_export_real64_tolerant(
 	extern LIS_INT lis_matrix_set_value_csr(LIS_INT flag, LIS_INT i, LIS_INT j, LIS_SCALAR value, LIS_MATRIX A);
 	extern LIS_INT lis_matrix_psd_set_value_csr(LIS_INT flag, LIS_INT i, LIS_INT j, LIS_SCALAR value, LIS_MATRIX A);  
 	extern LIS_INT lis_matrix_set_csr(LIS_INT nnz, LIS_INT *row, LIS_INT *index, LIS_SCALAR *value, LIS_MATRIX A);
+    /* Experimental: update a retained owned CSR or return a new union. */
+	extern LIS_INT lis_matrix_csr_union_step(LIS_MATRIX old,LIS_MATRIX current,LIS_INT limit,LIS_MATRIX *replacement,LIS_INT *added);
     /*
      * Attach application-owned CSR storage.
      * LIS borrows ptr, index, and value and never frees those arrays.
