@@ -489,6 +489,10 @@ lis_ilut_ordered_create(LIS_SOLVER solver, LIS_PRECON precon)
     LIS_SCALAR *weights=NULL,*colweights=NULL;
     LIS_REAL *colmax=NULL;
     int md=solver->ilutp_md;
+    int bounded=0;
+#ifdef LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN
+    bounded=solver->ilutp_symbolic==2;
+#endif
 
     if(A->nprocs!=1 || A->is!=0 || A->n!=A->gn ||
        A->matrix_type!=LIS_MATRIX_CSR ||
@@ -533,8 +537,11 @@ lis_ilut_ordered_create(LIS_SOLVER solver, LIS_PRECON precon)
         uint64_t limit=(uint64_t)A->nnz*20;
         if(limit>INT32_MAX)limit=INT32_MAX;
         if(limit<(uint64_t)n*4)limit=(uint64_t)n*4;
-        if(!solver->ilutp_enabled || !solver->ilutp_full || solver->ilutp_threshold!=0.0 || solver->ilut_rcm || solver->ilutp_full_limit<0 || !solver->ilutp_symbolic) {err=LIS_ERR_NOT_IMPLEMENTED;goto cleanup;}
+        if(!solver->ilutp_enabled || (!solver->ilutp_full && !bounded) || solver->ilutp_threshold!=0.0 || solver->ilut_rcm || solver->ilutp_full_limit<0 || !solver->ilutp_symbolic) {err=LIS_ERR_NOT_IMPLEMENTED;goto cleanup;}
         if(solver->ilutp_full_limit)limit=(uint64_t)solver->ilutp_full_limit;
+        /* Ordering is scored by complete fill independently of the
+         * incomplete factor-entry budget. */
+        if(bounded)limit=INT32_MAX;
         err=md==2?lis_ilut_nd_select(A,perm,limit):lis_ilut_min_degree(A,perm,limit);
         if(err)goto cleanup;
     } else if(solver->ilut_rcm)
@@ -769,6 +776,13 @@ LIS_INT lis_precon_create_ilut(LIS_SOLVER solver, LIS_PRECON precon)
 {
 	LIS_INT	err;
 	LIS_MATRIX A,B;
+    int bounded=0;
+#ifdef LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN
+    bounded=solver->ilutp_symbolic==2;
+    if(bounded && (solver->ilutp_full || solver->ilutp_reuse ||
+       solver->ilutp_enabled!=LIS_ILUTP_FP64 || !solver->ilutp_md ||
+       solver->ilutp_full_limit<=0))return LIS_ERR_NOT_IMPLEMENTED;
+#endif
 
 	LIS_DEBUG_FUNC_IN;
 
@@ -815,7 +829,7 @@ LIS_INT lis_precon_create_ilut(LIS_SOLVER solver, LIS_PRECON precon)
 #if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX)
         return LIS_ERR_NOT_IMPLEMENTED;
 #else
-        if(!solver->ilutp_symbolic || !solver->ilutp_enabled || !solver->ilutp_full ||
+        if(!solver->ilutp_symbolic || !solver->ilutp_enabled || (!solver->ilutp_full && !bounded) ||
            solver->ilutp_threshold!=0.0 || sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8 ||
            solver->ilut_rcm || solver->ilut_row_scale || solver->ilut_equil ||
            solver->ilut_ras_overlap>=0 || solver->ilut_schur ||

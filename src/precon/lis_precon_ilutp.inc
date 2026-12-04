@@ -154,7 +154,68 @@ static LIS_INT lis_ilutp_numeric_row(LIS_MATRIX A,LIS_MATRIX_ILU L,LIS_MATRIX_IL
         }
     return LIS_SUCCESS;
 }
-static LIS_INT lis_ilutp_full_symbolic(LIS_MATRIX A,LIS_PRECON precon,uint64_t limit)
+#ifdef LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN
+/* A fixed incomplete pattern requires masked updates. The complete-fill
+ * kernel assumes closure, so using it here would leave stale workspace.
+ * Every original off-diagonal position is retained. */
+static LIS_INT lis_ilutp_bounded_numeric(LIS_MATRIX A,LIS_MATRIX_ILU L,
+    LIS_MATRIX_ILU U,LIS_VECTOR D,LIS_SCALAR *w,LIS_INT *mask)
+{
+    LIS_INT i,j,k,t,c,n=A->n;
+    for(i=0;i<n;i++)mask[i]=-1;
+    for(i=0;i<n;i++) {
+        LIS_SCALAR f,pivot;
+        mask[i]=i;
+        for(k=0;k<L->nnz[i];k++)mask[L->index[i][k]]=i;
+        for(k=0;k<U->nnz[i];k++)mask[U->index[i][k]]=i;
+        for(k=A->ptr[i];k<A->ptr[i+1];k++) {
+            j=A->index[k];
+            if(mask[j]!=i)return LIS_ERR_ILL_ARG;
+            w[j]=A->value[k];
+        }
+        for(t=0;t<L->nnz[i];t++) {
+            j=L->index[i][t];f=w[j]*D->value[j];
+            if(!isfinite((double)f))return LIS_BREAKDOWN;
+            L->value[i][t]=f;w[j]=0;
+            if(f!=0)for(c=0;c<U->nnz[j];c++) {
+                k=U->index[j][c];
+                if(mask[k]==i)w[k]-=f*U->value[j][c];
+            }
+        }
+        pivot=w[i];w[i]=0;
+        if(!isfinite((double)pivot)||pivot==0||!isfinite(1.0/(double)pivot)||
+           1.0/(double)pivot==0)return LIS_BREAKDOWN;
+        D->value[i]=1.0/pivot;
+        for(t=0;t<U->nnz[i];t++) {
+            j=U->index[i][t];f=w[j];w[j]=0;
+            if(!isfinite((double)f))return LIS_BREAKDOWN;
+            U->value[i][t]=f;
+        }
+    }
+    return LIS_SUCCESS;
+}
+
+/* The input lower entries are mandatory. Keep the highest-index
+ * optional entries of the exact reach, up to the per-row quota.
+ * This is a deterministic structural heuristic, not numerical ILUT. */
+static LIS_INT lis_ilutp_bounded_trim(LIS_MATRIX A,LIS_INT i,
+    LIS_INT *reach,LIS_INT m,uint64_t extra)
+{
+    LIS_INT k,t,out=0,mandatory=0,begin=A->ptr[i],end=A->ptr[i+1];
+    LIS_INT skip;
+    for(k=begin;k<end && A->index[k]<i;k++)mandatory++;
+    if((uint64_t)(m-mandatory)<=extra)return m;
+    skip=m-mandatory-(LIS_INT)extra;
+    k=begin;
+    for(t=0;t<m;t++) {
+        if(k<end && A->index[k]==reach[t]){reach[out++]=reach[t];k++;}
+        else if(skip)skip--;
+        else reach[out++]=reach[t];
+    }
+    return out;
+}
+#endif
+static LIS_INT lis_ilutp_full_symbolic(LIS_MATRIX A,LIS_PRECON precon,uint64_t limit,int bounded)
 {
     LIS_INT n=A->n,i,j,k,t,m,lo,hi,mid,err=LIS_SUCCESS;
     LIS_INT *parent=NULL,*mark=NULL,*reach=NULL,*count=NULL,*perm=NULL;
@@ -162,6 +223,11 @@ static LIS_INT lis_ilutp_full_symbolic(LIS_MATRIX A,LIS_PRECON precon,uint64_t l
     LIS_VECTOR D=NULL;
     LIS_SCALAR *w=NULL;
     uint64_t used=0;
+#ifdef LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN
+    uint64_t mandatory=0,extra=0;
+#else
+    if(bounded)return LIS_ERR_NOT_IMPLEMENTED;
+#endif
     /* Only sorted, duplicate-free, structurally symmetric CSR is supported.
      * Validate all rows before binary-searching transposed entries. */
     for(i=0;i<n;i++) {
@@ -179,6 +245,13 @@ static LIS_INT lis_ilutp_full_symbolic(LIS_MATRIX A,LIS_PRECON precon,uint64_t l
         while(lo<hi) {mid=lo+(hi-lo)/2; if(A->index[mid]<i) lo=mid+1; else hi=mid;}
         if(lo==A->ptr[j+1] || A->index[lo]!=i) return LIS_ERR_NOT_IMPLEMENTED;
     }
+#ifdef LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN
+    if(bounded) {
+        for(i=0;i<n;i++)for(k=A->ptr[i];k<A->ptr[i+1] && A->index[k]<i;k++)mandatory++;
+        if(mandatory>limit/2)return LIS_OUT_OF_MEMORY;
+        extra=limit/2-mandatory;
+    }
+#endif
     parent=lis_malloc((size_t)n*sizeof(*parent),"symbolic LU parent");
     mark=lis_malloc((size_t)n*sizeof(*mark),"symbolic LU mark");
     reach=lis_malloc((size_t)n*sizeof(*reach),"symbolic LU reach");
@@ -204,10 +277,16 @@ static LIS_INT lis_ilutp_full_symbolic(LIS_MATRIX A,LIS_PRECON precon,uint64_t l
                 j=parent[j];
             }
         }
+        if(m)qsort(reach,(size_t)m,sizeof(*reach),lis_ilutp_cmp_index);
+#ifdef LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN
+        if(bounded) {
+            uint64_t quota=extra/(uint64_t)n+((uint64_t)i<extra%(uint64_t)n);
+            m=lis_ilutp_bounded_trim(A,i,reach,m,quota);
+        }
+#endif
         if((uint64_t)m>(limit-used)/2) {err=LIS_OUT_OF_MEMORY;goto done;}
         used+=2*(uint64_t)m;
         if(m) {
-            qsort(reach,(size_t)m,sizeof(*reach),lis_ilutp_cmp_index);
             L->index[i]=malloc((size_t)m*sizeof(LIS_INT));
             L->value[i]=malloc((size_t)m*sizeof(LIS_SCALAR));
             if(!L->index[i]||!L->value[i]) {L->nnz[i]=m;err=LIS_OUT_OF_MEMORY;goto done;}
@@ -226,6 +305,12 @@ static LIS_INT lis_ilutp_full_symbolic(LIS_MATRIX A,LIS_PRECON precon,uint64_t l
     for(i=0;i<n;i++) for(t=0;t<L->nnz[i];t++) {
         j=L->index[i][t]; U->index[j][count[j]++]=i;
     }
+#ifdef LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN
+    if(bounded) {
+        err=lis_ilutp_bounded_numeric(A,L,U,D,w,mark);
+        if(err)goto done;
+    } else
+#endif
     /* Recovered scalar numerical row kernel, shared with refactorization. */
     for(i=0;i<n;i++) {
         err=lis_ilutp_numeric_row(A,L,U,D,i,w,NULL,NULL);
@@ -262,10 +347,14 @@ lis_precon_create_ilutp_csr(LIS_SOLVER solver,LIS_PRECON precon)
     LIS_REAL drop,rate,tau,pivot_tol,rowmax,rowsum,tolnorm,maxval,v;
     LIS_INT swapcol,swaps=0;
     LIS_INT full=solver->ilutp_full;
+    int bounded=0;
+#ifdef LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN
+    bounded=solver->ilutp_symbolic==2;
+#endif
     uint64_t fill_used=0,fill_limit=0;
 #ifdef _OPENMP
     /* Existing ILU triangular kernels partition factors by OpenMP rank. */
-    if(omp_get_max_threads()!=1 && !(full && solver->ilutp_symbolic))
+    if(omp_get_max_threads()!=1 && !((full || bounded) && solver->ilutp_symbolic))
     {
         LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,
             "ILUTP requires one solver OpenMP thread");
@@ -313,7 +402,7 @@ lis_precon_create_ilutp_csr(LIS_SOLVER solver,LIS_PRECON precon)
         double budget=((double)A->nnz/(2.0*(double)n))*rate;
         cap=(budget>=(double)(n-1)) ? n-1 : (LIS_INT)budget;
     }
-    if(full)
+    if(full || bounded)
     {
         /* No dropping or diagonal perturbation. Pivot against the
          * surviving Schur-complement column when the requested
@@ -342,9 +431,9 @@ lis_precon_create_ilutp_csr(LIS_SOLVER solver,LIS_PRECON precon)
         LIS_SETERR(LIS_ERR_ILL_ARG,"ILUTP requires a fresh preconditioner");
         return LIS_ERR_ILL_ARG;
     }
-    if(full && tau==0.0 && solver->ilutp_symbolic)
+    if((full || bounded) && tau==0.0 && solver->ilutp_symbolic)
     {
-        err=lis_ilutp_full_symbolic(A,precon,fill_limit);
+        err=lis_ilutp_full_symbolic(A,precon,fill_limit,bounded);
         /* Explicit symbolic selection never silently falls back to dynamic LU. */
         return err;
     }

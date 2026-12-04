@@ -6081,7 +6081,11 @@ LIS_INT lis_solver_set_option2(char* arg1, char *arg2, LIS_SOLVER solver)
 	{
 		LIS_INT enabled;
 		if(!arg2 || (strcmp(arg2,"0") && strcmp(arg2,"1") &&
+#ifdef LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN
+		   ((strcmp(arg1,"-ilutp_md") && strcmp(arg1,"-ilutp_symbolic")) || strcmp(arg2,"2"))))
+#else
 		   (strcmp(arg1,"-ilutp_md") || strcmp(arg2,"2"))))
+#endif
 		{
 			LIS_SETERR(LIS_ERR_ILL_ARG,"symbolic ILUTP options expect 0 or 1 (md also accepts 2)");
 			return LIS_ERR_ILL_ARG;
