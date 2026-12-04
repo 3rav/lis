@@ -57,3 +57,16 @@ means, fill, team selection and process peak RSS via GNU time. The
 explicit factor-entry cap is 12 million for all variants. No private FEA
 data are used. The shared CI runner is suitable for exploratory timings,
 not a stable machine or a universal performance claim.
+
+
+## Adaptive numeric refresh (third experiment)
+
+Define `LIS_ILUTP_EXPERIMENTAL_ADAPTIVE_REFRESH` together with the
+initial-factorization flag to use the same work-aware scheduler for
+refresh. The original CSR row length is evaluated through the stored
+permutation; cached per-level work summaries belong to the same
+fixed-pattern session as the level schedule. A handoff carries both
+summaries and levels. A value-only update cannot invalidate these
+structural estimates. Scratch and group error buffers remain per call;
+optional allocation failures still fall back before writes. The original
+refresh scheduler remains available when this extra flag is omitted.

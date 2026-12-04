@@ -31,6 +31,11 @@
  * Solver and matrices must remain serial real-double CSR. No scaling.
  */
 #if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+#if defined(_OPENMP) && defined(LIS_ILUTP_EXPERIMENTAL_PARALLEL_INITIAL)
+typedef struct {
+    double work, largest;
+} initial_level_cost;
+#endif
 typedef struct LIS_ILUTP_REUSE_STRUCT {
     LIS_INT n, nnz;
     LIS_INT *ptr, *index;
@@ -38,6 +43,10 @@ typedef struct LIS_ILUTP_REUSE_STRUCT {
 #ifdef _OPENMP
     LIS_INT level_count,level_max_width;
     LIS_INT *level_offset, *level_rows;
+#if defined(LIS_ILUTP_EXPERIMENTAL_PARALLEL_INITIAL)
+    initial_level_cost *numeric_cost;
+    double numeric_work;
+#endif
 #endif
 } *LIS_ILUTP_REUSE;
 
@@ -84,6 +93,7 @@ static LIS_INT reuse_build_levels(LIS_ILUTP_REUSE c, LIS_MATRIX_ILU L)
  * Report an observed error from the first failed group, not necessarily
  * the first row in serial order. Optional setup failures fall back before
  * any numerical row is changed. */
+#if !defined(LIS_ILUTP_EXPERIMENTAL_PARALLEL_INITIAL) || !defined(LIS_ILUTP_EXPERIMENTAL_ADAPTIVE_REFRESH)
 static LIS_INT reuse_level_refresh(LIS_ILUTP_REUSE c,LIS_MATRIX A,
     LIS_PRECON p,const LIS_INT *inv,int threads,int *ran)
 {
@@ -147,14 +157,11 @@ static LIS_INT reuse_level_refresh(LIS_ILUTP_REUSE c,LIS_MATRIX A,
     }
     free(scratch);return err;
 }
+#endif
 #ifdef LIS_ILUTP_EXPERIMENTAL_PARALLEL_INITIAL
 /* Upper-bound work proxy: the numeric row visits U[j] for each L[i,j].
  * Values can skip zero multipliers, so this is not a FLOP/time estimate.
  * Use doubles to avoid integer overflow for unusually large graphs. */
-typedef struct {
-    double work, largest;
-} initial_level_cost;
-
 static double initial_level_gain(const initial_level_cost *cost,LIS_INT width,int threads)
 {
     double ideal, overhead;
@@ -165,14 +172,16 @@ static double initial_level_gain(const initial_level_cost *cost,LIS_INT width,in
     return cost->work-ideal-overhead;
 }
 
-/* Initial-only adaptation. Keep the existing refresh scheduler untouched.
+/* Shared experimental initial/refresh adaptation; optional allocations
+ * precede any writes. The original matrix row is perm[i] during refresh.
  * Each group owns an error slot written only in that group. The implicit
  * worksharing/single barrier publishes the slot and completed factors.
  * Reading an old group slot cannot race with writes in the next group. */
 static LIS_INT initial_adaptive_numeric(LIS_ILUTP_REUSE c,LIS_MATRIX A,
-    LIS_MATRIX_ILU L,LIS_MATRIX_ILU U,LIS_VECTOR D,int requested,int *ran)
+    LIS_MATRIX_ILU L,LIS_MATRIX_ILU U,LIS_VECTOR D,const LIS_INT *perm,
+    const LIS_INT *inv,int requested,int *ran)
 {
-    LIS_INT n=c->n,l,q,i,j,k,rc=LIS_SUCCESS;
+    LIS_INT n=c->n,l,q,i,j,k,old,rc=LIS_SUCCESS;
     LIS_INT *errors=NULL;
     initial_level_cost *cost=NULL;
     LIS_SCALAR *scratch=NULL;
@@ -186,13 +195,17 @@ static LIS_INT initial_adaptive_numeric(LIS_ILUTP_REUSE c,LIS_MATRIX A,
     rc=reuse_build_levels(c,L);
     if(rc==LIS_OUT_OF_MEMORY)return LIS_SUCCESS;
     if(rc)return rc;
+    cost=c->numeric_cost;
+    if(!cost) {
+    if((size_t)c->level_count>SIZE_MAX/sizeof(*cost))return LIS_SUCCESS;
     cost=calloc((size_t)c->level_count,sizeof(*cost));
     if(!cost)return LIS_SUCCESS;
     for(l=0;l<c->level_count;l++) {
         for(q=c->level_offset[l];q<c->level_offset[l+1];q++) {
             double work;
             i=c->level_rows[q];
-            work=1.0+(double)L->nnz[i]+(double)U->nnz[i]+(double)(A->ptr[i+1]-A->ptr[i]);
+            old=perm?perm[i]:i;
+            work=1.0+(double)L->nnz[i]+(double)U->nnz[i]+(double)(A->ptr[old+1]-A->ptr[old]);
             for(k=0;k<L->nnz[i];k++) {
                 j=L->index[i][k];
                 work+=(double)U->nnz[j];
@@ -202,6 +215,8 @@ static LIS_INT initial_adaptive_numeric(LIS_ILUTP_REUSE c,LIS_MATRIX A,
         }
         total_work+=cost[l].work;
     }
+    c->numeric_cost=cost;c->numeric_work=total_work;
+    } else total_work=c->numeric_work;
     /* Estimate saved work after a conservative per-level and team charge.
      * Thresholds are experimental, not calibrated wall-clock predictions. */
     for(t=2;t<=threads;t++) {
@@ -237,7 +252,7 @@ static LIS_INT initial_adaptive_numeric(LIS_ILUTP_REUSE c,LIS_MATRIX A,
                 {
                     for(pos=begin;pos<end;pos++) {
                         row=c->level_rows[pos];
-                        err=lis_ilutp_numeric_row(A,L,U,D,row,w,NULL,NULL);
+                        err=lis_ilutp_numeric_row(A,L,U,D,row,w,perm,inv);
                         if(err){errors[group]=err;break;}
                     }
                 }
@@ -252,7 +267,7 @@ static LIS_INT initial_adaptive_numeric(LIS_ILUTP_REUSE c,LIS_MATRIX A,
                     for(pos=begin;pos<end;pos++) {
                         if(failed)continue;
                         row=c->level_rows[pos];
-                        err=lis_ilutp_numeric_row(A,L,U,D,row,w,NULL,NULL);
+                        err=lis_ilutp_numeric_row(A,L,U,D,row,w,perm,inv);
                         if(err){
                             failed=1;
 #pragma omp critical(lis_ilutp_initial_error)
@@ -264,7 +279,7 @@ static LIS_INT initial_adaptive_numeric(LIS_ILUTP_REUSE c,LIS_MATRIX A,
                     for(pos=begin;pos<end;pos++) {
                         if(failed)continue;
                         row=c->level_rows[pos];
-                        err=lis_ilutp_numeric_row(A,L,U,D,row,w,NULL,NULL);
+                        err=lis_ilutp_numeric_row(A,L,U,D,row,w,perm,inv);
                         if(err){
                             failed=1;
 #pragma omp critical(lis_ilutp_initial_error)
@@ -279,12 +294,12 @@ static LIS_INT initial_adaptive_numeric(LIS_ILUTP_REUSE c,LIS_MATRIX A,
     for(l=0;l<c->level_count;l++)if(errors[l]){rc=errors[l];break;}
  done:
 #ifdef LIS_ILUTP_EXPERIMENTAL_INITIAL_TRACE
-    printf("INITIAL_PLAN n=%d requested=%d selected=%d actual=%d levels=%d parallel_levels=%d work=%.0f gain=%.0f ran=%d\n",
-           (int)n,requested,best,actual_team,(int)c->level_count,parallel_levels,total_work,best_gain,*ran);
+    printf("%s_PLAN n=%d requested=%d selected=%d actual=%d levels=%d parallel_levels=%d work=%.0f gain=%.0f ran=%d\n",
+           perm?"REFRESH":"INITIAL",(int)n,requested,best,actual_team,(int)c->level_count,parallel_levels,total_work,best_gain,*ran);
 #else
     (void)actual_team;(void)parallel_levels;(void)total_work;
 #endif
-    free(cost);free(errors);free(scratch);
+    free(errors);free(scratch);
     return rc;
 }
 
@@ -301,19 +316,19 @@ static LIS_INT lis_ilutp_experimental_initial(LIS_MATRIX A,LIS_MATRIX_ILU L,
     *ran=0;
     if(threads<2 || threads>64)return LIS_SUCCESS;
     plan.n=A->n;
-    rc=initial_adaptive_numeric(&plan,A,L,U,D,threads,ran);
+    rc=initial_adaptive_numeric(&plan,A,L,U,D,NULL,NULL,threads,ran);
     if(!rc && plan.level_offset && owner->precon_type==LIS_PRECON_TYPE_ILUT && !owner->ilutp_reuse) {
         LIS_ILUTP_REUSE saved=malloc(sizeof(*saved));
         if(saved) {
             *saved=plan;
             owner->ilutp_reuse=saved;
-            plan.level_offset=NULL;plan.level_rows=NULL;
+            plan.level_offset=NULL;plan.level_rows=NULL;plan.numeric_cost=NULL;
 #ifdef LIS_ILUTP_EXPERIMENTAL_INITIAL_TRACE
             printf("INITIAL_PLAN_HANDOFF n=%d levels=%d\n",(int)A->n,(int)saved->level_count);
 #endif
         }
     }
-    free(plan.level_offset);free(plan.level_rows);
+    free(plan.level_offset);free(plan.level_rows);free(plan.numeric_cost);
     return rc;
 }
 #endif
@@ -340,6 +355,9 @@ void lis_ilutp_reuse_destroy(LIS_ILUTP_REUSE c) {
     if(c->factors)lis_precon_destroy(c->factors);
 #ifdef _OPENMP
     free(c->level_offset);free(c->level_rows);
+#ifdef LIS_ILUTP_EXPERIMENTAL_PARALLEL_INITIAL
+    free(c->numeric_cost);
+#endif
 #endif
     free(c->ptr);free(c->index);free(c);
 }
@@ -383,7 +401,11 @@ static LIS_INT reuse_refresh_impl(LIS_ILUTP_REUSE c,LIS_SOLVER s,LIS_MATRIX A) {
     {
         int threads=omp_get_max_threads(),ran=0;
         if(s->ilutp_reuse==2&&threads>1&&threads<=64) {
+#if defined(LIS_ILUTP_EXPERIMENTAL_PARALLEL_INITIAL) && defined(LIS_ILUTP_EXPERIMENTAL_ADAPTIVE_REFRESH)
+            if((err=initial_adaptive_numeric(c,A,p->L,p->U,p->D,p->ilut_perm,inv,threads,&ran)))goto done;
+#else
             if((err=reuse_level_refresh(c,A,p,inv,threads,&ran)))goto done;
+#endif
         }
         if(!ran)
 #endif
