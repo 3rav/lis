@@ -9,6 +9,12 @@
 #define N 6
 #define CHECK(c) do { if (!(c)) { fprintf(stderr,"FAIL line=%d: %s\n",__LINE__,#c); goto done; } } while (0)
 #define OK(c) CHECK((c)==LIS_SUCCESS)
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+extern LIS_SCALAR lis_ilutp_experiment_value(LIS_PRECON,int,LIS_INT,LIS_INT);
+#else
+static LIS_SCALAR lis_ilutp_experiment_value(LIS_PRECON p,int upper,LIS_INT i,LIS_INT k)
+{ return (upper?p->U:p->L)->value[i][k]; }
+#endif
 static int creates,refreshes,refresh_errors;
 static int measure;
 static double create_seconds,refresh_seconds;
@@ -82,8 +88,8 @@ static int solve_compare_tol(LIS_MATRIX A,LIS_SOLVER s,LIS_VECTOR b,LIS_VECTOR x
     if(!q||!q->ilutp_symbolic_factor||!q->ilutp_symbolic_valid)goto done;
     for(i=0;i<A->n;i++) {
         if(p->ilut_perm[i]!=q->ilut_perm[i] || !isfinite((double)p->D->value[i]) || !isfinite((double)q->D->value[i]) || fabs(p->D->value[i]-q->D->value[i])>1e-12 || p->L->nnz[i]!=q->L->nnz[i] || p->U->nnz[i]!=q->U->nnz[i])goto done;
-        for(j=0;j<p->L->nnz[i];j++)if(p->L->index[i][j]!=q->L->index[i][j] || !isfinite((double)p->L->value[i][j]) || !isfinite((double)q->L->value[i][j]) || fabs(p->L->value[i][j]-q->L->value[i][j])>1e-12)goto done;
-        for(j=0;j<p->U->nnz[i];j++)if(p->U->index[i][j]!=q->U->index[i][j] || !isfinite((double)p->U->value[i][j]) || !isfinite((double)q->U->value[i][j]) || fabs(p->U->value[i][j]-q->U->value[i][j])>1e-12)goto done;
+        for(j=0;j<p->L->nnz[i];j++)if(p->L->index[i][j]!=q->L->index[i][j] || !isfinite((double)lis_ilutp_experiment_value(p,0,i,j)) || !isfinite((double)lis_ilutp_experiment_value(q,0,i,j)) || fabs(lis_ilutp_experiment_value(p,0,i,j)-lis_ilutp_experiment_value(q,0,i,j))>1e-12)goto done;
+        for(j=0;j<p->U->nnz[i];j++)if(p->U->index[i][j]!=q->U->index[i][j] || !isfinite((double)lis_ilutp_experiment_value(p,1,i,j)) || !isfinite((double)lis_ilutp_experiment_value(q,1,i,j)) || fabs(lis_ilutp_experiment_value(p,1,i,j)-lis_ilutp_experiment_value(q,1,i,j))>1e-12)goto done;
     }
     if(lis_vector_axpy(-1,x,y)||lis_vector_nrm2(y,&delta))goto done;
     if(!isfinite(delta)||delta/tnorm>forward_tol)goto done;

@@ -1546,6 +1546,19 @@ lis_ilut_ordered_apply(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X,
     if(pc->ilutp_colperm && pc->ilutp_symbolic_factor && pc->ilutp_symbolic_valid) {
         LIS_INT k; LIS_SCALAR *x=sol->value; LIS_MATRIX_ILU L=pc->L,U=pc->U;
         memcpy(x,rhs->value,(size_t)n*sizeof(*x));
+#if !defined(USE_MPI)
+        if(pc->ilutp_reuse && pc->ilutp_reuse->fp32) {
+            LIS_ILUTP_REUSE c=pc->ilutp_reuse;
+            if(!c->lf||!c->uf)return LIS_ERR_ILL_ARG;
+            if(!adjoint) {
+                for(i=0;i<n;i++){LIS_SCALAR v=x[i];for(k=0;k<L->nnz[i];k++)v-=(double)c->lf[i][k]*x[L->index[i][k]];x[i]=v;}
+                for(i=n;i-->0;){LIS_SCALAR v=x[i];for(k=0;k<U->nnz[i];k++)v-=(double)c->uf[i][k]*x[U->index[i][k]];x[i]=pc->D->value[i]*v;}
+            } else {
+                for(i=0;i<n;i++){x[i]*=pc->D->value[i];for(k=0;k<U->nnz[i];k++)x[U->index[i][k]]-=(double)c->uf[i][k]*x[i];}
+                for(i=n;i-->0;)for(k=0;k<L->nnz[i];k++)x[L->index[i][k]]-=(double)c->lf[i][k]*x[i];
+            }
+        } else
+#endif
         if(!adjoint) {
             for(i=0;i<n;i++) {LIS_SCALAR v=x[i];for(k=0;k<L->nnz[i];k++) v-=L->value[i][k]*x[L->index[i][k]];x[i]=v;}
             for(i=n;i-->0;) {LIS_SCALAR v=x[i];for(k=0;k<U->nnz[i];k++) v-=U->value[i][k]*x[U->index[i][k]];x[i]=pc->D->value[i]*v;}
