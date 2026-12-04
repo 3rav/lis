@@ -780,7 +780,11 @@ LIS_INT lis_precon_create_ilut(LIS_SOLVER solver, LIS_PRECON precon)
 #ifdef LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN
     bounded=solver->ilutp_symbolic==2;
     if(bounded && (solver->ilutp_full || solver->ilutp_reuse ||
-       solver->ilutp_enabled!=LIS_ILUTP_FP64 || !solver->ilutp_md ||
+       (solver->ilutp_enabled!=LIS_ILUTP_FP64
+#ifdef LIS_ILUTP_EXPERIMENTAL_DIRECT_FP32
+        && solver->ilutp_enabled!=LIS_ILUTP_FP32
+#endif
+       ) || !solver->ilutp_md ||
        solver->ilutp_full_limit<=0))return LIS_ERR_NOT_IMPLEMENTED;
 #endif
 
@@ -802,7 +806,13 @@ LIS_INT lis_precon_create_ilut(LIS_SOLVER solver, LIS_PRECON precon)
                 "ILUTP FP32 requires real-double CSR and double solver arithmetic");
             return LIS_ERR_NOT_IMPLEMENTED;
         }
+#ifdef LIS_ILUTP_EXPERIMENTAL_DIRECT_FP32
+        if(solver->ilutp_reuse || (solver->ilutp_md && !solver->ilutp_symbolic) ||
+           (solver->ilutp_symbolic && (sizeof(float)!=4 || FLT_RADIX!=2 ||
+              FLT_MANT_DIG!=24 || FLT_MAX_EXP!=128)))
+#else
         if(solver->ilutp_symbolic || solver->ilutp_md || solver->ilutp_reuse)
+#endif
         {
             LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,
                 "ILUTP FP32 is incompatible with symbolic LU, MD and numeric reuse");
@@ -920,8 +930,16 @@ LIS_INT lis_precon_create_ilut(LIS_SOLVER solver, LIS_PRECON precon)
 #if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
     if(solver->ilutp_enabled==LIS_ILUTP_FP32)
     {
-        err=lis_ilutp_pack_fp32(precon);
-        if(err)return err;
+#ifdef LIS_ILUTP_EXPERIMENTAL_DIRECT_FP32
+        if(solver->ilutp_symbolic) {
+            if(!precon->ilutp_fp32_l || !precon->ilutp_fp32_u ||
+               !precon->ilutp_symbolic_valid)return LIS_ERR_ILL_ARG;
+        } else
+#endif
+        {
+            err=lis_ilutp_pack_fp32(precon);
+            if(err)return err;
+        }
     }
 #endif
 
