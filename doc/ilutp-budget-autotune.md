@@ -15,8 +15,9 @@ python3 tools/ilutp_budget_tune.py Frequency.mtx --worker ./budget-worker \
 With a real RHS file add `--rhs rhs.mtx`. Without it the worker
 manufactures a known solution and RHS using the original matrix.
 This is a numerical probe, not certification for other RHS. A positive
-nonzero RHS norm is required. Structurally asymmetric, nonfinite or
-noncanonical input is rejected; no silent symmetrization. Only local
+nonzero RHS norm is required. Input CSR rows are sorted by column while preserving column/value
+pairs. Duplicate positions, structurally asymmetric patterns and
+nonfinite entries are rejected; no silent symmetrization. Only local
 real-double int32 CSR and no numeric reuse. The input reader supports
 LIS-supported matrix/vector formats; Matrix Market is used in CI.
 

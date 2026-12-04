@@ -20,6 +20,44 @@ static long parse_int(const char *s,long low,long high)
     if(errno||end==s||*end||v<low||v>high)return -1;
     return v;
 }
+/* Sort only column/value pairs within a row. Do not combine duplicate
+ * positions or alter numerical values. The worker exclusively owns A. */
+typedef struct { LIS_INT col; LIS_SCALAR value; } budget_entry;
+static int budget_cmp(const void *a,const void *b)
+{
+    LIS_INT x=((const budget_entry*)a)->col,y=((const budget_entry*)b)->col;
+    return (x>y)-(x<y);
+}
+static LIS_INT budget_sort_csr(LIS_MATRIX A)
+{
+    LIS_INT i,k,n=A->n,longest=0;
+    budget_entry *row;
+    if(A->ptr[0]!=0||A->ptr[n]!=A->nnz)return LIS_ERR_ILL_ARG;
+    for(i=0;i<n;i++){
+        LIS_INT len;
+        if(A->ptr[i]<0||A->ptr[i+1]<A->ptr[i]||A->ptr[i+1]>A->nnz)return LIS_ERR_ILL_ARG;
+        len=A->ptr[i+1]-A->ptr[i];
+        if(len>longest)longest=len;
+    }
+    if(!longest)return LIS_SUCCESS;
+    if((size_t)longest>SIZE_MAX/sizeof(*row))return LIS_OUT_OF_MEMORY;
+    row=malloc((size_t)longest*sizeof(*row));
+    if(!row)return LIS_OUT_OF_MEMORY;
+    for(i=0;i<n;i++){
+        LIS_INT begin=A->ptr[i],len=A->ptr[i+1]-begin;
+        int sorted=1;
+        for(k=1;k<len;k++)if(A->index[begin+k-1]>=A->index[begin+k]){sorted=0;break;}
+        if(sorted)continue;
+        for(k=0;k<len;k++){
+            row[k].col=A->index[begin+k];row[k].value=A->value[begin+k];
+        }
+        qsort(row,(size_t)len,sizeof(*row),budget_cmp);
+        for(k=0;k<len;k++){
+            A->index[begin+k]=row[k].col;A->value[begin+k]=row[k].value;
+        }
+    }
+    free(row);return LIS_SUCCESS;
+}
 int main(int argc,char **argv)
 {
     LIS_MATRIX A=NULL,P=NULL;LIS_SOLVER s=NULL;LIS_PRECON pc=NULL;
@@ -52,6 +90,7 @@ int main(int argc,char **argv)
     n=A->n;
     CK(n>0&&A->gn==n&&A->nprocs==1&&A->is==0&&A->ptr&&A->index&&A->value);
     CK(A->ptr[0]==0&&A->ptr[n]==A->nnz);
+    OK(budget_sort_csr(A));
     for(i=0;i<n;i++){
         CK(A->ptr[i]>=0&&A->ptr[i]<=A->ptr[i+1]&&A->ptr[i+1]<=A->nnz);
         for(k=A->ptr[i];k<A->ptr[i+1];k++){
