@@ -24,7 +24,7 @@ jobs:
           - mode: sanitize
             flags: '--enable-omp'
             cflags: '-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer'
-            ldflags: '-fsanitize=address,undefined -no-pie'
+            ldflags: '-fopenmp -fsanitize=address,undefined -no-pie'
     env:
       OMP_NUM_THREADS: '1'
       OMP_DYNAMIC: 'FALSE'
