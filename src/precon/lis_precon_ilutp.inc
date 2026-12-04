@@ -157,6 +157,9 @@ static LIS_INT lis_ilutp_numeric_row(LIS_MATRIX A,LIS_MATRIX_ILU L,LIS_MATRIX_IL
 #if defined(LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN) && defined(LIS_ILUTP_EXPERIMENTAL_FAST_REACH)
 #include "lis_ilut_bounded_reach.inc"
 #endif
+#if defined(LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN) && defined(LIS_ILUTP_EXPERIMENTAL_FAST_REACH) && defined(LIS_ILUTP_EXPERIMENTAL_NUMERIC_FILL)
+#include "lis_ilut_numeric_fill.inc"
+#endif
 #ifdef LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN
 /* A fixed incomplete pattern requires masked updates. The complete-fill
  * kernel assumes closure, so using it here would leave stale workspace.
@@ -437,6 +440,9 @@ static LIS_INT lis_ilutp_full_symbolic(LIS_MATRIX A,LIS_PRECON precon,uint64_t l
 #if defined(LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN) && defined(LIS_ILUTP_EXPERIMENTAL_FAST_REACH) && defined(LIS_ILUTP_EXPERIMENTAL_ADAPTIVE_FILL)
     LIS_INT *adaptive_quota=NULL;
 #endif
+#if defined(LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN) && defined(LIS_ILUTP_EXPERIMENTAL_FAST_REACH) && defined(LIS_ILUTP_EXPERIMENTAL_NUMERIC_FILL)
+    nf_plan numeric_fill={0};
+#endif
 #ifdef LIS_ILUTP_EXPERIMENTAL_REACH_TRACE
     uint64_t full_visits=0;
     double symbolic_start=lis_wtime();
@@ -492,6 +498,12 @@ static LIS_INT lis_ilutp_full_symbolic(LIS_MATRIX A,LIS_PRECON precon,uint64_t l
         /* br_build borrows mark for ancestor compression. Reset it
          * before row selection, and reset parent on allocation fallback. */
         for(i=0;i<n;i++){mark[i]=-1;if(!fast_reach)parent[i]=-1;}
+#if defined(LIS_ILUTP_EXPERIMENTAL_NUMERIC_FILL)
+        if(extra){
+            if(!fast_reach){err=LIS_OUT_OF_MEMORY;goto done;}
+            err=nf_build(A,&numeric_fill);if(err)goto done;
+        }
+#endif
 #if defined(LIS_ILUTP_EXPERIMENTAL_ADAPTIVE_FILL)
         /* Never silently substitute a different distribution policy on
          * optional plan OOM: the ordering score must match actual factors. */
@@ -520,7 +532,11 @@ static LIS_INT lis_ilutp_full_symbolic(LIS_MATRIX A,LIS_PRECON precon,uint64_t l
 #ifdef LIS_ILUTP_EXPERIMENTAL_ADAPTIVE_FILL
             if(adaptive_quota)quota=(uint64_t)adaptive_quota[i];
 #endif
+#ifdef LIS_ILUTP_EXPERIMENTAL_NUMERIC_FILL
+            m=nf_row(A,&numeric_fill,NULL,NULL,&fast_plan,parent,A->ptr,A->index,i,quota,mark,reach);
+#else
             m=br_row(&fast_plan,parent,A->ptr,A->index,i,quota,mark,reach);
+#endif
             if(m<0){err=LIS_ERR_ILL_ARG;goto done;}
             if(m)qsort(reach,(size_t)m,sizeof(*reach),lis_ilutp_cmp_index);
         } else
@@ -584,6 +600,9 @@ static LIS_INT lis_ilutp_full_symbolic(LIS_MATRIX A,LIS_PRECON precon,uint64_t l
 #if defined(LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN) && defined(LIS_ILUTP_EXPERIMENTAL_FAST_REACH) && defined(LIS_ILUTP_EXPERIMENTAL_ADAPTIVE_FILL)
     free(adaptive_quota);adaptive_quota=NULL;
 #endif
+#if defined(LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN) && defined(LIS_ILUTP_EXPERIMENTAL_FAST_REACH) && defined(LIS_ILUTP_EXPERIMENTAL_NUMERIC_FILL)
+    nf_destroy(&numeric_fill);
+#endif
 #if defined(LIS_ILUTP_EXPERIMENTAL_DIRECT_FP32) && !defined(USE_MPI)
     if(packed32) {
         if(used/2>SIZE_MAX/sizeof(float)||(size_t)n>=SIZE_MAX/sizeof(*up)) {
@@ -626,6 +645,9 @@ static LIS_INT lis_ilutp_full_symbolic(LIS_MATRIX A,LIS_PRECON precon,uint64_t l
     precon->ilutp_symbolic_factor=1;
     precon->ilutp_symbolic_valid=1;
  done:
+#if defined(LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN) && defined(LIS_ILUTP_EXPERIMENTAL_FAST_REACH) && defined(LIS_ILUTP_EXPERIMENTAL_NUMERIC_FILL)
+    nf_destroy(&numeric_fill);
+#endif
 #if defined(LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN) && defined(LIS_ILUTP_EXPERIMENTAL_FAST_REACH) && defined(LIS_ILUTP_EXPERIMENTAL_ADAPTIVE_FILL)
     free(adaptive_quota);
 #endif
