@@ -212,6 +212,65 @@ done:
     if(A)lis_matrix_destroy(A);
     return failed;
 }
+/* Thirty-two disconnected 2x2 blocks give wide dependency levels.
+ * Force failure on one later pivot, then verify recreation and reuse. */
+static int test_wide_levels(void)
+{
+    const LIS_INT n=64;
+    LIS_MATRIX A=NULL;
+    LIS_SOLVER s=NULL;
+    LIS_VECTOR b=NULL,x=NULL,t=NULL,r=NULL;
+    LIS_INT i,k,rc,status;
+    int before_create,before_refresh,before_errors,failed=1;
+    OK(lis_matrix_create(LIS_COMM_WORLD,&A));
+    OK(lis_matrix_set_size(A,0,n));
+    for(i=0;i<n;i++)for(k=i&~1;k<=(i|1);k++)
+        OK(lis_matrix_set_value(LIS_INS_VALUE,i,k,i==k?4.0:1.0,A));
+    OK(lis_matrix_set_type(A,LIS_MATRIX_CSR));
+    OK(lis_matrix_assemble(A));
+    OK(setup(&s));
+    OK(lis_vector_duplicate(A,&b)); OK(lis_vector_duplicate(A,&x));
+    OK(lis_vector_duplicate(A,&t)); OK(lis_vector_duplicate(A,&r));
+    for(i=0;i<n;i++)t->value[i]=0.5+0.1*(i%13);
+    CHECK(!solve_compare(A,s,b,x,t,r));
+    for(i=0;i<2;i++) {
+        before_create=creates; before_refresh=refreshes;
+        for(k=0;k<A->nnz;k++)A->value[k]*=1.125;
+        OK(lis_matrix_mark_values_changed(A));
+        CHECK(!solve_compare(A,s,b,x,t,r));
+        CHECK(creates-before_create==1 && refreshes-before_refresh==1);
+    }
+    before_errors=refresh_errors; before_create=creates;
+    /* Set a single independent block to rank one, keeping its pattern. */
+    for(i=30;i<32;i++)for(k=A->ptr[i];k<A->ptr[i+1];k++)A->value[k]=1;
+    OK(lis_matrix_mark_values_changed(A));
+    OK(lis_vector_set_all(1,b)); OK(lis_vector_set_all(0,x));
+    rc=lis_solve_sequence(A,b,x,s);
+    OK(lis_solver_get_status(s,&status));
+    CHECK(rc!=LIS_SUCCESS || status!=LIS_SUCCESS);
+    CHECK(refresh_errors>before_errors && creates>before_create);
+    CHECK(s->sequence_precon==NULL && s->precon==NULL);
+    for(i=30;i<32;i++)for(k=A->ptr[i];k<A->ptr[i+1];k++)
+        A->value[k]=A->index[k]==i?4.0:1.0;
+    OK(lis_matrix_mark_values_changed(A));
+    CHECK(!solve_compare(A,s,b,x,t,r));
+    before_create=creates; before_refresh=refreshes;
+    for(k=0;k<A->nnz;k++)A->value[k]*=1.125;
+    OK(lis_matrix_mark_values_changed(A));
+    CHECK(!solve_compare(A,s,b,x,t,r));
+    CHECK(creates-before_create==1 && refreshes-before_refresh==1);
+    puts("PASS wide levels repeated refresh and zero pivot recovery");
+    failed=0;
+done:
+    if(s)lis_solver_destroy(s);
+    if(b)lis_vector_destroy(b);
+    if(x)lis_vector_destroy(x);
+    if(t)lis_vector_destroy(t);
+    if(r)lis_vector_destroy(r);
+    if(A)lis_matrix_destroy(A);
+    return failed;
+}
+
 /* Informational timing only. Identical generated CSR, values, RHS,
  * zero initial guess, solver tolerance and fill cap in all modes.
  * SAFE rebuilds after a value-generation change; FROZEN_PATTERN
@@ -399,6 +458,7 @@ int main(int argc,char **argv)
     CHECK(!test_grid(0));
     CHECK(!test_grid(1));
     CHECK(!test_near_singular());
+    CHECK(!test_wide_levels());
 #ifndef _OPENMP
     /* Both serial builds exercise the benchmark; compare timings only
      * from the optimized build, not the instrumented ASan build. */
