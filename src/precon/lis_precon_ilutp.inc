@@ -434,6 +434,9 @@ static LIS_INT lis_ilutp_full_symbolic(LIS_MATRIX A,LIS_PRECON precon,uint64_t l
     lis_bounded_reach_plan fast_plan={0};
     int fast_reach=0;
 #endif
+#if defined(LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN) && defined(LIS_ILUTP_EXPERIMENTAL_FAST_REACH) && defined(LIS_ILUTP_EXPERIMENTAL_ADAPTIVE_FILL)
+    LIS_INT *adaptive_quota=NULL;
+#endif
 #ifdef LIS_ILUTP_EXPERIMENTAL_REACH_TRACE
     uint64_t full_visits=0;
     double symbolic_start=lis_wtime();
@@ -489,6 +492,18 @@ static LIS_INT lis_ilutp_full_symbolic(LIS_MATRIX A,LIS_PRECON precon,uint64_t l
         /* br_build borrows mark for ancestor compression. Reset it
          * before row selection, and reset parent on allocation fallback. */
         for(i=0;i<n;i++){mark[i]=-1;if(!fast_reach)parent[i]=-1;}
+#if defined(LIS_ILUTP_EXPERIMENTAL_ADAPTIVE_FILL)
+        /* Never silently substitute a different distribution policy on
+         * optional plan OOM: the ordering score must match actual factors. */
+        if(extra){
+            if(!fast_reach){err=LIS_OUT_OF_MEMORY;goto done;}
+            adaptive_quota=malloc((size_t)n*sizeof(*adaptive_quota));
+            if(!adaptive_quota){err=LIS_OUT_OF_MEMORY;goto done;}
+            if(br_distribute(n,&fast_plan,parent,A->ptr,A->index,extra,mark,reach,adaptive_quota)){
+                err=LIS_ERR_ILL_ARG;goto done;
+            }
+        }
+#endif
     }
 #endif
     if((err=lis_matrix_ilu_create(n,1,&L)) || (err=lis_matrix_ilu_create(n,1,&U)) ||
@@ -502,6 +517,9 @@ static LIS_INT lis_ilutp_full_symbolic(LIS_MATRIX A,LIS_PRECON precon,uint64_t l
 #if defined(LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN) && defined(LIS_ILUTP_EXPERIMENTAL_FAST_REACH)
         if(fast_reach) {
             uint64_t quota=extra/(uint64_t)n+((uint64_t)i<extra%(uint64_t)n);
+#ifdef LIS_ILUTP_EXPERIMENTAL_ADAPTIVE_FILL
+            if(adaptive_quota)quota=(uint64_t)adaptive_quota[i];
+#endif
             m=br_row(&fast_plan,parent,A->ptr,A->index,i,quota,mark,reach);
             if(m<0){err=LIS_ERR_ILL_ARG;goto done;}
             if(m)qsort(reach,(size_t)m,sizeof(*reach),lis_ilutp_cmp_index);
@@ -563,6 +581,9 @@ static LIS_INT lis_ilutp_full_symbolic(LIS_MATRIX A,LIS_PRECON precon,uint64_t l
 #if defined(LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN) && defined(LIS_ILUTP_EXPERIMENTAL_FAST_REACH)
     br_destroy(&fast_plan);
 #endif
+#if defined(LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN) && defined(LIS_ILUTP_EXPERIMENTAL_FAST_REACH) && defined(LIS_ILUTP_EXPERIMENTAL_ADAPTIVE_FILL)
+    free(adaptive_quota);adaptive_quota=NULL;
+#endif
 #if defined(LIS_ILUTP_EXPERIMENTAL_DIRECT_FP32) && !defined(USE_MPI)
     if(packed32) {
         if(used/2>SIZE_MAX/sizeof(float)||(size_t)n>=SIZE_MAX/sizeof(*up)) {
@@ -605,6 +626,9 @@ static LIS_INT lis_ilutp_full_symbolic(LIS_MATRIX A,LIS_PRECON precon,uint64_t l
     precon->ilutp_symbolic_factor=1;
     precon->ilutp_symbolic_valid=1;
  done:
+#if defined(LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN) && defined(LIS_ILUTP_EXPERIMENTAL_FAST_REACH) && defined(LIS_ILUTP_EXPERIMENTAL_ADAPTIVE_FILL)
+    free(adaptive_quota);
+#endif
 #if defined(LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN) && defined(LIS_ILUTP_EXPERIMENTAL_FAST_REACH)
     br_destroy(&fast_plan);
 #endif

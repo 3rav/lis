@@ -131,6 +131,9 @@ static LIS_INT bounded_score(LIS_MATRIX A,const LIS_INT *perm,uint64_t extra,
     LIS_INT n=A->n,i,j,k,m,len,old,l,rc=LIS_OUT_OF_MEMORY;
     LIS_INT *ptr=NULL,*idx=NULL,*inv=NULL,*parent=NULL,*mark=NULL,*out=NULL,*upper=NULL,*levels=NULL;
     lis_bounded_reach_plan plan={0};
+#ifdef LIS_ILUTP_EXPERIMENTAL_ADAPTIVE_FILL
+    LIS_INT *adaptive_quota=NULL;
+#endif
     memset(score,0,sizeof(*score));
     if((size_t)n>=SIZE_MAX/sizeof(LIS_INT)||(size_t)A->nnz>SIZE_MAX/sizeof(LIS_INT))return LIS_OUT_OF_MEMORY;
     ptr=malloc(((size_t)n+1)*sizeof(*ptr));
@@ -155,8 +158,20 @@ static LIS_INT bounded_score(LIS_MATRIX A,const LIS_INT *perm,uint64_t extra,
     }
     if(extra&&br_build(n,ptr,idx,parent,mark,&plan))goto done;
     for(i=0;i<n;i++)mark[i]=-1;
+#ifdef LIS_ILUTP_EXPERIMENTAL_ADAPTIVE_FILL
+    if(extra){
+        adaptive_quota=malloc((size_t)n*sizeof(*adaptive_quota));
+        if(!adaptive_quota)goto done;
+        if(br_distribute(n,&plan,parent,ptr,idx,extra,mark,out,adaptive_quota)){
+            rc=LIS_ERR_ILL_ARG;goto done;
+        }
+    }
+#endif
     for(i=0;i<n;i++){
         uint64_t quota=extra/(uint64_t)n+((uint64_t)i<extra%(uint64_t)n);
+#ifdef LIS_ILUTP_EXPERIMENTAL_ADAPTIVE_FILL
+        if(adaptive_quota)quota=(uint64_t)adaptive_quota[i];
+#endif
         m=br_row(&plan,parent,ptr,idx,i,quota,mark,out);
         if(m<0){rc=LIS_ERR_ILL_ARG;goto done;}
         score->fill+=2*(uint64_t)m;
@@ -172,6 +187,9 @@ static LIS_INT bounded_score(LIS_MATRIX A,const LIS_INT *perm,uint64_t extra,
     rc=LIS_SUCCESS;
 done:
     br_destroy(&plan);
+#ifdef LIS_ILUTP_EXPERIMENTAL_ADAPTIVE_FILL
+    free(adaptive_quota);
+#endif
     free(ptr);free(idx);free(inv);free(parent);free(mark);free(out);free(upper);free(levels);
     return rc;
 }

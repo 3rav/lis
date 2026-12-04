@@ -83,9 +83,9 @@ static void br_down(lis_bounded_reach_plan *p,LIS_INT i,LIS_INT n)
  * stops immediately at quota. No optional entry below that cutoff is
  * visited. Caller sorts the retained row before allocating factors.
  * Return -1 on impossible internal path (not an allocation failure). */
-static LIS_INT br_row(lis_bounded_reach_plan *p,const LIS_INT *parent,
+static LIS_INT br_row_impl(lis_bounded_reach_plan *p,const LIS_INT *parent,
     const LIS_INT *ptr,const LIS_INT *idx,LIS_INT i,uint64_t quota,
-    LIS_INT *mark,LIS_INT *out)
+    LIS_INT *mark,LIS_INT *out,int count_only)
 {
     LIS_INT k,j,h,b,e,m=0,mandatory,nheap=0;
     for(k=ptr[i];k<ptr[i+1]&&idx[k]<i;k++){
@@ -109,6 +109,13 @@ static LIS_INT br_row(lis_bounded_reach_plan *p,const LIS_INT *parent,
             j=parent[h];
         }
     }
+    if(count_only){
+        m=0;
+        for(k=0;k<nheap;k++){
+            h=p->heap[k];m+=p->end[h]-p->next[h]+1;
+        }
+        return m;
+    }
     for(k=nheap/2;k>0;k--)br_down(p,k-1,nheap);
     while(nheap&&quota){
         h=p->heap[0];j=p->node[p->next[h]++];p->pops++;
@@ -118,4 +125,56 @@ static LIS_INT br_row(lis_bounded_reach_plan *p,const LIS_INT *parent,
     }
     return m;
 }
+static LIS_INT br_row(lis_bounded_reach_plan *p,const LIS_INT *parent,
+    const LIS_INT *ptr,const LIS_INT *idx,LIS_INT i,uint64_t quota,
+    LIS_INT *mark,LIS_INT *out)
+{
+    return br_row_impl(p,parent,ptr,idx,i,quota,mark,out,0);
+}
+
+#ifdef LIS_ILUTP_EXPERIMENTAL_ADAPTIVE_FILL
+/* Exact max-min fair allocation over the available optional entries.
+ * Counts use disjoint merged chain lengths, not full enumeration.
+ * In-place capacity -> quota conversion. Ties use elimination index.
+ * Return -1 for an inconsistent path, 0 otherwise. No allocations. */
+static int br_distribute(LIS_INT n,lis_bounded_reach_plan *p,
+    const LIS_INT *parent,const LIS_INT *ptr,const LIS_INT *idx,
+    uint64_t extra,LIS_INT *mark,LIS_INT *out,LIS_INT *quota)
+{
+    LIS_INT i,k,mandatory,m,lo=0,hi=0,mid;
+    uint64_t total=0,target,sum,left;
+    if(!extra){
+        for(i=0;i<n;i++)quota[i]=0;
+        return 0;
+    }
+    for(i=0;i<n;i++){mark[i]=-1;p->stamp[i]=-1;}
+    for(i=0;i<n;i++){
+        mandatory=0;
+        for(k=ptr[i];k<ptr[i+1]&&idx[k]<i;k++)mandatory++;
+        m=br_row_impl(p,parent,ptr,idx,i,1,mark,out,1);
+        if(m<mandatory||m>i)return -1;
+        quota[i]=m-mandatory;
+        total+=(uint64_t)quota[i];
+        if(quota[i]>hi)hi=quota[i];
+    }
+    target=extra<total?extra:total;
+    while(lo<hi){
+        mid=lo+(hi-lo)/2+1;
+        sum=0;
+        for(i=0;i<n;i++)sum+=(uint64_t)(quota[i]<mid?quota[i]:mid);
+        if(sum<=target)lo=mid;else hi=mid-1;
+    }
+    sum=0;
+    for(i=0;i<n;i++)sum+=(uint64_t)(quota[i]<lo?quota[i]:lo);
+    left=target-sum;
+    for(i=0;i<n;i++){
+        if(quota[i]>lo){
+            quota[i]=lo;
+            if(left){quota[i]++;left--;}
+        }
+        mark[i]=-1;p->stamp[i]=-1;
+    }
+    return left?-1:0;
+}
+#endif
 #endif
