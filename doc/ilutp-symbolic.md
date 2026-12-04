@@ -308,7 +308,10 @@ compression, deterministic permutations, malformed CSR and exact
 fill counts against independent explicit clique elimination.
 Integration tests compare predicted counts with actual factors,
 certify original residual and known solution error, exercise numeric
-refresh, cap rejection and mode changes. The branch CI adds no
+refresh, cap rejection and mode changes. A portable fault-injection test replaces only the private ordering
+allocation calls, checks every allocation failure in compressed and
+uncompressed paths, and verifies cleanup and subsequent recovery.
+The branch CI adds no
 dependencies beyond the existing compiler and build tools.
 
 This experimental implementation is not yet a qualified production

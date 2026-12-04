@@ -42,6 +42,8 @@ jobs:
           set -euxo pipefail
           gcc $CFLAGS $LDFLAGS -Wall -Wextra -Werror -Isrc/precon test/test_native_nd.c -o nd-graph
           ./nd-graph
+          gcc $CFLAGS $LDFLAGS -Wall -Wextra -Werror -Isrc/precon test/test_native_nd_alloc.c -o nd-alloc
+          ./nd-alloc
       - name: Build LIS
         env:
           CFLAGS: ${{ matrix.cflags }}
@@ -72,3 +74,4 @@ jobs:
           test -f "$d/src/precon/lis_ilut_nested_dissection.inc"
           test -f "$d/test/test_native_nd.c"
           test -f "$d/test/test_native_nd_solver.c"
+          test -f "$d/test/test_native_nd_alloc.c"
