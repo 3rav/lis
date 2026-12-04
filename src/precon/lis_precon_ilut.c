@@ -197,6 +197,9 @@ fail:
  * coefficients. All arithmetic and the inverse diagonal remain FP64. */
 #undef __FUNC__
 #define __FUNC__ "lis_ilutp_fp32_apply"
+#if defined(_OPENMP) && defined(LIS_ILUTP_EXPERIMENTAL_PARALLEL_PACKED_SOLVE) && defined(LIS_ILUTP_EXPERIMENTAL_PARALLEL_PACKED) && defined(LIS_ILUTP_EXPERIMENTAL_DIRECT_FP32)
+static int packed_tri_apply(LIS_PRECON pc,LIS_SCALAR *x);
+#endif
 static LIS_INT lis_ilutp_fp32_apply(LIS_PRECON pc,LIS_VECTOR b,
                                    LIS_VECTOR sol,LIS_INT adjoint)
 {
@@ -220,6 +223,10 @@ static LIS_INT lis_ilutp_fp32_apply(LIS_PRECON pc,LIS_VECTOR b,
         lower+=(size_t)L->nnz[i];
     }
     memcpy(x,b->value,(size_t)n*sizeof(*x));
+#if defined(_OPENMP) && defined(LIS_ILUTP_EXPERIMENTAL_PARALLEL_PACKED_SOLVE) && defined(LIS_ILUTP_EXPERIMENTAL_PARALLEL_PACKED) && defined(LIS_ILUTP_EXPERIMENTAL_DIRECT_FP32)
+    if(!adjoint && pc->ilutp_symbolic_factor && pc->ilutp_symbolic_valid &&
+       !pc->ilutp_swap_count && packed_tri_apply(pc,x))return LIS_SUCCESS;
+#endif
     if(!adjoint)
     {
         pos=0;

@@ -3072,6 +3072,7 @@ LIS_INT lis_solver_sequence_prepare_precon(
               solver->sequence_policy==LIS_SEQUENCE_POLICY_AUTO &&
               precon_type==LIS_PRECON_TYPE_ILUT &&
               solver->sequence_precon->ilutp_reuse &&
+              !solver->sequence_precon->ilutp_fp32_l && !solver->sequence_precon->ilutp_fp32_u &&
               solver->sequence_precon->ilutp_symbolic_valid &&
               solver->sequence_precon_age<solver->sequence_precon_max_age)
            {

@@ -35,6 +35,13 @@ typedef struct LIS_ILUTP_REUSE_STRUCT {
     LIS_INT n, nnz;
     LIS_INT *ptr, *index;
     LIS_PRECON factors;
+#if defined(_OPENMP) && defined(LIS_ILUTP_EXPERIMENTAL_PARALLEL_PACKED_SOLVE) && defined(LIS_ILUTP_EXPERIMENTAL_PARALLEL_PACKED) && defined(LIS_ILUTP_EXPERIMENTAL_DIRECT_FP32)
+    /* Packed apply-only plan, never a frozen numeric reuse session. */
+    size_t *packed_lp,*packed_up;
+    LIS_INT *packed_offset,*packed_rows,packed_levels;
+    packed_level_cost *packed_cost;
+    int packed_team_cap,packed_best;
+#endif
 } *LIS_ILUTP_REUSE;
 
 static int reuse_config(LIS_SOLVER s) {
@@ -42,7 +49,7 @@ static int reuse_config(LIS_SOLVER s) {
         s->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_ILUT &&
         s->options[LIS_OPTIONS_PRECISION]==LIS_PRECISION_DOUBLE &&
         s->options[LIS_OPTIONS_SCALE]==LIS_SCALE_NONE &&
-        !s->options[LIS_OPTIONS_ADDS] && s->ilutp_enabled && s->ilutp_full &&
+        !s->options[LIS_OPTIONS_ADDS] && s->ilutp_enabled==LIS_ILUTP_FP64 && s->ilutp_full &&
         s->ilutp_threshold==0 && !s->ilut_rcm && !s->ilut_row_scale &&
         !s->ilut_equil && s->ilut_ras_overlap<0 && !s->ilut_schur &&
         s->precon_half_mode==LIS_PRECON_HALF_OFF &&
@@ -56,7 +63,12 @@ static int reuse_matrix(LIS_MATRIX A) {
 void lis_ilutp_reuse_destroy(LIS_ILUTP_REUSE c) {
     if(!c)return;
     if(c->factors)lis_precon_destroy(c->factors);
-    free(c->ptr);free(c->index);free(c);
+    free(c->ptr);free(c->index);
+#if defined(_OPENMP) && defined(LIS_ILUTP_EXPERIMENTAL_PARALLEL_PACKED_SOLVE) && defined(LIS_ILUTP_EXPERIMENTAL_PARALLEL_PACKED) && defined(LIS_ILUTP_EXPERIMENTAL_DIRECT_FP32)
+    free(c->packed_lp);free(c->packed_up);free(c->packed_offset);
+    free(c->packed_rows);free(c->packed_cost);
+#endif
+    free(c);
 }
 LIS_INT lis_ilutp_reuse_create(LIS_SOLVER s,LIS_MATRIX A,LIS_ILUTP_REUSE *out) {
     LIS_ILUTP_REUSE c; LIS_INT err; LIS_MATRIX old;
@@ -112,6 +124,144 @@ void lis_ilutp_destroy_attached(LIS_PRECON p) {
     p->ilutp_reuse=NULL;
     if(c){c->factors=NULL;lis_ilutp_reuse_destroy(c);}
 }
+#if defined(_OPENMP) && defined(LIS_ILUTP_EXPERIMENTAL_PARALLEL_PACKED_SOLVE) && defined(LIS_ILUTP_EXPERIMENTAL_PARALLEL_PACKED) && defined(LIS_ILUTP_EXPERIMENTAL_DIRECT_FP32)
+static double packed_tri_gain(packed_level_cost c,LIS_INT width,int team)
+{
+    double ideal;
+    if(team<2||width<team)return 0;
+    ideal=c.work/team;
+    if(ideal<c.largest)ideal=c.largest;
+    return c.work-ideal-(512.0+128.0*team);
+}
+static LIS_ILUTP_REUSE packed_tri_build(LIS_PRECON p)
+{
+    LIS_MATRIX_ILU L=p->L,U=p->U;
+    LIS_INT n=L->n,i,j,k,l,count=0;
+    LIS_INT *level=NULL,*cursor=NULL;
+    LIS_ILUTP_REUSE c=NULL;
+    if(n<=0||(size_t)n>=SIZE_MAX/sizeof(size_t)||(size_t)n>=SIZE_MAX/sizeof(LIS_INT))return NULL;
+    c=calloc(1,sizeof(*c));
+    if(!c)return NULL;
+    c->n=n;
+    c->packed_lp=malloc(((size_t)n+1)*sizeof(size_t));
+    c->packed_up=malloc(((size_t)n+1)*sizeof(size_t));
+    c->packed_offset=calloc((size_t)n+1,sizeof(LIS_INT));
+    c->packed_rows=malloc((size_t)n*sizeof(LIS_INT));
+    level=malloc((size_t)n*sizeof(LIS_INT));cursor=malloc((size_t)n*sizeof(LIS_INT));
+    if(!c->packed_lp||!c->packed_up||!c->packed_offset||!c->packed_rows||!level||!cursor)goto fail;
+    c->packed_lp[0]=c->packed_up[0]=0;
+    for(i=0;i<n;i++){
+        l=0;
+        for(k=0;k<L->nnz[i];k++){
+            j=L->index[i][k];
+            if(j<0||j>=i)goto fail;
+            if(level[j]+1>l)l=level[j]+1;
+        }
+        level[i]=l;c->packed_offset[l+1]++;
+        if(l+1>count)count=l+1;
+        c->packed_lp[i+1]=c->packed_lp[i]+(size_t)L->nnz[i];
+        c->packed_up[i+1]=c->packed_up[i]+(size_t)U->nnz[i];
+    }
+    /* Independently validate the reverse schedule on every retained U
+     * edge. No assumption about complete-fill closure is necessary. */
+    for(i=0;i<n;i++)for(k=0;k<U->nnz[i];k++){
+        j=U->index[i][k];if(j<=i||j>=n||level[j]<=level[i])goto fail;
+    }
+    c->packed_levels=count;
+    if((size_t)count>SIZE_MAX/sizeof(*c->packed_cost)/2)goto fail;
+    c->packed_cost=calloc((size_t)count*2,sizeof(*c->packed_cost));
+    if(!c->packed_cost)goto fail;
+    for(l=0;l<count;l++){c->packed_offset[l+1]+=c->packed_offset[l];cursor[l]=c->packed_offset[l];}
+    for(i=0;i<n;i++){
+        double lo=1.0+L->nnz[i],up=1.0+U->nnz[i];
+        l=level[i];c->packed_rows[cursor[l]++]=i;
+        c->packed_cost[l].work+=lo;c->packed_cost[count+l].work+=up;
+        if(lo>c->packed_cost[l].largest)c->packed_cost[l].largest=lo;
+        if(up>c->packed_cost[count+l].largest)c->packed_cost[count+l].largest=up;
+    }
+    free(level);free(cursor);return c;
+fail:
+    free(level);free(cursor);lis_ilutp_reuse_destroy(c);return NULL;
+}
+static void packed_tri_row(LIS_MATRIX_ILU F,const float *v,const size_t *off,
+    const LIS_SCALAR *d,LIS_SCALAR *x,LIS_INT row)
+{
+    LIS_INT k;LIS_SCALAR value=x[row];
+    for(k=0;k<F->nnz[row];k++)value-=(LIS_SCALAR)v[off[row]+(size_t)k]*x[F->index[row][k]];
+    x[row]=d?d[row]*value:value;
+}
+static int packed_tri_apply(LIS_PRECON p,LIS_SCALAR *x)
+{
+    LIS_ILUTP_REUSE c=p->ilutp_reuse;
+    LIS_INT l,count;
+    int requested=omp_get_max_threads(),best=1,t;
+    double gain_best=0;
+    if(requested<2||requested>64||omp_in_parallel())return 0;
+    if(requested>omp_get_num_procs())requested=omp_get_num_procs();
+    if(requested<2)return 0;
+    if(!c){
+        c=packed_tri_build(p);
+        if(!c)return 0;
+        p->ilutp_reuse=c;
+    }
+    if(!c->packed_offset||c->n!=p->L->n)return 0;
+    count=c->packed_levels;
+    if(c->packed_team_cap==requested)best=c->packed_best;
+    else{
+        for(t=2;t<=requested;t++){
+            double gain=-4096.0*t;
+            for(l=0;l<count;l++){
+                LIS_INT width=c->packed_offset[l+1]-c->packed_offset[l];
+                double g=packed_tri_gain(c->packed_cost[l],width,t);
+                if(g>0)gain+=g;
+                g=packed_tri_gain(c->packed_cost[count+l],width,t);
+                if(g>0)gain+=g;
+            }
+            if(gain>gain_best){gain_best=gain;best=t;}
+        }
+        c->packed_team_cap=requested;c->packed_best=best;
+#ifdef LIS_ILUTP_EXPERIMENTAL_PACKED_TRACE
+        printf("PACKED_TRI_PLAN n=%d requested=%d selected=%d ran=%d\n",(int)c->n,requested,best,best>1);
+#endif
+    }
+    if(best<2)return 0;
+#pragma omp parallel num_threads(best)
+    {
+        int pass,team=omp_get_num_threads();
+        for(pass=0;pass<2;pass++){
+            LIS_MATRIX_ILU F=pass?p->U:p->L;
+            const float *v=pass?p->ilutp_fp32_u:p->ilutp_fp32_l;
+            const size_t *off=pass?c->packed_up:c->packed_lp;
+            const LIS_SCALAR *d=pass?p->D->value:NULL;
+            const packed_level_cost *cost=c->packed_cost+(pass?count:0);
+            LIS_INT lev=pass?count-1:0,dir=pass?-1:1;
+            while(lev>=0&&lev<count){
+                LIS_INT begin=c->packed_offset[lev],end=c->packed_offset[lev+1],pos;
+                if(packed_tri_gain(cost[lev],end-begin,team)>0){
+#pragma omp for schedule(static)
+                    for(pos=begin;pos<end;pos++)packed_tri_row(F,v,off,d,x,c->packed_rows[pos]);
+                    lev+=dir;
+                }else{
+                    LIS_INT first=lev,last;
+                    do{lev+=dir;}while(lev>=0&&lev<count&&
+                       packed_tri_gain(cost[lev],c->packed_offset[lev+1]-c->packed_offset[lev],team)<=0);
+                    last=lev-dir;
+#pragma omp single
+                    {
+                        LIS_INT vlev=first;
+                        for(;;vlev+=dir){
+                            for(pos=c->packed_offset[vlev];pos<c->packed_offset[vlev+1];pos++)
+                                packed_tri_row(F,v,off,d,x,c->packed_rows[pos]);
+                            if(vlev==last)break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return 1;
+}
+#endif
 static LIS_INT reuse_attach(LIS_SOLVER s,LIS_PRECON p) {
     LIS_MATRIX A=s->A; LIS_ILUTP_REUSE c;
     if(!s->ilutp_reuse || !reuse_config(s) || !reuse_matrix(A))return LIS_SUCCESS;
@@ -125,7 +275,7 @@ static LIS_INT reuse_attach(LIS_SOLVER s,LIS_PRECON p) {
     return LIS_SUCCESS;
 }
 LIS_INT lis_ilutp_refresh_attached(LIS_SOLVER s,LIS_PRECON p) {
-    if(!s || !s->ilutp_reuse || !p || !p->ilutp_reuse)return LIS_ERR_NOT_IMPLEMENTED;
+    if(!s || !s->ilutp_reuse || !p || !p->ilutp_reuse || p->ilutp_fp32_l || p->ilutp_fp32_u)return LIS_ERR_NOT_IMPLEMENTED;
     /* Caller must destroy this preconditioner if update fails. */
     return reuse_refresh_impl(p->ilutp_reuse,s,s->A);
 }
