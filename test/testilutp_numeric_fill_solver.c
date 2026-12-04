@@ -234,6 +234,12 @@ int main(int argc,char **argv)
         CK(lis_precon_create(s,&pc)==LIS_OUT_OF_MEMORY&&pc==NULL);
         puts("PASS cap below original pattern rejected");
         OK(lis_solver_set_option("-ilutp_full_limit 20000000 -ilutp_reuse 1",s));
+#ifdef LIS_ILUTP_EXPERIMENTAL_PACKED_REFRESH
+        if(mode==2){
+            OK(lis_precon_create(s,&pc));CK(pc->ilutp_reuse);
+            lis_precon_destroy(pc);pc=NULL;
+        }else
+#endif
         CK(lis_precon_create(s,&pc)==LIS_ERR_NOT_IMPLEMENTED&&pc==NULL);
         OK(lis_solver_set_option("-ilutp_reuse 0 -ilutp_full 1",s));
         CK(lis_precon_create(s,&pc)==LIS_ERR_NOT_IMPLEMENTED&&pc==NULL);
