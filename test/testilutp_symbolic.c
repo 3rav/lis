@@ -212,6 +212,66 @@ done:
     if(A)lis_matrix_destroy(A);
     return failed;
 }
+/* Independent acceptance test: rounded elimination is intentionally not
+ * entrywise equivalent to FP64. Check original residual, known solution,
+ * packed ownership, actual refresh counts and recovery. */
+static int test_packed_symbolic_refresh(void)
+{
+    LIS_MATRIX A=NULL;
+    LIS_SOLVER s=NULL;
+    LIS_VECTOR b=NULL,x=NULL,t=NULL,r=NULL;
+    LIS_INT i,k,step,status,rc;
+    LIS_REAL bn,rn,tn,en;
+    int before_create,before_refresh,before_errors,failed=1;
+    OK(make_matrix(&A,0)); OK(setup(&s));
+    OK(lis_solver_set_option("-ilutp 2",s));
+    OK(lis_vector_duplicate(A,&b)); OK(lis_vector_duplicate(A,&x));
+    OK(lis_vector_duplicate(A,&t)); OK(lis_vector_duplicate(A,&r));
+    for(i=0;i<N;i++)t->value[i]=0.5+0.1*i;
+    before_create=creates;before_refresh=refreshes;
+    for(step=0;step<4;step++) {
+        if(step) {
+            for(k=0;k<A->nnz;k++)A->value[k]*=1.0+0.013*(k%7+1);
+            OK(lis_matrix_mark_values_changed(A));
+        }
+        OK(lis_matvec(A,t,b));OK(lis_vector_set_all(0,x));
+        OK(lis_solve_sequence(A,b,x,s));
+        OK(lis_solver_get_status(s,&status));CHECK(status==LIS_SUCCESS);
+        LIS_PRECON p=s->sequence_precon;
+        CHECK(p&&p->ilutp_symbolic_valid&&p->ilutp_reuse&&p->ilutp_fp32_l&&p->ilutp_fp32_u);
+        for(i=0;i<N;i++)CHECK(!p->L->value[i]&&!p->U->value[i]);
+        CHECK(creates==before_create+1&&refreshes==before_refresh+step);
+        OK(lis_matvec(A,x,r));OK(lis_vector_axpy(-1,b,r));
+        OK(lis_vector_nrm2(b,&bn));OK(lis_vector_nrm2(r,&rn));
+        CHECK(bn>0&&isfinite(rn)&&rn/bn<=1e-11);
+        OK(lis_vector_copy(x,r));OK(lis_vector_axpy(-1,t,r));
+        OK(lis_vector_nrm2(t,&tn));OK(lis_vector_nrm2(r,&en));
+        CHECK(tn>0&&isfinite(en)&&en/tn<=1e-10);
+        printf("PACKED step=%d physical=%.17g known_error=%.17g\n",(int)step,(double)(rn/bn),(double)(en/tn));
+    }
+    before_errors=refresh_errors;before_create=creates;
+    for(k=0;k<A->nnz;k++)A->value[k]=0;
+    OK(lis_matrix_mark_values_changed(A));OK(lis_vector_set_all(1,b));OK(lis_vector_set_all(0,x));
+    rc=lis_solve_sequence(A,b,x,s);OK(lis_solver_get_status(s,&status));
+    CHECK(rc!=LIS_SUCCESS||status!=LIS_SUCCESS);
+    CHECK(refresh_errors>before_errors&&creates>before_create);
+    CHECK(!s->sequence_precon&&!s->precon);
+    for(i=0;i<N;i++)for(k=A->ptr[i];k<A->ptr[i+1];k++)
+        A->value[k]=i==A->index[k]?8.0+i:0.1*(i+1)+0.2*(A->index[k]+1);
+    OK(lis_matrix_mark_values_changed(A));OK(lis_matvec(A,t,b));OK(lis_vector_set_all(0,x));
+    OK(lis_solve_sequence(A,b,x,s));OK(lis_solver_get_status(s,&status));CHECK(status==LIS_SUCCESS);
+    CHECK(s->sequence_precon&&s->sequence_precon->ilutp_fp32_l&&s->sequence_precon->ilutp_symbolic_valid);
+    OK(lis_matvec(A,x,r));OK(lis_vector_axpy(-1,b,r));OK(lis_vector_nrm2(b,&bn));OK(lis_vector_nrm2(r,&rn));
+    CHECK(bn>0&&isfinite(rn)&&rn/bn<=1e-11);
+    puts("PASS official packed FP32 symbolic refresh and recovery");
+    failed=0;
+done:
+    if(s)lis_solver_destroy(s);
+    if(b)lis_vector_destroy(b);if(x)lis_vector_destroy(x);
+    if(t)lis_vector_destroy(t);if(r)lis_vector_destroy(r);if(A)lis_matrix_destroy(A);
+    return failed;
+}
+
 /* Informational timing only. Identical generated CSR, values, RHS,
  * zero initial guess, solver tolerance and fill cap in all modes.
  * SAFE rebuilds after a value-generation change; FROZEN_PATTERN
@@ -399,6 +459,7 @@ int main(int argc,char **argv)
     CHECK(!test_grid(0));
     CHECK(!test_grid(1));
     CHECK(!test_near_singular());
+    CHECK(!test_packed_symbolic_refresh());
 #ifndef _OPENMP
     /* Both serial builds exercise the benchmark; compare timings only
      * from the optimized build, not the instrumented ASan build. */
