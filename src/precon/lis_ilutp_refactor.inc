@@ -35,6 +35,9 @@ typedef struct LIS_ILUTP_REUSE_STRUCT {
     LIS_INT n, nnz;
     LIS_INT *ptr, *index;
     LIS_PRECON factors;
+#if defined(LIS_ILUTP_EXPERIMENTAL_PACKED_REFRESH) && defined(LIS_ILUTP_EXPERIMENTAL_DIRECT_FP32) && defined(LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN)
+    LIS_INT packed_md;
+#endif
 #if defined(_OPENMP) && defined(LIS_ILUTP_EXPERIMENTAL_PARALLEL_PACKED_SOLVE) && defined(LIS_ILUTP_EXPERIMENTAL_PARALLEL_PACKED) && defined(LIS_ILUTP_EXPERIMENTAL_DIRECT_FP32)
     /* Packed apply-only plan, never a frozen numeric reuse session. */
     size_t *packed_lp,*packed_up;
@@ -55,6 +58,21 @@ static int reuse_config(LIS_SOLVER s) {
         s->precon_half_mode==LIS_PRECON_HALF_OFF &&
         s->ilutp_md && s->ilutp_symbolic;
 }
+#if defined(LIS_ILUTP_EXPERIMENTAL_PACKED_REFRESH) && defined(LIS_ILUTP_EXPERIMENTAL_DIRECT_FP32) && defined(LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN)
+static int packed_refresh_config(LIS_SOLVER s)
+{
+    return s && sizeof(LIS_INT)==4 && sizeof(LIS_SCALAR)==8 &&
+        s->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_ILUT &&
+        s->options[LIS_OPTIONS_PRECISION]==LIS_PRECISION_DOUBLE &&
+        s->options[LIS_OPTIONS_SCALE]==LIS_SCALE_NONE &&
+        !s->options[LIS_OPTIONS_ADDS] && s->ilutp_enabled==LIS_ILUTP_FP32 &&
+        !s->ilutp_full && s->ilutp_symbolic==2 && s->ilutp_reuse==1 &&
+        s->ilutp_md>=1 && s->ilutp_md<=3 && s->ilutp_full_limit>0 &&
+        s->ilutp_threshold==0 && !s->ilut_rcm && !s->ilut_row_scale &&
+        !s->ilut_equil && s->ilut_ras_overlap<0 && !s->ilut_schur &&
+        s->precon_half_mode==LIS_PRECON_HALF_OFF;
+}
+#endif
 static int reuse_matrix(LIS_MATRIX A) {
     return A && A->matrix_type==LIS_MATRIX_CSR && A->nprocs==1 && A->is==0 &&
         A->n==A->gn && A->n>0 && A->nnz>0 && A->ptr && A->index && A->value &&
@@ -262,11 +280,74 @@ static int packed_tri_apply(LIS_PRECON p,LIS_SCALAR *x)
     return 1;
 }
 #endif
+#if defined(LIS_ILUTP_EXPERIMENTAL_PACKED_REFRESH) && defined(LIS_ILUTP_EXPERIMENTAL_DIRECT_FP32) && defined(LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN)
+/* Explicit frozen packed refresh. The attached session owns the original
+ * CSR snapshot; numeric buffers are reused in place. Failure invalidates
+ * the preconditioner, including any cached triangular schedule. */
+static LIS_INT packed_refresh(LIS_ILUTP_REUSE c,LIS_SOLVER s,LIS_MATRIX A)
+{
+    LIS_PRECON p=c?c->factors:NULL;
+    LIS_INT n,i,*inv=NULL,*mask=NULL,err=LIS_ERR_ILL_ARG;
+    LIS_SCALAR *w=NULL;
+    size_t *up=NULL;
+    uint64_t fill=0;
+    int ran=0;
+    if(!p||!p->ilutp_symbolic_valid)return LIS_ERR_ILL_ARG;
+    p->ilutp_symbolic_valid=0;
+    n=c->n;
+    if(!packed_refresh_config(s)||s->ilutp_md!=c->packed_md||
+       !reuse_matrix(A)||A->n!=n||A->nnz!=c->nnz||
+       !c->ptr||!c->index||!p->ilut_perm||!p->ilutp_fp32_l||!p->ilutp_fp32_u)goto done;
+    if(memcmp(c->ptr,A->ptr,((size_t)n+1)*sizeof(LIS_INT))||
+       memcmp(c->index,A->index,(size_t)c->nnz*sizeof(LIS_INT)))goto done;
+    for(i=0;i<n;i++)fill+=(uint64_t)p->L->nnz[i]+p->U->nnz[i];
+    if(fill>(uint64_t)s->ilutp_full_limit){err=LIS_OUT_OF_MEMORY;goto done;}
+    /* Scan input values before any numeric write. */
+    for(i=0;i<A->nnz;i++)if(!isfinite((double)A->value[i]))goto done;
+    inv=malloc((size_t)n*sizeof(*inv));
+    up=malloc(((size_t)n+1)*sizeof(*up));
+    if(!inv||!up){err=LIS_OUT_OF_MEMORY;goto done;}
+    up[0]=0;
+    for(i=0;i<n;i++){
+        inv[p->ilut_perm[i]]=i;
+        up[i+1]=up[i]+(size_t)p->U->nnz[i];
+    }
+    if(up[n]!=fill/2)goto done;
+#if defined(_OPENMP) && defined(LIS_ILUTP_EXPERIMENTAL_PARALLEL_PACKED)
+    err=lis_ilutp_parallel_packed(A,p->L,p->U,p->D,p->ilutp_fp32_l,
+        p->ilutp_fp32_u,up,&ran,p->ilut_perm,inv);
+    if(err)goto done;
+#endif
+    if(!ran){
+        w=calloc((size_t)n,sizeof(*w));mask=malloc((size_t)n*sizeof(*mask));
+        if(!w||!mask){err=LIS_OUT_OF_MEMORY;goto done;}
+        err=lis_ilutp_symbolic_fp32_numeric(A,p->L,p->U,p->D,w,
+            p->ilutp_fp32_l,p->ilutp_fp32_u,up,mask,p->ilut_perm,inv);
+        if(err)goto done;
+    }
+    p->ilutp_symbolic_valid=1;err=LIS_SUCCESS;
+done:
+    free(inv);free(up);free(w);free(mask);
+    return err;
+}
+#endif
 static LIS_INT reuse_attach(LIS_SOLVER s,LIS_PRECON p) {
     LIS_MATRIX A=s->A; LIS_ILUTP_REUSE c;
-    if(!s->ilutp_reuse || !reuse_config(s) || !reuse_matrix(A))return LIS_SUCCESS;
+    int packed=0;
+#if defined(LIS_ILUTP_EXPERIMENTAL_PACKED_REFRESH) && defined(LIS_ILUTP_EXPERIMENTAL_DIRECT_FP32) && defined(LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN)
+    packed=packed_refresh_config(s);
+#endif
+    if(!s->ilutp_reuse || (!packed && !reuse_config(s)) || !reuse_matrix(A))return LIS_SUCCESS;
     if(p->precon_type!=LIS_PRECON_TYPE_ILUT || p->ilutp_reuse || !p->ilutp_symbolic_factor || !p->ilutp_symbolic_valid || !p->ilut_perm || !p->ilutp_colperm || p->ilutp_swap_count || p->half)return LIS_SUCCESS;
-    c=calloc(1,sizeof(*c));if(!c)return LIS_OUT_OF_MEMORY;
+    c=NULL;
+#if defined(_OPENMP) && defined(LIS_ILUTP_EXPERIMENTAL_PARALLEL_PACKED_SOLVE) && defined(LIS_ILUTP_EXPERIMENTAL_PARALLEL_PACKED) && defined(LIS_ILUTP_EXPERIMENTAL_DIRECT_FP32)
+    if(packed)c=packed_tri_build(p);
+#endif
+    if(!c)c=calloc(1,sizeof(*c));
+    if(!c)return LIS_OUT_OF_MEMORY;
+#if defined(LIS_ILUTP_EXPERIMENTAL_PACKED_REFRESH) && defined(LIS_ILUTP_EXPERIMENTAL_DIRECT_FP32) && defined(LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN)
+    if(packed)c->packed_md=s->ilutp_md;
+#endif
     c->n=A->n;c->nnz=A->nnz;
     c->ptr=malloc(((size_t)c->n+1)*sizeof(LIS_INT));c->index=malloc((size_t)c->nnz*sizeof(LIS_INT));
     if(!c->ptr||!c->index){lis_ilutp_reuse_destroy(c);return LIS_OUT_OF_MEMORY;}
@@ -275,7 +356,15 @@ static LIS_INT reuse_attach(LIS_SOLVER s,LIS_PRECON p) {
     return LIS_SUCCESS;
 }
 LIS_INT lis_ilutp_refresh_attached(LIS_SOLVER s,LIS_PRECON p) {
-    if(!s || !s->ilutp_reuse || !p || !p->ilutp_reuse || p->ilutp_fp32_l || p->ilutp_fp32_u)return LIS_ERR_NOT_IMPLEMENTED;
+    if(!s || !p || !p->ilutp_reuse)return LIS_ERR_NOT_IMPLEMENTED;
+    if(p->ilutp_fp32_l || p->ilutp_fp32_u){
+#if defined(LIS_ILUTP_EXPERIMENTAL_PACKED_REFRESH) && defined(LIS_ILUTP_EXPERIMENTAL_DIRECT_FP32) && defined(LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN)
+        LIS_ILUTP_REUSE c=p->ilutp_reuse;
+        if(c->factors==p && c->packed_md)return packed_refresh(c,s,s->A);
+#endif
+        return LIS_ERR_NOT_IMPLEMENTED;
+    }
+    if(!s->ilutp_reuse)return LIS_ERR_NOT_IMPLEMENTED;
     /* Caller must destroy this preconditioner if update fails. */
     return reuse_refresh_impl(p->ilutp_reuse,s,s->A);
 }

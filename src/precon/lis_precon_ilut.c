@@ -401,8 +401,13 @@ LIS_INT lis_precon_update_ilut_frozen(
      * Keep the first implementation conservative: fall back to the normal
      * sequence rebuild instead of reconstructing those arrays here.
      */
-    if(precon->ilutp_fp32_l || precon->ilutp_fp32_u)
-        return LIS_ERR_NOT_IMPLEMENTED; /* sequence manager rebuilds */
+    if(precon->ilutp_fp32_l || precon->ilutp_fp32_u){
+#if defined(LIS_ILUTP_EXPERIMENTAL_PACKED_REFRESH) && defined(LIS_ILUTP_EXPERIMENTAL_DIRECT_FP32) && defined(LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN) && !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+        return lis_ilutp_refresh_attached(solver,precon);
+#else
+        return LIS_ERR_NOT_IMPLEMENTED;
+#endif
+    }
     if(precon->ilutp_reuse)
         return lis_ilutp_refresh_attached(solver,precon);
     /* Frozen ILUT does not transport the ILUTP column permutation. */
@@ -791,7 +796,10 @@ LIS_INT lis_precon_create_ilut(LIS_SOLVER solver, LIS_PRECON precon)
 {
 	LIS_INT	err;
 	LIS_MATRIX A,B;
-    int bounded=0;
+    int bounded=0,packed_reuse=0;
+#if defined(LIS_ILUTP_EXPERIMENTAL_PACKED_REFRESH) && defined(LIS_ILUTP_EXPERIMENTAL_DIRECT_FP32) && defined(LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN) && !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+    packed_reuse=packed_refresh_config(solver);
+#endif
 #if defined(LIS_ILUTP_EXPERIMENTAL_BUDGET_ORDER) && defined(LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN) && defined(LIS_ILUTP_EXPERIMENTAL_FAST_REACH)
     if(solver->ilutp_md==3 && solver->ilutp_symbolic!=2)return LIS_ERR_NOT_IMPLEMENTED;
 #else
@@ -799,7 +807,7 @@ LIS_INT lis_precon_create_ilut(LIS_SOLVER solver, LIS_PRECON precon)
 #endif
 #ifdef LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN
     bounded=solver->ilutp_symbolic==2;
-    if(bounded && (solver->ilutp_full || solver->ilutp_reuse ||
+    if(bounded && (solver->ilutp_full || (solver->ilutp_reuse && !packed_reuse) ||
        (solver->ilutp_enabled!=LIS_ILUTP_FP64
 #ifdef LIS_ILUTP_EXPERIMENTAL_DIRECT_FP32
         && solver->ilutp_enabled!=LIS_ILUTP_FP32
@@ -827,7 +835,7 @@ LIS_INT lis_precon_create_ilut(LIS_SOLVER solver, LIS_PRECON precon)
             return LIS_ERR_NOT_IMPLEMENTED;
         }
 #ifdef LIS_ILUTP_EXPERIMENTAL_DIRECT_FP32
-        if(solver->ilutp_reuse || (solver->ilutp_md && !solver->ilutp_symbolic) ||
+        if((solver->ilutp_reuse && !packed_reuse) || (solver->ilutp_md && !solver->ilutp_symbolic) ||
            (solver->ilutp_symbolic && (sizeof(float)!=4 || FLT_RADIX!=2 ||
               FLT_MANT_DIG!=24 || FLT_MAX_EXP!=128)))
 #else
