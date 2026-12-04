@@ -38,3 +38,5 @@ jobs:
             "${extra[@]}" -lm -o ordering_audit
           /usr/bin/python3 tools/test_ordering_audit.py ./ordering_audit "${testargs[@]}"
           /usr/bin/python3 tools/test_ordering_invalid.py ./ordering_audit
+          gcc -O2 -Wall -Wextra -Werror tools/lis_level_shape_audit.c -o level_shape_audit
+          /usr/bin/python3 tools/test_level_shape.py ./level_shape_audit
