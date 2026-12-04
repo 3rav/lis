@@ -35,6 +35,9 @@ typedef struct LIS_ILUTP_REUSE_STRUCT {
     LIS_INT n, nnz;
     LIS_INT *ptr, *index;
     LIS_PRECON factors;
+#if defined(_OPENMP) && defined(LIS_ILUTP_EXPERIMENTAL_PARALLEL_PACKED) && defined(LIS_ILUTP_EXPERIMENTAL_DIRECT_FP32) && defined(LIS_ILUTP_EXPERIMENTAL_PACKED_REFRESH) && defined(LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN) && defined(LIS_ILUTP_EXPERIMENTAL_CACHED_PACKED_REFRESH)
+    packed_numeric_plan numeric_plan;
+#endif
 #if defined(LIS_ILUTP_EXPERIMENTAL_PACKED_REFRESH) && defined(LIS_ILUTP_EXPERIMENTAL_DIRECT_FP32) && defined(LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN)
     LIS_INT packed_md;
 #endif
@@ -82,6 +85,9 @@ void lis_ilutp_reuse_destroy(LIS_ILUTP_REUSE c) {
     if(!c)return;
     if(c->factors)lis_precon_destroy(c->factors);
     free(c->ptr);free(c->index);
+#if defined(_OPENMP) && defined(LIS_ILUTP_EXPERIMENTAL_PARALLEL_PACKED) && defined(LIS_ILUTP_EXPERIMENTAL_DIRECT_FP32) && defined(LIS_ILUTP_EXPERIMENTAL_PACKED_REFRESH) && defined(LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN) && defined(LIS_ILUTP_EXPERIMENTAL_CACHED_PACKED_REFRESH)
+    packed_numeric_destroy(&c->numeric_plan);
+#endif
 #if defined(_OPENMP) && defined(LIS_ILUTP_EXPERIMENTAL_PARALLEL_PACKED_SOLVE) && defined(LIS_ILUTP_EXPERIMENTAL_PARALLEL_PACKED) && defined(LIS_ILUTP_EXPERIMENTAL_DIRECT_FP32)
     free(c->packed_lp);free(c->packed_up);free(c->packed_offset);
     free(c->packed_rows);free(c->packed_cost);
@@ -315,7 +321,13 @@ static LIS_INT packed_refresh(LIS_ILUTP_REUSE c,LIS_SOLVER s,LIS_MATRIX A)
     if(up[n]!=fill/2)goto done;
 #if defined(_OPENMP) && defined(LIS_ILUTP_EXPERIMENTAL_PARALLEL_PACKED)
     err=lis_ilutp_parallel_packed(A,p->L,p->U,p->D,p->ilutp_fp32_l,
-        p->ilutp_fp32_u,up,&ran,p->ilut_perm,inv);
+        p->ilutp_fp32_u,up,&ran,p->ilut_perm,inv,
+#if defined(_OPENMP) && defined(LIS_ILUTP_EXPERIMENTAL_PARALLEL_PACKED) && defined(LIS_ILUTP_EXPERIMENTAL_DIRECT_FP32) && defined(LIS_ILUTP_EXPERIMENTAL_PACKED_REFRESH) && defined(LIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN) && defined(LIS_ILUTP_EXPERIMENTAL_CACHED_PACKED_REFRESH)
+        &c->numeric_plan
+#else
+        NULL
+#endif
+        );
     if(err)goto done;
 #endif
     if(!ran){

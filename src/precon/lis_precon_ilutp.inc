@@ -293,12 +293,23 @@ static double packed_gain(packed_level_cost c,LIS_INT width,int team)
     return c.work-ideal-(2048.0+256.0*team);
 }
 
-/* Temporary schedule for the retained L pattern, independent of the
- * complete-fill reuse session. Each row owns disjoint packed slices.
- * Optional allocations are completed before touching numeric factors.
- * The 64 MiB limit covers both private dense rows and private masks. */
+typedef struct {
+    LIS_INT *offset,*rows,count;
+    size_t *lp;
+    packed_level_cost *cost;
+    int team_cap,best;
+} packed_numeric_plan;
+
+static void packed_numeric_destroy(packed_numeric_plan *p)
+{
+    free(p->offset);free(p->rows);free(p->lp);free(p->cost);
+    memset(p,0,sizeof(*p));
+}
+
+/* Only immutable structural data are cached. Scratch and error slots
+ * remain per call. A failed optional allocation must precede writes. */
 static LIS_INT lis_ilutp_parallel_packed(LIS_MATRIX A,LIS_MATRIX_ILU L,
-    LIS_MATRIX_ILU U,LIS_VECTOR D,float *lv,float *uv,const size_t *up,int *ran,const LIS_INT *perm,const LIS_INT *inv)
+    LIS_MATRIX_ILU U,LIS_VECTOR D,float *lv,float *uv,const size_t *up,int *ran,const LIS_INT *perm,const LIS_INT *inv,packed_numeric_plan *cache)
 {
     LIS_INT n=A->n,i,j,k,l,count=0,rc=LIS_SUCCESS;
     LIS_INT *level=NULL,*offset=NULL,*rows=NULL,*cursor=NULL,*errors=NULL,*mask=NULL;
@@ -307,12 +318,19 @@ static LIS_INT lis_ilutp_parallel_packed(LIS_MATRIX A,LIS_MATRIX_ILU L,
     packed_level_cost *cost=NULL;
     int requested=omp_get_max_threads(),team=requested,best=1,t,actual=0,parallel_levels=0;
     double best_gain=0;
+    int cached=0,cached_team=0;
+    packed_numeric_plan local={0},*plan=cache?cache:&local;
     *ran=0;
     if(n<=0||team<2||team>64||omp_in_parallel())return LIS_SUCCESS;
     if(team>omp_get_num_procs())team=omp_get_num_procs();
     max_team=(size_t)64*1024*1024/(sizeof(*scratch)+sizeof(*mask))/(size_t)n;
     if((size_t)team>max_team)team=(int)max_team;
     if(team<2||(size_t)n>=SIZE_MAX/sizeof(*lp)||(size_t)n>=SIZE_MAX/sizeof(*offset))return LIS_SUCCESS;
+    if(plan->offset){
+        cached=1;offset=plan->offset;rows=plan->rows;lp=plan->lp;
+        cost=plan->cost;count=plan->count;
+        if(lp[n]!=up[n]){rc=LIS_ERR_ILL_ARG;goto done;}
+    }else{
     level=malloc((size_t)n*sizeof(*level));offset=calloc((size_t)n+1,sizeof(*offset));
     rows=malloc((size_t)n*sizeof(*rows));cursor=malloc((size_t)n*sizeof(*cursor));
     lp=malloc(((size_t)n+1)*sizeof(*lp));
@@ -342,6 +360,12 @@ static LIS_INT lis_ilutp_parallel_packed(LIS_MATRIX A,LIS_MATRIX_ILU L,
         l=level[i];cost[l].work+=work;
         if(work>cost[l].largest)cost[l].largest=work;
     }
+    plan->offset=offset;plan->rows=rows;plan->lp=lp;
+    plan->cost=cost;plan->count=count;
+    }
+    if(plan->team_cap==team){
+        cached_team=1;best=plan->best;
+    }else{
     for(t=2;t<=team;t++){
         double gain=-8192.0*t;
         for(l=0;l<count;l++){
@@ -349,6 +373,8 @@ static LIS_INT lis_ilutp_parallel_packed(LIS_MATRIX A,LIS_MATRIX_ILU L,
             if(g>0)gain+=g;
         }
         if(gain>best_gain){best_gain=gain;best=t;}
+    }
+    plan->team_cap=team;plan->best=best;
     }
     if(best<2)goto done;
     for(l=0;l<count;l++)if(packed_gain(cost[l],offset[l+1]-offset[l],best)>0)parallel_levels++;
@@ -415,12 +441,14 @@ static LIS_INT lis_ilutp_parallel_packed(LIS_MATRIX A,LIS_MATRIX_ILU L,
     for(l=0;l<count;l++)if(errors[l]){rc=errors[l];break;}
  done:
 #ifdef LIS_ILUTP_EXPERIMENTAL_PACKED_TRACE
-    printf("PACKED_PLAN n=%d requested=%d selected=%d actual=%d levels=%d parallel_levels=%d ran=%d rc=%d\n",
-        (int)n,requested,best,actual,(int)count,parallel_levels,*ran,(int)rc);
+    printf("PACKED_PLAN n=%d requested=%d selected=%d actual=%d levels=%d parallel_levels=%d ran=%d rc=%d cached=%d cached_team=%d\n",
+        (int)n,requested,best,actual,(int)count,parallel_levels,*ran,(int)rc,cached,cached_team);
 #else
-    (void)actual;(void)parallel_levels;
+    (void)actual;(void)parallel_levels;(void)cached;(void)cached_team;
 #endif
-    free(level);free(offset);free(rows);free(cursor);free(lp);free(cost);
+    free(level);free(cursor);
+    if(!plan->offset){free(offset);free(rows);free(lp);free(cost);}
+    if(!cache)packed_numeric_destroy(&local);
     free(errors);free(scratch);free(mask);
     return rc;
 }
@@ -621,7 +649,7 @@ static LIS_INT lis_ilutp_full_symbolic(LIS_MATRIX A,LIS_PRECON precon,uint64_t l
 #if defined(_OPENMP) && defined(LIS_ILUTP_EXPERIMENTAL_PARALLEL_PACKED)
         if(bounded) {
             int ran=0;
-            err=lis_ilutp_parallel_packed(A,L,U,D,lv,uv,up,&ran,NULL,NULL);
+            err=lis_ilutp_parallel_packed(A,L,U,D,lv,uv,up,&ran,NULL,NULL,NULL);
             if(err)goto done;
             if(!ran)err=lis_ilutp_symbolic_fp32_numeric(A,L,U,D,w,lv,uv,up,mark,NULL,NULL);
         } else
