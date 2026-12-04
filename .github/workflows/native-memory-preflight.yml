@@ -1,0 +1,77 @@
+name: Native ordering memory preflight
+on:
+  push:
+    branches: [experiment/ilutp-native-memory-preflight]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y build-essential python3-numpy python3-scipy
+      - name: Build audits
+        run: |
+          set -euxo pipefail
+          ./configure --disable-fortran --disable-f90 --disable-saamg --disable-mpi --disable-shared
+          gcc -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections -Iinclude -Isrc/precon tools/lis_ordering_audit.c -lm -o ordering_audit
+          gcc -O2 -Wall -Wextra -Werror tools/lis_level_shape_audit.c -o level_shape_audit
+      - name: Independent reference and invalid input tests
+        run: |
+          set -euxo pipefail
+          /usr/bin/python3 tools/test_ordering_audit.py ./ordering_audit
+          /usr/bin/python3 tools/test_ordering_invalid.py ./ordering_audit
+          /usr/bin/python3 tools/test_level_shape.py ./level_shape_audit
+      - name: Grid preflight and memory rejection
+        shell: bash
+        run: |
+          set -euxo pipefail
+          /usr/bin/python3 - <<'PY'
+          import numpy as np
+          w=20
+          n=w**3
+          ptr=[0]
+          idx=[]
+          for i in range(n):
+              c=[]
+              if i>=w*w:c.append(i-w*w)
+              if i//w%w:c.append(i-w)
+              if i%w:c.append(i-1)
+              if i%w!=w-1:c.append(i+1)
+              if i//w%w!=w-1:c.append(i+w)
+              if i<n-w*w:c.append(i+w*w)
+              idx.extend(c)
+              ptr.append(len(idx))
+          np.array([n,len(idx),*ptr,*idx],dtype=np.int32).tofile('grid.graph')
+          PY
+          /usr/bin/python3 tools/native_memory_preflight.py grid.graph --audit ./ordering_audit --levels ./level_shape_audit --budget-gib .02 --output grid-report.json
+          /usr/bin/python3 - <<'PY'
+          import json
+          r=json.load(open('grid-report.json'))
+          md,nd,guard,bounded=r['results']
+          assert md['factor_offdiag']==1935338,md
+          assert guard['factor_offdiag']==1273854,guard
+          assert guard['factor_offdiag']<=nd['factor_offdiag']
+          assert not md['payload_fits'] and guard['payload_fits']
+          assert bounded['factor_offdiag']==guard['factor_offdiag']
+          print('PASS native memory preflight exact counts and levels')
+          PY
+          /usr/bin/python3 tools/native_memory_preflight.py grid.graph --audit ./ordering_audit --levels ./level_shape_audit --budget-gib .001 --output rejected-report.json
+          /usr/bin/python3 - <<'PY'
+          import json
+          r=json.load(open('rejected-report.json'))
+          assert r['results'][-1]['returncode']==1,r
+          print('PASS low payload budget rejection')
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-preflight-reports
+          path: '*-report.json'
