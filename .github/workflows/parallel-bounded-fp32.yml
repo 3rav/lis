@@ -1,0 +1,106 @@
+name: Parallel bounded packed FP32
+on:
+  push:
+    branches: [experiment/ilutp-parallel-bounded-fp32]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: serial
+            flags: ''
+            cflags: '-O2 -g'
+            ldflags: ''
+          - mode: openmp
+            flags: '--enable-omp'
+            cflags: '-O2 -g'
+            ldflags: '-fopenmp'
+          - mode: sanitizer
+            flags: ''
+            cflags: '-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer'
+            ldflags: '-fsanitize=address,undefined -no-pie'
+          - mode: sanitizer-openmp
+            flags: '--enable-omp'
+            cflags: '-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer'
+            ldflags: '-fopenmp -fsanitize=address,undefined -no-pie'
+    env:
+      OMP_NUM_THREADS: '1'
+      OMP_DYNAMIC: 'FALSE'
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y build-essential autoconf automake libtool libtool-bin
+      - name: Build experimental library
+        env:
+          CFLAGS: ${{ matrix.cflags }} -DLIS_ILUTP_EXPERIMENTAL_BOUNDED_PATTERN -DLIS_ILUTP_EXPERIMENTAL_DIRECT_FP32 -DLIS_ILUTP_EXPERIMENTAL_PARALLEL_PACKED -DLIS_ILUTP_EXPERIMENTAL_PACKED_TRACE
+          LDFLAGS: ${{ matrix.ldflags }}
+          CONFIGURE_OPTIONS: ${{ matrix.flags }}
+        run: |
+          set -euxo pipefail
+          ./configure --enable-test --disable-fortran --disable-f90 --disable-saamg --disable-mpi --disable-shared $CONFIGURE_OPTIONS
+          make -j2
+          gcc $CFLAGS $LDFLAGS -DHAVE_CONFIG_H -Iinclude -Wall -Wextra -Werror test/testilutp_parallel_bounded_fp32.c src/.libs/liblis.a -Wl,--wrap=calloc -lm -o combined-audit
+          gcc $CFLAGS $LDFLAGS -DHAVE_CONFIG_H -Iinclude -Wall -Wextra -Werror test/testilutp_direct_fp32.c src/.libs/liblis.a -lm -o direct-audit
+          gcc $CFLAGS $LDFLAGS -Iinclude test/test_native_nd_solver.c src/.libs/liblis.a -lm -o nd-solver
+      - name: Correctness and exact entry limits
+        run: |
+          set -euxo pipefail
+          for md in 1 2; do
+            for sign in 0 1 2; do
+              for budget in 0 1 4; do
+                for mode in 1 2; do
+                  ./combined-audit "$md" 4 "$sign" "$budget" "$mode"
+                  ./combined-audit "$md" 12 "$sign" "$budget" "$mode"
+                done
+              done
+            done
+          done
+          ./direct-audit 2 2 2 2
+          ./direct-audit 2 2 12 0
+          ./nd-solver
+          if [[ "${{ matrix.flags }}" == --enable-omp ]]; then
+            for t in 2 4 8; do
+              OMP_NUM_THREADS=$t ./combined-audit 2 8 0 1 2 2>&1 | tee "packed-$t.log"
+              grep -q '^PACKED_PLAN .*ran=1 rc=0' "packed-$t.log"
+              grep -q '^PACKED_PLAN .*ran=0 rc=0' "packed-$t.log"
+              grep -q 'PASS packed factors bitwise serial equivalence' "packed-$t.log"
+              grep -q 'PASS packed scratch failure serial fallback' "packed-$t.log"
+              OMP_NUM_THREADS=$t ./combined-audit 2 12 2 4 2
+            done
+          fi
+      - name: Independent process budget and RSS sweep
+        if: matrix.mode == 'openmp'
+        run: |
+          set -euxo pipefail
+          for rep in 0 1 2; do
+            for w in 8 20 30; do
+              for budget in 1 16; do
+                for off in 0 1 2 3; do
+                  t=$((1<<((rep+off)%4)))
+                  echo "RUN rep=$rep w=$w md=2 budget=$budget mode=2 threads=$t" | tee -a packed-rss.log
+                  OMP_NUM_THREADS=$t OMP_PROC_BIND=close OMP_PLACES=cores /usr/bin/time -f 'RSS peak_kib=%M elapsed_s=%e' ./combined-audit 2 "$w" 2 "$budget" 2 2>&1 | tee -a packed-rss.log
+                done
+              done
+            done
+          done
+          test "$(grep -c '^PASS combined mode=' packed-rss.log)" -eq 72
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: parallel-bounded-fp32-${{ matrix.mode }}
+          path: |
+            packed-rss.log
+            packed-*.log
+          if-no-files-found: ignore
