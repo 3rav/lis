@@ -394,10 +394,10 @@ LIS_INT lis_precon_update_ilut_frozen(
      * Keep the first implementation conservative: fall back to the normal
      * sequence rebuild instead of reconstructing those arrays here.
      */
-    if(precon->ilutp_fp32_l || precon->ilutp_fp32_u)
-        return LIS_ERR_NOT_IMPLEMENTED; /* sequence manager rebuilds */
     if(precon->ilutp_reuse)
         return lis_ilutp_refresh_attached(solver,precon);
+    if(precon->ilutp_fp32_l || precon->ilutp_fp32_u)
+        return LIS_ERR_NOT_IMPLEMENTED; /* ordinary FP32 still rebuilds */
     /* Frozen ILUT does not transport the ILUTP column permutation. */
     if(solver->ilutp_enabled || precon->ilutp_colperm ||
        solver->ilut_equil || precon->ilut_col_scale || precon->ilut_perm)
@@ -769,8 +769,7 @@ LIS_INT lis_precon_create_ilut(LIS_SOLVER solver, LIS_PRECON precon)
 
 	LIS_DEBUG_FUNC_IN;
 
-    /* FP32 is intentionally limited to the ordinary serial ILUTP path.
-     * Symbolic refactorization requires writable FP64 numerical rows. */
+    /* Ordinary FP32 and the experimental full symbolic MD reuse path. */
     if(solver->ilutp_enabled==LIS_ILUTP_FP32)
     {
 #if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX)
@@ -785,10 +784,15 @@ LIS_INT lis_precon_create_ilut(LIS_SOLVER solver, LIS_PRECON precon)
                 "ILUTP FP32 requires real-double CSR and double solver arithmetic");
             return LIS_ERR_NOT_IMPLEMENTED;
         }
-        if(solver->ilutp_symbolic || solver->ilutp_md || solver->ilutp_reuse)
+        /* Experimental symbolic FP32 supports only the full MD reuse path.
+         * All existing symbolic constraints are checked below. */
+        if((solver->ilutp_symbolic || solver->ilutp_md || solver->ilutp_reuse) &&
+           !(solver->ilutp_symbolic && solver->ilutp_md &&
+             solver->ilutp_reuse && solver->ilutp_full &&
+             solver->ilutp_threshold==0.0))
         {
             LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,
-                "ILUTP FP32 is incompatible with symbolic LU, MD and numeric reuse");
+                "ILUTP FP32 symbolic mode requires full MD numeric reuse");
             return LIS_ERR_NOT_IMPLEMENTED;
         }
         if(solver->ilut_ras_overlap>=0 || solver->ilut_schur ||

@@ -77,6 +77,65 @@ LIS_INT lis_ilutp_reuse_create(LIS_SOLVER s,LIS_MATRIX A,LIS_ILUTP_REUSE *out) {
     *out=c;return LIS_SUCCESS;
 }
 LIS_PRECON lis_ilutp_reuse_factors(LIS_ILUTP_REUSE c){return c?c->factors:NULL;}
+/* Direct fixed-pattern update of the official packed FP32 representation.
+ * Previously completed U rows are read in binary32; the current dense
+ * scratch row and inverse diagonal use FP64. On error the caller must
+ * destroy the invalidated factor (no rollback to its earlier values). */
+static LIS_INT reuse_refresh_fp32(LIS_MATRIX A,LIS_PRECON p,
+    const LIS_INT *inv,LIS_SCALAR *w)
+{
+    LIS_INT i,j,k,t,c,n=A->n;
+    size_t *off=NULL,lo=0,up=0;
+    LIS_INT err=LIS_ERR_ILL_ARG;
+    if(!p->ilutp_fp32_l||!p->ilutp_fp32_u||
+       sizeof(float)!=4||FLT_RADIX!=2||FLT_MANT_DIG!=24||
+       (size_t)n>=SIZE_MAX/sizeof(*off))return err;
+    off=malloc(((size_t)n+1)*sizeof(*off));
+    if(!off)return LIS_OUT_OF_MEMORY;
+    off[0]=0;
+    for(i=0;i<n;i++) {
+        if(p->L->nnz[i]<0||p->U->nnz[i]<0||
+           p->L->value[i]||p->U->value[i]||
+           (size_t)p->L->nnz[i]>SIZE_MAX/sizeof(float)-lo||
+           (size_t)p->U->nnz[i]>SIZE_MAX/sizeof(float)-up)goto done;
+        lo+=(size_t)p->L->nnz[i];
+        up+=(size_t)p->U->nnz[i];off[i+1]=up;
+    }
+    lo=0;
+    for(i=0;i<n;i++) {
+        LIS_SCALAR f,pivot;
+        LIS_INT old=p->ilut_perm[i];
+        for(k=A->ptr[old];k<A->ptr[old+1];k++) {
+            LIS_SCALAR v=A->value[k];
+            if(!isfinite((double)v))goto done;
+            w[inv[A->index[k]]]=v;
+        }
+        err=LIS_BREAKDOWN;
+        for(t=0;t<p->L->nnz[i];t++) {
+            j=p->L->index[i][t];f=w[j]*p->D->value[j];
+            if(!isfinite((double)f)||fabs((double)f)>FLT_MAX)goto done;
+            p->ilutp_fp32_l[lo++]=(float)f;w[j]=0;
+            /* Use the same rounded L entry that substitution will use. */
+            f=(LIS_SCALAR)p->ilutp_fp32_l[lo-1];
+            if(f!=0)for(c=0;c<p->U->nnz[j];c++)
+                w[p->U->index[j][c]]-=f*(LIS_SCALAR)p->ilutp_fp32_u[off[j]+(size_t)c];
+        }
+        pivot=w[i];w[i]=0;
+        if(!isfinite((double)pivot)||pivot==0||
+           !isfinite(1.0/(double)pivot)||1.0/pivot==0)goto done;
+        p->D->value[i]=1.0/pivot;
+        for(t=0;t<p->U->nnz[i];t++) {
+            j=p->U->index[i][t];f=w[j];w[j]=0;
+            if(!isfinite((double)f)||fabs((double)f)>FLT_MAX)goto done;
+            p->ilutp_fp32_u[off[i]+(size_t)t]=(float)f;
+        }
+        err=LIS_ERR_ILL_ARG;
+    }
+    err=LIS_SUCCESS;
+done:
+    free(off);return err;
+}
+
 static LIS_INT reuse_refresh_impl(LIS_ILUTP_REUSE c,LIS_SOLVER s,LIS_MATRIX A) {
     LIS_INT err=LIS_ERR_ILL_ARG,i,n,*inv=NULL;
     LIS_PRECON p;
@@ -94,8 +153,14 @@ static LIS_INT reuse_refresh_impl(LIS_ILUTP_REUSE c,LIS_SOLVER s,LIS_MATRIX A) {
     inv=malloc((size_t)n*sizeof(*inv));w=calloc((size_t)n,sizeof(*w));
     if(!inv||!w){err=LIS_OUT_OF_MEMORY;goto done;}
     for(i=0;i<n;i++)inv[p->ilut_perm[i]]=i;
-    for(i=0;i<n;i++)
-        if((err=lis_ilutp_numeric_row(A,p->L,p->U,p->D,i,w,p->ilut_perm,inv)))goto done;
+    if(p->ilutp_fp32_l||p->ilutp_fp32_u) {
+        if(s->ilutp_enabled!=LIS_ILUTP_FP32){err=LIS_ERR_ILL_ARG;goto done;}
+        if((err=reuse_refresh_fp32(A,p,inv,w)))goto done;
+    } else {
+        if(s->ilutp_enabled==LIS_ILUTP_FP32){err=LIS_ERR_ILL_ARG;goto done;}
+        for(i=0;i<n;i++)
+            if((err=lis_ilutp_numeric_row(A,p->L,p->U,p->D,i,w,p->ilut_perm,inv)))goto done;
+    }
     p->ilutp_symbolic_valid=1;
  done:
     free(inv);free(w);

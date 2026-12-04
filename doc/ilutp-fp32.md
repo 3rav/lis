@@ -33,15 +33,17 @@ and reports breakdown; legacy FP64 apply behavior is unchanged.
 
 The initial implementation supports non-MPI, real-double CSR and
 one active OpenMP thread at setup and apply, ordinary incomplete and full-fill ILUTP,
-including RCM and row/column scaling. Symbolic full-LU refactorization,
-RAS, additive Schwarz, hybrid and MFAMG composite modes are not
-supported in FP32 mode. Extended-precision vector applications are
+including RCM and row/column scaling. RAS, additive Schwarz, hybrid and MFAMG composite modes are not
+supported in FP32 mode. See the experimental symbolic extension below. Extended-precision vector applications are
 rejected. The preconditioner structure grows by two pointers; rebuild
 LIS and dependent applications together.
 
 The native regression checks the actual released FP64 rows, both
 triangular action directions, the sequence cache mode switch and
-physical residual on an incomplete factor. Numerical changes in a
-sequence under AUTO policy rebuild the FP32 factor instead of
-updating released FP64 rows in place, including the FROZEN_PATTERN
-refresh policy. Manual bounded-age reuse remains unchanged. Range tests cover off-diagonal underflow and overflow.
+physical residual on an incomplete factor. Numerical changes for ordinary (non-symbolic) FP32 in a
+sequence under AUTO policy rebuild the FP32 factor, including the
+FROZEN_PATTERN refresh policy. Manual bounded-age reuse remains unchanged. Range tests cover off-diagonal underflow and overflow.
+
+## Experimental symbolic FP32 numerical refresh
+
+For real-double int32 non-MPI CSR, use `-ilutp 2 -ilutp_full 1 -ilutp_threshold 0 -ilutp_symbolic 1 -ilutp_md 1 -ilutp_reuse 1 -scale none` and FROZEN_PATTERN refresh. The initial symbolic setup still computes and packs FP64 factors. Subsequent fixed-pattern updates write directly into the official packed FP32 arrays, with FP64 scratch and diagonal reciprocals; no full FP64 L/U numerical arrays are allocated on refresh. The algorithm uses previously rounded U and L coefficients and is NOT equivalent to FP64 factorization followed by packing. Rounding may cause breakdown or poor convergence. A failed refresh invalidates the factors; destroy/rebuild using the existing recovery path. No new public ABI. This experiment uses a serial refresh kernel, not the separate cached level-scheduling experiment. Certify the residual of the original system. No general speedup or peak RSS reduction is claimed.
