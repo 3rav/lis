@@ -43,3 +43,12 @@ jobs:
             -Wl,--wrap=lis_precon_create -Wl,--wrap=lis_precon_update_ilut_frozen -lm -o sequence-audit
           export OMP_NUM_THREADS=1
           timeout 120 ./sequence-audit
+      - name: Export exact public source for offline reproduction
+        if: matrix.build == 'release'
+        run: git archive --format=tar.gz --prefix=lis-experiment/ HEAD > lis-experiment-source.tar.gz
+      - uses: actions/upload-artifact@v4
+        if: matrix.build == 'release'
+        with:
+          name: lis-experiment-source
+          path: lis-experiment-source.tar.gz
+          retention-days: 7
