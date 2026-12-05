@@ -1,0 +1,70 @@
+name: Export local parallel initial FP64 worker
+on:
+  push:
+    branches: [experiment/ilutp-native-nd-work-gate]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y build-essential autoconf automake libtool libtool-bin time
+      - name: Build exact candidate
+        run: |
+          set -euxo pipefail
+          CFLAGS="-O2 -g -DLIS_ILUTP_INITIAL_PHASE_PROFILE -DLIS_ILUTP_INITIAL_WORK_GATE" LDFLAGS="-fopenmp" ./configure --enable-test --disable-fortran --disable-f90 --disable-saamg --disable-mpi --disable-shared --enable-omp
+          make -j2
+          mkdir -p bundle
+          gcc -O2 -g -fopenmp -DHAVE_CONFIG_H -Iinclude -Wall -Wextra -Werror tools/ilutp_initial_local_worker.c src/.libs/liblis.a -static -lm -o bundle/initial-worker
+          printf '%s\n' '929e9aa38fff787108f96ee38994af0a54f27274' > bundle/pr-commit.txt
+          git rev-parse HEAD > bundle/qualification-commit.txt
+          cp COPYING bundle/
+          (cd bundle && sha256sum initial-worker pr-commit.txt qualification-commit.txt > SHA256SUMS)
+      - name: Synthetic smoke
+        run: |
+          set -euxo pipefail
+          printf '%%%%MatrixMarket matrix coordinate real symmetric\n3 3 5\n1 1 4\n2 2 4\n3 3 4\n2 1 -1\n3 2 -1\n' > smoke.mtx
+          for reuse in 1 2; do
+            OMP_NUM_THREADS=4 bundle/initial-worker solve smoke.mtx - 1 "$reuse" 100 80 20 1e-12
+          done
+      - name: Gate regression and factor fingerprints
+        run: |
+          set -euxo pipefail
+          gcc -O2 -g -fopenmp -DHAVE_CONFIG_H -Iinclude -Wall -Wextra -Werror test/testilutp_initial_levels.c src/.libs/liblis.a -lm -o initial-audit
+          for fixture in 'blocks 128' 'grid 20' 'grid 30'; do
+            read -r model w <<< "$fixture"
+            for md in 1 2; do
+              for reuse in 1 2; do
+                OMP_NUM_THREADS=4 ./initial-audit "$model" "$w" "$reuse" "$md" | tee -a gate-audit.log
+              done
+            done
+          done
+          python3 - <<'PY'
+          from collections import defaultdict
+          groups=defaultdict(list)
+          gates=[]
+          for line in open('gate-audit.log'):
+              if line.startswith('INITIAL_CERT '):
+                  d=dict(x.split('=',1) for x in line.split()[1:])
+                  groups[d['model'],d['w'],d['md']].append(d)
+              if line.startswith('INITIAL_GATE '):
+                  gates.append(dict(x.split('=',1) for x in line.split()[1:]))
+          assert len(groups)==6 and len(gates)==6
+          for key,g in groups.items():
+              assert len(g)==2 and len({(d['fill'],d['hash'],d['iter']) for d in g})==1,(key,g)
+          assert any(int(d['selected'])>1 for d in gates),gates
+          assert any(int(d['selected'])==1 for d in gates),gates
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-nd-work-gate-worker
+          path: bundle/
+          if-no-files-found: error

@@ -84,12 +84,17 @@ static LIS_INT reuse_build_levels(LIS_ILUTP_REUSE c, LIS_MATRIX_ILU L)
  * Report an observed error from the first failed group, not necessarily
  * the first row in serial order. Optional setup failures fall back before
  * any numerical row is changed. */
-static LIS_INT reuse_level_refresh(LIS_ILUTP_REUSE c,LIS_MATRIX A,
-    LIS_PRECON p,const LIS_INT *inv,int threads,int *ran)
+static LIS_INT reuse_level_numeric(LIS_ILUTP_REUSE c,LIS_MATRIX A,
+    LIS_MATRIX_ILU L,LIS_MATRIX_ILU U,LIS_VECTOR D,
+    const LIS_INT *perm,const LIS_INT *inv,int threads,int *ran)
 {
     LIS_INT n=c->n,err,failed_row=n;
     LIS_SCALAR *scratch;
     size_t max_threads;
+#ifdef LIS_ILUTP_INITIAL_PHASE_PROFILE
+    double phase_start=lis_wtime(),plan_s,scratch_s,execution_s;
+    int actual=0;
+#endif
     /* Bound the total parallel scratch to 64 MiB, independent of the
      * factor-entry guard. Never require more than the serial scratch
      * when even two dense rows do not fit. */
@@ -99,19 +104,29 @@ static LIS_INT reuse_level_refresh(LIS_ILUTP_REUSE c,LIS_MATRIX A,
     max_threads=scratch_budget/sizeof(*scratch)/(size_t)n;
     if((size_t)threads>max_threads)threads=(int)max_threads;
     if(threads<2)return LIS_SUCCESS;
-    err=reuse_build_levels(c,p->L);
+    err=reuse_build_levels(c,L);
     if(err==LIS_OUT_OF_MEMORY)return LIS_SUCCESS;
     if(err)return err;
     /* No level would execute via worksharing at this team size. */
     if(c->level_max_width<2*threads)return LIS_SUCCESS;
+#ifdef LIS_ILUTP_INITIAL_PHASE_PROFILE
+    plan_s=lis_wtime()-phase_start;phase_start=lis_wtime();
+#endif
     scratch=calloc((size_t)n*(size_t)threads,sizeof(*scratch));
     if(!scratch)return LIS_SUCCESS;
     *ran=1;
+#ifdef LIS_ILUTP_INITIAL_PHASE_PROFILE
+    scratch_s=lis_wtime()-phase_start;phase_start=lis_wtime();
+#endif
 #pragma omp parallel num_threads(threads) shared(err,failed_row)
     {
         LIS_INT l=0,begin,end,q,row,rc,failed,j;
         LIS_SCALAR *w=scratch+(size_t)omp_get_thread_num()*(size_t)n;
         int width=2*omp_get_num_threads();
+#ifdef LIS_ILUTP_INITIAL_PHASE_PROFILE
+#pragma omp single nowait
+        {actual=omp_get_num_threads();}
+#endif
         while(l<c->level_count) {
             begin=c->level_offset[l];end=c->level_offset[l+1];
             if(end-begin<width) {
@@ -121,7 +136,7 @@ static LIS_INT reuse_level_refresh(LIS_ILUTP_REUSE c,LIS_MATRIX A,
                 {
                     for(j=begin;j<end;j++) {
                         row=c->level_rows[j];
-                        rc=lis_ilutp_numeric_row(A,p->L,p->U,p->D,row,w,p->ilut_perm,inv);
+                        rc=lis_ilutp_numeric_row(A,L,U,D,row,w,perm,inv);
                         if(rc){err=rc;failed_row=row;break;}
                     }
                 }
@@ -132,7 +147,7 @@ static LIS_INT reuse_level_refresh(LIS_ILUTP_REUSE c,LIS_MATRIX A,
                 for(q=begin;q<end;q++) {
                     if(failed)continue;
                     row=c->level_rows[q];
-                    rc=lis_ilutp_numeric_row(A,p->L,p->U,p->D,row,w,p->ilut_perm,inv);
+                    rc=lis_ilutp_numeric_row(A,L,U,D,row,w,perm,inv);
                     if(rc) {
                         failed=1;
 #pragma omp critical(lis_ilutp_level_error)
@@ -145,7 +160,108 @@ static LIS_INT reuse_level_refresh(LIS_ILUTP_REUSE c,LIS_MATRIX A,
             if(failed)break;
         }
     }
+#ifdef LIS_ILUTP_INITIAL_PHASE_PROFILE
+    execution_s=lis_wtime()-phase_start;
+    /* Count structural work AFTER timing: no perturbation inside rows.
+     * Proxy assumes every stored multiplier is nonzero. */
+    if(!perm && !err){
+        LIS_INT l,q,i,k,wide_levels=0,wide_rows=0;
+        double total=0.0,wide=0.0,ideal=0.0,scan=lis_wtime();
+        for(l=0;l<c->level_count;l++){
+            double sum=0.0,largest=0.0;
+            LIS_INT begin=c->level_offset[l],end=c->level_offset[l+1];
+            int iswide=end-begin>=2*actual;
+            for(q=begin;q<end;q++){
+                double work;
+                i=c->level_rows[q];
+                work=1.0+L->nnz[i]+U->nnz[i]+(A->ptr[i+1]-A->ptr[i]);
+                for(k=0;k<L->nnz[i];k++)work+=(double)U->nnz[L->index[i][k]];
+                sum+=work;if(work>largest)largest=work;
+            }
+            total+=sum;
+            if(iswide){
+                double balanced=sum/actual;
+                wide_levels++;wide_rows+=end-begin;wide+=sum;
+                ideal+=balanced>largest?balanced:largest;
+            }else ideal+=sum;
+        }
+        printf("INITIAL_SCHEDULE n=%d actual=%d levels=%d max_width=%d wide_levels=%d wide_rows=%d work=%.0f wide_work=%.0f ideal_work=%.0f plan_s=%.9g scratch_s=%.9g execution_s=%.9g profile_scan_s=%.9g\n",
+               (int)n,actual,(int)c->level_count,(int)c->level_max_width,(int)wide_levels,(int)wide_rows,total,wide,ideal,plan_s,scratch_s,execution_s,lis_wtime()-scan);
+    }
+#endif
     free(scratch);return err;
+}
+
+/* The initial matrix is already in factor coordinates. A temporary
+ * dependency plan is sufficient; the original CSR cache is still
+ * attached by reuse_attach after ordered_create restores solver->A.
+ * Do not change the cached refresh policy or ownership in this PR. */
+static LIS_INT lis_ilutp_initial_levels(LIS_MATRIX A,LIS_MATRIX_ILU L,
+    LIS_MATRIX_ILU U,LIS_VECTOR D,int *ran)
+{
+    struct LIS_ILUTP_REUSE_STRUCT plan={0};
+    int threads=omp_get_max_threads(),procs=omp_get_num_procs();
+    LIS_INT err;
+    *ran=0;
+    if(omp_in_parallel())return LIS_SUCCESS;
+    if(threads>procs)threads=procs;
+    if(threads>64)threads=64;
+    if(threads<2)return LIS_SUCCESS;
+    plan.n=A->n;
+#ifdef LIS_ILUTP_INITIAL_WORK_GATE
+    /* Initial-only work gate: do not infer parallel work from row count.
+     * The estimate assumes every multiplier is nonzero, and is not a
+     * calibrated runtime prediction. The existing refresh policy and
+     * its allocations are intentionally untouched. */
+    {
+        const size_t budget=(size_t)64*1024*1024;
+        size_t cap=budget/sizeof(LIS_SCALAR)/(size_t)A->n;
+        LIS_INT l,q,i,k;
+        double total=0.0,benefit=0.0,start=lis_wtime();
+        if((size_t)threads>cap)threads=(int)cap;
+        if(threads<2)return LIS_SUCCESS;
+        err=reuse_build_levels(&plan,L);
+        if(err==LIS_OUT_OF_MEMORY){err=LIS_SUCCESS;goto done;}
+        if(err)goto done;
+        for(l=0;l<plan.level_count;l++){
+            LIS_INT begin=plan.level_offset[l],end=plan.level_offset[l+1];
+            double sum=0.0,largest=0.0;
+            for(q=begin;q<end;q++){
+                double work;
+                i=plan.level_rows[q];
+                work=1.0+(double)L->nnz[i]+U->nnz[i]+
+                    (double)(A->ptr[i+1]-A->ptr[i]);
+                for(k=0;k<L->nnz[i];k++)
+                    work+=(double)U->nnz[L->index[i][k]];
+                sum+=work;
+                if(work>largest)largest=work;
+            }
+            total+=sum;
+            if(end-begin>=2*threads){
+                double balanced=sum/threads;
+                benefit+=sum-(balanced>largest?balanced:largest);
+            }
+        }
+        /* Require 10% idealized savings plus a minimum amount of work.
+         * This is a conservative experimental threshold, not a guarantee. */
+        {
+            int use=benefit>=0.10*total && benefit>=8192.0*threads;
+#ifdef LIS_ILUTP_INITIAL_PHASE_PROFILE
+            printf("INITIAL_GATE n=%d threads=%d work=%.0f benefit=%.0f ratio=%.9g selected=%d gate_s=%.9g\n",
+                   (int)A->n,threads,total,benefit,total>0?benefit/total:0,use?threads:1,lis_wtime()-start);
+#else
+            (void)start;
+#endif
+            if(!use){err=LIS_SUCCESS;goto done;}
+        }
+    }
+#endif
+    err=reuse_level_numeric(&plan,A,L,U,D,NULL,NULL,threads,ran);
+#ifdef LIS_ILUTP_INITIAL_WORK_GATE
+done:
+#endif
+    free(plan.level_offset);free(plan.level_rows);
+    return err;
 }
 #endif
 
@@ -213,7 +329,7 @@ static LIS_INT reuse_refresh_impl(LIS_ILUTP_REUSE c,LIS_SOLVER s,LIS_MATRIX A) {
     {
         int threads=omp_get_max_threads(),ran=0;
         if(s->ilutp_reuse==2&&threads>1&&threads<=64) {
-            if((err=reuse_level_refresh(c,A,p,inv,threads,&ran)))goto done;
+            if((err=reuse_level_numeric(c,A,p->L,p->U,p->D,p->ilut_perm,inv,threads,&ran)))goto done;
         }
         if(!ran)
 #endif
