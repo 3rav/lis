@@ -1,7 +1,7 @@
 name: Symbolic complete-fill LU regression
 on:
   push:
-    branches: [feature/ilutp-symbolic-refactor]
+    branches: [qualify/direct-symbolic-fp32-20261205]
     paths:
       - 'src/precon/**'
       - 'src/solver/**'
@@ -77,6 +77,25 @@ jobs:
           if [[ "$CONFIGURE_OPTIONS" == --enable-omp ]]; then
             gcc $CFLAGS $LDFLAGS -Iinclude test/testilutp_level_alloc.c src/.libs/liblis.a -Wl,--wrap=malloc -Wl,--wrap=calloc -lm -o level-alloc-audit
           fi
+      - name: Export private local benchmark executable
+        if: matrix.mode == 'openmp'
+        env:
+          CFLAGS: ${{ matrix.cflags }}
+          LDFLAGS: ${{ matrix.ldflags }}
+        run: |
+          set -euxo pipefail
+          mkdir -p local-direct
+          gcc $CFLAGS $LDFLAGS -DHAVE_CONFIG_H -Iinclude -Wall -Wextra -Werror tools/ilutp_direct_local_worker.c src/.libs/liblis.a -static -lm -o local-direct/direct-worker
+          git rev-parse HEAD > local-direct/qualification-commit.txt
+          printf '%s\n' 'd87f13ae747529abdc9713ef3d7b92661443071d' > local-direct/pr-commit.txt
+          cp COPYING local-direct/
+          (cd local-direct && sha256sum direct-worker pr-commit.txt qualification-commit.txt > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        if: matrix.mode == 'openmp'
+        with:
+          name: direct-fp32-local-worker
+          path: local-direct/
+          if-no-files-found: error
       - name: Direct symbolic FP32 regression
         env:
           CFLAGS: ${{ matrix.cflags }}
