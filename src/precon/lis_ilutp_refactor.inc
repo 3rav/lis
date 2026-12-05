@@ -91,6 +91,10 @@ static LIS_INT reuse_level_numeric(LIS_ILUTP_REUSE c,LIS_MATRIX A,
     LIS_INT n=c->n,err,failed_row=n;
     LIS_SCALAR *scratch;
     size_t max_threads;
+#ifdef LIS_ILUTP_INITIAL_PHASE_PROFILE
+    double phase_start=lis_wtime(),plan_s,scratch_s,execution_s;
+    int actual=0;
+#endif
     /* Bound the total parallel scratch to 64 MiB, independent of the
      * factor-entry guard. Never require more than the serial scratch
      * when even two dense rows do not fit. */
@@ -105,14 +109,24 @@ static LIS_INT reuse_level_numeric(LIS_ILUTP_REUSE c,LIS_MATRIX A,
     if(err)return err;
     /* No level would execute via worksharing at this team size. */
     if(c->level_max_width<2*threads)return LIS_SUCCESS;
+#ifdef LIS_ILUTP_INITIAL_PHASE_PROFILE
+    plan_s=lis_wtime()-phase_start;phase_start=lis_wtime();
+#endif
     scratch=calloc((size_t)n*(size_t)threads,sizeof(*scratch));
     if(!scratch)return LIS_SUCCESS;
     *ran=1;
+#ifdef LIS_ILUTP_INITIAL_PHASE_PROFILE
+    scratch_s=lis_wtime()-phase_start;phase_start=lis_wtime();
+#endif
 #pragma omp parallel num_threads(threads) shared(err,failed_row)
     {
         LIS_INT l=0,begin,end,q,row,rc,failed,j;
         LIS_SCALAR *w=scratch+(size_t)omp_get_thread_num()*(size_t)n;
         int width=2*omp_get_num_threads();
+#ifdef LIS_ILUTP_INITIAL_PHASE_PROFILE
+#pragma omp single nowait
+        {actual=omp_get_num_threads();}
+#endif
         while(l<c->level_count) {
             begin=c->level_offset[l];end=c->level_offset[l+1];
             if(end-begin<width) {
@@ -146,6 +160,35 @@ static LIS_INT reuse_level_numeric(LIS_ILUTP_REUSE c,LIS_MATRIX A,
             if(failed)break;
         }
     }
+#ifdef LIS_ILUTP_INITIAL_PHASE_PROFILE
+    execution_s=lis_wtime()-phase_start;
+    /* Count structural work AFTER timing: no perturbation inside rows.
+     * Proxy assumes every stored multiplier is nonzero. */
+    if(!perm && !err){
+        LIS_INT l,q,i,k,wide_levels=0,wide_rows=0;
+        double total=0.0,wide=0.0,ideal=0.0,scan=lis_wtime();
+        for(l=0;l<c->level_count;l++){
+            double sum=0.0,largest=0.0;
+            LIS_INT begin=c->level_offset[l],end=c->level_offset[l+1];
+            int iswide=end-begin>=2*actual;
+            for(q=begin;q<end;q++){
+                double work;
+                i=c->level_rows[q];
+                work=1.0+L->nnz[i]+U->nnz[i]+(A->ptr[i+1]-A->ptr[i]);
+                for(k=0;k<L->nnz[i];k++)work+=(double)U->nnz[L->index[i][k]];
+                sum+=work;if(work>largest)largest=work;
+            }
+            total+=sum;
+            if(iswide){
+                double balanced=sum/actual;
+                wide_levels++;wide_rows+=end-begin;wide+=sum;
+                ideal+=balanced>largest?balanced:largest;
+            }else ideal+=sum;
+        }
+        printf("INITIAL_SCHEDULE n=%d actual=%d levels=%d max_width=%d wide_levels=%d wide_rows=%d work=%.0f wide_work=%.0f ideal_work=%.0f plan_s=%.9g scratch_s=%.9g execution_s=%.9g profile_scan_s=%.9g\n",
+               (int)n,actual,(int)c->level_count,(int)c->level_max_width,(int)wide_levels,(int)wide_rows,total,wide,ideal,plan_s,scratch_s,execution_s,lis_wtime()-scan);
+    }
+#endif
     free(scratch);return err;
 }
 

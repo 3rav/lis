@@ -487,6 +487,9 @@ lis_ilut_ordered_create(LIS_SOLVER solver, LIS_PRECON precon)
     LIS_SCALAR *weights=NULL,*colweights=NULL;
     LIS_REAL *colmax=NULL;
     int md=solver->ilutp_md;
+#ifdef LIS_ILUTP_INITIAL_PHASE_PROFILE
+    double begin=lis_wtime(),ordering,permutation,factor;
+#endif
 
     if(A->nprocs!=1 || A->is!=0 || A->n!=A->gn ||
        A->matrix_type!=LIS_MATRIX_CSR ||
@@ -616,6 +619,9 @@ lis_ilut_ordered_create(LIS_SOLVER solver, LIS_PRECON precon)
         for(i=0;i<n;i++) perm[i]=queue[n-1-i];
     }
     else for(i=0;i<n;i++) perm[i]=i;
+#ifdef LIS_ILUTP_INITIAL_PHASE_PROFILE
+    ordering=lis_wtime()-begin;begin=lis_wtime();
+#endif
     for(i=0;i<n;i++) inv[perm[i]]=i;
 
     err=lis_matrix_create(LIS_COMM_WORLD,&P);
@@ -694,10 +700,19 @@ lis_ilut_ordered_create(LIS_SOLVER solver, LIS_PRECON precon)
     if(err) goto cleanup;
     }
 
+#ifdef LIS_ILUTP_INITIAL_PHASE_PROFILE
+    permutation=lis_wtime()-begin;begin=lis_wtime();
+#endif
     solver->A=P;
     err=solver->ilutp_enabled ?
         lis_precon_create_ilutp_csr(solver,precon) :
         lis_precon_create_ilut_csr(solver,precon);
+#ifdef LIS_ILUTP_INITIAL_PHASE_PROFILE
+    factor=lis_wtime()-begin;
+    if(!err&&solver->ilutp_symbolic)
+        printf("INITIAL_ORDER n=%d md=%d reuse=%d ordering_s=%.9g permutation_s=%.9g factor_s=%.9g\n",
+               (int)n,md,(int)solver->ilutp_reuse,ordering,permutation,factor);
+#endif
     solver->A=A;
     if(err) goto cleanup;
     precon->ilut_perm=perm; perm=NULL;

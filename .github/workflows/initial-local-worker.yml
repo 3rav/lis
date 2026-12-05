@@ -1,7 +1,7 @@
 name: Export local parallel initial FP64 worker
 on:
   push:
-    branches: [qualify/parallel-initial-local-worker-20261205]
+    branches: [experiment/ilutp-initial-phase-profile]
   workflow_dispatch:
 permissions:
   contents: read
@@ -20,7 +20,7 @@ jobs:
       - name: Build exact candidate
         run: |
           set -euxo pipefail
-          CFLAGS="-O2 -g" LDFLAGS="-fopenmp" ./configure --enable-test --disable-fortran --disable-f90 --disable-saamg --disable-mpi --disable-shared --enable-omp
+          CFLAGS="-O2 -g -DLIS_ILUTP_INITIAL_PHASE_PROFILE" LDFLAGS="-fopenmp" ./configure --enable-test --disable-fortran --disable-f90 --disable-saamg --disable-mpi --disable-shared --enable-omp
           make -j2
           mkdir -p bundle
           gcc -O2 -g -fopenmp -DHAVE_CONFIG_H -Iinclude -Wall -Wextra -Werror tools/ilutp_initial_local_worker.c src/.libs/liblis.a -static -lm -o bundle/initial-worker
@@ -37,6 +37,6 @@ jobs:
           done
       - uses: actions/upload-artifact@v4
         with:
-          name: initial-fp64-local-worker
+          name: initial-fp64-profile-worker
           path: bundle/
           if-no-files-found: error

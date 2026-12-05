@@ -168,6 +168,9 @@ static LIS_INT lis_ilutp_full_symbolic(LIS_SOLVER solver,LIS_PRECON precon,uint6
     LIS_VECTOR D=NULL;
     LIS_SCALAR *w=NULL;
     uint64_t used=0;
+#ifdef LIS_ILUTP_INITIAL_PHASE_PROFILE
+    double begin=lis_wtime(),validation,pattern,numeric;
+#endif
     /* Only sorted, duplicate-free, structurally symmetric CSR is supported.
      * Validate all rows before binary-searching transposed entries. */
     for(i=0;i<n;i++) {
@@ -185,6 +188,9 @@ static LIS_INT lis_ilutp_full_symbolic(LIS_SOLVER solver,LIS_PRECON precon,uint6
         while(lo<hi) {mid=lo+(hi-lo)/2; if(A->index[mid]<i) lo=mid+1; else hi=mid;}
         if(lo==A->ptr[j+1] || A->index[lo]!=i) return LIS_ERR_NOT_IMPLEMENTED;
     }
+#ifdef LIS_ILUTP_INITIAL_PHASE_PROFILE
+    validation=lis_wtime()-begin;begin=lis_wtime();
+#endif
     parent=lis_malloc((size_t)n*sizeof(*parent),"symbolic LU parent");
     mark=lis_malloc((size_t)n*sizeof(*mark),"symbolic LU mark");
     reach=lis_malloc((size_t)n*sizeof(*reach),"symbolic LU reach");
@@ -232,6 +238,9 @@ static LIS_INT lis_ilutp_full_symbolic(LIS_SOLVER solver,LIS_PRECON precon,uint6
     for(i=0;i<n;i++) for(t=0;t<L->nnz[i];t++) {
         j=L->index[i][t]; U->index[j][count[j]++]=i;
     }
+#ifdef LIS_ILUTP_INITIAL_PHASE_PROFILE
+    pattern=lis_wtime()-begin;begin=lis_wtime();
+#endif
 #if defined(_OPENMP) && !defined(USE_MPI)
     /* Reuse mode 2 is the existing explicit opt-in to level scheduling.
      * Ordering and symbolic allocation remain serial. */
@@ -245,6 +254,11 @@ static LIS_INT lis_ilutp_full_symbolic(LIS_SOLVER solver,LIS_PRECON precon,uint6
         err=lis_ilutp_numeric_row(A,L,U,D,i,w,NULL,NULL);
         if(err) goto done;
     }
+#ifdef LIS_ILUTP_INITIAL_PHASE_PROFILE
+    numeric=lis_wtime()-begin;
+    printf("INITIAL_PHASE n=%d reuse=%d fill=%llu validation_s=%.9g pattern_s=%.9g numeric_including_plan_s=%.9g ran=%d\n",
+           (int)n,(int)solver->ilutp_reuse,(unsigned long long)used,validation,pattern,numeric,ran);
+#endif
     precon->L=L;L=NULL;precon->U=U;U=NULL;precon->D=D;D=NULL;
     precon->ilutp_colperm=perm;perm=NULL;precon->ilutp_swap_count=0;
     precon->ilutp_symbolic_factor=1;
