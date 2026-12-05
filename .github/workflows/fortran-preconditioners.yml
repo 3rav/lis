@@ -1,6 +1,8 @@
 name: Native Fortran preconditioner interfaces
 
 on:
+  push:
+    branches: [qualify/fortran-sequence-review-20261205]
   pull_request:
     branches:
       - develop
@@ -26,6 +28,43 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  regenerate-makefile:
+    name: Regenerate Makefile.in with Automake 1.18.1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install matching Automake release
+        run: |
+          set -euxo pipefail
+          curl --proto '=https' --fail --location --retry 2 --max-time 120 https://ftp.gnu.org/gnu/automake/automake-1.18.1.tar.xz -o "$RUNNER_TEMP/automake.tar.xz"
+          tar -xf "$RUNNER_TEMP/automake.tar.xz" -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/automake-1.18.1"
+          ./configure --prefix="$RUNNER_TEMP/automake-install"
+          make -j2
+          make install
+      - name: Regenerate only top-level Makefile.in
+        run: |
+          set -euxo pipefail
+          export PATH="$RUNNER_TEMP/automake-install/bin:$PATH"
+          automake --version
+          automake Makefile
+          git diff -- Makefile.in
+          git diff -- Makefile.in > regenerated.patch
+          sha256sum Makefile.in
+          if git diff --quiet -- Makefile.in; then
+            echo AUTOMAKE_MATCH
+          else
+            echo AUTOMAKE_DIFF
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: regenerated-top-makefile
+          path: |
+            Makefile.in
+            regenerated.patch
   native-fortran:
     name: Fortran preconditioners (${{ matrix.mode }})
     runs-on: ubuntu-24.04
