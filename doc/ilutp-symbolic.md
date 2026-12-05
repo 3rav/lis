@@ -322,3 +322,31 @@ initialized capacity, and exercise failures in narrow and wide groups.
 CI exercises the OpenMP path with 1, 2, 4 and 8 threads
 and runs the allocation test with 4 threads, including an OpenMP
 ASan/UBSan build. ThreadSanitizer qualification is not claimed.
+
+## Optional level-scheduled initial FP64 numerical factorization
+
+In a real-double non-MPI OpenMP build, the existing explicit
+`-ilutp_reuse 2` option also enables level scheduling of the first
+complete symbolic FP64 numeric setup. Reuse 0 and 1 retain serial
+initial numeric setup. Ordering and symbolic pattern construction
+are unchanged. The numeric kernel and level grouping are shared
+with the existing cached refresh implementation. Each row reads
+only completed dependency rows; within-row arithmetic order is
+unchanged. The permuted CSR used during initial setup is already in
+factor coordinates, unlike refresh against the original matrix.
+
+The temporary level plan is destroyed after setup; the attached
+refresh cache still owns its original CSR snapshot and constructs
+its schedule lazily as before. No new public fields, options or
+dependencies. Initial scheduling caps threads at processor count
+and 64, avoids nested teams, and bounds additional dense scratch to
+64 MiB. If the plan or scratch allocation fails, or no sufficiently
+wide level exists, setup uses the existing serial kernel before any
+parallel numerical writes. A numerical failure after execution starts
+returns an error and does not retry with partially written factors.
+
+The same-factor serial/parallel results, allocation fallback, and
+numerical failure are tested independently. Performance depends on
+level shape, row costs and memory bandwidth; there is no general
+setup speedup guarantee. No change to FP32, triangular solves or
+refresh scheduling policy.

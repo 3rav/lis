@@ -154,8 +154,14 @@ static LIS_INT lis_ilutp_numeric_row(LIS_MATRIX A,LIS_MATRIX_ILU L,LIS_MATRIX_IL
         }
     return LIS_SUCCESS;
 }
-static LIS_INT lis_ilutp_full_symbolic(LIS_MATRIX A,LIS_PRECON precon,uint64_t limit)
+#if defined(_OPENMP) && !defined(USE_MPI)
+static LIS_INT lis_ilutp_initial_levels(LIS_MATRIX A,LIS_MATRIX_ILU L,
+    LIS_MATRIX_ILU U,LIS_VECTOR D,int *ran);
+#endif
+static LIS_INT lis_ilutp_full_symbolic(LIS_SOLVER solver,LIS_PRECON precon,uint64_t limit)
 {
+    LIS_MATRIX A=solver->A;
+    int ran=0;
     LIS_INT n=A->n,i,j,k,t,m,lo,hi,mid,err=LIS_SUCCESS;
     LIS_INT *parent=NULL,*mark=NULL,*reach=NULL,*count=NULL,*perm=NULL;
     LIS_MATRIX_ILU L=NULL,U=NULL;
@@ -226,8 +232,16 @@ static LIS_INT lis_ilutp_full_symbolic(LIS_MATRIX A,LIS_PRECON precon,uint64_t l
     for(i=0;i<n;i++) for(t=0;t<L->nnz[i];t++) {
         j=L->index[i][t]; U->index[j][count[j]++]=i;
     }
-    /* Recovered scalar numerical row kernel, shared with refactorization. */
-    for(i=0;i<n;i++) {
+#if defined(_OPENMP) && !defined(USE_MPI)
+    /* Reuse mode 2 is the existing explicit opt-in to level scheduling.
+     * Ordering and symbolic allocation remain serial. */
+    if(solver->ilutp_reuse==2 && solver->ilutp_enabled==LIS_ILUTP_FP64) {
+        err=lis_ilutp_initial_levels(A,L,U,D,&ran);
+        if(err)goto done;
+    }
+#endif
+    /* Optional planning or scratch failure leaves all rows untouched. */
+    if(!ran)for(i=0;i<n;i++) {
         err=lis_ilutp_numeric_row(A,L,U,D,i,w,NULL,NULL);
         if(err) goto done;
     }
@@ -344,7 +358,7 @@ lis_precon_create_ilutp_csr(LIS_SOLVER solver,LIS_PRECON precon)
     }
     if(full && tau==0.0 && solver->ilutp_symbolic)
     {
-        err=lis_ilutp_full_symbolic(A,precon,fill_limit);
+        err=lis_ilutp_full_symbolic(solver,precon,fill_limit);
         /* Explicit symbolic selection never silently falls back to dynamic LU. */
         return err;
     }

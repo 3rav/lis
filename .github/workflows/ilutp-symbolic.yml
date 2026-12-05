@@ -103,6 +103,8 @@ jobs:
               grep -q '^PASS mixed levels variant=2' "sequence-audit-omp$threads.log"
             done
             OMP_NUM_THREADS=4 ./level-alloc-audit 2>&1 | tee sequence-audit-level-alloc.log
+            grep -q '^PASS initial parallel and scratch fallback bitwise factors' sequence-audit-level-alloc.log
+            grep -q '^PASS initial numeric failure retires factors' sequence-audit-level-alloc.log
             grep -q '^PASS cached scratch failure uses serial fallback' sequence-audit-level-alloc.log
             grep -q '^PASS parallel and serial scratch failure invalidates factors' sequence-audit-level-alloc.log
             grep -q '^PASS narrow graph avoids parallel scratch' sequence-audit-level-alloc.log

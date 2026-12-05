@@ -84,8 +84,9 @@ static LIS_INT reuse_build_levels(LIS_ILUTP_REUSE c, LIS_MATRIX_ILU L)
  * Report an observed error from the first failed group, not necessarily
  * the first row in serial order. Optional setup failures fall back before
  * any numerical row is changed. */
-static LIS_INT reuse_level_refresh(LIS_ILUTP_REUSE c,LIS_MATRIX A,
-    LIS_PRECON p,const LIS_INT *inv,int threads,int *ran)
+static LIS_INT reuse_level_numeric(LIS_ILUTP_REUSE c,LIS_MATRIX A,
+    LIS_MATRIX_ILU L,LIS_MATRIX_ILU U,LIS_VECTOR D,
+    const LIS_INT *perm,const LIS_INT *inv,int threads,int *ran)
 {
     LIS_INT n=c->n,err,failed_row=n;
     LIS_SCALAR *scratch;
@@ -99,7 +100,7 @@ static LIS_INT reuse_level_refresh(LIS_ILUTP_REUSE c,LIS_MATRIX A,
     max_threads=scratch_budget/sizeof(*scratch)/(size_t)n;
     if((size_t)threads>max_threads)threads=(int)max_threads;
     if(threads<2)return LIS_SUCCESS;
-    err=reuse_build_levels(c,p->L);
+    err=reuse_build_levels(c,L);
     if(err==LIS_OUT_OF_MEMORY)return LIS_SUCCESS;
     if(err)return err;
     /* No level would execute via worksharing at this team size. */
@@ -121,7 +122,7 @@ static LIS_INT reuse_level_refresh(LIS_ILUTP_REUSE c,LIS_MATRIX A,
                 {
                     for(j=begin;j<end;j++) {
                         row=c->level_rows[j];
-                        rc=lis_ilutp_numeric_row(A,p->L,p->U,p->D,row,w,p->ilut_perm,inv);
+                        rc=lis_ilutp_numeric_row(A,L,U,D,row,w,perm,inv);
                         if(rc){err=rc;failed_row=row;break;}
                     }
                 }
@@ -132,7 +133,7 @@ static LIS_INT reuse_level_refresh(LIS_ILUTP_REUSE c,LIS_MATRIX A,
                 for(q=begin;q<end;q++) {
                     if(failed)continue;
                     row=c->level_rows[q];
-                    rc=lis_ilutp_numeric_row(A,p->L,p->U,p->D,row,w,p->ilut_perm,inv);
+                    rc=lis_ilutp_numeric_row(A,L,U,D,row,w,perm,inv);
                     if(rc) {
                         failed=1;
 #pragma omp critical(lis_ilutp_level_error)
@@ -146,6 +147,27 @@ static LIS_INT reuse_level_refresh(LIS_ILUTP_REUSE c,LIS_MATRIX A,
         }
     }
     free(scratch);return err;
+}
+
+/* The initial matrix is already in factor coordinates. A temporary
+ * dependency plan is sufficient; the original CSR cache is still
+ * attached by reuse_attach after ordered_create restores solver->A.
+ * Do not change the cached refresh policy or ownership in this PR. */
+static LIS_INT lis_ilutp_initial_levels(LIS_MATRIX A,LIS_MATRIX_ILU L,
+    LIS_MATRIX_ILU U,LIS_VECTOR D,int *ran)
+{
+    struct LIS_ILUTP_REUSE_STRUCT plan={0};
+    int threads=omp_get_max_threads(),procs=omp_get_num_procs();
+    LIS_INT err;
+    *ran=0;
+    if(omp_in_parallel())return LIS_SUCCESS;
+    if(threads>procs)threads=procs;
+    if(threads>64)threads=64;
+    if(threads<2)return LIS_SUCCESS;
+    plan.n=A->n;
+    err=reuse_level_numeric(&plan,A,L,U,D,NULL,NULL,threads,ran);
+    free(plan.level_offset);free(plan.level_rows);
+    return err;
 }
 #endif
 
@@ -213,7 +235,7 @@ static LIS_INT reuse_refresh_impl(LIS_ILUTP_REUSE c,LIS_SOLVER s,LIS_MATRIX A) {
     {
         int threads=omp_get_max_threads(),ran=0;
         if(s->ilutp_reuse==2&&threads>1&&threads<=64) {
-            if((err=reuse_level_refresh(c,A,p,inv,threads,&ran)))goto done;
+            if((err=reuse_level_numeric(c,A,p->L,p->U,p->D,p->ilut_perm,inv,threads,&ran)))goto done;
         }
         if(!ran)
 #endif

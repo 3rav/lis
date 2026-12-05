@@ -5,7 +5,10 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <math.h>
+#include <string.h>
 static int armed,count,fail_at,injected,fail_scalar,parallel_allocs;
+static int initial_scratch_test,initial_scratch_fail,initial_scratch_hits;
+static size_t initial_scratch_count;
 static size_t rows;
 extern void *__real_malloc(size_t);
 extern void *__real_calloc(size_t,size_t);
@@ -16,6 +19,10 @@ void *__wrap_malloc(size_t n)
 }
 void *__wrap_calloc(size_t n,size_t s)
 {
+    if(initial_scratch_test && n==initial_scratch_count && s==sizeof(LIS_SCALAR)){
+        initial_scratch_hits++;
+        if(initial_scratch_fail)return NULL;
+    }
     if(armed) {
         count++;
         if(s==sizeof(LIS_SCALAR)&&n>rows)parallel_allocs++;
@@ -42,9 +49,25 @@ static int usable(LIS_MATRIX A,LIS_SOLVER s,LIS_PRECON pc,LIS_VECTOR b,LIS_VECTO
     if(rc||lis_matvec(A,x,r)||lis_vector_axpy(-1,b,r)||lis_vector_nrm2(b,&bn)||lis_vector_nrm2(r,&rn))return 0;
     return bn>0&&isfinite(rn)&&rn/bn<1e-12;
 }
+static int same_factors(LIS_PRECON a,LIS_PRECON b,LIS_INT n)
+{
+    LIS_INT i;
+    if(!a || !b || !a->ilutp_symbolic_valid || !b->ilutp_symbolic_valid ||
+       memcmp(a->ilut_perm,b->ilut_perm,(size_t)n*sizeof(LIS_INT)) ||
+       memcmp(a->D->value,b->D->value,(size_t)n*sizeof(LIS_SCALAR)))return 0;
+    for(i=0;i<n;i++){
+        LIS_INT l=a->L->nnz[i],u=a->U->nnz[i];
+        if(l!=b->L->nnz[i] || u!=b->U->nnz[i])return 0;
+        if(l&&(memcmp(a->L->index[i],b->L->index[i],(size_t)l*sizeof(LIS_INT)) ||
+               memcmp(a->L->value[i],b->L->value[i],(size_t)l*sizeof(LIS_SCALAR))))return 0;
+        if(u&&(memcmp(a->U->index[i],b->U->index[i],(size_t)u*sizeof(LIS_INT)) ||
+               memcmp(a->U->value[i],b->U->value[i],(size_t)u*sizeof(LIS_SCALAR))))return 0;
+    }
+    return 1;
+}
 int main(int argc,char **argv)
 {
-    LIS_MATRIX A=NULL,C=NULL;LIS_SOLVER s=NULL;LIS_PRECON pc=NULL;LIS_VECTOR b=NULL,x=NULL,r=NULL;
+    LIS_MATRIX A=NULL,C=NULL;LIS_SOLVER s=NULL;LIS_PRECON pc=NULL,serial=NULL;LIS_VECTOR b=NULL,x=NULL,r=NULL;
     int init=0,ret=1,initial,cached,ierr,fault;
     LIS_INT i,j,rc;
     OK(lis_initialize(&argc,&argv));init=1;
@@ -59,6 +82,36 @@ int main(int argc,char **argv)
     OK(lis_matrix_set_type(A,LIS_MATRIX_CSR));OK(lis_matrix_assemble(A));
     OK(lis_solver_create(&s));OK(lis_solver_set_option("-i fgmres -p ilut -ilutp 1 -ilutp_full 1 -ilutp_threshold 0 -ilutp_full_limit 10000 -ilutp_symbolic 1 -ilutp_md 1 -ilutp_reuse 2 -scale none -print none",s));
     OK(lis_solver_set_matrix(A,s));OK(lis_vector_duplicate(A,&b));OK(lis_vector_duplicate(A,&x));OK(lis_vector_duplicate(A,&r));OK(lis_vector_set_all(1,b));
+#ifdef _OPENMP
+    {
+        int team=omp_get_max_threads(),procs=omp_get_num_procs(),attempt;
+        if(team>procs)team=procs;
+        CK(team>=2);
+        initial_scratch_count=rows*(size_t)team;
+        OK(lis_solver_set_option("-ilutp_reuse 1",s));
+        OK(lis_precon_create(s,&serial));
+        OK(lis_solver_set_option("-ilutp_reuse 2",s));
+        for(attempt=0;attempt<2;attempt++){
+            initial_scratch_hits=0;initial_scratch_fail=attempt;initial_scratch_test=1;
+            rc=lis_precon_create(s,&pc);initial_scratch_test=0;
+            CK(rc==LIS_SUCCESS&&initial_scratch_hits==1);
+            CK(same_factors(serial,pc,(LIS_INT)rows)&&usable(A,s,pc,b,x,r));
+            lis_precon_destroy(pc);pc=NULL;
+        }
+        puts("PASS initial parallel and scratch fallback bitwise factors");
+        lis_precon_destroy(serial);serial=NULL;
+        /* A zero first pivot in every independent block fails after
+         * optional scratch setup. No successful factors may escape. */
+        for(i=0;i<A->nnz;i++)A->value[i]=0;
+        initial_scratch_hits=0;initial_scratch_fail=0;initial_scratch_test=1;
+        rc=lis_precon_create(s,&pc);initial_scratch_test=0;
+        CK(rc==LIS_BREAKDOWN&&pc==NULL&&initial_scratch_hits==1);
+        for(i=0;i<A->n;i++)for(j=A->ptr[i];j<A->ptr[i+1];j++)
+            A->value[j]=A->index[j]==i?4.0:1.0;
+        OK(lis_matrix_mark_values_changed(A));
+        puts("PASS initial numeric failure retires factors");
+    }
+#endif
     OK(lis_precon_create(s,&pc));CK(pc&&pc->ilutp_reuse);
     OK(refresh(s,pc,0,0));initial=count;CK(initial>2&&parallel_allocs>0&&usable(A,s,pc,b,x,r));
     OK(refresh(s,pc,0,0));cached=count;CK(cached<initial&&parallel_allocs>0&&usable(A,s,pc,b,x,r));
@@ -101,8 +154,9 @@ int main(int argc,char **argv)
     puts("PASS narrow graph avoids parallel scratch");
     ret=0;
 done:
-    armed=0;
+    armed=0;initial_scratch_test=0;
     if(s)s->precon=NULL;
+    if(serial)lis_precon_destroy(serial);
     if(pc)lis_precon_destroy(pc);
     if(s)lis_solver_destroy(s);
     if(b)lis_vector_destroy(b);
