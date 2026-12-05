@@ -1,7 +1,7 @@
 name: Symbolic complete-fill LU regression
 on:
   push:
-    branches: [feature/ilutp-symbolic-refactor]
+    branches: [qualify/direct-symbolic-fp32-evidence-20261205]
     paths:
       - 'src/precon/**'
       - 'src/solver/**'
