@@ -350,3 +350,8 @@ numerical failure are tested independently. Performance depends on
 level shape, row costs and memory bandwidth; there is no general
 setup speedup guarantee. No change to FP32, triangular solves or
 refresh scheduling policy.
+
+Independent OpenMP benchmark processes compare reuse 1/2 at 1/2/4
+requested threads, three repetitions, dense disconnected blocks and
+20^3/30^3 grids. All factor fingerprints and iteration counts must
+match within each fixture; residual and known solution are checked.

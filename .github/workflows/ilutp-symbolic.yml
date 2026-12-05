@@ -8,6 +8,7 @@ on:
       - 'include/**'
       - 'test/testilutp_symbolic.c'
       - 'test/testilutp_level_alloc.c'
+      - 'test/testilutp_initial_levels.c'
       - 'Makefile.am'
       - 'Makefile.in'
       - '.github/workflows/ilutp-symbolic.yml'
@@ -18,6 +19,7 @@ on:
       - 'include/**'
       - 'test/testilutp_symbolic.c'
       - 'test/testilutp_level_alloc.c'
+      - 'test/testilutp_initial_levels.c'
       - 'Makefile.am'
       - 'Makefile.in'
       - '.github/workflows/ilutp-symbolic.yml'
@@ -75,6 +77,38 @@ jobs:
           if [[ "$CONFIGURE_OPTIONS" == --enable-omp ]]; then
             gcc $CFLAGS $LDFLAGS -Iinclude test/testilutp_level_alloc.c src/.libs/liblis.a -Wl,--wrap=malloc -Wl,--wrap=calloc -lm -o level-alloc-audit
           fi
+      - name: Independent initial numeric benchmarks
+        if: matrix.mode == 'openmp'
+        env:
+          CFLAGS: ${{ matrix.cflags }}
+          LDFLAGS: ${{ matrix.ldflags }}
+        run: |
+          set -euxo pipefail
+          gcc $CFLAGS $LDFLAGS -DHAVE_CONFIG_H -Iinclude -Wall -Wextra -Werror test/testilutp_initial_levels.c src/.libs/liblis.a -lm -o initial-audit
+          for rep in 0 1 2; do
+            for fixture in 'blocks 128' 'grid 20' 'grid 30'; do
+              read -r model w <<< "$fixture"
+              for t in 1 2 4; do
+                for off in 0 1; do
+                  reuse=$((1+(rep+off)%2))
+                  echo "RUN rep=$rep model=$model w=$w threads=$t reuse=$reuse" | tee -a sequence-audit-initial-rss.log
+                  OMP_NUM_THREADS=$t /usr/bin/time -f 'RSS peak_kib=%M elapsed_s=%e' ./initial-audit "$model" "$w" "$reuse" 2>&1 | tee -a sequence-audit-initial-rss.log
+                done
+              done
+            done
+          done
+          test "$(grep -c '^INITIAL_CERT ' sequence-audit-initial-rss.log)" -eq 54
+          python3 - <<'PY'
+          from collections import defaultdict
+          groups=defaultdict(list)
+          for line in open('sequence-audit-initial-rss.log'):
+              if line.startswith('INITIAL_CERT '):
+                  d=dict(x.split('=',1) for x in line.split()[1:])
+                  groups[d['model'],d['w']].append(d)
+          assert len(groups)==3
+          for key,g in groups.items():
+              assert len(g)==18 and len({(d['fill'],d['hash'],d['iter']) for d in g})==1,(key,g)
+          PY
       - name: Check ABI migration with baseline and matching clients
         if: matrix.mode == 'serial'
         shell: bash
@@ -130,7 +164,7 @@ jobs:
           test -n "$archive"
           tar -tzf "$archive" > sequence-audit-dist-files.log
           distdir=$(basename "$archive" .tar.gz)
-          for file in src/precon/lis_precon_ilutp.inc src/precon/lis_ilut_min_degree.inc src/precon/lis_ilutp_refactor.inc doc/ilutp-symbolic.md test/testilutp_symbolic.c test/testilutp_level_alloc.c; do
+          for file in src/precon/lis_precon_ilutp.inc src/precon/lis_ilut_min_degree.inc src/precon/lis_ilutp_refactor.inc doc/ilutp-symbolic.md test/testilutp_symbolic.c test/testilutp_level_alloc.c test/testilutp_initial_levels.c; do
             grep -Fx "$distdir/$file" sequence-audit-dist-files.log
           done
           make -j2 distcheck DISTCHECK_CONFIGURE_FLAGS='--enable-test --disable-fortran --disable-f90 --disable-saamg --disable-mpi --disable-shared' 2>&1 | tee sequence-audit-distcheck.log
