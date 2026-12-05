@@ -208,7 +208,58 @@ static LIS_INT lis_ilutp_initial_levels(LIS_MATRIX A,LIS_MATRIX_ILU L,
     if(threads>64)threads=64;
     if(threads<2)return LIS_SUCCESS;
     plan.n=A->n;
+#ifdef LIS_ILUTP_INITIAL_WORK_GATE
+    /* Initial-only work gate: do not infer parallel work from row count.
+     * The estimate assumes every multiplier is nonzero, and is not a
+     * calibrated runtime prediction. The existing refresh policy and
+     * its allocations are intentionally untouched. */
+    {
+        const size_t budget=(size_t)64*1024*1024;
+        size_t cap=budget/sizeof(LIS_SCALAR)/(size_t)A->n;
+        LIS_INT l,q,i,k;
+        double total=0.0,benefit=0.0,start=lis_wtime();
+        if((size_t)threads>cap)threads=(int)cap;
+        if(threads<2)return LIS_SUCCESS;
+        err=reuse_build_levels(&plan,L);
+        if(err==LIS_OUT_OF_MEMORY){err=LIS_SUCCESS;goto done;}
+        if(err)goto done;
+        for(l=0;l<plan.level_count;l++){
+            LIS_INT begin=plan.level_offset[l],end=plan.level_offset[l+1];
+            double sum=0.0,largest=0.0;
+            for(q=begin;q<end;q++){
+                double work;
+                i=plan.level_rows[q];
+                work=1.0+(double)L->nnz[i]+U->nnz[i]+
+                    (double)(A->ptr[i+1]-A->ptr[i]);
+                for(k=0;k<L->nnz[i];k++)
+                    work+=(double)U->nnz[L->index[i][k]];
+                sum+=work;
+                if(work>largest)largest=work;
+            }
+            total+=sum;
+            if(end-begin>=2*threads){
+                double balanced=sum/threads;
+                benefit+=sum-(balanced>largest?balanced:largest);
+            }
+        }
+        /* Require 10% idealized savings plus a minimum amount of work.
+         * This is a conservative experimental threshold, not a guarantee. */
+        {
+            int use=benefit>=0.10*total && benefit>=8192.0*threads;
+#ifdef LIS_ILUTP_INITIAL_PHASE_PROFILE
+            printf("INITIAL_GATE n=%d threads=%d work=%.0f benefit=%.0f ratio=%.9g selected=%d gate_s=%.9g\n",
+                   (int)A->n,threads,total,benefit,total>0?benefit/total:0,use?threads:1,lis_wtime()-start);
+#else
+            (void)start;
+#endif
+            if(!use){err=LIS_SUCCESS;goto done;}
+        }
+    }
+#endif
     err=reuse_level_numeric(&plan,A,L,U,D,NULL,NULL,threads,ran);
+#ifdef LIS_ILUTP_INITIAL_WORK_GATE
+done:
+#endif
     free(plan.level_offset);free(plan.level_rows);
     return err;
 }
