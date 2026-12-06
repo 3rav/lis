@@ -86,7 +86,8 @@ done:
 static int benchmark(const char *path,const struct profile *p,const char *geo){
     LIS_MATRIX A=NULL; LIS_SOLVER solver=NULL;
     LIS_VECTOR b=NULL,x=NULL,truth=NULL,res=NULL,modes[FEA_RBM_MAX]={NULL};
-    LIS_INT n=0,local=0,nnz=0,i,rc=LIS_SUCCESS,status=-1,it=-1;
+    LIS_INT n=0,local=0,nnz=0,i,j,rc=LIS_SUCCESS,status=-1,it=-1;
+    int step,steps=p->sequence?3:1;
     LIS_REAL bn=0,rn=0,tn=0,en=0;
     double *q=NULL, start,wall=0,total=0,itime=0,ptime=0,setup=0,apply=0;
     size_t rank=0,k; int success=0, exit_code=1, split_profile=!strncmp(p->name,"saddle-point",12); char options[512];
@@ -157,6 +158,19 @@ static int benchmark(const char *path,const struct profile *p,const char *geo){
             TRY(lis_solver_set_sequence_precon_max_age(solver,3));
         }
     }
+    for(step=0;step<steps;step++){
+    if(step){
+        /* Generic fixed-pattern numerical sequence, not a Newton history.
+           Existing diagonal coefficients are changed in owned CSR storage. */
+        if(A->matrix_type!=LIS_MATRIX_CSR || A->is_scaled || A->is_splited)goto done;
+        for(i=0;i<n;i++)for(j=A->ptr[i];j<A->ptr[i+1];j++)
+            if(A->index[j]==i)A->value[j]*=1.0001+0.0001*((i+step)%7);
+        TRY(lis_matrix_mark_values_changed(A));
+        for(i=0;i<n;i++)
+            TRY(lis_vector_set_value(LIS_INS_VALUE,i,1.0+0.25*sin((double)(i%97)+0.01*step),truth));
+        TRY(lis_matvec(A,truth,b));TRY(lis_vector_nrm2(b,&bn));TRY(lis_vector_nrm2(truth,&tn));
+        if(!isfinite((double)bn)||bn<=0||!isfinite((double)tn)||tn<=0)goto done;
+    }
     start=lis_wtime();
     rc=p->sequence?lis_solve_sequence(A,b,x,solver):lis_solve(A,b,x,solver);
     wall=lis_wtime()-start;
@@ -180,10 +194,13 @@ static int benchmark(const char *path,const struct profile *p,const char *geo){
     exit_code=success?0:10;
     /* One process/profile/matrix. Forward error is informational only;
        for singular matrices it need not be small despite a good residual. */
-    puts("profile,n,nnz,rank,status,iterations,wall_s,lis_s,iteration_s,precon_s,setup_s,apply_s,relative_residual,relative_forward_error,certified");
+    if(step==0)puts("profile,n,nnz,rank,status,iterations,wall_s,lis_s,iteration_s,precon_s,setup_s,apply_s,relative_residual,relative_forward_error,certified");
     printf("%s,%lld,%lld,%zu,%lld,%lld,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.17g,%.17g,%d\n",
            p->name,(long long)n,(long long)nnz,rank,(long long)status,(long long)it,
            wall,total,itime,ptime,setup,apply,(double)(rn/bn),(double)(en/tn),success);
+    if(!success)goto done;
+    if(step+1<steps)exit_code=1;
+    }
 done:
     if(solver)lis_solver_destroy(solver);
     for(k=0;k<FEA_RBM_MAX;k++)if(modes[k])lis_vector_destroy(modes[k]);
