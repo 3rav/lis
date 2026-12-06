@@ -1221,7 +1221,7 @@ struct LIS_SOLVER_STRUCT
 	/* Opt-in symbolic complete-fill LU; appended, existing offsets unchanged. */
 	LIS_INT ilutp_symbolic, ilutp_md, ilutp_reuse;
 	LIS_INT sequence_precon_ilutp_symbolic, sequence_precon_ilutp_md, sequence_precon_ilutp_reuse;
-	/* Contiguous KKT field split and Schur variant (0 diagonal, 1 lower). */
+	/* Contiguous KKT field split and Schur variant (0 diagonal, 1 lower, 2 SGS/dense). */
 	LIS_INT kkt_primal, kkt_triangular;
 	LIS_INT sequence_precon_kkt_primal, sequence_precon_kkt_triangular;
 	/* Optional AUTO MFAMG reuse policy, independent of manual max age. */
