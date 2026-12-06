@@ -22,6 +22,9 @@ static const struct profile profiles[]={
     {"spd", "-i cg -p jacobi", 0,0,0},
     {"general", "-i fgmres -p jacobi", 0,0,0},
     {"ilutp", "-i fgmres -p ilut -ilutp 1 -ilutp_threshold 0.5 -ilut_drop 0.02 -ilut_rate 2", 0,0,0},
+    {"ilutp-light", "-i fgmres -p ilut -ilutp 1 -ilutp_threshold 0.5 -ilut_drop 0.05 -ilut_rate 1", 0,0,0},
+    {"ilutp-strong", "-i fgmres -p ilut -ilutp 1 -ilutp_threshold 0.5 -ilut_drop 0.001 -ilut_rate 4", 0,0,0},
+    {"ilutp-max", "-i fgmres -p ilut -ilutp 1 -ilutp_threshold 0.5 -ilut_drop 0.0001 -ilut_rate 8", 0,0,0},
     {"elasticity", "-i fgmres -p mfamg", 1,0,0},
     {"balanced", "-i cg -p jacobi", 1,1,0},
     {"sequence", "-i fgmres -p mfamg", 1,0,1},
@@ -72,7 +75,7 @@ static int benchmark(const char *path,const struct profile *p,const char *geo){
     LIS_INT n=0,local=0,nnz=0,i,rc=LIS_SUCCESS,status=-1,it=-1;
     LIS_REAL bn=0,rn=0,tn=0,en=0;
     double *q=NULL, start,wall=0,total=0,itime=0,ptime=0,setup=0,apply=0;
-    size_t rank=0,k; int success=0; char options[256];
+    size_t rank=0,k; int success=0, exit_code=1; char options[256];
     if(sizeof(LIS_SCALAR)!=sizeof(double)){
         fprintf(stderr,"real-double build required\n");return 2;
     }
@@ -125,9 +128,14 @@ static int benchmark(const char *path,const struct profile *p,const char *geo){
     rc=p->sequence?lis_solve_sequence(A,b,x,solver):lis_solve(A,b,x,solver);
     wall=lis_wtime()-start;
     if(rc!=LIS_SUCCESS){
-        fprintf(stderr,"solve API return %lld\n",(long long)rc);goto done;
+        fprintf(stderr,"solve API return %lld\n",(long long)rc);
+        if(rc==LIS_MAXITER || rc==LIS_BREAKDOWN) exit_code=10;
+        goto done;
     }
     TRY(lis_solver_get_status(solver,&status));
+    if(status!=LIS_SUCCESS && status!=LIS_MAXITER && status!=LIS_BREAKDOWN){
+        fprintf(stderr,"fatal solver status %lld\n",(long long)status);goto done;
+    }
     TRY(lis_solver_get_iter(solver,&it));
     TRY(lis_solver_get_timeex(solver,&total,&itime,&ptime,&setup,&apply));
     TRY(lis_matvec(A,x,res));TRY(lis_vector_axpy(-1,b,res));
@@ -136,6 +144,7 @@ static int benchmark(const char *path,const struct profile *p,const char *geo){
     TRY(lis_vector_nrm2(res,&en));
     success=status==LIS_SUCCESS && isfinite((double)rn) && rn/bn<=TOL
         && isfinite((double)en);
+    exit_code=success?0:10;
     /* One process/profile/matrix. Forward error is informational only;
        for singular matrices it need not be small despite a good residual. */
     puts("profile,n,nnz,rank,status,iterations,wall_s,lis_s,iteration_s,precon_s,setup_s,apply_s,relative_residual,relative_forward_error,certified");
@@ -151,7 +160,7 @@ done:
     if(x)lis_vector_destroy(x);
     if(b)lis_vector_destroy(b);
     if(A)lis_matrix_destroy(A);
-    return success?0:1;
+    return exit_code;
 }
 
 int main(int argc,char **argv){
