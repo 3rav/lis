@@ -106,6 +106,7 @@ def main():
     p.add_argument("--bench",required=True,type=Path)
     p.add_argument("--out",required=True,type=Path)
     p.add_argument("--threads",nargs="+",type=int,default=[1,2,4,8])
+    p.add_argument("--modes",nargs="+",type=int,choices=[1,2,3,4],default=[1,2,3,4])
     p.add_argument("--md",type=int,choices=[1,2],default=2)
     p.add_argument("--reps",type=int,default=3)
     p.add_argument("--applies",type=int,default=50)
@@ -118,7 +119,7 @@ def main():
     if (not 1<=args.reps<=10 or not 1<=args.applies<=10000
         or not 1<=args.fill_limit<=2147483647 or not 16<=args.memory_mib<=sys.maxsize//1024**2
         or not math.isfinite(args.timeout) or args.timeout<=0
-        or any(t<1 or t>64 for t in args.threads) or len(set(args.threads))!=len(args.threads)
+        or any(t<1 or t>64 for t in args.threads) or len(set(args.threads))!=len(args.threads) or len(set(args.modes))!=len(args.modes)
         or any(not m.is_file() for m in args.matrices)
         or len({m.stem for m in args.matrices})!=len(args.matrices)):
         p.error("invalid limits, duplicate matrix names or missing files")
@@ -140,13 +141,13 @@ def main():
         for matrix in args.matrices:
             digest=hash_file(matrix)
             for rep in range(1,args.reps+1):
-                configs=list(itertools.product((1,2,3),args.threads))
+                configs=list(itertools.product(args.modes,args.threads))
                 random.Random(20261206+rep).shuffle(configs)
                 for mode,threads in configs:
                     row=one(args,matrix,digest,rep,mode,threads,out)
                     writer.writerow(row);f.flush();rows.append(row)
     summary=[]
-    for matrix,mode,threads in itertools.product(args.matrices,(1,2,3),args.threads):
+    for matrix,mode,threads in itertools.product(args.matrices,args.modes,args.threads):
         group=[r for r in rows if r["matrix"]==matrix.name and r["mode"]==mode and r["threads"]==threads]
         ok=[r for r in group if r["rc"]==0]
         record=dict(matrix=matrix.name,mode=mode,threads=threads,successes=len(ok),attempts=len(group))
