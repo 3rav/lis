@@ -548,3 +548,17 @@ test_block_pcg$(EXEEXT):
 test_kkt_dense$(EXEEXT):
 	$(COMPILE) -c $(srcdir)/../examples/fea_quickstart/test_kkt_dense.c -o test_kkt_dense.$(OBJEXT)
 	$(LINK) test_kkt_dense.$(OBJEXT) $(LDADD) $(LIBS)
+
+# Native focused regressions (csr); part of make check, not installed.
+check-local: check-fea-csr
+.PHONY: check-fea-csr test_symbolic_csr$(EXEEXT)
+EXTRA_DIST += ../examples/fea_quickstart/test_symbolic_csr.c ../examples/fea_quickstart/fea_symbolic_csr.h
+CLEANFILES += test_symbolic_csr$(EXEEXT) test_symbolic_csr.$(OBJEXT)
+check-fea-csr: test_symbolic_csr$(EXEEXT)
+	@set -e; for t in test_symbolic_csr$(EXEEXT); do \
+	  rc=0; ./$$t || rc=$$?; \
+	  case $$rc in 0) echo "PASS: $$t";; 77) echo "SKIP: $$t";; *) echo "FAIL: $$t ($$rc)"; exit 1;; esac; \
+	done
+test_symbolic_csr$(EXEEXT):
+	$(COMPILE) -c $(srcdir)/../examples/fea_quickstart/test_symbolic_csr.c -o test_symbolic_csr.$(OBJEXT)
+	$(LINK) test_symbolic_csr.$(OBJEXT) $(LDADD) $(LIBS)
