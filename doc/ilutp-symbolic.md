@@ -5,7 +5,7 @@ exact minimum-degree ordering, direct permuted CSR assembly and numerical
 refresh. It does not import the historical benchmark archive or GLI patches.
 
 Configuration (all options shown below default to 0; `-ilutp_symbolic`
-accepts 0/1, `-ilutp_md` and `-ilutp_reuse` accept 0/1/2):
+accepts 0/1, `-ilutp_md` accepts 0/1/2 and `-ilutp_reuse` accepts 0/1/2/3):
 
     -i fgmres -p ilut -ilutp 1 -ilutp_full 1 -ilutp_threshold 0
     -ilutp_symbolic 1 -ilutp_md 1 -ilutp_reuse 1
@@ -19,7 +19,7 @@ cached or refreshed by this path. A zero or unusable numeric pivot fails
 rather than altering the symbolic graph. Explicit symbolic
 selection rejects unsupported inputs instead of silently selecting a
 different factorization. OpenMP outer Krylov operations may use threads;
-triangular substitutions remain serial. Minimum degree is optional;
+triangular substitutions remain serial unless reuse mode 3 is selected. Minimum degree is optional;
 reuse requires minimum degree and frozen-pattern sequence refresh policy.
 
 The cache belongs to the preconditioner, not application user_data.
@@ -522,3 +522,35 @@ and reciprocal diagonal, byte for byte with the actual existing
 non-symbolic FP64-then-pack path on an exactly representable dyadic
 5-by-5 fixture. This establishes layout compatibility for that fixture,
 not general bitwise equivalence of numerical factorization.
+
+## Optional OpenMP dependency-level triangular apply
+
+Set `-ilutp_reuse 3` for full FP64 symbolic ILUTP with MD or native
+nested-dissection ordering. Mode 3 retains mode 2's parallel numeric
+refresh and additionally schedules forward L and backward U substitution
+using row-dependency levels. Modes 0–2 are unchanged. The schedules are
+owned by the existing reuse session, constructed lazily, and retained
+across fixed-pattern numerical refreshes. Each row is computed in its
+original coefficient order. Rows in the same level are independent;
+barriers separate dependency groups. Consecutive narrow levels execute
+on one worker, and an entirely narrow factor uses the serial kernel.
+No per-thread n-vector scratch is required for application. Additional
+cached storage for the upper factor is O(n) indices (offsets and rows).
+
+The ordinary forward apply may use 2–64 OpenMP threads; the adjoint
+retains serial scatter substitution to avoid races. A non-OpenMP build,
+one thread, nested parallel region, unavailable optional schedule memory,
+or both schedules too narrow uses serial substitution. FP32 packed
+factors, dynamic pivoting, MPI, and RAS are not supported by this mode.
+The same preconditioner instance must not be used concurrently.
+No public layout change or dependency is added. The existing sequence
+configuration compares the reuse mode and retires a changed cache.
+
+The focused OpenMP regression uses wide disconnected nonsymmetric
+blocks and a narrow chain, compares results bit-for-bit to one-thread
+application on the same factors, exercises in-place apply and adjoint,
+and repeats after two numeric refreshes. CI is configured for four
+threads. Correctness is not a speed guarantee: dense barriers, narrow
+levels, poor row load balance and memory bandwidth can limit speedup.
+Measure setup, refresh, apply, total solve and peak RSS on representative
+large FE problems before changing production defaults.
