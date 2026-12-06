@@ -14,7 +14,7 @@
 #define OK(c) CHECK((c)==LIS_SUCCESS)
 static int run(void)
 {
-    LIS_MATRIX A=NULL;
+    LIS_MATRIX A=NULL,C=NULL;
     LIS_VECTOR b[K]={NULL},x[K]={NULL},truth[K]={NULL},d=NULL,r=NULL;
     LIS_INT i,j,steps=0,scalar[K],base_steps,pcg_steps,group_steps,rc;
     LIS_REAL rel[K],norm,bnorm;
@@ -87,6 +87,34 @@ static int run(void)
     CHECK(lis_solve_block_pcg_diag(A,K,b,x,d,10,1e-10,&steps,scalar,rel)==LIS_ERR_ILL_ARG);
     printf("manufactured diagonal SPD: block CG=%lld Jacobi PCG=%lld class PCG=%lld steps (max per RHS)\n",
            (long long)base_steps,(long long)pcg_steps,(long long)group_steps);
+    /* Noncommuting A and diagonal preconditioner: congruence of an
+       SPD tridiagonal matrix. Exercise multiple actual block updates. */
+    OK(lis_matrix_create(LIS_COMM_WORLD,&C));
+    OK(lis_matrix_set_size(C,0,N));
+    for(i=0;i<N;i++){
+        OK(lis_matrix_set_value(LIS_INS_VALUE,i,i,diag[i],C));
+        OK(lis_vector_set_value(LIS_INS_VALUE,i,1.0/diag[i],d));
+        if(i+1<N){
+            double v=-0.2*sqrt(diag[i]*diag[i+1]);
+            OK(lis_matrix_set_value(LIS_INS_VALUE,i,i+1,v,C));
+            OK(lis_matrix_set_value(LIS_INS_VALUE,i+1,i,v,C));
+        }
+    }
+    OK(lis_matrix_set_type(C,LIS_MATRIX_CSR));OK(lis_matrix_assemble(C));
+    for(j=0;j<K;j++){
+        OK(lis_matvec(C,truth[j],b[j]));OK(lis_vector_set_all(0,x[j]));
+    }
+    OK(lis_solve_block_pcg_diag(C,K,b,x,d,100,1e-10,&steps,scalar,rel));
+    CHECK(steps>=2);
+    for(j=0;j<K;j++){
+        OK(lis_matvec(C,x[j],r));OK(lis_vector_axpy(-1,b[j],r));
+        OK(lis_vector_nrm2(r,&norm));OK(lis_vector_nrm2(b[j],&bnorm));
+        CHECK(isfinite((double)norm) && norm/bnorm<=1e-10);
+        OK(lis_vector_copy(x[j],r));OK(lis_vector_axpy(-1,truth[j],r));
+        OK(lis_vector_nrm2(r,&norm));CHECK(norm<1e-5);
+    }
+    printf("coupled SPD: block steps=%lld scalar recovery=%lld,%lld\n",
+           (long long)steps,(long long)scalar[0],(long long)scalar[1]);
     failed=0;
 done:
     for(j=0;j<K;j++){
@@ -96,6 +124,7 @@ done:
     }
     if(d)lis_vector_destroy(d);
     if(r)lis_vector_destroy(r);
+    if(C)lis_matrix_destroy(C);
     if(A)lis_matrix_destroy(A);
     return failed;
 }
