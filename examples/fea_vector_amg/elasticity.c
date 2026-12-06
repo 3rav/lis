@@ -16,7 +16,9 @@
 
 extern LIS_INT lis_precon_mfamg_get_hierarchy_info(LIS_PRECON,LIS_INT,LIS_INT *,
     LIS_INT *,LIS_INT *,LIS_INT *);
+#ifndef FEA_GROUPED_SCALAR_REFERENCE
 extern LIS_INT lis_precon_mfamg_get_operator_complexity_for_test(LIS_PRECON,double *);
+#endif
 
 static void coords(int i,int side,int dim,int p[3])
 {
@@ -198,7 +200,9 @@ int main(int argc,char **argv)
     if(multivector){
         TRY(lis_precon_mfamg_get_hierarchy_info(pc,32,&levels,&terminal,sizes,owned));
         grid=0;for(j=0;j<levels;j++)grid+=(double)sizes[j]/n;
+#ifndef FEA_GROUPED_SCALAR_REFERENCE
         TRY(lis_precon_mfamg_get_operator_complexity_for_test(pc,&op));
+#endif
     }
     stage="solve";start=lis_wtime();
     rc=lis_solve_kernel(A,b,x,solver,pc);solve=lis_wtime()-start;
@@ -214,6 +218,9 @@ int main(int argc,char **argv)
         exitcode=0;stage="certified";
     }else rc=LIS_MAXITER;
 done:
+#ifdef FEA_GROUPED_SCALAR_REFERENCE
+    if(grouped)profile="grouped-scalar";
+#endif
     memset(&usage,0,sizeof(usage));getrusage(RUSAGE_SELF,&usage);
     printf("VECTOR_FEA_BENCH,%s,%d,%d,%d,%d,%d,%d,%d,%d,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%ld,%s,%d\n",
         profile,dim,side,n,A?(int)A->nnz:0,(int)levels,(int)terminal,(int)it,(int)status,

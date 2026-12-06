@@ -33,6 +33,8 @@ The workflow runs strict grouped 2D/3D smoke cases and records both successes
 and failures in approximate 10k-DOF comparisons. Manual large mode adds
 2D grids of about 100k, 500k and 1m DOF; each attempt has a timeout.
 No claim of mesh-independent convergence, speedup, or production performance
-is made until measured. The unstructured and heterogeneous elasticity cases,
-scalar-grouped baseline on the pinned grouping branch and MPI remain future
-benchmark coverage.
+is made until measured. The workflow additionally builds the pinned pre-block-smoother reference
+(3fe2e95) on the same runner and reports it as grouped-scalar, with operator
+complexity unavailable on that revision. Large mode also runs on the explicit
+bench/fea-vector-amg-large branch. Unstructured and heterogeneous elasticity
+cases and MPI remain future benchmark coverage.

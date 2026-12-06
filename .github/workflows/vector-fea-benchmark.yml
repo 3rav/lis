@@ -1,7 +1,7 @@
 name: Structured Q1 vector elasticity benchmark
 on:
   push:
-    branches: [fea-next-vector-amg]
+    branches: [fea-next-vector-amg, bench/fea-vector-amg-large]
     paths:
       - 'examples/fea_vector_amg/**'
       - 'src/precon/lis_precon_mfamg.c'
@@ -17,11 +17,11 @@ permissions:
 jobs:
   benchmark:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     env:
       OMP_NUM_THREADS: 1
       OMP_DYNAMIC: 'FALSE'
-      LARGE: ${{ inputs.large }}
+      LARGE: ${{ inputs.large || github.ref_name == 'bench/fea-vector-amg-large' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Configure and compile
@@ -59,6 +59,33 @@ jobs:
             done
           fi
           cat vector-fea.csv
+      - name: Checkout pinned scalar-grouped reference
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 3fe2e95e879c2a9a4a55d1f5b3ef2c2069f038b3
+          path: scalar-reference
+      - name: Build and compare scalar-grouped reference on the same runner
+        run: |
+          root="$PWD"
+          cd scalar-reference
+          CFLAGS='-O2 -g' ./configure --disable-mpi --disable-fortran --disable-f90 --disable-saamg --enable-omp
+          make -j2
+          ./libtool --tag=CC --mode=link cc -DFEA_GROUPED_SCALAR_REFERENCE -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -fopenmp -Wall -Wextra -Werror "$root/examples/fea_vector_amg/elasticity.c" src/liblis.la -lm -o vector-fea-scalar
+          run_case() {
+            local dim="$1" side="$2" rc
+            set +e
+            timeout 240 ./vector-fea-scalar "$dim" "$side" grouped > scalar-run.log 2>&1
+            rc=$?
+            set -e
+            cat scalar-run.log
+            grep '^VECTOR_FEA_BENCH,' scalar-run.log >> "$root/vector-fea.csv" || printf 'VECTOR_FEA_BENCH,grouped-scalar,%s,%s,,,,,,,,,,,,,,,timeout_or_error,%s\n' "$dim" "$side" "$rc" >> "$root/vector-fea.csv"
+          }
+          run_case 2 72
+          run_case 3 15
+          if [ "$LARGE" = true ]; then
+            for side in 224 500 707; do run_case 2 "$side"; done
+          fi
+          cat "$root/vector-fea.csv"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
