@@ -2,7 +2,8 @@
  
 These opt-in examples use existing develop APIs without modifying the
 installed library, public ABI, default solver settings or build system.
-They are intended for real-double non-MPI CSR problems. Start with one
+They are intended for real-double non-MPI CSR problems. The catalogue
+is deliberately algebraic, not tied to an FE package. Start with one
 OpenMP thread. They are not a contact algorithm or a Newton solver.
 
 ## Build and regression
@@ -28,17 +29,36 @@ See the adjacent reference driver for configuration and sanitizer flags.
 | ilutp-light / ilutp-strong / ilutp-max | FGMRES / ILUTP | Explicit alternative fill/drop tiers |
 | elasticity | FGMRES / MFAMG | Geometry map; suitable AMG problem |
 | balanced | CG / balanced Jacobi near-nullspace | SPD and positive coarse energies |
-| sequence | FGMRES / adaptive MFAMG | Geometry; first solve only in this benchmark |
+| sequence | FGMRES / adaptive MFAMG | Geometry; adaptive hierarchy sequence |
 | contact-penalty | FGMRES / MFAMG+ILUTP | Geometry; experimental composite |
+| spd-ssor | CG / SSOR | SPD; symmetric positive preconditioner |
+| spd-amg | FGMRES / MFAMG | Suitable SPD operator, default scalar basis |
+| symmetric-indefinite | MINRES / identity | Real symmetric, nonsingular; no SPD claim |
+| indefinite-robust | FGMRES / stronger ILUTP | Indefinite or nonsymmetric; usable pivots |
+| general-low-memory | BiCGSTAB / Jacobi | General; usable diagonal; bounded Krylov storage |
+| general-fp32 | FGMRES / packed FP32 ILUTP | Real double arithmetic, reduced coefficient storage, one thread |
+| sequence-jacobi | FGMRES / Jacobi numeric refresh | Fixed-pattern numerical changes, usable diagonal |
+| sequence-recycle | FGCRO-DR / ILUTP, AUTO SAFE | Related general systems; recycle state |
+| sequence-amg | FGMRES / adaptive MFAMG | Suitable operator; default scalar basis |
+| sequence-symbolic | FGMRES / full symbolic ND ILUTP | Structurally symmetric sorted CSR, no dynamic pivoting, bounded fill |
+| sequence-symbolic-adaptive | FGMRES / adaptive symbolic ILUTP | Same, stale age max 3 with physical acceptance gate |
+| saddle-point | FGMRES / lower KKT | Explicit contiguous split, positive primal/Schur diagonals |
+| saddle-point-small | FGMRES / SGS + dense Schur | Same split; <=64 multiplier equations, numerically SPD Schur |
 
 Profiles are starting points, not automatic classification or a guarantee
 of convergence. The benchmark never assumes SPD just from Matrix Market
 symmetry metadata. The user must choose the appropriate profile. There is
 no automatic fallback within fea_bench; all API failures and failed
 certificates produce a nonzero exit code. The optional fea_auto.py launcher
-implements bounded fallback separately. The sequence profile configures the native policy
-but exercises only cold setup here; use the existing FEA iterative
-reference and native sequence regression for changing operators.
+implements bounded fallback separately. Each sequence profile now solves three related systems on the same
+owned CSR matrix. Existing diagonal entries are perturbed slightly and
+nonuniformly, the value generation is marked changed, and the manufactured
+RHS varies. The CSV schema is unchanged: three consecutive rows in step
+order, one header. A previous solution is supplied as a warm-start
+candidate; native sequence policy decides whether to retain it. These
+are synthetic fixed-pattern changes, not actual nonlinear FE iterations.
+No automatic classification, structural-change policy or application
+nonlinear convergence criterion is implied.
 
 ## Translational rigid body modes
 
@@ -98,7 +118,7 @@ LIS internal timing components, iterations, independent relative
 residual, and relative error against a manufactured nonconstant
 solution. Only success with finite residual <= 1e-8 is certified.
 Relative forward error is informative, not a certificate for singular
-or ill-conditioned problems. No real-matrix timings are claimed here.
+or ill-conditioned problems. Real-matrix symbolic ILUTP timings are reported separately below.
 
 Next steps: real Newton matrix sequences with the same sparsity
 pattern, measured setup reuse, separate physical residual and
@@ -226,3 +246,83 @@ Source metadata:
 - https://math.nist.gov/MatrixMarket/data/Harwell-Boeing/bcsstruc2/bcsstk14.html
 - https://math.nist.gov/MatrixMarket/data/Harwell-Boeing/bcsstruc3/bcsstk24.html
 - https://math.nist.gov/MatrixMarket/data/Harwell-Boeing/bcsstruc3/bcsstk25.html
+
+## Extended profile usage and typed solvers
+
+```sh
+examples/fea_quickstart/fea_bench --list
+examples/fea_quickstart/fea_bench A.mtx symmetric-indefinite
+examples/fea_quickstart/fea_bench A.mtx sequence-symbolic-adaptive
+examples/fea_quickstart/fea_bench A.mtx saddle-point-small 240
+```
+
+The optional fourth argument is a geometry map for the existing
+basis-based profiles or the positive count of contiguous primal
+equations for the two saddle-point profiles. No automatic split
+inference is performed. Unknown extra arguments are rejected.
+Symbolic profiles request ND (may fall back to MD), cap strict
+factor entries at 10 million, and require a structurally symmetric
+pattern, even if numerical values are nonsymmetric. The entry cap
+is not an RSS cap. The default sequence symbolic profile deliberately
+uses serial factor refresh/application pending workload-specific
+performance evidence; parallel modes remain separately benchmarkable.
+
+For multiple RHS and modal analysis, use the existing typed APIs
+rather than inventing scalar solver options:
+
+```sh
+./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra \
+  examples/fea_quickstart/fea_typed.c src/liblis.la -lm -o examples/fea_quickstart/fea_typed
+examples/fea_quickstart/fea_typed multi-rhs-spd K.mtx 4
+examples/fea_quickstart/fea_typed multi-rhs-general A.mtx 4
+examples/fea_quickstart/fea_typed modal-lowest K.mtx M.mtx 4
+```
+
+| Typed profile | API and restrictions |
+|---|---|
+| multi-rhs-spd | Block PCG with positive Jacobi inverse diagonal; 1–16 RHS; SPD |
+| multi-rhs-general | Block FGMRES, identity correction; 1–8 RHS; general nonsingular |
+| modal-lowest | Generalized LOBPCG, identity correction; 1–8 smallest algebraic modes; symmetric A, SPD B |
+
+Both multi-RHS profiles manufacture distinct RHS and certify each
+physical residual independently. Modal profile uses the native
+normwise certificate and reports action-relative residual separately
+(the latter is not a gate near zero modes). The eigenvalues are
+algebraic, not converted to frequencies; there is no claim to
+certify completeness of the requested spectrum. No indefinite mass
+matrix, complex harmonic system, interior eigenspectrum or outer
+buckling eigenanalysis is claimed by this profile. Native callbacks
+allow application-defined correction operators.
+
+## Selecting a profile by FE analysis
+
+This table is a generic starting-point guide informed by the
+[CalculiX CrunchiX 2.24 manual](https://www.dhondt.de/ccx_2.24.pdf),
+particularly analysis types (6.9), convergence (6.10), sparse matrix
+structure (10.6), linear/eigen solutions (10.7) and sensitivity (10.12).
+It does not require CalculiX and applies equally to other FE codes.
+The application must establish algebraic properties of its assembled
+operator; the analysis name alone is not a certificate.
+
+| Analysis or numerical situation | Candidate profile(s) | Condition / limitation |
+|---|---|---|
+| Linear elastic static, solids, shells, beams | spd-ssor, spd-amg, elasticity, balanced | Confirm SPD for CG; explicit compatible geometry for RBM |
+| Geometric/material nonlinear static | sequence-amg, sequence, sequence-symbolic-adaptive, sequence-recycle | Fixed pattern in these demos; nonsymmetric tangent use general family |
+| Penalty contact, friction, condensed mortar, tied constraints | sequence-recycle, indefinite-robust, contact-penalty | Condensed operator is not automatically a KKT system; geometry-dependent composite optional |
+| Explicit Lagrange multiplier system | saddle-point, saddle-point-small | Caller supplies true contiguous primal split; small mode <=64 |
+| Steady thermal conduction, electrostatics, diffusion | spd-amg, spd-ssor, spd | SPD after boundary conditions; default scalar AMG basis |
+| Transient thermal, diffusion, implicit dynamics | sequence-amg, sequence-jacobi, sequence-symbolic | Application assembles effective tangent; fixed pattern only in demo |
+| Thermomechanical, coupled fields, flow/advection | general, general-low-memory, sequence-recycle, indefinite-robust | General nonsymmetric baseline, no automatic field split |
+| Modal vibration, free vibration | modal-lowest | Symmetric stiffness and SPD mass; zero/rigid modes may be returned |
+| Shift-invert, interior eigenvalues, buckling, implicit dynamics | symmetric-indefinite, indefinite-robust, sequence-symbolic | Linear inner solve on application-supplied effective/shifted matrix only; not outer eigensolver |
+| Real representation of harmonic or cyclic system | general, indefinite-robust | Real CSR only; complex native capabilities not exercised by these drivers |
+| Load cases and design sensitivity | multi-rhs-spd, multi-rhs-general, sequence-recycle | Same operator for block RHS; adjoint requires supplied transposed operator |
+| Memory-constrained solves | general-low-memory, general-fp32, ilutp-light | Relative memory-saving choices, not guaranteed RSS bounds |
+| Explicit time integration, local updates | No dedicated global solve profile | Often no global sparse solve is required |
+
+Changing active equations, constraints, or connectivity can invalidate
+sequence reuse; the application must use a compatible matrix update,
+reset sequence when numbering changes, or rebuild. Actual modal/buckling
+extraction, complex analysis, nonlinear control, assembly and physical
+field convergence remain application responsibilities. Profiles are
+examples and not certified production settings.
