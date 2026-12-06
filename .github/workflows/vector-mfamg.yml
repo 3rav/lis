@@ -55,9 +55,7 @@ jobs:
           set -o pipefail
           test/testmfamgfineagg | tee vector-mfamg.log
           grep -q '^VECTOR_MFAMG_GROUPED .*PASS$' vector-mfamg.log
-          grep -q '^VECTOR_MFAMG_BLOCK .*PASS
-          test/testmfamggalerkin
- vector-mfamg.log
+          grep -q '^VECTOR_MFAMG_BLOCK .*PASS$' vector-mfamg.log
           test/testmfamgvcycle
           test/testmfamggalerkin
       - name: Exercise actual parallel grouped block kernels
