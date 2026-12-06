@@ -91,6 +91,46 @@ done:
     if(A)lis_matrix_destroy(A);
     return fail;
 }
+/* Congruence by strongly unequal multiplier scales. The original
+ * global pivot threshold rejects this well-conditioned normalized S. */
+static int scaled_constraints(void)
+{
+    LIS_MATRIX a=NULL;LIS_SOLVER s=NULL;LIS_PRECON pc=NULL;
+    LIS_VECTOR b=NULL,x=NULL,r=NULL;
+    double v[4][4]={{2,0,1e-6,1e6},{0,3,2e-6,-1e6},
+                    {1e-6,2e-6,-1e-12,0},{1e6,-1e6,0,-1e12}};
+    double truth[4]={1.0,-0.5,2e6,-3e-6};
+    LIS_INT i,j;double expected;
+    int fail=1;
+    OK(lis_matrix_create(LIS_COMM_WORLD,&a));OK(lis_matrix_set_size(a,0,4));
+    for(i=0;i<4;i++)for(j=0;j<4;j++)if(v[i][j]!=0)
+        OK(lis_matrix_set_value(LIS_INS_VALUE,i,j,v[i][j],a));
+    OK(lis_matrix_set_type(a,LIS_MATRIX_CSR));OK(lis_matrix_assemble(a));
+    OK(lis_solver_create(&s));
+    OK(lis_solver_set_option("-i fgmres -p kkt -kkt_primal 2 -kkt_triangular 2 -scale none",s));
+    OK(lis_solver_set_matrix(a,s));OK(lis_precon_create(s,&pc));s->precon=pc;
+    OK(lis_vector_duplicate(a,&b));OK(lis_vector_duplicate(a,&x));OK(lis_vector_duplicate(a,&r));
+    for(i=0;i<4;i++){
+        expected=0;
+        for(j=0;j<4;j++)expected+=v[i][j]*truth[j];
+        b->value[i]=expected;
+    }
+    OK(lis_psolve_dispatch(s,b,x));OK(lis_matvec(a,x,r));
+    for(i=0;i<4;i++){
+        CHECK(isfinite((double)x->value[i]) && fabs(x->value[i]/truth[i]-1)<1e-12);
+        CHECK(fabs(r->value[i]-b->value[i])<=1e-12*fmax(fabs(b->value[i]),i==2?1e-6:i==3?1e6:1.0));
+    }
+    puts("KKT scaled constraints: PASS");
+    fail=0;
+done:
+    if(pc){s->precon=NULL;lis_precon_destroy(pc);}
+    if(s)lis_solver_destroy(s);
+    if(b)lis_vector_destroy(b);
+    if(x)lis_vector_destroy(x);
+    if(r)lis_vector_destroy(r);
+    if(a)lis_matrix_destroy(a);
+    return fail;
+}
 /* Duplicate constraint rows, zero C -> rank-deficient Schur. */
 static int reject_singular(void)
 {
@@ -119,7 +159,7 @@ done:
 int main(int argc,char **argv){
     int fail;
     if(lis_initialize(&argc,&argv))return 1;
-    fail=run()|reject_singular();
+    fail=run()|reject_singular()|scaled_constraints();
     if(lis_finalize())return 1;
     return fail;
 }
