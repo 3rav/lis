@@ -9,6 +9,11 @@
 #include <stdio.h>
 #include "lis.h"
 #include <math.h>
+#include <float.h>
+#include <string.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 static int check_generation(
 	LIS_MATRIX A,
@@ -428,6 +433,371 @@ static int check_csr_union(void)
 }
 #endif
 
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+static int check_csr_affine(void)
+{
+    LIS_MATRIX operands[3]={NULL,NULL,NULL},A=NULL,rejected=NULL;
+    LIS_CSR_AFFINE p=NULL,invalid=NULL;
+    LIS_VECTOR x=NULL,y=NULL,ref=NULL,tmp=NULL;
+    LIS_SCALAR coeff[3]={1,2,-0.5},saved[8],old;
+    LIS_INT *ptr=NULL,*index=NULL,i,k,step,oldcol;
+    LIS_SCALAR *value=NULL;
+    LIS_UNSIGNED_INT sg,vg,sg1,vg1;
+    LIS_REAL norm;
+    int fail=1;
+    if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8)return 0;
+#define AFFINE_CHECK(e) do{if(!(e)){fprintf(stderr,"affine CSR line %d: %s\n",__LINE__,#e);goto done;}}while(0)
+    for(k=0;k<3;k++)AFFINE_CHECK(!make_union_matrix(k,&operands[k]));
+    AFFINE_CHECK(lis_csr_affine_create(3,operands,coeff,7,&invalid,&rejected)==LIS_OUT_OF_MEMORY && !invalid && !rejected);
+    AFFINE_CHECK(!lis_csr_affine_create(3,operands,coeff,8,&p,&A));
+    AFFINE_CHECK(A && A->nnz==8 && A->is_sorted);
+    ptr=A->ptr;index=A->index;value=A->value;
+    AFFINE_CHECK(!lis_matrix_get_generation(A,&sg,&vg));
+    AFFINE_CHECK(!lis_vector_duplicate(A,&x) && !lis_vector_duplicate(A,&y) &&
+                 !lis_vector_duplicate(A,&ref) && !lis_vector_duplicate(A,&tmp));
+    for(i=0;i<4;i++)x->value[i]=i+1.0;
+    for(step=0;step<4;step++)
+    {
+        if(step==1){coeff[0]=0;coeff[1]=-2;coeff[2]=3;}
+        if(step==2){coeff[0]=coeff[1]=coeff[2]=0;}
+        if(step==3){
+            coeff[0]=1;coeff[1]=2;coeff[2]=1;
+            operands[1]->value[0]+=0.5;
+            AFFINE_CHECK(!lis_matrix_mark_values_changed(operands[1]));
+        }
+        if(step)AFFINE_CHECK(!lis_csr_affine_update(p,coeff));
+        AFFINE_CHECK(A->ptr==ptr && A->index==index && A->value==value && A->nnz==8);
+        AFFINE_CHECK(!lis_matrix_get_generation(A,&sg1,&vg1) && sg1==sg && vg1==vg+(LIS_UNSIGNED_INT)step);
+        AFFINE_CHECK(!lis_vector_set_all(0,ref));
+        for(k=0;k<3;k++){
+            AFFINE_CHECK(!lis_matvec(operands[k],x,tmp));
+            AFFINE_CHECK(!lis_vector_axpy(coeff[k],tmp,ref));
+        }
+        AFFINE_CHECK(!lis_matvec(A,x,y) && !lis_vector_axpy(-1,ref,y));
+        AFFINE_CHECK(!lis_vector_nrm2(y,&norm) && norm<1e-12);
+    }
+    for(i=0;i<8;i++)saved[i]=value[i];
+    coeff[0]=DBL_MAX;
+    AFFINE_CHECK(lis_csr_affine_update(p,coeff)==LIS_ERR_ILL_ARG);
+    coeff[0]=NAN;
+    AFFINE_CHECK(lis_csr_affine_update(p,coeff)==LIS_ERR_ILL_ARG);
+    coeff[0]=1;
+    old=operands[1]->value[0];operands[1]->value[0]=INFINITY;
+    AFFINE_CHECK(lis_csr_affine_update(p,coeff)==LIS_ERR_ILL_ARG);
+    operands[1]->value[0]=old;
+    /* Sorted, in-range edit at a previously diagonal-only row. */
+    oldcol=operands[1]->index[0];operands[1]->index[0]=1;
+    AFFINE_CHECK(lis_csr_affine_update(p,coeff)==LIS_ERR_ILL_ARG);
+    operands[1]->index[0]=oldcol;
+    AFFINE_CHECK(!lis_matrix_mark_structure_changed(operands[2]));
+    AFFINE_CHECK(lis_csr_affine_update(p,coeff)==LIS_ERR_ILL_ARG);
+    AFFINE_CHECK(!lis_matrix_get_generation(A,&sg,&vg) && sg==sg1 && vg==vg1);
+    for(i=0;i<8;i++)AFFINE_CHECK(value[i]==saved[i]);
+    puts("CSR_AFFINE union, parameter updates, zero coefficients, generation and failure atomicity: PASS");
+    fail=0;
+done:
+    if(tmp)lis_vector_destroy(tmp);
+    if(ref)lis_vector_destroy(ref);
+    if(y)lis_vector_destroy(y);
+    if(x)lis_vector_destroy(x);
+    lis_csr_affine_destroy(p);
+    lis_csr_affine_destroy(invalid);
+    for(k=0;k<3;k++)if(operands[k])lis_matrix_destroy(operands[k]);
+    return fail;
+#undef AFFINE_CHECK
+}
+/* Two ordered contributions at the production scatter threshold. */
+static int check_csr_affine_large(void)
+{
+    const LIS_INT n=65536;
+    LIS_MATRIX B=NULL,A=NULL,C=NULL,operands[2];
+    LIS_CSR_AFFINE p=NULL,q=NULL;
+    LIS_INT i,*ptr=NULL,*index=NULL;
+    LIS_SCALAR *v=NULL,coef[2]={2,3};
+    int fail=1;
+#ifdef _OPENMP
+    int threads=omp_get_max_threads();
+    omp_set_num_threads(1);
+#endif
+    if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8){fail=0;goto done;}
+    if(lis_matrix_create(LIS_COMM_WORLD,&B)||lis_matrix_set_size(B,0,n)||
+       lis_matrix_malloc_csr(n,n,&ptr,&index,&v))goto done;
+    for(i=0;i<n;i++){ptr[i]=i;index[i]=i;v[i]=1+(i%7);}
+    ptr[n]=n;
+    if(lis_matrix_set_csr(n,ptr,index,v,B))goto done;
+    ptr=NULL;index=NULL;v=NULL;
+    if(lis_matrix_assemble(B))goto done;
+    B->is_sorted=LIS_TRUE;operands[0]=operands[1]=B;
+    if(lis_csr_affine_create(2,operands,coef,n,&p,&A))goto done;
+#ifdef _OPENMP
+    omp_set_num_threads(threads);
+#endif
+    if(lis_csr_affine_create(2,operands,coef,n,&q,&C))goto done;
+    coef[0]=-2;coef[1]=7;
+#ifdef _OPENMP
+    omp_set_num_threads(1);
+#endif
+    if(lis_csr_affine_update(p,coef))goto done;
+#ifdef _OPENMP
+    omp_set_num_threads(threads);
+#endif
+    if(lis_csr_affine_update(q,coef) ||
+       memcmp(A->value,C->value,(size_t)n*sizeof(*A->value)))goto done;
+    for(i=0;i<n;i++)if(C->value[i]!=5*B->value[i])goto done;
+    puts("CSR_AFFINE_LARGE serial/parallel equivalence PASS");fail=0;
+done:
+#ifdef _OPENMP
+    omp_set_num_threads(threads);
+#endif
+    lis_csr_affine_destroy(p);lis_csr_affine_destroy(q);
+    if(B)lis_matrix_destroy(B);
+    lis_free(ptr);lis_free(index);lis_free(v);
+    return fail;
+}
+
+#else
+static int check_csr_affine_large(void){return 0;}
+static int check_csr_affine(void)
+{
+    LIS_CSR_AFFINE p=NULL;LIS_MATRIX A=NULL;
+    return lis_csr_affine_create(0,NULL,NULL,1,&p,&A)!=LIS_ERR_NOT_IMPLEMENTED || p || A;
+}
+#endif
+
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+static LIS_INT ruiz_fixture(int mode,LIS_MATRIX *A)
+{
+    const double vals[2][4]={{1e-12,0,0,1e12},{4e-8,1e-2,2e-2,3e4}};
+    LIS_INT i,j,err;
+    err=lis_matrix_create(LIS_COMM_WORLD,A);if(err)return err;
+    err=lis_matrix_set_size(*A,0,2);if(err)return err;
+    for(i=0;i<2;i++)for(j=0;j<2;j++)
+    {
+        if(!mode&&i!=j)continue;
+        err=lis_matrix_set_value(LIS_INS_VALUE,i,j,vals[mode][2*i+j],*A);
+        if(err)return err;
+    }
+    err=lis_matrix_set_type(*A,LIS_MATRIX_CSR);if(err)return err;
+    return lis_matrix_assemble(*A);
+}
+static int check_ruiz(void)
+{
+    LIS_MATRIX A=NULL;
+    LIS_VECTOR b=NULL,x=NULL,truth=NULL;
+    LIS_RUIZ_REPORT report;
+    LIS_SCALAR saved[4],rhs[2];
+    LIS_UNSIGNED_INT sg,vg,sg1,vg1;
+    LIS_INT mode,i,err;
+    int fail=1;
+    if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8)return 0;
+#define RUIZ_CHECK(e) do{if(!(e)){fprintf(stderr,"Ruiz line %d: %s\n",__LINE__,#e);goto done;}}while(0)
+    for(mode=0;mode<2;mode++)
+    {
+        RUIZ_CHECK(!ruiz_fixture(mode,&A));
+        RUIZ_CHECK(!lis_vector_duplicate(A,&b) && !lis_vector_duplicate(A,&x) &&
+                   !lis_vector_duplicate(A,&truth));
+        truth->value[0]=2;truth->value[1]=-3;
+        RUIZ_CHECK(!lis_matvec(A,truth,b));
+        for(i=0;i<A->nnz;i++)saved[i]=A->value[i];
+        for(i=0;i<2;i++)rhs[i]=b->value[i];
+        RUIZ_CHECK(!lis_matrix_get_generation(A,&sg,&vg));
+        RUIZ_CHECK(!lis_vector_set_all(99,x));
+        err=lis_solve_ruiz(A,b,x,!mode,80,0.01,1e-10,
+            mode?"-i fgmres -p none -tol 1e-13 -maxiter 30 -restart 10":
+                 "-i cg -p jacobi -tol 1e-13 -maxiter 30",&report);
+        RUIZ_CHECK(!err && report.sweeps>0 && report.norm_ratio<=1.01 &&
+                   report.physical_residual<=1e-10 && report.backward_error<=1e-10);
+        RUIZ_CHECK(fabs((double)x->value[0]-2)<1e-6 && fabs((double)x->value[1]+3)<1e-8);
+        RUIZ_CHECK(!lis_matrix_get_generation(A,&sg1,&vg1) && sg==sg1 && vg==vg1);
+        for(i=0;i<A->nnz;i++)RUIZ_CHECK(A->value[i]==saved[i]);
+        for(i=0;i<2;i++)RUIZ_CHECK(b->value[i]==rhs[i]);
+        RUIZ_CHECK(!lis_vector_set_all(99,x));
+        RUIZ_CHECK(lis_solve_ruiz(A,b,x,!mode,80,0.01,1e-10,
+                  "-i fgmres -scale jacobi",&report)==LIS_ERR_NOT_IMPLEMENTED);
+        RUIZ_CHECK(x->value[0]==99 && x->value[1]==99);
+        if(mode)
+        {
+            RUIZ_CHECK(lis_solve_ruiz(A,b,x,0,80,0.01,1e-14,
+                       "-i fgmres -p none -tol 1e-14 -maxiter 1 -restart 10",&report)!=LIS_SUCCESS);
+            RUIZ_CHECK(x->value[0]==99 && x->value[1]==99);
+        }
+        lis_vector_destroy(truth);truth=NULL;
+        lis_vector_destroy(x);x=NULL;
+        lis_vector_destroy(b);b=NULL;
+        lis_matrix_destroy(A);A=NULL;
+    }
+    /* Native GMRES and FGMRES can stop at MAXITER while the independent
+     * physical certificate already meets a looser requested tolerance. */
+    RUIZ_CHECK(!make_union_matrix(0,&A));
+    RUIZ_CHECK(!lis_vector_duplicate(A,&b) && !lis_vector_duplicate(A,&x) &&
+               !lis_vector_duplicate(A,&truth));
+    for(i=0;i<A->n;i++)truth->value[i]=i+1;
+    RUIZ_CHECK(!lis_matvec(A,truth,b));
+    for(mode=0;mode<2;mode++)
+    {
+        const char *opt=mode?"-i fgmres -p none -tol 1e-15 -maxiter 1 -restart 10":
+                            "-i gmres -p none -tol 1e-15 -maxiter 1 -restart 10";
+        RUIZ_CHECK(!lis_vector_set_all(99,x));
+        RUIZ_CHECK(!lis_solve_ruiz(A,b,x,0,1,0.01,0.99,(char *)opt,&report));
+        RUIZ_CHECK(report.solver_status==LIS_MAXITER && isfinite(report.physical_residual) &&
+                   report.physical_residual<=0.99 && report.physical_residual>1e-15);
+        RUIZ_CHECK(!lis_vector_set_all(99,x));
+        RUIZ_CHECK(lis_solve_ruiz(A,b,x,0,1,0.01,1e-15,(char *)opt,&report)==LIS_MAXITER);
+        RUIZ_CHECK(isfinite(report.physical_residual) && report.physical_residual>1e-15);
+        for(i=0;i<A->n;i++)RUIZ_CHECK(x->value[i]==99);
+    }
+    puts("RUIZ_SCALING symmetric, general, physical certification and failure atomicity: PASS");
+    fail=0;
+done:
+    if(truth)lis_vector_destroy(truth);
+    if(x)lis_vector_destroy(x);
+    if(b)lis_vector_destroy(b);
+    if(A)lis_matrix_destroy(A);
+    return fail;
+#undef RUIZ_CHECK
+}
+/* Range and validation boundaries, including a consistent singular system.
+ * All rejected cases must leave the published approximation unchanged. */
+static int check_ruiz_edges(void)
+{
+    LIS_MATRIX A=NULL;
+    LIS_VECTOR b=NULL,x=NULL;
+    LIS_SCALAR *saved_x=NULL;
+    LIS_RUIZ_REPORT report;
+    LIS_INT i,j,mode,err;
+    int fail=1;
+    const double vals[3][4]={{1e-100,1e-10,1e-10,1e100},
+                             {1e300,1e-300,1e-300,1e300},
+                             {2,0,0,0}};
+    if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8)return 0;
+#define EDGE_CHECK(e) do{if(!(e)){fprintf(stderr,"Ruiz edge line %d: %s\n",__LINE__,#e);goto done;}}while(0)
+    for(mode=0;mode<3;mode++)
+    {
+        EDGE_CHECK(!lis_matrix_create(LIS_COMM_WORLD,&A) && !lis_matrix_set_size(A,0,2));
+        for(i=0;i<2;i++)for(j=0;j<2;j++)
+            if(vals[mode][2*i+j]!=0)
+                EDGE_CHECK(!lis_matrix_set_value(LIS_INS_VALUE,i,j,vals[mode][2*i+j],A));
+        EDGE_CHECK(!lis_matrix_set_type(A,LIS_MATRIX_CSR) && !lis_matrix_assemble(A));
+        EDGE_CHECK(!lis_vector_duplicate(A,&b) && !lis_vector_duplicate(A,&x));
+        b->value[0]=vals[mode][0]+vals[mode][1];
+        b->value[1]=vals[mode][2]+vals[mode][3];
+        EDGE_CHECK(!lis_vector_set_all(99,x));
+        err=lis_solve_ruiz(A,b,x,1,80,0.01,1e-10,
+                "-i fgmres -p none -tol 1e-13 -maxiter 30 -restart 10",&report);
+        if(mode==1)
+        {
+            EDGE_CHECK(err==LIS_BREAKDOWN && x->value[0]==99 && x->value[1]==99);
+            EDGE_CHECK(A->value[1]==1e-300);
+        }
+        else
+        {
+            EDGE_CHECK(!err && isfinite(report.physical_residual) && report.physical_residual<=1e-10);
+            if(mode==2)EDGE_CHECK(fabs(x->value[0]-1)<1e-8);
+        }
+        EDGE_CHECK(!lis_vector_set_all(99,x));
+        if(mode==2)
+        {
+            b->value[1]=1;
+            EDGE_CHECK(lis_solve_ruiz(A,b,x,0,4,0.01,1e-12,
+               "-i fgmres -p none -tol 1e-14 -maxiter 4 -restart 4",&report)!=LIS_SUCCESS);
+            EDGE_CHECK(x->value[0]==99 && x->value[1]==99);
+        }
+        b->value[0]=INFINITY;
+        EDGE_CHECK(lis_solve_ruiz(A,b,x,0,4,0.01,1e-10,NULL,&report)==LIS_ERR_ILL_ARG);
+        b->value[0]=1;
+        saved_x=x->value;
+        x->value=b->value+1;
+        err=lis_solve_ruiz(A,b,x,0,4,0.01,1e-10,NULL,&report);
+        x->value=saved_x;saved_x=NULL;
+        EDGE_CHECK(err==LIS_ERR_ILL_ARG);
+        saved_x=x->value;x->value=(LIS_SCALAR *)A->ptr;
+        err=lis_solve_ruiz(A,b,x,0,4,0.01,1e-10,NULL,&report);
+        x->value=saved_x;saved_x=NULL;
+        EDGE_CHECK(err==LIS_ERR_ILL_ARG && x->value[0]==99 && x->value[1]==99);
+        lis_vector_destroy(x);x=NULL;
+        lis_vector_destroy(b);b=NULL;
+        lis_matrix_destroy(A);A=NULL;
+    }
+    puts("RUIZ_EDGE extreme scales, underflow, zero rows and alias rejection PASS");
+    fail=0;
+done:
+    if(saved_x && x)x->value=saved_x;
+    if(x)lis_vector_destroy(x);if(b)lis_vector_destroy(b);if(A)lis_matrix_destroy(A);
+    return fail;
+#undef EDGE_CHECK
+}
+#else
+static int check_ruiz_edges(void){return 0;}
+static int check_ruiz(void){return lis_solve_ruiz(NULL,NULL,NULL,0,1,0.1,1e-8,NULL,NULL)!=LIS_ERR_NOT_IMPLEMENTED;}
+#endif
+
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+static int check_native_fallback(void)
+{
+    LIS_MATRIX A=NULL;
+    LIS_VECTOR b=NULL,x=NULL,truth=NULL,r=NULL;
+    LIS_FALLBACK_REPORT report;
+    LIS_FALLBACK_STAGE stages[3]={
+        {"-i fgmres -p none -tol 1e-13 -restart 10",1},
+        {"-i fgmres -p ilut -ilutp 1 -ilutp_full 1 -ilutp_threshold 0 -tol 1e-13 -restart 10",12},
+        {"-i fgmres -p jacobi -tol 1e-13 -restart 10",20}
+    };
+    LIS_UNSIGNED_INT sg,vg,sg1,vg1;
+    LIS_SCALAR saved[6],rhs[4];
+    LIS_INT i;
+    LIS_REAL rn,bn;
+    int fail=1;
+    if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8)return 0;
+#define FB_CHECK(e) do{if(!(e)){fprintf(stderr,"native fallback line %d: %s\n",__LINE__,#e);goto done;}}while(0)
+    FB_CHECK(!make_union_matrix(0,&A));
+    FB_CHECK(!lis_vector_duplicate(A,&b) && !lis_vector_duplicate(A,&x) &&
+             !lis_vector_duplicate(A,&truth) && !lis_vector_duplicate(A,&r));
+    for(i=0;i<4;i++)truth->value[i]=i+1.0;
+    FB_CHECK(!lis_matvec(A,truth,b));
+    for(i=0;i<6;i++)saved[i]=A->value[i];
+    for(i=0;i<4;i++)rhs[i]=b->value[i];
+    FB_CHECK(!lis_matrix_get_generation(A,&sg,&vg));
+    FB_CHECK(!lis_vector_set_all(99,x));
+    FB_CHECK(!lis_solve_fallback(A,b,x,3,stages,13,1e-10,&report));
+    FB_CHECK(report.attempts==2 && report.accepted_stage==1 && report.reserved_iterations==13);
+    FB_CHECK(report.attempt[0].budget==1 && report.attempt[0].physical_residual>1e-10);
+    FB_CHECK(report.attempt[1].budget==12 && report.attempt[1].physical_residual<=1e-10);
+    FB_CHECK(!lis_matvec(A,x,r) && !lis_vector_axpy(-1,b,r) &&
+             !lis_vector_nrm2(r,&rn) && !lis_vector_nrm2(b,&bn) && rn/bn<=1e-10);
+    FB_CHECK(!lis_vector_set_all(99,x));
+    FB_CHECK(lis_solve_fallback(A,b,x,3,stages,1,1e-10,&report)!=LIS_SUCCESS);
+    FB_CHECK(report.attempts==1 && report.accepted_stage==-1 && report.reserved_iterations==1);
+    for(i=0;i<4;i++)FB_CHECK(x->value[i]==99);
+    /* Invalid later stage is rejected before any expensive attempt. */
+    stages[2].options="-i fgmres -p jacobi -scale jacobi";
+    FB_CHECK(lis_solve_fallback(A,b,x,3,stages,33,1e-10,&report)==LIS_ERR_NOT_IMPLEMENTED);
+    FB_CHECK(report.attempts==0 && report.accepted_stage==-1);
+    for(i=0;i<4;i++)FB_CHECK(x->value[i]==99);
+    stages[2].options="-i fgmres -p jacobi -tol 1e-13";
+    /* Test successful first stage and no unnecessary subsequent solve. */
+    FB_CHECK(!lis_solve_fallback(A,b,x,2,stages+1,32,1e-10,&report));
+    FB_CHECK(report.attempts==1 && report.accepted_stage==0 && report.reserved_iterations==12);
+    FB_CHECK(!lis_matrix_get_generation(A,&sg1,&vg1) && sg==sg1 && vg==vg1);
+    for(i=0;i<6;i++)FB_CHECK(A->value[i]==saved[i]);
+    for(i=0;i<4;i++)FB_CHECK(b->value[i]==rhs[i]);
+    puts("NATIVE_FALLBACK numerical retry, budget, early stop and physical certificate: PASS");
+    fail=0;
+done:
+    if(r)lis_vector_destroy(r);
+    if(truth)lis_vector_destroy(truth);
+    if(x)lis_vector_destroy(x);
+    if(b)lis_vector_destroy(b);
+    if(A)lis_matrix_destroy(A);
+    return fail;
+#undef FB_CHECK
+}
+#else
+static int check_native_fallback(void)
+{
+    return lis_solve_fallback(NULL,NULL,NULL,0,NULL,1,1e-8,NULL)!=LIS_ERR_NOT_IMPLEMENTED;
+}
+#endif
+
 int main(int argc, char **argv)
 {
 	LIS_MATRIX A = NULL;
@@ -563,6 +933,10 @@ cleanup:
 	    check_incremental_add_assembly();
 
 	failed |= check_csr_union();
+	failed |= check_csr_affine();
+	failed |= check_csr_affine_large();
+	failed |= check_ruiz();
+	failed |= check_native_fallback();
 	lis_finalize();
 
 	return failed ? 1 : 0;

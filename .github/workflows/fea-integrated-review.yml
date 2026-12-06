@@ -1,0 +1,64 @@
+name: Full integrated FEA review regression
+on:
+  push:
+    branches: [review/fea-integrated-v2]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: serial
+            flags: ''
+            cflags: '-O2 -g'
+            ldflags: ''
+          - mode: openmp
+            flags: '--enable-omp'
+            cflags: '-O2 -g'
+            ldflags: '-fopenmp'
+          - mode: sanitizer
+            flags: ''
+            cflags: '-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer'
+            ldflags: '-fsanitize=address,undefined -no-pie'
+    env:
+      OMP_NUM_THREADS: 1
+      OMP_DYNAMIC: 'FALSE'
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1
+      CFLAGS: ${{ matrix.cflags }}
+      LDFLAGS: ${{ matrix.ldflags }}
+      FLAGS: ${{ matrix.flags }}
+      FEA_NEXT_REQUIRE_ALL: 1
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Configure and build all APIs together
+        run: |
+          ./configure --enable-test --disable-mpi --disable-fortran --disable-f90 --disable-saamg $FLAGS
+          make -j2
+      - name: Combined regressions and strict all-seven optional FEA profiles
+        run: |
+          set -o pipefail
+          test/testsplitviewreal64 | tee split.log
+          grep -q '^DIRECT_SPLIT_CSR_LARGE .*PASS$' split.log
+          test/testmatrixgeneration | tee matrix.log
+          for marker in CSR_AFFINE CSR_AFFINE_LARGE RUIZ_SCALING RUIZ_EDGE NATIVE_FALLBACK; do grep -q "^$marker .*PASS$" matrix.log; done
+          test/testsequence | tee seq.log
+          grep -q '^STRUCTURAL_REUSE .*PASS$' seq.log
+          test/testmfamgfineagg | tee amg.log
+          grep -q '^VECTOR_MFAMG_MIXED .*PASS$' amg.log
+          bash examples/fea_quickstart/test_next_features.sh $CFLAGS $LDFLAGS
+      - name: Four-thread combined regression
+        if: matrix.mode == 'openmp'
+        env:
+          OMP_NUM_THREADS: 4
+          LIS_MFAMG_OMP_MIN_ROWS: 1
+        run: |
+          test/testsplitviewreal64
+          test/testmatrixgeneration
+          test/testsequence
+          test/testmfamgfineagg
+          bash examples/fea_quickstart/test_next_features.sh -fopenmp
