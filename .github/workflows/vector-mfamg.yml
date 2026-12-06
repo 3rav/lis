@@ -5,6 +5,7 @@ on:
     paths:
       - 'include/lis.h'
       - 'src/precon/lis_precon_mfamg.c'
+      - 'examples/fea_vector_amg/**'
       - 'test/testmfamgfineagg.c'
       - '.github/workflows/vector-mfamg.yml'
   pull_request:
