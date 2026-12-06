@@ -223,7 +223,7 @@ python3 examples/fea_quickstart/bench_ilutp_matrix.py /path/to/bcsstk14.mtx \
 ```
 
 All configurations use the same ordering (MD=1 or ND=2) and factor
-entry limit. Modes 1, 2 and 3 differ in refresh and apply scheduling
+entry limit. Modes 1, 2, 3 and 4 differ in refresh and apply scheduling
 only. Mode 3 first apply includes schedule construction; its warm
 apply metric excludes it, whereas complete sequence includes setup and
 reuse costs. A single benchmark process also includes a separate
@@ -306,8 +306,9 @@ allow application-defined correction operators.
 
 This table is a generic starting-point guide informed by the
 [CalculiX CrunchiX 2.24 manual](https://www.dhondt.de/ccx_2.24.pdf),
-particularly analysis types (6.9), convergence (6.10), sparse matrix
-structure (10.6), linear/eigen solutions (10.7) and sensitivity (10.12).
+particularly analysis types (6.9, p. 292), convergence (6.10, p. 384),
+sparse matrix structure (10.6, p. 722), linear/eigen solutions
+(10.7, p. 725) and sensitivity (10.12, p. 754).
 It does not require CalculiX and applies equally to other FE codes.
 The application must establish algebraic properties of its assembled
 operator; the analysis name alone is not a certificate.
@@ -351,3 +352,15 @@ patterns, and invalid input rejection. Tests run with one OpenMP
 thread, report independent failures, and are part of FEA quickstart CI.
 These manufactured fixtures validate example integration, not
 application-specific production settings or full FE analysis.
+
+### Review follow-up
+
+The scalar and multi-RHS examples request an internal solve tolerance
+of 5e-9 and independently require the physical residual to be at most
+1e-8. This margin is not a substitute for the independent certificate.
+The modal normwise gate is unchanged.
+
+The direct CSR regression deliberately reverses three assembled rows,
+requires exactly three rows to be sorted with index/value pairs
+preserved, then checks the already-sorted fast path and duplicate
+rejection. It does not depend on the Matrix Market reader's ordering.
