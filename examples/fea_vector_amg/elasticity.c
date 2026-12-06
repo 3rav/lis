@@ -168,7 +168,6 @@ int main(int argc,char **argv)
     TRY(lis_matvec(A,truth,b));TRY(lis_vector_set_all(0,x));
     stage="solver";
     TRY(lis_solver_create(&solver));TRY(lis_solver_set_option((char *)options,solver));
-    TRY(lis_solver_set_matrix(A,solver));
     if(multivector){
         nm=dim==2?3:6;
         for(j=0;j<nm;j++)TRY(lis_vector_duplicate(A,&modes[j]));
@@ -189,6 +188,8 @@ int main(int argc,char **argv)
         }
         TRY(lis_solver_set_amg_coarse_basis(solver,nm,modes));
     }
+    /* Installing interpolation modes resets transient solver references. */
+    TRY(lis_solver_set_matrix(A,solver));
     stage="setup";start=lis_wtime();
     if(grouped)TRY(lis_precon_create_mfamg_grouped(solver,nodes,ids,4,&pc));
     else TRY(lis_precon_create(solver,&pc));
