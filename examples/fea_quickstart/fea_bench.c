@@ -1,0 +1,178 @@
+/* Optional real-double serial FEA benchmark and profiles.
+ * Uses installed LIS API only; follows the LIS BSD license.
+ */
+#ifdef HAVE_CONFIG_H
+#include "lis_config.h"
+#endif
+#include "lis.h"
+#include "fea_rbm.h"
+#include <stdio.h>
+#include <string.h>
+#include <inttypes.h>
+#include <errno.h>
+#include <limits.h>
+
+#if !defined(USE_MPI) && !defined(USE_COMPLEX) && !defined(_COMPLEX)
+#define TOL 1e-8
+#define TRY(expr) do { rc=(expr); if(rc!=LIS_SUCCESS) { \
+    fprintf(stderr,"%s: LIS error %lld\n",#expr,(long long)rc); goto done; } } while(0)
+
+struct profile { const char *name, *options; int basis, balanced, sequence; };
+static const struct profile profiles[]={
+    {"spd", "-i cg -p jacobi", 0,0,0},
+    {"general", "-i fgmres -p jacobi", 0,0,0},
+    {"ilutp", "-i fgmres -p ilut -ilutp 1 -ilutp_threshold 0.5 -ilut_drop 0.02 -ilut_rate 2", 0,0,0},
+    {"elasticity", "-i fgmres -p mfamg", 1,0,0},
+    {"balanced", "-i cg -p jacobi", 1,1,0},
+    {"sequence", "-i fgmres -p mfamg", 1,0,1},
+    {"contact-penalty", "-i fgmres -p mfamg_ilutp", 1,0,0}
+};
+
+/* Geometry file: dimension node_count, then dim coordinates followed by
+ * dim zero-based equation numbers (-1 = eliminated). No duplicate DOFs.
+ * fscanf token widths and explicit conversion reject out-of-range values. */
+static int token(FILE *f,char s[128]) { return fscanf(f,"%127s",s)==1; }
+static int integer(FILE *f,int64_t *v){
+    char s[128],*e; intmax_t a;
+    if(!token(f,s))return 0;
+    errno=0; a=strtoimax(s,&e,10);
+    if(errno || *e || a<INT64_MIN || a>INT64_MAX)return 0;
+    *v=(int64_t)a;return 1;
+}
+static int real_number(FILE *f,double *v){
+    char s[128],*e;
+    if(!token(f,s))return 0;
+    errno=0; *v=strtod(s,&e);
+    return !errno && !*e && isfinite(*v);
+}
+static int read_basis(const char *path,size_t n,double **q,size_t *rank){
+    FILE *f=fopen(path,"r"); int64_t d,nn; size_t slots,i;
+    double *xyz=NULL; int64_t *rows=NULL; char extra[128]; int rc=1;
+    if(!f)return 1;
+    if(!integer(f,&d)||!integer(f,&nn)||(d!=2&&d!=3)||nn<=0||
+       (uint64_t)nn>SIZE_MAX/(size_t)d)goto done;
+    slots=(size_t)nn*(size_t)d;
+    if(slots>SIZE_MAX/sizeof(*xyz)||slots>SIZE_MAX/sizeof(*rows))goto done;
+    xyz=malloc(slots*sizeof(*xyz)); rows=malloc(slots*sizeof(*rows));
+    if(!xyz||!rows)goto done;
+    for(i=0;i<slots;i+=(size_t)d){
+        size_t j;
+        for(j=0;j<(size_t)d;j++)if(!real_number(f,xyz+i+j))goto done;
+        for(j=0;j<(size_t)d;j++)if(!integer(f,rows+i+j))goto done;
+    }
+    if(token(f,extra)||ferror(f))goto done;
+    rc=fea_rbm_build(n,(size_t)nn,(int)d,xyz,rows,q,rank);
+done:
+    fclose(f);free(xyz);free(rows);return rc;
+}
+
+static int benchmark(const char *path,const struct profile *p,const char *geo){
+    LIS_MATRIX A=NULL; LIS_SOLVER solver=NULL;
+    LIS_VECTOR b=NULL,x=NULL,truth=NULL,res=NULL,modes[FEA_RBM_MAX]={NULL};
+    LIS_INT n=0,local=0,nnz=0,i,rc=LIS_SUCCESS,status=-1,it=-1;
+    LIS_REAL bn=0,rn=0,tn=0,en=0;
+    double *q=NULL, start,wall=0,total=0,itime=0,ptime=0,setup=0,apply=0;
+    size_t rank=0,k; int success=0; char options[256];
+    if(sizeof(LIS_SCALAR)!=sizeof(double)){
+        fprintf(stderr,"real-double build required\n");return 2;
+    }
+    if(p->basis && !geo){
+        fprintf(stderr,"profile %s requires a geometry map\n",p->name);return 2;
+    }
+    TRY(lis_matrix_create(LIS_COMM_WORLD,&A));
+    TRY(lis_input_matrix(A,(char*)path));
+    TRY(lis_matrix_get_size(A,&local,&n));
+    TRY(lis_matrix_get_nnz(A,&nnz));
+    if(n<=0||local!=n||(uintmax_t)n>SIZE_MAX){
+        fprintf(stderr,"nonempty serial matrix required\n");goto done;
+    }
+    TRY(lis_vector_duplicate(A,&b));TRY(lis_vector_duplicate(A,&x));
+    TRY(lis_vector_duplicate(A,&truth));TRY(lis_vector_duplicate(A,&res));
+    /* Nonconstant deterministic manufactured solution. */
+    for(i=0;i<n;i++)
+        TRY(lis_vector_set_value(LIS_INS_VALUE,i,1.0+0.25*sin((double)(i%97)),truth));
+    TRY(lis_matvec(A,truth,b));
+    TRY(lis_vector_nrm2(b,&bn));TRY(lis_vector_nrm2(truth,&tn));
+    if(!isfinite((double)bn)||bn<=0||!isfinite((double)tn)||tn<=0){
+        fprintf(stderr,"invalid or zero manufactured RHS\n");goto done;
+    }
+    TRY(lis_vector_set_all(0,x));
+    TRY(lis_solver_create(&solver));
+    snprintf(options,sizeof(options),"%s -scale none -tol 1e-8 -maxiter 1000",p->options);
+    TRY(lis_solver_set_option(options,solver));
+    if(p->basis){
+        if(read_basis(geo,(size_t)n,&q,&rank)||!rank){
+            fprintf(stderr,"invalid or rank-zero geometry basis\n");goto done;
+        }
+        for(k=0;k<rank;k++){
+            TRY(lis_vector_duplicate(A,&modes[k]));
+            for(i=0;i<n;i++)
+                TRY(lis_vector_set_value(LIS_INS_VALUE,i,q[k*(size_t)n+(size_t)i],modes[k]));
+        }
+        if(p->balanced){
+            TRY(lis_solver_set_near_nullspace(solver,(LIS_INT)rank,modes));
+            TRY(lis_solver_set_near_nullspace_balanced(solver,LIS_TRUE));
+        }else TRY(lis_solver_set_amg_coarse_basis(solver,(LIS_INT)rank,modes));
+        /* Native setters own copies. */
+        free(q);q=NULL;
+        for(k=0;k<rank;k++){lis_vector_destroy(modes[k]);modes[k]=NULL;}
+    }
+    if(p->sequence){
+        TRY(lis_solver_set_sequence_policy(solver,LIS_SEQUENCE_POLICY_AUTO));
+        TRY(lis_solver_set_sequence_mfamg_adaptive(solver,2,40));
+    }
+    start=lis_wtime();
+    rc=p->sequence?lis_solve_sequence(A,b,x,solver):lis_solve(A,b,x,solver);
+    wall=lis_wtime()-start;
+    if(rc!=LIS_SUCCESS){
+        fprintf(stderr,"solve API return %lld\n",(long long)rc);goto done;
+    }
+    TRY(lis_solver_get_status(solver,&status));
+    TRY(lis_solver_get_iter(solver,&it));
+    TRY(lis_solver_get_timeex(solver,&total,&itime,&ptime,&setup,&apply));
+    TRY(lis_matvec(A,x,res));TRY(lis_vector_axpy(-1,b,res));
+    TRY(lis_vector_nrm2(res,&rn));
+    TRY(lis_vector_copy(x,res));TRY(lis_vector_axpy(-1,truth,res));
+    TRY(lis_vector_nrm2(res,&en));
+    success=status==LIS_SUCCESS && isfinite((double)rn) && rn/bn<=TOL
+        && isfinite((double)en);
+    /* One process/profile/matrix. Forward error is informational only;
+       for singular matrices it need not be small despite a good residual. */
+    puts("profile,n,nnz,rank,status,iterations,wall_s,lis_s,iteration_s,precon_s,setup_s,apply_s,relative_residual,relative_forward_error,certified");
+    printf("%s,%lld,%lld,%zu,%lld,%lld,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.17g,%.17g,%d\n",
+           p->name,(long long)n,(long long)nnz,rank,(long long)status,(long long)it,
+           wall,total,itime,ptime,setup,apply,(double)(rn/bn),(double)(en/tn),success);
+done:
+    if(solver)lis_solver_destroy(solver);
+    for(k=0;k<FEA_RBM_MAX;k++)if(modes[k])lis_vector_destroy(modes[k]);
+    free(q);
+    if(res)lis_vector_destroy(res);
+    if(truth)lis_vector_destroy(truth);
+    if(x)lis_vector_destroy(x);
+    if(b)lis_vector_destroy(b);
+    if(A)lis_matrix_destroy(A);
+    return success?0:1;
+}
+
+int main(int argc,char **argv){
+    size_t j; int rc,lisargc=1;
+    char *args[]={argv[0],NULL},**lisargv=args;
+    if(argc<3||argc>4){
+        fprintf(stderr,"usage: %s matrix.mtx profile [geometry.txt]\nprofiles:",argv[0]);
+        for(j=0;j<sizeof(profiles)/sizeof(profiles[0]);j++)
+            fprintf(stderr," %s",profiles[j].name);
+        fputc('\n',stderr);return 2;
+    }
+    for(j=0;j<sizeof(profiles)/sizeof(profiles[0]);j++)
+        if(strcmp(argv[2],profiles[j].name)==0)break;
+    if(j==sizeof(profiles)/sizeof(profiles[0])){
+        fprintf(stderr,"unknown profile\n");return 2;
+    }
+    if(lis_initialize(&lisargc,&lisargv)!=LIS_SUCCESS)return 2;
+    rc=benchmark(argv[1],&profiles[j],argc==4?argv[3]:NULL);
+    if(lis_finalize()!=LIS_SUCCESS)return 2;
+    return rc;
+}
+#else
+int main(void){fprintf(stderr,"FEA quickstart requires real serial LIS\n");return 2;}
+#endif
