@@ -131,6 +131,41 @@ done:
     if(a)lis_matrix_destroy(a);
     return fail;
 }
+/* Mode 2 checks K, C and both copies of G before factorization. */
+static int reject_asymmetry(void)
+{
+    LIS_MATRIX a=NULL;LIS_SOLVER s=NULL;LIS_PRECON pc=NULL;
+    LIS_INT i,j,k,trial,rc;
+    double v[4][4]={{4,-1,1,0},{-1,5,0,1},{1,0,-1,-0.2},{0,1,-0.2,-1}};
+    const LIS_INT rows[3]={0,0,2},cols[3]={1,2,3};
+    int fail=1;
+    OK(lis_matrix_create(LIS_COMM_WORLD,&a));OK(lis_matrix_set_size(a,0,4));
+    for(i=0;i<4;i++)for(j=0;j<4;j++)if(v[i][j]!=0)
+        OK(lis_matrix_set_value(LIS_INS_VALUE,i,j,v[i][j],a));
+    OK(lis_matrix_set_type(a,LIS_MATRIX_CSR));OK(lis_matrix_assemble(a));
+    OK(lis_solver_create(&s));
+    OK(lis_solver_set_option("-i fgmres -p kkt -kkt_primal 2 -kkt_triangular 2 -scale none",s));
+    OK(lis_solver_set_matrix(a,s));
+    for(trial=0;trial<3;trial++){
+        i=rows[trial];
+        for(k=a->ptr[i];k<a->ptr[i+1];k++)if(a->index[k]==cols[trial])break;
+        CHECK(k<a->ptr[i+1]);a->value[k]+=0.125;
+        OK(lis_matrix_mark_values_changed(a));
+        rc=lis_precon_create(s,&pc);
+        if(rc)pc=NULL;
+        CHECK(rc==LIS_ERR_ILL_ARG);
+        a->value[k]-=0.125;
+        OK(lis_matrix_mark_values_changed(a));
+    }
+    OK(lis_precon_create(s,&pc));
+    puts("KKT asymmetric blocks rejected: PASS");
+    fail=0;
+done:
+    if(pc)lis_precon_destroy(pc);
+    if(s)lis_solver_destroy(s);
+    if(a)lis_matrix_destroy(a);
+    return fail;
+}
 /* Duplicate constraint rows, zero C -> rank-deficient Schur. */
 static int reject_singular(void)
 {
@@ -159,7 +194,7 @@ done:
 int main(int argc,char **argv){
     int fail;
     if(lis_initialize(&argc,&argv))return 1;
-    fail=run()|reject_singular()|scaled_constraints();
+    fail=run()|reject_singular()|scaled_constraints()|reject_asymmetry();
     if(lis_finalize())return 1;
     return fail;
 }
