@@ -49,13 +49,13 @@ jobs:
           gzip -dc "/tmp/$MATRIX.mtx.gz" > "/tmp/$MATRIX.mtx"
           sha256sum "/tmp/$MATRIX.mtx"
           head -n 8 "/tmp/$MATRIX.mtx"
-      - name: Compare reuse modes 1, 2 and 3
+      - name: Compare reuse modes 1, 2, 3 and 4
         env:
           MATRIX: ${{ matrix.name }}
         run: |
           python3 examples/fea_quickstart/bench_ilutp_matrix.py "/tmp/$MATRIX.mtx" \
             --bench examples/fea_quickstart/bench_ilutp_levels --out benchmark-results \
-            --threads 1 2 4 8 --md 2 --reps 3 --applies 50 \
+            --threads 1 2 4 8 --modes 1 2 3 4 --md 2 --reps 3 --applies 50 \
             --fill-limit 10000000 --memory-mib 4096 --timeout 40
       - name: Archive raw data, metadata, logs and summary
         if: always()
