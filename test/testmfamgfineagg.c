@@ -289,6 +289,50 @@ done:
 #if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
 extern LIS_INT lis_precon_mfamg_get_grouped_info(LIS_PRECON pc,
     LIS_INT group_count,const LIS_INT group_id[],LIS_INT *levels,LIS_INT *violations);
+extern LIS_INT lis_precon_mfamg_apply_group_smoother_for_test(
+    LIS_MATRIX A,LIS_INT count,const LIS_INT *ids,LIS_VECTOR b,LIS_VECTOR x,LIS_INT initial_zero);
+extern LIS_INT lis_precon_mfamg_get_level_smoother_info(LIS_PRECON pc,
+    LIS_INT level,LIS_INT *type,LIS_INT *size,LIS_INT *count,LIS_INT *fallback);
+
+/* Independent exact block-Jacobi check with noncontiguous widths 1,2,3.
+ * Matrix is block diagonal, so D^-1 A is the identity. */
+static int run_grouped_smoother_case(void)
+{
+    enum { N=6 };
+    const LIS_INT ids[N]={2,1,2,0,1,2};
+    LIS_MATRIX A=NULL;
+    LIS_VECTOR b=NULL,x=NULL,truth=NULL;
+    LIS_INT i,j;
+    int fail=1;
+    if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8)return 0;
+#define SM_CHECK(e) do{if(!(e)){fprintf(stderr,"group smoother line %d: %s\n",__LINE__,#e);goto done;}}while(0)
+    SM_CHECK(!lis_matrix_create(LIS_COMM_WORLD,&A));
+    SM_CHECK(!lis_matrix_set_size(A,0,N));
+    for(i=0;i<N;i++)
+        for(j=0;j<N;j++)
+            if(ids[i]==ids[j])
+                SM_CHECK(!lis_matrix_set_value(LIS_INS_VALUE,i,j,i==j?4.0+i:0.4,A));
+    SM_CHECK(!lis_matrix_set_type(A,LIS_MATRIX_CSR) && !lis_matrix_assemble(A));
+    SM_CHECK(!lis_vector_duplicate(A,&b) && !lis_vector_duplicate(A,&x) &&
+             !lis_vector_duplicate(A,&truth));
+    for(i=0;i<N;i++)truth->value[i]=1.0+0.25*i;
+    SM_CHECK(!lis_matvec(A,truth,b) && !lis_vector_set_all(9.0,x));
+    SM_CHECK(!lis_precon_mfamg_apply_group_smoother_for_test(A,3,ids,b,x,LIS_TRUE));
+    for(i=0;i<N;i++)SM_CHECK(fabs(x->value[i]-(2.0/3.0)*truth->value[i])<1e-12);
+    SM_CHECK(!lis_precon_mfamg_apply_group_smoother_for_test(A,3,ids,b,x,LIS_FALSE));
+    for(i=0;i<N;i++)SM_CHECK(fabs(x->value[i]-(8.0/9.0)*truth->value[i])<1e-12);
+    SM_CHECK(lis_precon_mfamg_apply_group_smoother_for_test(A,4,ids,b,x,LIS_TRUE)==LIS_ERR_ILL_ARG);
+    printf("VECTOR_MFAMG_BLOCK widths=1,2,3 noncontiguous two_passes PASS\n");
+    fail=0;
+done:
+    if(truth)lis_vector_destroy(truth);
+    if(x)lis_vector_destroy(x);
+    if(b)lis_vector_destroy(b);
+    if(A)lis_matrix_destroy(A);
+    return fail;
+#undef SM_CHECK
+}
+
 static int run_grouped_case(void)
 {
     enum { NODES=128, N=2*NODES };
@@ -297,7 +341,7 @@ static int run_grouped_case(void)
     LIS_PRECON pc=NULL;
     LIS_VECTOR basis[2]={NULL,NULL},b=NULL,x=NULL,truth=NULL,r=NULL;
     LIS_INT groups[N],levels[TEST_LEVEL_CAP],owned[TEST_LEVEL_CAP];
-    LIS_INT i,j,k,nlevels,coarse_n,checked,violations,status;
+    LIS_INT i,j,k,nlevels,coarse_n,checked,violations,status,type,width,count,fallback;
     LIS_REAL rn,bn;
     int fail=1;
     if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8)return 0;
@@ -334,6 +378,11 @@ static int run_grouped_case(void)
     GROUP_CHECK(!lis_precon_mfamg_get_grouped_info(pc,NODES,groups,&checked,&violations));
     GROUP_CHECK(checked==nlevels-1 && violations==0);
     for(k=1;k<nlevels;k++)GROUP_CHECK(levels[k]<levels[k-1]);
+    for(k=0;k<nlevels-1;k++)
+    {
+        GROUP_CHECK(!lis_precon_mfamg_get_level_smoother_info(pc,k,&type,&width,&count,&fallback));
+        GROUP_CHECK(type==1 && width==2 && count==levels[k]/2 && fallback==0);
+    }
     GROUP_CHECK(!lis_vector_duplicate(A,&b) && !lis_vector_duplicate(A,&x) &&
                 !lis_vector_duplicate(A,&truth) && !lis_vector_duplicate(A,&r));
     for(i=0;i<N;i++)truth->value[i]=1.0+0.2*sin(0.13*i);
@@ -360,6 +409,7 @@ done:
 }
 #else
 static int run_grouped_case(void){return 0;}
+static int run_grouped_smoother_case(void){return 0;}
 #endif
 
 static int run_test(void)
@@ -453,6 +503,7 @@ int main(int argc,char **argv)
 #endif
     failed=run_test();
     failed|=run_grouped_case();
+    failed|=run_grouped_smoother_case();
     lis_finalize();
     return failed;
 }
