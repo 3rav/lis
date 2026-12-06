@@ -41,6 +41,13 @@ class Profiles(unittest.TestCase):
                              (1,1,5),(2,2,6),(2,3,0.3),(3,2,-0.8),(3,3,7)],False)
         cls.stiffness = matrix(p/"stiffness.mtx",4,[(i,i,d) for i,d in enumerate([4,10,18,28])])
         cls.mass = matrix(p/"mass.mtx",4,[(i,i,d) for i,d in enumerate([1,2,3,4])])
+        # General numerical values, symmetric sparsity. Reverse coordinate
+        # order to force unsorted rows in the Matrix Market CSR reader.
+        entries = [(i,i,5+i/32) for i in range(32)]+[(i,i-1,-1.2) for i in range(1,32)]+[(i-1,i,-0.6) for i in range(1,32)]
+        cls.unsorted = matrix(p/"unsorted.mtx",32,sorted(entries,reverse=True),False)
+        cls.sorted = matrix(p/"sorted.mtx",32,sorted(entries),False)
+        cls.duplicate = matrix(p/"duplicate.mtx",2,[(0,0,4),(1,1,5),(0,1,-1),(0,1,-2),(1,0,-1)],False)
+        cls.asymmetric_pattern = matrix(p/"asym_pattern.mtx",2,[(0,0,4),(1,1,5),(0,1,-1)],False)
 
     def invoke(self, tool, *args, expected=0):
         result = subprocess.run([str(HERE/tool),*map(str,args)],
@@ -113,6 +120,20 @@ class Profiles(unittest.TestCase):
             self.assertLessEqual(float(row["normwise_residual"]),1e-10)
             self.assertTrue(math.isfinite(float(row["action_relative_residual"])))
         print("PROFILE PASS modal-lowest eigenvalues=4,5",flush=True)
+
+    def test_symbolic_input_order(self):
+        for profile in ("sequence-symbolic","sequence-symbolic-adaptive"):
+            for path in (self.sorted,self.unsorted):
+                with self.subTest(profile=profile,path=path):
+                    rows = self.records(self.invoke("fea_bench",path,profile),
+                                        "profile,n,nnz,",profile,3)
+                    for row in rows:
+                        self.assertEqual(row["certified"],"1")
+                        self.assertLessEqual(float(row["relative_residual"]),1e-8)
+                        self.assertLess(float(row["relative_forward_error"]),1e-6)
+            for path in (self.duplicate,self.asymmetric_pattern):
+                with self.subTest(profile=profile,rejected=path):
+                    self.invoke("fea_bench",path,profile,expected=None)
 
     def test_invalid_args(self):
         for profile,extra in (("balanced",()),("saddle-point",()),
