@@ -48,6 +48,44 @@ static void lis_kkt_sgs(const struct LIS_KKT_STRUCT *ctx,LIS_SCALAR *v)
         }
 }
 
+/* Check the supplied symmetric block matrix without sorting or changing
+ * caller CSR. Incoming adjacency lists and reusable row-position markers
+ * give O(n+nnz) work, including unsorted input. A missing counterpart is
+ * equivalent to zero. Use a local coefficient-relative tolerance. */
+static LIS_INT lis_kkt_check_symmetry(LIS_MATRIX a,LIS_INT *seen)
+{
+    LIS_INT i,j,k,p,err=LIS_SUCCESS;
+    LIS_INT *head=NULL,*next=NULL,*source=NULL;
+    const double tol=64.0*DBL_EPSILON;
+    if((size_t)a->nnz>SIZE_MAX/sizeof(LIS_INT))return LIS_OUT_OF_MEMORY;
+    head=lis_malloc((size_t)a->n*sizeof(*head),"KKT symmetry column heads");
+    if(a->nnz){
+        next=lis_malloc((size_t)a->nnz*sizeof(*next),"KKT symmetry links");
+        source=lis_malloc((size_t)a->nnz*sizeof(*source),"KKT symmetry rows");
+    }
+    if(!head || (a->nnz && (!next || !source))){err=LIS_OUT_OF_MEMORY;goto done;}
+    for(i=0;i<a->n;i++)head[i]=seen[i]=-1;
+    for(i=0;i<a->n;i++)for(k=a->ptr[i];k<a->ptr[i+1];k++)
+    {
+        j=a->index[k];source[k]=i;next[k]=head[j];head[j]=k;
+    }
+    for(i=0;i<a->n;i++)
+    {
+        for(k=a->ptr[i];k<a->ptr[i+1];k++)seen[a->index[k]]=k;
+        for(k=head[i];k>=0;k=next[k])
+        {
+            double u=a->value[k],v,scale;
+            p=seen[source[k]];v=p<0?0.0:a->value[p];
+            scale=fmax(fabs(u),fabs(v));
+            if(scale>0 && fabs(u/scale-v/scale)>tol){err=LIS_ERR_ILL_ARG;goto done;}
+        }
+        for(k=a->ptr[i];k<a->ptr[i+1];k++)seen[a->index[k]]=-1;
+    }
+done:
+    lis_free(head);lis_free(next);lis_free(source);
+    return err;
+}
+
 /* Build and factor S=C+G Q G^T, for bounded constraint count.
  * Assumes symmetric K and C; reject inconsistent Schur symmetry and
  * nonpositive/numerically rank-deficient Schur pivots. */
@@ -243,6 +281,13 @@ static LIS_INT lis_precon_create_kkt(LIS_SOLVER solver,LIS_PRECON pc)
             seen[j]=i;
             if(i>=np && j<np)ng++;
         }
+    }
+    if(mode==2)
+    {
+        err=lis_kkt_check_symmetry(a,seen);
+        if(err){reason="mode 2 requires symmetric K, C and matching G transpose";goto done;}
+        /* Subsequent validation errors must retain the invalid-argument code. */
+        err=LIS_ERR_ILL_ARG;
     }
     if((size_t)ng>SIZE_MAX/sizeof(LIS_INT) ||
        (size_t)ng>SIZE_MAX/sizeof(LIS_SCALAR))
