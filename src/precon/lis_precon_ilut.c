@@ -1730,9 +1730,9 @@ static LIS_INT lis_ilut_factor_apply(LIS_SOLVER solver,LIS_VECTOR rhs,
         LIS_INT k; LIS_SCALAR *x=sol->value; LIS_MATRIX_ILU L=pc->L,U=pc->U;
         memcpy(x,rhs->value,(size_t)n*sizeof(*x));
 #if defined(_OPENMP) && !defined(USE_MPI)
-        if(!adjoint && solver->ilutp_reuse==3) {
+        if(!adjoint && solver->ilutp_reuse>=3) {
             int ran=0;
-            err=reuse_level_apply(pc,x,&ran);
+            err=reuse_level_apply(pc,x,solver->ilutp_reuse==4,&ran);
             if(err || ran)return err;
         }
 #endif
