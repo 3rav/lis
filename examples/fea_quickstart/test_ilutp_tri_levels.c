@@ -14,7 +14,7 @@
 #define N 256
 #define CHECK(c) do{if(!(c)){fprintf(stderr,"tri level line %d: %s\n",__LINE__,#c);goto done;}}while(0)
 #define OK(c) CHECK((c)==LIS_SUCCESS)
-static int run(int narrow)
+static int run(int narrow,int mode)
 {
     LIS_MATRIX a=NULL;
     LIS_SOLVER s=NULL;
@@ -36,7 +36,8 @@ static int run(int narrow)
     }
     OK(lis_matrix_set_type(a,LIS_MATRIX_CSR));OK(lis_matrix_assemble(a));
     OK(lis_solver_create(&s));OK(lis_solver_set_option((char*)opt,s));
-    CHECK(s->ilutp_reuse==3);
+    if(mode==4)OK(lis_solver_set_option("-ilutp_reuse 4",s));
+    CHECK(s->ilutp_reuse==mode);
     OK(lis_solver_set_matrix(a,s));OK(lis_precon_create(s,&pc));
     CHECK(pc && pc->ilutp_reuse && pc->ilutp_symbolic_valid);
     s->precon=pc;
@@ -68,7 +69,7 @@ static int run(int narrow)
             }
         }
     }
-    printf("ILUTP mode 3 %s: bitwise serial agreement, transpose, alias and refresh PASS\n",narrow?"chain":"wide");
+    printf("ILUTP mode %d %s: bitwise serial agreement, transpose, alias and refresh PASS\n",mode,narrow?"chain":"wide");
     fail=0;
 done:
     omp_set_num_threads(capacity);
@@ -85,7 +86,7 @@ done:
 int main(int argc,char **argv){
     int fail;
     if(lis_initialize(&argc,&argv))return 1;
-    fail=run(0)|run(1);
+    fail=run(0,3)|run(1,3)|run(0,4)|run(1,4);
     if(lis_finalize())return 1;
     return fail;
 }
