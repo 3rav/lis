@@ -899,6 +899,12 @@ cleanup:
 /* Direct split-topology -> owned CSR path. Reuse row_src rather than
  * routing each row through the generic USER materialization machinery. */
 #ifndef USE_MPI
+static int split_csr_overlap(const void *a,size_t na,const void *b,size_t nb)
+{
+    uintptr_t x=(uintptr_t)a,y=(uintptr_t)b;
+    if(!a || !b || !na || !nb)return 0;
+    return x<=y ? y-x<na : x-y<nb;
+}
 static LIS_INT split_csr_check_values(
     LIS_MATRIX_SPLIT_TRIANGULAR_TOPOLOGY t,
     const double *diag,const double *lower,const double *upper)
@@ -995,12 +1001,27 @@ LIS_INT lis_matrix_split_triangular_csr_set_values_real64(
     if(!A || !lis_matrix_is_assembled(A) || A->matrix_type!=LIS_MATRIX_CSR ||
        A->n!=t->n || A->gn!=t->n || A->nnz!=entries ||
        A->csr_external || !A->is_destroy || A->is_splited || A->is_scaled ||
-       A->WD || A->use_wd || !A->ptr || !A->index || !A->value)
+       A->WD || A->use_wd || A->L || A->U || A->D || A->is_fallocated ||
+       A->value_generation==(LIS_UNSIGNED_INT)-1 ||
+       !A->ptr || !A->index || !A->value)
         return LIS_ERR_ILL_ARG;
     if(memcmp(A->ptr,t->row_ptr,((size_t)t->n+1)*sizeof(*A->ptr)) ||
        memcmp(A->index,t->row_col,(size_t)entries*sizeof(*A->index)))
         return LIS_ERR_ILL_ARG;
+    /* Reject partial overlap before any mutation or parallel fill. */
+    {
+        const double *src[3]={diag,lower,upper};
+        size_t sizes[3]={(size_t)t->n*sizeof(double),
+                         (size_t)t->nnz*sizeof(double),(size_t)t->nnz*sizeof(double)};
+        int k;
+        for(k=0;k<3;k++)
+            if(split_csr_overlap(src[k],sizes[k],A->value,(size_t)entries*sizeof(*A->value)) ||
+               split_csr_overlap(src[k],sizes[k],A->ptr,((size_t)t->n+1)*sizeof(*A->ptr)) ||
+               split_csr_overlap(src[k],sizes[k],A->index,(size_t)entries*sizeof(*A->index)))
+                return LIS_ERR_ILL_ARG;
+    }
+    err=lis_matrix_mark_values_changed(A);if(err)return err;
     split_csr_fill_values(t,diag,lower,upper,A->value);
-    return lis_matrix_mark_values_changed(A);
+    return LIS_SUCCESS;
 #endif
 }

@@ -6,6 +6,10 @@
 #include <stdio.h>
 #include <math.h>
 #include <string.h>
+#include <stdlib.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 #ifdef _COMPLEX
 #include <complex.h>
 #endif
@@ -66,6 +70,17 @@ static int check_direct_csr(void)
     j[0]=oldcol;
     DIRECT_CHECK(!memcmp(saved,v,sizeof(saved)));
     DIRECT_CHECK(!lis_matrix_get_generation(A,&s0,&v0) && s0==s1 && v0==v1);
+    A->value_generation=(LIS_UNSIGNED_INT)-1;
+    DIRECT_CHECK(lis_matrix_split_triangular_csr_set_values_real64(t,d,l,u,A)==LIS_ERR_ILL_ARG);
+    DIRECT_CHECK(A->value_generation==(LIS_UNSIGNED_INT)-1 && !memcmp(saved,v,sizeof(saved)));
+    A->value_generation=v1;
+#if !defined(_COMPLEX) && !defined(USE_COMPLEX)
+    if(sizeof(LIS_SCALAR)==sizeof(double))
+    {
+        DIRECT_CHECK(lis_matrix_split_triangular_csr_set_values_real64(t,(const double *)(v+1),l,u,A)==LIS_ERR_ILL_ARG);
+        DIRECT_CHECK(A->value_generation==v1 && !memcmp(saved,v,sizeof(saved)));
+    }
+#endif
     DIRECT_CHECK(lis_matrix_create_split_triangular_csr_real64(LIS_COMM_WORLD,t,bad,l,u,&invalid)==LIS_ERR_ILL_ARG && !invalid);
     DIRECT_CHECK(!lis_matrix_create_split_triangular_topology_i64(3,0,dptr,NULL,1,&dt));
     DIRECT_CHECK(!lis_matrix_create_split_triangular_csr_real64(LIS_COMM_WORLD,dt,d,NULL,NULL,&D));
@@ -86,6 +101,65 @@ done:
     if(dt)lis_matrix_split_triangular_topology_destroy(dt);
     return fail;
 #undef DIRECT_CHECK
+}
+/* 98,305 entries, above the production parallel fill threshold. */
+static int check_direct_csr_large(void)
+{
+    const LIS_INT n=32769;
+    int64_t *p=NULL,*j=NULL;
+    double *d=NULL,*l=NULL,*u=NULL;
+    LIS_MATRIX_SPLIT_TRIANGULAR_TOPOLOGY t=NULL;
+    LIS_MATRIX A=NULL,B=NULL;
+    LIS_INT i;
+    int fail=1;
+#ifdef _OPENMP
+    int threads=omp_get_max_threads();
+    omp_set_num_threads(1);
+#endif
+    p=malloc(((size_t)n+1)*sizeof(*p));j=malloc((size_t)(n-1)*sizeof(*j));
+    d=malloc((size_t)n*sizeof(*d));l=malloc((size_t)(n-1)*sizeof(*l));
+    u=malloc((size_t)(n-1)*sizeof(*u));
+    if(!p||!j||!d||!l||!u)goto done;
+    for(i=0;i<n;i++){p[i]=i;d[i]=4+(i%7);}
+    p[n]=n-1;
+    for(i=0;i<n-1;i++){j[i]=i+1;l[i]=1+(i%3);u[i]=2+(i%5);}
+    if(lis_matrix_create_split_triangular_topology_i64(n,n-1,p,j,0,&t) ||
+       lis_matrix_create_split_triangular_csr_real64(LIS_COMM_WORLD,t,d,l,u,&A))goto done;
+#ifdef _OPENMP
+    omp_set_num_threads(threads);
+#endif
+    if(lis_matrix_create_split_triangular_csr_real64(LIS_COMM_WORLD,t,d,l,u,&B) ||
+       A->nnz!=3*n-2 || B->nnz!=A->nnz ||
+       memcmp(A->value,B->value,(size_t)A->nnz*sizeof(*A->value)))goto done;
+    for(i=0;i<n;i++)d[i]+=10;
+#ifdef _OPENMP
+    omp_set_num_threads(1);
+#endif
+    if(lis_matrix_split_triangular_csr_set_values_real64(t,d,l,NULL,A))goto done;
+#ifdef _OPENMP
+    omp_set_num_threads(threads);
+#endif
+    if(lis_matrix_split_triangular_csr_set_values_real64(t,d,l,NULL,B) ||
+       memcmp(A->value,B->value,(size_t)A->nnz*sizeof(*A->value)))goto done;
+    for(i=0;i<n;i++)
+    {
+        LIS_INT k;
+        for(k=B->ptr[i];k<B->ptr[i+1];k++)
+        {
+            LIS_INT col=B->index[k];
+            double want=col==i?d[i]:l[col<i?col:i];
+            if(!near(B->value[k],want))goto done;
+        }
+    }
+    puts("DIRECT_SPLIT_CSR_LARGE serial/parallel equivalence PASS");fail=0;
+done:
+#ifdef _OPENMP
+    omp_set_num_threads(threads);
+#endif
+    if(A)lis_matrix_destroy(A);if(B)lis_matrix_destroy(B);
+    if(t)lis_matrix_split_triangular_topology_destroy(t);
+    free(p);free(j);free(d);free(l);free(u);
+    return fail;
 }
 #endif
 
@@ -230,7 +304,7 @@ int main(int argc,char **argv)
 #endif
 
 #ifndef USE_MPI
-    if(check_direct_csr())goto done;
+    if(check_direct_csr() || check_direct_csr_large())goto done;
 #endif
     failed=0;
 done:

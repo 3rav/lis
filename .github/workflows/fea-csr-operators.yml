@@ -57,5 +57,7 @@ jobs:
           grep -q '^DIRECT_SPLIT_CSR .*PASS$' direct-split.log
           test/testmatrixgeneration | tee affine.log
           grep -q '^CSR_AFFINE .*PASS$' affine.log
+          grep -q '^DIRECT_SPLIT_CSR_LARGE .*PASS$' direct-split.log
+          grep -q '^CSR_AFFINE_LARGE .*PASS$' affine.log
           test/testmatrixmaterialize
           test/testmatrixoperatorlifecycle

@@ -10,6 +10,10 @@
 #include "lis.h"
 #include <math.h>
 #include <float.h>
+#include <string.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 static int check_generation(
 	LIS_MATRIX A,
@@ -502,7 +506,57 @@ done:
     return fail;
 #undef AFFINE_CHECK
 }
+/* Two ordered contributions at the production scatter threshold. */
+static int check_csr_affine_large(void)
+{
+    const LIS_INT n=65536;
+    LIS_MATRIX B=NULL,A=NULL,C=NULL,operands[2];
+    LIS_CSR_AFFINE p=NULL,q=NULL;
+    LIS_INT i,*ptr=NULL,*index=NULL;
+    LIS_SCALAR *v=NULL,coef[2]={2,3};
+    int fail=1;
+#ifdef _OPENMP
+    int threads=omp_get_max_threads();
+    omp_set_num_threads(1);
+#endif
+    if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8){fail=0;goto done;}
+    if(lis_matrix_create(LIS_COMM_WORLD,&B)||lis_matrix_set_size(B,0,n)||
+       lis_matrix_malloc_csr(n,n,&ptr,&index,&v))goto done;
+    for(i=0;i<n;i++){ptr[i]=i;index[i]=i;v[i]=1+(i%7);}
+    ptr[n]=n;
+    if(lis_matrix_set_csr(n,ptr,index,v,B))goto done;
+    ptr=NULL;index=NULL;v=NULL;
+    if(lis_matrix_assemble(B))goto done;
+    B->is_sorted=LIS_TRUE;operands[0]=operands[1]=B;
+    if(lis_csr_affine_create(2,operands,coef,n,&p,&A))goto done;
+#ifdef _OPENMP
+    omp_set_num_threads(threads);
+#endif
+    if(lis_csr_affine_create(2,operands,coef,n,&q,&C))goto done;
+    coef[0]=-2;coef[1]=7;
+#ifdef _OPENMP
+    omp_set_num_threads(1);
+#endif
+    if(lis_csr_affine_update(p,coef))goto done;
+#ifdef _OPENMP
+    omp_set_num_threads(threads);
+#endif
+    if(lis_csr_affine_update(q,coef) ||
+       memcmp(A->value,C->value,(size_t)n*sizeof(*A->value)))goto done;
+    for(i=0;i<n;i++)if(C->value[i]!=5*B->value[i])goto done;
+    puts("CSR_AFFINE_LARGE serial/parallel equivalence PASS");fail=0;
+done:
+#ifdef _OPENMP
+    omp_set_num_threads(threads);
+#endif
+    lis_csr_affine_destroy(p);lis_csr_affine_destroy(q);
+    if(B)lis_matrix_destroy(B);
+    lis_free(ptr);lis_free(index);lis_free(v);
+    return fail;
+}
+
 #else
+static int check_csr_affine_large(void){return 0;}
 static int check_csr_affine(void)
 {
     LIS_CSR_AFFINE p=NULL;LIS_MATRIX A=NULL;
@@ -646,6 +700,7 @@ cleanup:
 
 	failed |= check_csr_union();
 	failed |= check_csr_affine();
+	failed |= check_csr_affine_large();
 	lis_finalize();
 
 	return failed ? 1 : 0;
