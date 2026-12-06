@@ -96,6 +96,90 @@ jobs:
           grep -q '^general,.*1$' /tmp/result.csv
           if examples/fea_quickstart/fea_bench /tmp/fea.mtx balanced; then exit 1; fi
 
+      - name: Extended generic FEA profile coverage
+        run: |
+          ./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra examples/fea_quickstart/fea_typed.c src/liblis.la -lm -o examples/fea_quickstart/fea_typed
+          python3 - <<'PY'
+          with open('/tmp/chain.mtx','w') as f:
+              f.write('%%MatrixMarket matrix coordinate real symmetric\n32 32 63\n')
+              for i in range(1,33):
+                  f.write(f'{i} {i} 4\n')
+                  if i>1: f.write(f'{i} {i-1} -1\n')
+          with open('/tmp/chain_geo.txt','w') as f:
+              f.write('2 16\n')
+              for i in range(16): f.write(f'{i} 0 {2*i} {2*i+1}\n')
+          PY
+          cat >/tmp/kkt.mtx <<'EOF'
+          %%MatrixMarket matrix coordinate real symmetric
+          4 4 8
+          1 1 4
+          2 2 5
+          2 1 -1
+          3 1 1
+          3 2 -1
+          3 3 -0.5
+          4 2 1
+          4 4 -0.4
+          EOF
+          cat >/tmp/general.mtx <<'EOF'
+          %%MatrixMarket matrix coordinate real general
+          4 4 8
+          1 1 4
+          1 2 -0.5
+          2 1 -1
+          2 2 5
+          3 3 6
+          3 4 0.3
+          4 3 -0.8
+          4 4 7
+          EOF
+          cat >/tmp/mass.mtx <<'EOF'
+          %%MatrixMarket matrix coordinate real symmetric
+          4 4 4
+          1 1 1
+          2 2 1
+          3 3 1
+          4 4 1
+          EOF
+          B=examples/fea_quickstart/fea_bench
+          T=examples/fea_quickstart/fea_typed
+          "$B" --list
+          "$T" --list
+          for p in spd-ssor spd-amg; do "$B" /tmp/chain.mtx "$p"; done
+          for p in elasticity contact-penalty; do "$B" /tmp/chain.mtx "$p" /tmp/chain_geo.txt; done
+          for p in general-low-memory general-fp32; do "$B" /tmp/general.mtx "$p"; done
+          for p in symmetric-indefinite indefinite-robust; do "$B" /tmp/kkt.mtx "$p"; done
+          for p in saddle-point saddle-point-small; do "$B" /tmp/kkt.mtx "$p" 2; done
+          for p in sequence-jacobi sequence-recycle sequence-amg sequence-symbolic sequence-symbolic-adaptive; do
+            "$B" /tmp/chain.mtx "$p" >/tmp/sequence.csv
+            cat /tmp/sequence.csv
+            test "$(grep -c "^$p,.*1$" /tmp/sequence.csv)" -eq 3
+          done
+          "$B" /tmp/chain.mtx sequence /tmp/chain_geo.txt >/tmp/sequence.csv
+          test "$(grep -c '^sequence,.*1
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      OMP_NUM_THREADS: 4
+      OMP_DYNAMIC: 'FALSE'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build OpenMP LIS
+        run: |
+          ./configure --enable-omp --disable-mpi --disable-fortran --disable-f90 --disable-saamg CFLAGS="-O2 -g"
+          make -j2
+      - name: Compare triangular level and serial applications
+        run: |
+          ./libtool --tag=CC --mode=link cc -fopenmp -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra examples/fea_quickstart/test_ilutp_tri_levels.c src/liblis.la -lm -o examples/fea_quickstart/test_ilutp_tri_levels
+          examples/fea_quickstart/test_ilutp_tri_levels
+ /tmp/sequence.csv)" -eq 3
+          if "$B" /tmp/kkt.mtx saddle-point; then exit 1; fi
+          if "$B" /tmp/kkt.mtx saddle-point 4; then exit 1; fi
+          "$T" multi-rhs-spd /tmp/chain.mtx 2
+          "$T" multi-rhs-general /tmp/general.mtx 2
+          "$T" modal-lowest /tmp/fea.mtx /tmp/mass.mtx 2
+          if "$T" modal-lowest /tmp/fea.mtx /tmp/mass.mtx 9; then exit 1; fi
+
   openmp-tri:
     runs-on: ubuntu-latest
     timeout-minutes: 15
