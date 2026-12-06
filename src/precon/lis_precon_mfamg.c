@@ -15084,6 +15084,27 @@ LIS_INT lis_precon_create_mfamg_grouped(LIS_SOLVER solver,
 #endif
 }
 
+/* Internal benchmark diagnostic, not part of the public API. */
+LIS_INT lis_precon_mfamg_get_operator_complexity_for_test(LIS_PRECON pc,double *out)
+{
+    struct LIS_MFAMG_STRUCT *s;
+    LIS_INT k;
+    double total=0;
+    if(!pc || !pc->mfamg || !out)return LIS_ERR_ILL_ARG;
+    s=pc->mfamg;
+    if(!s->levels || s->nlevels<1 || !s->levels[0].A ||
+       s->levels[0].A->nprocs!=1 || s->levels[0].A->nnz<=0)
+        return LIS_ERR_ILL_ARG;
+    for(k=0;k<s->nlevels;k++)
+    {
+        if(!s->levels[k].A || s->levels[k].A->matrix_type!=LIS_MATRIX_CSR)
+            return LIS_ERR_ILL_ARG;
+        total+=(double)s->levels[k].A->nnz;
+    }
+    *out=total/(double)s->levels[0].A->nnz;
+    return LIS_SUCCESS;
+}
+
 /* Test-only hierarchy inspection: fine labels and all coarse QR blocks
  * must remain indivisible at every constructed transfer. */
 LIS_INT lis_precon_mfamg_get_grouped_info(LIS_PRECON pc,
