@@ -1,0 +1,41 @@
+name: Export pinned FEA review diffs
+on:
+  push:
+    branches: [review/fea-three-pr-diffs]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+      - name: Validate review patches and export exact git diffs
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/lis-review"
+          cp review-diffs/README.md "$RUNNER_TEMP/lis-review/"
+          git worktree add --detach "$RUNNER_TEMP/base" 2b4a1a16c4eb6833ccbd8995e0c9f667b4ea65e1
+          git -C "$RUNNER_TEMP/base" apply --check "$GITHUB_WORKSPACE/review-diffs/01-csr-operators.diff"
+          git diff --binary --full-index 2b4a1a16c4eb6833ccbd8995e0c9f667b4ea65e1 2a71e9507851ee8869c2cb1b43470639cd67cd23 > "$RUNNER_TEMP/lis-review/01-csr-operators.diff"
+          git -C "$RUNNER_TEMP/base" apply --check "$RUNNER_TEMP/lis-review/01-csr-operators.diff"
+          git -C "$RUNNER_TEMP/base" apply --check "$GITHUB_WORKSPACE/review-diffs/02-solver-robustness.diff"
+          git diff --binary --full-index 2b4a1a16c4eb6833ccbd8995e0c9f667b4ea65e1 a96c04daf8f76067d585530f78d990fa17f8db83 > "$RUNNER_TEMP/lis-review/02-solver-robustness.diff"
+          git -C "$RUNNER_TEMP/base" apply --check "$RUNNER_TEMP/lis-review/02-solver-robustness.diff"
+          git -C "$RUNNER_TEMP/base" apply --check "$GITHUB_WORKSPACE/review-diffs/03-vector-mfamg.diff"
+          git diff --binary --full-index 2b4a1a16c4eb6833ccbd8995e0c9f667b4ea65e1 e756c0e19d2cd8fc84a1d6bb9755306789395b01 > "$RUNNER_TEMP/lis-review/03-vector-mfamg.diff"
+          git -C "$RUNNER_TEMP/base" apply --check "$RUNNER_TEMP/lis-review/03-vector-mfamg.diff"
+          git -C "$RUNNER_TEMP/base" apply --check "$GITHUB_WORKSPACE/review-diffs/04-fea-quickstart-294.diff"
+          git diff --binary --full-index 2b4a1a16c4eb6833ccbd8995e0c9f667b4ea65e1 3624b277b622d07f878030896d62792cff47c72e > "$RUNNER_TEMP/lis-review/04-fea-quickstart-294.diff"
+          git -C "$RUNNER_TEMP/base" apply --check "$RUNNER_TEMP/lis-review/04-fea-quickstart-294.diff"
+          cd "$RUNNER_TEMP/lis-review"
+          sha256sum *.diff > SHA256SUMS.txt
+          wc -l *.diff
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lis-fea-review-diffs
+          path: ${{ runner.temp }}/lis-review/
+          if-no-files-found: error
+          retention-days: 30

@@ -1,0 +1,2016 @@
+diff --git a/.github/workflows/fea-quickstart.yml b/.github/workflows/fea-quickstart.yml
+new file mode 100644
+--- /dev/null
++++ b/.github/workflows/fea-quickstart.yml
+@@ -0,0 +1,123 @@
++name: FEA quickstart
++
++on:
++  push:
++    branches: [fea-quickstart]
++    paths:
++      - 'examples/fea_quickstart/**'
++      - 'src/solver/lis_solver_cg.c'
++      - 'src/solver/lis_solver.c'
++      - 'src/precon/lis_precon_kkt.inc'
++      - 'src/precon/lis_precon_ilut.c'
++      - 'src/precon/lis_ilutp_refactor.inc'
++      - 'doc/ilutp-symbolic.md'
++      - 'test/testcondense_lis.c'
++      - 'doc/kkt-schur.md'
++      - 'include/lis.h'
++      - 'doc/block-cg.md'
++      - '.github/workflows/fea-quickstart.yml'
++  pull_request:
++    paths:
++      - 'examples/fea_quickstart/**'
++      - 'src/solver/lis_solver_cg.c'
++      - 'src/solver/lis_solver.c'
++      - 'src/precon/lis_precon_kkt.inc'
++      - 'src/precon/lis_precon_ilut.c'
++      - 'src/precon/lis_ilutp_refactor.inc'
++      - 'doc/ilutp-symbolic.md'
++      - 'test/testcondense_lis.c'
++      - 'doc/kkt-schur.md'
++      - 'include/lis.h'
++      - 'doc/block-cg.md'
++      - '.github/workflows/fea-quickstart.yml'
++  workflow_dispatch:
++
++permissions:
++  contents: read
++
++concurrency:
++  group: fea-quickstart-${{ github.ref }}
++  cancel-in-progress: true
++
++jobs:
++  serial:
++    runs-on: ubuntu-latest
++    timeout-minutes: 15
++    env:
++      OMP_NUM_THREADS: 1
++    steps:
++      - uses: actions/checkout@v4
++      - name: Standalone rigid mode regression
++        run: |
++          cc -std=c99 -O2 -Wall -Wextra -Werror examples/fea_quickstart/test_rbm.c -lm -o /tmp/test_rbm
++          /tmp/test_rbm
++          cc -std=c99 -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer examples/fea_quickstart/test_rbm.c -lm -o /tmp/test_rbm_asan
++          /tmp/test_rbm_asan
++      - name: Fallback policy regression
++        run: python3 examples/fea_quickstart/test_auto.py
++      - name: Build real serial LIS
++        run: |
++          ./configure --enable-test --disable-mpi --disable-fortran --disable-f90 --disable-saamg CFLAGS="-O2 -g"
++          make -j2
++      - name: Optional native examples without experimental APIs
++        run: |
++          ./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra -Werror examples/fea_quickstart/fea_next.c src/liblis.la -lm -o examples/fea_quickstart/fea_next
++          python3 examples/fea_quickstart/test_next.py
++      - name: Native Block CG and diagonal PCG regression
++        run: |
++          ./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra examples/fea_quickstart/test_block_pcg.c src/liblis.la -lm -o examples/fea_quickstart/test_block_pcg
++          examples/fea_quickstart/test_block_pcg
++          test/testmatvecblock
++      - name: Native KKT SGS and dense Schur regression
++        run: |
++          ./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra examples/fea_quickstart/test_kkt_dense.c src/liblis.la -lm -o examples/fea_quickstart/test_kkt_dense
++          examples/fea_quickstart/test_kkt_dense
++          test/testcondense_lis
++      - name: Build and smoke-test FEA profiles
++        run: |
++          ./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra examples/fea_quickstart/fea_bench.c src/liblis.la -lm -o examples/fea_quickstart/fea_bench
++          cat >/tmp/fea.mtx <<'EOF'
++          %%MatrixMarket matrix coordinate real symmetric
++          4 4 4
++          1 1 4
++          2 2 5
++          3 3 6
++          4 4 7
++          EOF
++          cat >/tmp/geo.txt <<'EOF'
++          2 2
++          0 0 0 1
++          1 0 2 3
++          EOF
++          examples/fea_quickstart/fea_bench /tmp/fea.mtx spd
++          examples/fea_quickstart/fea_bench /tmp/fea.mtx general
++          examples/fea_quickstart/fea_bench /tmp/fea.mtx ilutp
++          examples/fea_quickstart/fea_bench /tmp/fea.mtx balanced /tmp/geo.txt
++          examples/fea_quickstart/fea_bench /tmp/fea.mtx ilutp-light
++          examples/fea_quickstart/fea_bench /tmp/fea.mtx ilutp-strong
++          examples/fea_quickstart/fea_bench /tmp/fea.mtx ilutp-max
++          python3 examples/fea_quickstart/fea_auto.py /tmp/fea.mtx --memory-mib 256 --timeout 15 --max-attempts 2 >/tmp/result.csv
++          grep -q '^general,.*1$' /tmp/result.csv
++          if examples/fea_quickstart/fea_bench /tmp/fea.mtx balanced; then exit 1; fi
++
++      - name: Full generic FEA profile regression
++        run: |
++          ./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra examples/fea_quickstart/fea_typed.c src/liblis.la -lm -o examples/fea_quickstart/fea_typed
++          python3 examples/fea_quickstart/test_profiles.py
++
++  openmp-tri:
++    runs-on: ubuntu-latest
++    timeout-minutes: 15
++    env:
++      OMP_NUM_THREADS: 4
++      OMP_DYNAMIC: 'FALSE'
++    steps:
++      - uses: actions/checkout@v4
++      - name: Build OpenMP LIS
++        run: |
++          ./configure --enable-omp --disable-mpi --disable-fortran --disable-f90 --disable-saamg CFLAGS="-O2 -g"
++          make -j2
++      - name: Compare triangular level and serial applications
++        run: |
++          ./libtool --tag=CC --mode=link cc -fopenmp -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra examples/fea_quickstart/test_ilutp_tri_levels.c src/liblis.la -lm -o examples/fea_quickstart/test_ilutp_tri_levels
++          examples/fea_quickstart/test_ilutp_tri_levels
+diff --git a/examples/fea_quickstart/README.md b/examples/fea_quickstart/README.md
+new file mode 100644
+--- /dev/null
++++ b/examples/fea_quickstart/README.md
+@@ -0,0 +1,431 @@
++# FEA quickstart (experimental, application-side)
++ 
++These opt-in examples use existing develop APIs without modifying the
++installed library, public ABI, default solver settings or build system.
++They are intended for real-double non-MPI CSR problems. The catalogue
++is deliberately algebraic, not tied to an FE package. Start with one
++OpenMP thread. They are not a contact algorithm or a Newton solver.
++
++## Build and regression
++
++From the repository root, after configuring and building LIS:
++
++```sh
++cc -std=c99 -O2 -Wall -Wextra -Werror examples/fea_quickstart/test_rbm.c -lm -o /tmp/test_rbm
++/tmp/test_rbm
++./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra \
++  examples/fea_quickstart/fea_bench.c src/liblis.la -lm -o examples/fea_quickstart/fea_bench
++```
++
++See the adjacent reference driver for configuration and sanitizer flags.
++
++## Profiles
++
++| Name | Algorithm | Assumptions |
++|---|---|---|
++| spd | CG / Jacobi | SPD, positive diagonal |
++| general | FGMRES / Jacobi | Nonsingular, usable diagonal |
++| ilutp | FGMRES / column-pivoted ILUT | Real serial CSR; limited fill |
++| ilutp-light / ilutp-strong / ilutp-max | FGMRES / ILUTP | Explicit alternative fill/drop tiers |
++| elasticity | FGMRES / MFAMG | Geometry map; suitable AMG problem |
++| balanced | CG / balanced Jacobi near-nullspace | SPD and positive coarse energies |
++| sequence | FGMRES / adaptive MFAMG | Geometry; adaptive hierarchy sequence |
++| contact-penalty | FGMRES / MFAMG+ILUTP | Geometry; experimental composite |
++| spd-ssor | CG / SSOR | SPD; symmetric positive preconditioner |
++| spd-amg | FGMRES / MFAMG | Suitable SPD scalar operator, explicit constant basis |
++| symmetric-indefinite | MINRES / identity | Real symmetric, nonsingular; no SPD claim |
++| indefinite-robust | FGMRES / stronger ILUTP | Indefinite or nonsymmetric; usable pivots |
++| general-low-memory | BiCGSTAB / Jacobi | General; usable diagonal; bounded Krylov storage |
++| general-fp32 | FGMRES / packed FP32 ILUTP | Real double arithmetic, reduced coefficient storage, one thread |
++| sequence-jacobi | FGMRES / Jacobi numeric refresh | Fixed-pattern numerical changes, usable diagonal |
++| sequence-recycle | FGCRO-DR / ILUTP, AUTO SAFE | Related general systems; recycle state |
++| sequence-amg | FGMRES / adaptive MFAMG | Suitable scalar operator; explicit constant basis |
++| sequence-symbolic | FGMRES / full symbolic ND ILUTP | Structurally symmetric sorted CSR, no dynamic pivoting, bounded fill |
++| sequence-symbolic-adaptive | FGMRES / adaptive symbolic ILUTP | Same, stale age max 3 with physical acceptance gate |
++| saddle-point | FGMRES / lower KKT | Explicit contiguous split, positive primal/Schur diagonals |
++| saddle-point-small | FGMRES / SGS + dense Schur | Same split; <=64 multiplier equations, numerically SPD Schur |
++
++Profiles are starting points, not automatic classification or a guarantee
++of convergence. The benchmark never assumes SPD just from Matrix Market
++symmetry metadata. The user must choose the appropriate profile. There is
++no automatic fallback within fea_bench; all API failures and failed
++certificates produce a nonzero exit code. The optional fea_auto.py launcher
++implements bounded fallback separately. Each sequence profile now solves three related systems on the same
++owned CSR matrix. Existing diagonal entries are perturbed slightly and
++nonuniformly, the value generation is marked changed, and the manufactured
++RHS varies. The CSV schema is unchanged: three consecutive rows in step
++order, one header. A previous solution is supplied as a warm-start
++candidate; native sequence policy decides whether to retain it. These
++are synthetic fixed-pattern changes, not actual nonlinear FE iterations.
++No automatic classification, structural-change policy or application
++nonlinear convergence criterion is implied.
++
++## Translational rigid body modes
++
++The independent helper fea_rbm_build constructs an orthonormal basis
++from coordinates and explicit equation mappings: 3 possible modes in
++2D and 6 in 3D. It centers/scales the coordinates, performs two-pass
++modified Gram-Schmidt and removes rank-dependent candidates. It rejects
++duplicate or out-of-range equation indices and nonfinite coordinates.
++The output is a near-nullspace/interpolation candidate basis, **not**
++a verified exact nullspace. A free disconnected body may require
++additional component-wise modes. Eliminating constrained DOFs by
++omitting rows is suitable for simple Dirichlet constraints, not
++general MPC transformations. Shell/beam rotational DOFs require a
++different physical basis; multiplier/unmapped equations receive zero.
++
++Geometry file, whitespace-separated, with zero-based equation numbers.
++The first line gives dimension and node count. Each remaining line has
++dim coordinates followed by dim equation indices. Use -1 for eliminated
++DOFs. For a two-node planar model with four equations:
++
++```text
++2 2
++0 0 0 1
++1 0 2 3
++```
++
++The benchmark copies the candidates into LIS vectors and calls either
++the MFAMG interpolation setter or the balanced near-nullspace setter,
++not both. The native setters own copies, so temporary vectors are freed.
++Scalar AMG profiles explicitly install a constant interpolation vector.
++The geometry-based MFAMG profiles request fine aggregate target 2 times
++the basis rank via -mfamg_fine_agg_factor 2, rather than the historical
++pairwise target. Coarsening is still not guaranteed for every graph.
++To integrate the helper into an application, use the same procedure
++with your own coordinates and DOF map.
++
++## Performance baseline
++
++Use extracted Matrix Market files from the
++[SuiteSparse Matrix Collection](https://sparse.tamu.edu/). Start with
++smaller models, then af_shell3, audikw_1, ldoor and af_shell10 if memory
++permits. These public matrices need not include compatible node/DOF
++maps; do not invent geometry from matrix indices. Compare general and
++ilutp without geometry; add spd only for confirmed SPD cases. The
++geometry-dependent profiles require a genuine matching map.
++
++```sh
++OMP_NUM_THREADS=1 /usr/bin/time -v \
++  examples/fea_quickstart/fea_bench /path/to/ldoor.mtx general > general.csv
++OMP_NUM_THREADS=1 /usr/bin/time -v \
++  examples/fea_quickstart/fea_bench /path/to/ldoor.mtx ilutp > ilutp.csv
++```
++
++Run each profile in a separate process, repeat at least three times,
++record the exact LIS SHA, compiler, hardware and thread count. Use
++an external timeout and memory limit for unknown matrices; the
++program does not impose a factor-memory budget. GNU time reports peak
++RSS including matrix loading, basis construction and the process.
++The CSV reports wall time around solve (includes preconditioner setup),
++LIS internal timing components, iterations, independent relative
++residual, and relative error against a manufactured nonconstant
++solution. Only success with finite residual <= 1e-8 is certified.
++Relative forward error is informative, not a certificate for singular
++or ill-conditioned problems. Real-matrix symbolic ILUTP timings are reported separately below.
++
++Next steps: real Newton matrix sequences with the same sparsity
++pattern, measured setup reuse, separate physical residual and
++application-side equilibrium checks, then MPI/Fortran coverage.
++
++## Bounded numerical fallback (Linux)
++
++```sh
++python3 examples/fea_quickstart/fea_auto.py /path/to/ldoor.mtx \
++  --memory-mib 4096 --timeout 120 --max-attempts 5 > result.csv
++```
++
++With a genuine geometry map, pass --geometry geometry.txt. The launcher
++tries elasticity then contact-penalty instead of general. Without a
++map, it never invents geometry or assumes SPD. Subsequent tiers:
++
++| Tier | ILUT drop | ILUT rate |
++|---|---:|---:|
++| ilutp-light | 0.05 | 1 |
++| ilutp | 0.02 | 2 |
++| ilutp-strong | 0.001 | 4 |
++| ilutp-max | 0.0001 | 8 |
++
++These are heuristic settings, not measured optimums or guaranteed
++monotonic improvements. No full-fill LU is attempted. Each attempt starts
++a fresh process (cold factors, zero initial iterate, one OpenMP thread),
++which also avoids sharing corrupted state or holding multiple factors
++at once. It stops at the first independently certified result. Only
++numerical breakdown, iteration exhaustion or failed residual
++certification (fea_bench exit 10) trigger escalation. API, input,
++allocation and unsupported-configuration errors, signals and timeout
++stop the policy rather than retrying. No attempt is counted as a speedup
++until its complete elapsed time is included.
++
++--memory-mib is a Linux RLIMIT_AS ceiling per child, covering its
++virtual address space, including matrix and factors; it is not a
++guaranteed RSS or total system memory bound. Allocation may fail earlier,
++and externally imposed limits are never increased. --timeout covers
++all attempts cumulatively (process startup/cleanup may add overhead).
++Each attempt and its return code are reported on stderr; only the
++successful child's output is sent to stdout. Exit 0 = success,
++10 = numerical attempts exhausted, 11 = time budget, 12 = fatal/launch
++failure, 2 = invalid launcher arguments. The launcher uses Python's
++standard library and does not change installed LIS dependencies.
++
++Policy tests: `python3 examples/fea_quickstart/test_auto.py`.
++This is a cold-solve adaptive tier selector, not persistent tuning of
++ILUTP parameters across Newton steps, and not a production solver policy.
++
++## Native diagonal Block PCG and DOF classes
++
++The opt-in native C entry point lis_solve_block_pcg_diag accepts a
++fixed positive inverse diagonal, supporting standard Jacobi or
++group-wise preconditioning without forming a scaled CSR copy.
++See [Block CG documentation](../../doc/block-cg.md) for its API.
++The application-side fea_dof_scale.h helper computes one reciprocal
++maximum diagonal per caller-supplied DOF class (e.g. translations
++versus rotations), up to 16 classes. This changes neither the
++physical RHS nor the physical solution. It requires finite positive
++diagonal entries; it is not intended for multiplier/KKT rows.
++There is no automatic inference of field or rotational DOF labels.
++
++```sh
++./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra \
++  examples/fea_quickstart/test_block_pcg.c src/liblis.la -lm -o examples/fea_quickstart/test_block_pcg
++examples/fea_quickstart/test_block_pcg
++```
++
++The regression compares unpreconditioned block CG, point Jacobi PCG
++and class-scaled PCG on a manufactured diagonal SPD problem, then
++exercises multiple block iterations on a coupled SPD operator. It
++also verifies physical residuals, solution errors, repeated RHS,
++zero budget, exact warm start, and invalid inverse diagonal rejection.
++These synthetic fixtures do not establish large-mesh performance.
++
++## Real structural matrix ILUTP level benchmark
++
++The optional OpenMP driver bench_ilutp_levels.c separates cold factor
++setup, first apply (including lazy level scheduling), average warm
++apply, numeric refresh and total time of three FGMRES sequence solves.
++The sequence changes only existing diagonal coefficients, by small
++nonuniform positive factors. It uses a manufactured known solution on
++the actual downloaded stiffness matrix, not an actual nonlinear FE load
++history. The physical residual is independently certified (<=1e-8);
++forward error is separately recorded and is not assumed to be small
++on ill-conditioned systems. Complete-fill symbolic LU has no dynamic
++pivoting; failures are retained, not repaired by silently changing A.
++
++After configuring with --enable-omp and building LIS:
++
++```sh
++./libtool --tag=CC --mode=link cc -fopenmp -DHAVE_CONFIG_H -I. -Iinclude -O3 -g -Wall -Wextra \
++  examples/fea_quickstart/bench_ilutp_levels.c src/liblis.la -lm -o examples/fea_quickstart/bench_ilutp_levels
++python3 examples/fea_quickstart/bench_ilutp_matrix.py /path/to/bcsstk14.mtx \
++  --bench examples/fea_quickstart/bench_ilutp_levels --out benchmark-results \
++  --threads 1 2 4 8 --md 2 --reps 3 --applies 50 \
++  --fill-limit 10000000 --memory-mib 4096 --timeout 40
++```
++
++All configurations use the same ordering (MD=1 or ND=2) and factor
++entry limit. Modes 1, 2 and 3 differ in refresh and apply scheduling
++only. Mode 3 first apply includes schedule construction; its warm
++apply metric excludes it, whereas complete sequence includes setup and
++reuse costs. A single benchmark process also includes a separate
++microbenchmark factorization, so process wall time and peak RSS are
++not interchangeable with sequence solve time. Peak RSS is measured
++using GNU time. The launcher imposes RLIMIT_AS and per-process-group
++timeout; neither is an exact physical memory limit. A result exceeding
++the fill cap, timing out, failing allocation or failing certification
++is logged as a failure. No median is produced for incomplete groups.
++
++The launcher randomizes configuration order with a fixed seed, records
++SHA256 of each input, exact git SHA, CPU information, compiler, affinity
++and parameters, and stores raw CSV, median/min/max summary and all logs.
++The GitHub workflow fea-ilutp-benchmark.yml runs the original public
++NIST Matrix Market stiffness matrices bcsstk14, bcsstk24 and bcsstk25
++on independent hosted runners, one runner per matrix. Compare modes
++only within a matrix; do not aggregate different runners into a single
++speedup. Check affinity and CPU count before interpreting 8-thread
++measurements (oversubscription may occur). ND may fall back to MD;
++the requested ordering is recorded, not proof of actual separator
++selection. No performance threshold or speedup claim is built into CI.
++
++Source metadata:
++- https://math.nist.gov/MatrixMarket/data/Harwell-Boeing/bcsstruc2/bcsstk14.html
++- https://math.nist.gov/MatrixMarket/data/Harwell-Boeing/bcsstruc3/bcsstk24.html
++- https://math.nist.gov/MatrixMarket/data/Harwell-Boeing/bcsstruc3/bcsstk25.html
++
++## Extended profile usage and typed solvers
++
++```sh
++examples/fea_quickstart/fea_bench --list
++examples/fea_quickstart/fea_bench A.mtx symmetric-indefinite
++examples/fea_quickstart/fea_bench A.mtx sequence-symbolic-adaptive
++examples/fea_quickstart/fea_bench A.mtx saddle-point-small 240
++```
++
++The optional fourth argument is a geometry map for the existing
++basis-based profiles or the positive count of contiguous primal
++equations for the two saddle-point profiles. No automatic split
++inference is performed. Unknown extra arguments are rejected.
++Symbolic profiles request ND (may fall back to MD), cap strict
++factor entries at 10 million, and require a structurally symmetric
++pattern, even if numerical values are nonsymmetric. The driver sorts
++owned CSR column/value pairs once before the first symbolic setup;
++Matrix Market coordinate order need not be sorted. It rejects duplicate
++columns and invalid indices/values rather than silently changing the
++operator, and the native ordering rejects a nonsymmetric pattern.
++The entry cap is not an RSS cap. The default sequence symbolic profile deliberately
++uses serial factor refresh/application pending workload-specific
++performance evidence; parallel modes remain separately benchmarkable.
++
++For multiple RHS and modal analysis, use the existing typed APIs
++rather than inventing scalar solver options:
++
++```sh
++./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra \
++  examples/fea_quickstart/fea_typed.c src/liblis.la -lm -o examples/fea_quickstart/fea_typed
++examples/fea_quickstart/fea_typed multi-rhs-spd K.mtx 4
++examples/fea_quickstart/fea_typed multi-rhs-general A.mtx 4
++examples/fea_quickstart/fea_typed modal-lowest K.mtx M.mtx 4
++```
++
++| Typed profile | API and restrictions |
++|---|---|
++| multi-rhs-spd | Block PCG with positive Jacobi inverse diagonal; 1–16 RHS; SPD |
++| multi-rhs-general | Block FGMRES, identity correction; 1–8 RHS; general nonsingular |
++| modal-lowest | Generalized LOBPCG, identity correction; 1–8 smallest algebraic modes; symmetric A, SPD B |
++
++Both multi-RHS profiles manufacture distinct RHS and certify each
++physical residual independently. Modal profile uses the native
++normwise certificate and reports action-relative residual separately
++(the latter is not a gate near zero modes). The eigenvalues are
++algebraic, not converted to frequencies; there is no claim to
++certify completeness of the requested spectrum. No indefinite mass
++matrix, complex harmonic system, interior eigenspectrum or outer
++buckling eigenanalysis is claimed by this profile. Native callbacks
++allow application-defined correction operators.
++
++## Selecting a profile by FE analysis
++
++This table is a generic starting-point guide informed by the
++[CalculiX CrunchiX 2.24 manual](https://www.dhondt.de/ccx_2.24.pdf),
++particularly analysis types (6.9), convergence (6.10), sparse matrix
++structure (10.6), linear/eigen solutions (10.7) and sensitivity (10.12).
++It does not require CalculiX and applies equally to other FE codes.
++The application must establish algebraic properties of its assembled
++operator; the analysis name alone is not a certificate.
++
++| Analysis or numerical situation | Candidate profile(s) | Condition / limitation |
++|---|---|---|
++| Linear elastic static, solids, shells, beams | spd-ssor, spd-amg, elasticity, balanced | Confirm SPD for CG; explicit compatible geometry for RBM |
++| Geometric/material nonlinear static | sequence-amg, sequence, sequence-symbolic-adaptive, sequence-recycle | Fixed pattern in these demos; nonsymmetric tangent use general family |
++| Penalty contact, friction, condensed mortar, tied constraints | sequence-recycle, indefinite-robust, contact-penalty | Condensed operator is not automatically a KKT system; geometry-dependent composite optional |
++| Explicit Lagrange multiplier system | saddle-point, saddle-point-small | Caller supplies true contiguous primal split; small mode <=64 |
++| Steady thermal conduction, electrostatics, diffusion | spd-amg, spd-ssor, spd | SPD after boundary conditions; explicit constant AMG basis |
++| Transient thermal, diffusion, implicit dynamics | sequence-amg, sequence-jacobi, sequence-symbolic | Application assembles effective tangent; fixed pattern only in demo |
++| Thermomechanical, coupled fields, flow/advection | general, general-low-memory, sequence-recycle, indefinite-robust | General nonsymmetric baseline, no automatic field split |
++| Modal vibration, free vibration | modal-lowest | Symmetric stiffness and SPD mass; zero/rigid modes may be returned |
++| Shift-invert, interior eigenvalues, buckling, implicit dynamics | symmetric-indefinite, indefinite-robust, sequence-symbolic | Linear inner solve on application-supplied effective/shifted matrix only; not outer eigensolver |
++| Real representation of harmonic or cyclic system | general, indefinite-robust | Real CSR only; complex native capabilities not exercised by these drivers |
++| Load cases and design sensitivity | multi-rhs-spd, multi-rhs-general, sequence-recycle | Same operator for block RHS; adjoint requires supplied transposed operator |
++| Memory-constrained solves | general-low-memory, general-fp32, ilutp-light | Relative memory-saving choices, not guaranteed RSS bounds |
++| Explicit time integration, local updates | No dedicated global solve profile | Often no global sparse solve is required |
++
++Changing active equations, constraints, or connectivity can invalidate
++sequence reuse; the application must use a compatible matrix update,
++reset sequence when numbering changes, or rebuild. Actual modal/buckling
++extraction, complex analysis, nonlinear control, assembly and physical
++field convergence remain application responsibilities. Profiles are
++examples and not certified production settings.
++
++### Full catalogue regression
++
++After building both drivers, run:
++
++```sh
++python3 examples/fea_quickstart/test_profiles.py
++```
++
++This tests all 23 scalar and three typed profile names advertised by
++the drivers, including six three-step sequences, physical residual
++and output contracts, a nonidentity SPD mass pencil with known
++eigenvalues, sorted and unsorted symbolic input, unsupported sparse
++patterns, and invalid input rejection. Tests run with one OpenMP
++thread, report independent failures, and are part of FEA quickstart CI.
++These manufactured fixtures validate example integration, not
++application-specific production settings or full FE analysis.
++
++
++## Optional native extensions (separate experimental library branches)
++
++The 26 profiles above remain the supported baseline of this quickstart.
++The optional `fea_next.c` driver demonstrates additional, separately
++developed native APIs; it is **not** a requirement for building LIS or
++running the baseline catalogue. The corresponding core changes are not
++included in this PR. Enable a feature only after its API is available in
++the LIS headers and linked library. With no flags the driver lists no
++experimental profiles and rejects all solve requests; there is no silent
++substitution or emulation.
++
++| Build flag | Optional command | Suitable application |
++|---|---|---|
++| FEA_NEXT_SPLIT | split-import | Application-owned split sparse arrays and repeated numeric import |
++| FEA_NEXT_STRUCTURAL | sequence-structural | Related systems with changing connectivity, same equation numbering |
++| FEA_NEXT_AFFINE | parametric-csr | Effective tangents, mass/damping combinations, shifted pencils |
++| FEA_NEXT_RUIZ | ruiz-general, ruiz-spd | Poorly scaled general or confirmed SPD operators |
++| FEA_NEXT_FALLBACK | fallback-native | Bounded in-process numerical escalation |
++| FEA_NEXT_GROUPED | vector-amg-grouped | Explicit DOF groups and multivector interpolation candidates |
++
++Example, when the corresponding affine API is available:
++
++```sh
++./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude -O2 -g \
++  -DFEA_NEXT_AFFINE examples/fea_quickstart/fea_next.c src/liblis.la -lm \
++  -o examples/fea_quickstart/fea_next
++examples/fea_quickstart/fea_next --list
++examples/fea_quickstart/fea_next parametric-csr 10000000 K.mtx M.mtx C.mtx 1 4 2 1 8 3
++```
++
++The other optional commands, compiled with the corresponding flag(s):
++
++```sh
++fea_next split-import
++fea_next sequence-structural 10000000 A0.mtx A1.mtx A2.mtx A3.mtx
++fea_next ruiz-general A.mtx
++fea_next ruiz-spd K.mtx
++fea_next fallback-native A.mtx 401 1
++fea_next vector-amg-grouped K.mtx groups-basis.txt
++```
++
++Use the actual binary path if it is not on PATH. The split example uses a
++small manufactured one-based lower-column topology, independent lower and
++upper coefficients, and three numerical updates. Structural reuse reads
++separate Matrix Market snapshots in caller-supplied order and requires
++unchanged physical equation numbering and dimensions; it uses a bounded
++stale Jacobi snapshot, not an unchanged union pattern. The affine example
++takes three distinct operands and successive coefficient triples. The
++first numeric argument in the structural/affine commands is a CSR entry
++cap, not an RSS cap. The driver uses a fresh or native Jacobi-refresh
++sequence solver as appropriate. The Ruiz SPD choice is an explicit caller
++assumption, never inferred from Matrix Market symmetry. Fallback arguments
++are the total iteration reservation and first-stage reservation. Native
++fallback does not replace the process-isolated launcher for hard time or
++virtual-memory budgets.
++
++The grouped AMG input format is whitespace-separated: header
++`n group_count mode_count`, then one zero-based group label and
++`mode_count` finite interpolation-candidate values for each equation, in
++matrix order. Labels are dense, with 1..16 rows per group; 2..8 modes are
++accepted by this example. Groups need not be contiguous. The application
++must provide meaningful candidates (e.g. translations/rotations for
++elasticity or field-wise constants for a suitable vector diffusion
++problem). The current experimental grouped-aggregation path retains
++scalar smoothing; it is **not** yet the complete vector AMG. It does not
++infer a mesh, constraints, or physical fields.
++
++All optional commands target non-MPI real-double int32 CSR and report a
++separate CSV schema with independent physical relative residual,
++manufactured forward error and elapsed time. The action column is
++profile-specific: split/affine 0 setup or 1 update; structural 0 rebuild,
++1 retain or 2 retry; Ruiz sweep count; fallback zero-based accepted stage;
++grouped AMG 0. Failed certificates give nonzero exit; a successful
++manufactured linear solve is not an FE equilibrium certificate.
++Timings include different setup/update work and are not directly
++comparable across profiles. No speedup or production readiness is claimed.
+diff --git a/examples/fea_quickstart/fea_auto.py b/examples/fea_quickstart/fea_auto.py
+new file mode 100644
+--- /dev/null
++++ b/examples/fea_quickstart/fea_auto.py
+@@ -0,0 +1,108 @@
++#!/usr/bin/env python3
++"""Bounded, opt-in fallback for fea_bench (Linux, standard library only).
++
++Each attempt runs in a fresh process. RLIMIT_AS limits virtual address
++space, not RSS. It does not impose a cgroup-wide memory limit.
++"""
++import argparse
++import json
++import math
++import os
++from pathlib import Path
++import resource
++import subprocess
++import sys
++import time
++
++RETRY = 10  # numerical breakdown, maxiter or failed independent residual
++EXHAUSTED = 10
++LIMIT = 11
++FATAL = 12
++
++def plan(geometry):
++    # No SPD inference. MFAMG is opt-in via a supplied geometry map.
++    first = ("elasticity", "contact-penalty") if geometry else ("general",)
++    return first + ("ilutp-light", "ilutp", "ilutp-strong", "ilutp-max")
++
++def memory_limit(nbytes):
++    # Do not raise a limit inherited from the shell/container.
++    soft, hard = resource.getrlimit(resource.RLIMIT_AS)
++    bounds = [nbytes] + [v for v in (soft, hard) if v != resource.RLIM_INFINITY]
++    cap = min(bounds)
++    resource.setrlimit(resource.RLIMIT_AS, (cap, cap))
++
++def emit(**event):
++    print(json.dumps(event, sort_keys=True), file=sys.stderr, flush=True)
++
++def run(args):
++    deadline = time.monotonic() + args.timeout
++    stages = plan(args.geometry)[:args.max_attempts]
++    for number, stage in enumerate(stages, 1):
++        remaining = deadline - time.monotonic()
++        if remaining <= 0:
++            emit(event="timeout", attempt=number, profile=stage)
++            return LIMIT
++        cmd = [str(args.bench.resolve()), str(args.matrix), stage]
++        if stage in ("elasticity", "contact-penalty"):
++            cmd.append(str(args.geometry))
++        env = dict(os.environ, OMP_NUM_THREADS="1")
++        start = time.monotonic()
++        try:
++            # preexec_fn is safe here: this launcher is single-threaded.
++            result = subprocess.run(
++                cmd, env=env, text=True, capture_output=True,
++                errors="replace", timeout=remaining, check=False,
++                preexec_fn=lambda: memory_limit(args.memory_mib * 1024**2),
++            )
++        except subprocess.TimeoutExpired:
++            emit(event="timeout", attempt=number, profile=stage)
++            return LIMIT
++        except (OSError, ValueError, subprocess.SubprocessError) as err:
++            emit(event="launch_error", attempt=number, profile=stage, error=str(err))
++            return FATAL
++        elapsed = time.monotonic() - start
++        emit(event="attempt", attempt=number, profile=stage,
++             seconds=elapsed, returncode=result.returncode)
++        if result.stderr:
++            sys.stderr.write(result.stderr)
++        if result.returncode == 0:
++            sys.stdout.write(result.stdout)
++            return 0
++        # Keep diagnostics from failed attempts separate from final CSV.
++        if result.stdout:
++            sys.stderr.write(result.stdout)
++        if result.returncode != RETRY:
++            # OOM, illegal args, unsupported combinations, crash, I/O:
++            # stop, never escalate after an unknown/fatal failure.
++            emit(event="fatal", attempt=number, profile=stage,
++                 returncode=result.returncode)
++            return FATAL
++    emit(event="exhausted", attempts=len(stages))
++    return EXHAUSTED
++
++def main(argv=None):
++    if not sys.platform.startswith("linux"):
++        print("fea_auto requires Linux RLIMIT_AS", file=sys.stderr)
++        return FATAL
++    p = argparse.ArgumentParser(description=__doc__)
++    p.add_argument("matrix", type=Path)
++    p.add_argument("--geometry", type=Path)
++    p.add_argument("--bench", type=Path,
++                   default=Path(__file__).with_name("fea_bench"))
++    p.add_argument("--memory-mib", type=int, default=2048)
++    p.add_argument("--timeout", type=float, default=120.0,
++                   help="total time budget in seconds, all attempts")
++    p.add_argument("--max-attempts", type=int, default=6)
++    args = p.parse_args(argv)
++    if not 16 <= args.memory_mib <= sys.maxsize // (1024**2):
++        p.error("invalid --memory-mib (minimum 16)")
++    if not math.isfinite(args.timeout) or args.timeout <= 0:
++        p.error("--timeout must be positive and finite")
++    if not 1 <= args.max_attempts <= 6:
++        p.error("--max-attempts must be between 1 and 6")
++    if not args.matrix.is_file() or (args.geometry and not args.geometry.is_file()):
++        p.error("matrix/geometry file does not exist")
++    return run(args)
++
++if __name__ == "__main__":
++    sys.exit(main())
+diff --git a/examples/fea_quickstart/fea_bench.c b/examples/fea_quickstart/fea_bench.c
+new file mode 100644
+--- /dev/null
++++ b/examples/fea_quickstart/fea_bench.c
+@@ -0,0 +1,313 @@
++/* Optional real-double serial FEA benchmark and profiles.
++ * Uses installed LIS API only; follows the LIS BSD license.
++ */
++#ifdef HAVE_CONFIG_H
++#include "lis_config.h"
++#endif
++#include "lis.h"
++#include "fea_rbm.h"
++#include <stdio.h>
++#include <string.h>
++#include <inttypes.h>
++#include <errno.h>
++#include <limits.h>
++#include <stdlib.h>
++
++#if !defined(USE_MPI) && !defined(USE_COMPLEX) && !defined(_COMPLEX)
++#define TOL 1e-8
++#define TRY(expr) do { rc=(expr); if(rc!=LIS_SUCCESS) { \
++    fprintf(stderr,"%s: LIS error %lld\n",#expr,(long long)rc); goto done; } } while(0)
++
++enum { COLD, MFAMG_ADAPTIVE, SEQUENCE_SAFE, SEQUENCE_JACOBI, SEQUENCE_LU, SEQUENCE_LU_ADAPTIVE };
++struct profile { const char *name, *options; int basis, balanced, sequence; };
++static const struct profile profiles[]={
++    {"spd", "-i cg -p jacobi", 0,0,0},
++    {"general", "-i fgmres -p jacobi", 0,0,0},
++    {"ilutp", "-i fgmres -p ilut -ilutp 1 -ilutp_threshold 0.5 -ilut_drop 0.02 -ilut_rate 2", 0,0,0},
++    {"ilutp-light", "-i fgmres -p ilut -ilutp 1 -ilutp_threshold 0.5 -ilut_drop 0.05 -ilut_rate 1", 0,0,0},
++    {"ilutp-strong", "-i fgmres -p ilut -ilutp 1 -ilutp_threshold 0.5 -ilut_drop 0.001 -ilut_rate 4", 0,0,0},
++    {"ilutp-max", "-i fgmres -p ilut -ilutp 1 -ilutp_threshold 0.5 -ilut_drop 0.0001 -ilut_rate 8", 0,0,0},
++    {"elasticity", "-i fgmres -p mfamg -mfamg_fine_agg_factor 2", 1,0,0},
++    {"balanced", "-i cg -p jacobi", 1,1,0},
++    {"sequence", "-i fgmres -p mfamg -mfamg_fine_agg_factor 2", 1,0,1},
++    {"contact-penalty", "-i fgmres -p mfamg_ilutp -mfamg_fine_agg_factor 2 -ilutp_threshold 0.5", 1,0,0},
++    {"spd-ssor", "-i cg -p ssor", 0,0,COLD},
++    {"spd-amg", "-i fgmres -p mfamg", 0,0,COLD},
++    {"symmetric-indefinite", "-i minres -p none", 0,0,COLD},
++    {"indefinite-robust", "-i fgmres -p ilut -ilutp 1 -ilutp_threshold 0.5 -ilut_drop 0.001 -ilut_rate 4", 0,0,COLD},
++    {"general-low-memory", "-i bicgstab -p jacobi", 0,0,COLD},
++    {"general-fp32", "-i fgmres -p ilut -ilutp 2 -ilutp_threshold 0.5 -ilut_drop 0.02 -ilut_rate 2", 0,0,COLD},
++    {"sequence-jacobi", "-i fgmres -p jacobi", 0,0,SEQUENCE_JACOBI},
++    {"sequence-recycle", "-i fgcrodr -p ilut -ilutp 1 -ilutp_threshold 0.5 -ilut_drop 0.02 -ilut_rate 2 -restart 30", 0,0,SEQUENCE_SAFE},
++    {"sequence-amg", "-i fgmres -p mfamg", 0,0,MFAMG_ADAPTIVE},
++    {"sequence-symbolic", "-i fgmres -p ilut -ilutp 1 -ilutp_full 1 -ilutp_threshold 0 -ilutp_symbolic 1 -ilutp_md 2 -ilutp_reuse 1 -ilutp_full_limit 10000000", 0,0,SEQUENCE_LU},
++    {"sequence-symbolic-adaptive", "-i fgmres -p ilut -ilutp 1 -ilutp_full 1 -ilutp_threshold 0 -ilutp_symbolic 1 -ilutp_md 2 -ilutp_reuse 1 -ilutp_full_limit 10000000", 0,0,SEQUENCE_LU_ADAPTIVE},
++    {"saddle-point", "-i fgmres -p kkt -kkt_triangular 1", 0,0,COLD},
++    {"saddle-point-small", "-i fgmres -p kkt -kkt_triangular 2", 0,0,COLD}
++};
++
++/* Geometry file: dimension node_count, then dim coordinates followed by
++ * dim zero-based equation numbers (-1 = eliminated). No duplicate DOFs.
++ * fscanf token widths and explicit conversion reject out-of-range values. */
++static int token(FILE *f,char s[128]) { return fscanf(f,"%127s",s)==1; }
++static int integer(FILE *f,int64_t *v){
++    char s[128],*e; intmax_t a;
++    if(!token(f,s))return 0;
++    errno=0; a=strtoimax(s,&e,10);
++    if(errno || *e || a<INT64_MIN || a>INT64_MAX)return 0;
++    *v=(int64_t)a;return 1;
++}
++static int real_number(FILE *f,double *v){
++    char s[128],*e;
++    if(!token(f,s))return 0;
++    errno=0; *v=strtod(s,&e);
++    return !errno && !*e && isfinite(*v);
++}
++static int read_basis(const char *path,size_t n,double **q,size_t *rank){
++    FILE *f=fopen(path,"r"); int64_t d,nn; size_t slots,i;
++    double *xyz=NULL; int64_t *rows=NULL; char extra[128]; int rc=1;
++    if(!f)return 1;
++    if(!integer(f,&d)||!integer(f,&nn)||(d!=2&&d!=3)||nn<=0||
++       (uint64_t)nn>SIZE_MAX/(size_t)d)goto done;
++    slots=(size_t)nn*(size_t)d;
++    if(slots>SIZE_MAX/sizeof(*xyz)||slots>SIZE_MAX/sizeof(*rows))goto done;
++    xyz=malloc(slots*sizeof(*xyz)); rows=malloc(slots*sizeof(*rows));
++    if(!xyz||!rows)goto done;
++    for(i=0;i<slots;i+=(size_t)d){
++        size_t j;
++        for(j=0;j<(size_t)d;j++)if(!real_number(f,xyz+i+j))goto done;
++        for(j=0;j<(size_t)d;j++)if(!integer(f,rows+i+j))goto done;
++    }
++    if(token(f,extra)||ferror(f))goto done;
++    rc=fea_rbm_build(n,(size_t)nn,(int)d,xyz,rows,q,rank);
++done:
++    fclose(f);free(xyz);free(rows);return rc;
++}
++
++/* Matrix Market input need not arrive in sorted CSR order. Symbolic
++ * ordering requires strictly increasing column indices. Canonicalize
++ * only the driver's owned input, before setup or any reuse snapshot.
++ * Duplicate entries are rejected (not silently dropped or changed). */
++struct csr_entry { LIS_INT col; LIS_SCALAR value; };
++static int csr_entry_cmp(const void *a,const void *b)
++{
++    LIS_INT i=((const struct csr_entry*)a)->col,j=((const struct csr_entry*)b)->col;
++    return (i>j)-(i<j);
++}
++static LIS_INT prepare_symbolic_csr(LIS_MATRIX a)
++{
++    LIS_INT i,k,j,len,maxrow=0,rc=LIS_SUCCESS;
++    struct csr_entry *work=NULL;
++    if(!a || a->matrix_type!=LIS_MATRIX_CSR || a->is_scaled || a->is_splited ||
++       a->n<=0 || a->nnz<=0 || !a->ptr || !a->index || !a->value ||
++       a->ptr[0]!=0 || a->ptr[a->n]!=a->nnz)return LIS_ERR_ILL_ARG;
++    for(i=0;i<a->n;i++){
++        int sorted=1;
++        if(a->ptr[i]<0 || a->ptr[i+1]<a->ptr[i] || a->ptr[i+1]>a->nnz)
++            return LIS_ERR_ILL_ARG;
++        for(k=a->ptr[i];k<a->ptr[i+1];k++){
++            if(a->index[k]<0 || a->index[k]>=a->n || !isfinite((double)a->value[k]))
++                return LIS_ERR_ILL_ARG;
++            if(k>a->ptr[i] && a->index[k-1]>=a->index[k])sorted=0;
++        }
++        len=a->ptr[i+1]-a->ptr[i];
++        if(!sorted && len>maxrow)maxrow=len;
++    }
++    if(maxrow){
++        if((uintmax_t)maxrow>SIZE_MAX/sizeof(*work))return LIS_OUT_OF_MEMORY;
++        work=malloc((size_t)maxrow*sizeof(*work));
++        if(!work)return LIS_OUT_OF_MEMORY;
++    }
++    for(i=0;i<a->n;i++){
++        int sorted=1;
++        for(k=a->ptr[i]+1;k<a->ptr[i+1];k++)
++            if(a->index[k-1]>=a->index[k]){sorted=0;break;}
++        if(sorted)continue;
++        len=a->ptr[i+1]-a->ptr[i];
++        for(j=0;j<len;j++){
++            k=a->ptr[i]+j;work[j].col=a->index[k];work[j].value=a->value[k];
++        }
++        qsort(work,(size_t)len,sizeof(*work),csr_entry_cmp);
++        for(j=1;j<len;j++)if(work[j-1].col==work[j].col){
++            fprintf(stderr,"symbolic profile requires duplicate-free CSR (row %lld)\n",(long long)i);
++            rc=LIS_ERR_ILL_ARG;goto done;
++        }
++        for(j=0;j<len;j++){
++            k=a->ptr[i]+j;a->index[k]=work[j].col;a->value[k]=work[j].value;
++        }
++    }
++    /* Notify LIS of physical CSR ordering changes before first solve. */
++    if(maxrow)rc=lis_matrix_mark_structure_changed(a);
++    if(!rc)a->is_sorted=LIS_TRUE;
++done:
++    free(work);
++    return rc;
++}
++
++static int benchmark(const char *path,const struct profile *p,const char *geo){
++    LIS_MATRIX A=NULL; LIS_SOLVER solver=NULL;
++    LIS_VECTOR b=NULL,x=NULL,truth=NULL,res=NULL,modes[FEA_RBM_MAX]={NULL};
++    LIS_INT n=0,local=0,nnz=0,i,j,rc=LIS_SUCCESS,status=-1,it=-1;
++    int step,steps=p->sequence?3:1;
++    LIS_REAL bn=0,rn=0,tn=0,en=0;
++    double *q=NULL, start,wall=0,total=0,itime=0,ptime=0,setup=0,apply=0;
++    size_t rank=0,k; int success=0, exit_code=1, split_profile=!strncmp(p->name,"saddle-point",12); char options[512];
++    int64_t split=0;
++    if(sizeof(LIS_SCALAR)!=sizeof(double)){
++        fprintf(stderr,"real-double build required\n");return 2;
++    }
++    if(p->basis && !geo){
++        fprintf(stderr,"profile %s requires a geometry map\n",p->name);return 2;
++    }
++    if(split_profile){
++        char *end;intmax_t v;
++        if(!geo){fprintf(stderr,"KKT profile requires primal equation count\n");return 2;}
++        errno=0;v=strtoimax(geo,&end,10);
++        if(errno||end==geo||*end||v<=0||v>INT64_MAX)return 2;
++        split=(int64_t)v;
++    }else if(!p->basis && geo){fprintf(stderr,"unexpected profile argument\n");return 2;}
++    TRY(lis_matrix_create(LIS_COMM_WORLD,&A));
++    TRY(lis_input_matrix(A,(char*)path));
++    TRY(lis_matrix_get_size(A,&local,&n));
++    TRY(lis_matrix_get_nnz(A,&nnz));
++    if(n<=0||local!=n||(uintmax_t)n>SIZE_MAX){
++        fprintf(stderr,"nonempty serial matrix required\n");goto done;
++    }
++    if(split_profile && split>=n){exit_code=2;goto done;}
++    if(p->sequence==SEQUENCE_LU || p->sequence==SEQUENCE_LU_ADAPTIVE)
++        TRY(prepare_symbolic_csr(A));
++    TRY(lis_vector_duplicate(A,&b));TRY(lis_vector_duplicate(A,&x));
++    TRY(lis_vector_duplicate(A,&truth));TRY(lis_vector_duplicate(A,&res));
++    /* Nonconstant deterministic manufactured solution. */
++    for(i=0;i<n;i++)
++        TRY(lis_vector_set_value(LIS_INS_VALUE,i,1.0+0.25*sin((double)(i%97)),truth));
++    TRY(lis_matvec(A,truth,b));
++    TRY(lis_vector_nrm2(b,&bn));TRY(lis_vector_nrm2(truth,&tn));
++    if(!isfinite((double)bn)||bn<=0||!isfinite((double)tn)||tn<=0){
++        fprintf(stderr,"invalid or zero manufactured RHS\n");goto done;
++    }
++    TRY(lis_vector_set_all(0,x));
++    TRY(lis_solver_create(&solver));
++    snprintf(options,sizeof(options),"%s -scale none -tol 1e-8 -maxiter 1000",p->options);
++    if(split_profile){size_t len=strlen(options);snprintf(options+len,sizeof(options)-len," -kkt_primal %" PRId64,split);}
++    TRY(lis_solver_set_option(options,solver));
++    if(p->basis){
++        if(read_basis(geo,(size_t)n,&q,&rank)||!rank){
++            fprintf(stderr,"invalid or rank-zero geometry basis\n");goto done;
++        }
++        for(k=0;k<rank;k++){
++            TRY(lis_vector_duplicate(A,&modes[k]));
++            for(i=0;i<n;i++)
++                TRY(lis_vector_set_value(LIS_INS_VALUE,i,q[k*(size_t)n+(size_t)i],modes[k]));
++        }
++        if(p->balanced){
++            TRY(lis_solver_set_near_nullspace(solver,(LIS_INT)rank,modes));
++            TRY(lis_solver_set_near_nullspace_balanced(solver,LIS_TRUE));
++        }else TRY(lis_solver_set_amg_coarse_basis(solver,(LIS_INT)rank,modes));
++        /* Native setters own copies. */
++        free(q);q=NULL;
++        for(k=0;k<rank;k++){lis_vector_destroy(modes[k]);modes[k]=NULL;}
++    }
++    /* MFAMG requires an explicit interpolation basis even for scalar
++       diffusion. Use the algebraic constant, not invented geometry. */
++    if(!strcmp(p->name,"spd-amg") || !strcmp(p->name,"sequence-amg")){
++        TRY(lis_vector_duplicate(A,&modes[0]));
++        TRY(lis_vector_set_all(1,modes[0]));
++        TRY(lis_solver_set_amg_coarse_basis(solver,1,modes));
++        lis_vector_destroy(modes[0]);modes[0]=NULL;rank=1;
++    }
++    if(p->sequence){
++        TRY(lis_solver_set_sequence_policy(solver,LIS_SEQUENCE_POLICY_AUTO));
++        if(p->sequence==MFAMG_ADAPTIVE)
++            TRY(lis_solver_set_sequence_mfamg_adaptive(solver,2,40));
++        else if(p->sequence==SEQUENCE_JACOBI)
++            TRY(lis_solver_set_sequence_precon_refresh_policy(solver,LIS_SEQUENCE_PRECON_REFRESH_JACOBI_NUMERIC));
++        else if(p->sequence==SEQUENCE_LU)
++            TRY(lis_solver_set_sequence_precon_refresh_policy(solver,LIS_SEQUENCE_PRECON_REFRESH_FROZEN_PATTERN));
++        else if(p->sequence==SEQUENCE_LU_ADAPTIVE){
++            TRY(lis_solver_set_sequence_precon_refresh_policy(solver,LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP));
++            TRY(lis_solver_set_sequence_precon_max_age(solver,3));
++        }
++    }
++    for(step=0;step<steps;step++){
++    if(step){
++        /* Generic fixed-pattern numerical sequence, not a Newton history.
++           Existing diagonal coefficients are changed in owned CSR storage. */
++        if(A->matrix_type!=LIS_MATRIX_CSR || A->is_scaled || A->is_splited)goto done;
++        for(i=0;i<n;i++)for(j=A->ptr[i];j<A->ptr[i+1];j++)
++            if(A->index[j]==i)A->value[j]*=1.0001+0.0001*((i+step)%7);
++        TRY(lis_matrix_mark_values_changed(A));
++        for(i=0;i<n;i++)
++            TRY(lis_vector_set_value(LIS_INS_VALUE,i,1.0+0.25*sin((double)(i%97)+0.01*step),truth));
++        TRY(lis_matvec(A,truth,b));TRY(lis_vector_nrm2(b,&bn));TRY(lis_vector_nrm2(truth,&tn));
++        if(!isfinite((double)bn)||bn<=0||!isfinite((double)tn)||tn<=0)goto done;
++    }
++    start=lis_wtime();
++    rc=p->sequence?lis_solve_sequence(A,b,x,solver):lis_solve(A,b,x,solver);
++    wall=lis_wtime()-start;
++    if(rc!=LIS_SUCCESS){
++        fprintf(stderr,"profile %s step %d: solve API return %lld\n",p->name,step,(long long)rc);
++        if(rc==LIS_MAXITER || rc==LIS_BREAKDOWN) exit_code=10;
++        goto done;
++    }
++    TRY(lis_solver_get_status(solver,&status));
++    if(status!=LIS_SUCCESS && status!=LIS_MAXITER && status!=LIS_BREAKDOWN){
++        fprintf(stderr,"fatal solver status %lld\n",(long long)status);goto done;
++    }
++    TRY(lis_solver_get_iter(solver,&it));
++    TRY(lis_solver_get_timeex(solver,&total,&itime,&ptime,&setup,&apply));
++    TRY(lis_matvec(A,x,res));TRY(lis_vector_axpy(-1,b,res));
++    TRY(lis_vector_nrm2(res,&rn));
++    TRY(lis_vector_copy(x,res));TRY(lis_vector_axpy(-1,truth,res));
++    TRY(lis_vector_nrm2(res,&en));
++    success=status==LIS_SUCCESS && isfinite((double)rn) && rn/bn<=TOL
++        && isfinite((double)en);
++    exit_code=success?0:10;
++    /* One process/profile/matrix. Forward error is informational only;
++       for singular matrices it need not be small despite a good residual. */
++    if(step==0)puts("profile,n,nnz,rank,status,iterations,wall_s,lis_s,iteration_s,precon_s,setup_s,apply_s,relative_residual,relative_forward_error,certified");
++    printf("%s,%lld,%lld,%zu,%lld,%lld,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.17g,%.17g,%d\n",
++           p->name,(long long)n,(long long)nnz,rank,(long long)status,(long long)it,
++           wall,total,itime,ptime,setup,apply,(double)(rn/bn),(double)(en/tn),success);
++    if(!success)goto done;
++    if(step+1<steps)exit_code=1;
++    }
++done:
++    if(solver)lis_solver_destroy(solver);
++    for(k=0;k<FEA_RBM_MAX;k++)if(modes[k])lis_vector_destroy(modes[k]);
++    free(q);
++    if(res)lis_vector_destroy(res);
++    if(truth)lis_vector_destroy(truth);
++    if(x)lis_vector_destroy(x);
++    if(b)lis_vector_destroy(b);
++    if(A)lis_matrix_destroy(A);
++    return exit_code;
++}
++
++int main(int argc,char **argv){
++    size_t j; int rc,lisargc=1;
++    char *args[]={argv[0],NULL},**lisargv=args;
++    if(argc==2 && !strcmp(argv[1],"--list")){
++        for(j=0;j<sizeof(profiles)/sizeof(profiles[0]);j++)
++            printf("%s\t%s%s\n",profiles[j].name,profiles[j].options,profiles[j].basis?" [geometry]":!strncmp(profiles[j].name,"saddle-point",12)?" [primal_count]":"");
++        return 0;
++    }
++    if(argc<3||argc>4){
++        fprintf(stderr,"usage: %s matrix.mtx profile [geometry.txt|primal_count]\nprofiles:",argv[0]);
++        for(j=0;j<sizeof(profiles)/sizeof(profiles[0]);j++)
++            fprintf(stderr," %s",profiles[j].name);
++        fputc('\n',stderr);return 2;
++    }
++    for(j=0;j<sizeof(profiles)/sizeof(profiles[0]);j++)
++        if(strcmp(argv[2],profiles[j].name)==0)break;
++    if(j==sizeof(profiles)/sizeof(profiles[0])){
++        fprintf(stderr,"unknown profile\n");return 2;
++    }
++    if(lis_initialize(&lisargc,&lisargv)!=LIS_SUCCESS)return 2;
++    rc=benchmark(argv[1],&profiles[j],argc==4?argv[3]:NULL);
++    if(lis_finalize()!=LIS_SUCCESS)return 2;
++    return rc;
++}
++#else
++int main(void){fprintf(stderr,"FEA quickstart requires real serial LIS\n");return 2;}
++#endif
+diff --git a/examples/fea_quickstart/fea_next.c b/examples/fea_quickstart/fea_next.c
+new file mode 100644
+--- /dev/null
++++ b/examples/fea_quickstart/fea_next.c
+@@ -0,0 +1,403 @@
++/* Optional application-side demos for separately developed native APIs.
++ * Each FEA_NEXT_* macro is opt-in: the matching native LIS API must exist.
++ * No implicit dependency on an experimental library or FE package. */
++#ifdef HAVE_CONFIG_H
++#include "lis_config.h"
++#endif
++#include "lis.h"
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <math.h>
++#include <errno.h>
++#include <limits.h>
++#include <stdint.h>
++#if defined(FEA_NEXT_SPLIT)
++#include "lis_matrix_split_view.h"
++#endif
++#if defined(FEA_NEXT_GROUPED)
++#include "lis_precon.h"
++#endif
++
++#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX) && \
++ (defined(FEA_NEXT_SPLIT) || defined(FEA_NEXT_STRUCTURAL) || \
++  defined(FEA_NEXT_AFFINE) || defined(FEA_NEXT_RUIZ) || \
++  defined(FEA_NEXT_FALLBACK) || defined(FEA_NEXT_GROUPED))
++#define NEXT_ENABLED 1
++#define TOL 1e-8
++#define TRY(e) do { rc=(e); if(rc!=LIS_SUCCESS){ \
++    fprintf(stderr,"%s: LIS error %lld\n",#e,(long long)rc);goto done;} } while(0)
++struct workspace { LIS_VECTOR b,x,truth,r; };
++static void destroy_work(struct workspace *w)
++{
++    if(w->r)lis_vector_destroy(w->r);
++    if(w->truth)lis_vector_destroy(w->truth);
++    if(w->x)lis_vector_destroy(w->x);
++    if(w->b)lis_vector_destroy(w->b);
++}
++static LIS_INT make_work(LIS_MATRIX A,struct workspace *w)
++{
++    LIS_INT rc;
++    if((rc=lis_vector_duplicate(A,&w->b)) ||
++       (rc=lis_vector_duplicate(A,&w->x)) ||
++       (rc=lis_vector_duplicate(A,&w->truth)) ||
++       (rc=lis_vector_duplicate(A,&w->r)))return rc;
++    return lis_vector_set_all(0,w->x);
++}
++static LIS_INT manufacture(LIS_MATRIX A,struct workspace *w,LIS_INT step)
++{
++    LIS_INT i;
++    for(i=0;i<A->n;i++)w->truth->value[i]=1.0+0.25*sin(0.13*(i%97)+0.01*step);
++    return lis_matvec(A,w->truth,w->b);
++}
++/* A manufactured RHS is not an FE equilibrium certificate. */
++static LIS_INT certify(LIS_MATRIX A,struct workspace *w,const char *name,
++    LIS_INT step,LIS_INT action,LIS_INT iterations,double wall)
++{
++    LIS_REAL bn,rn,tn,en;
++    LIS_INT rc;
++    if((rc=lis_matvec(A,w->x,w->r)) ||
++       (rc=lis_vector_axpy(-1,w->b,w->r)) ||
++       (rc=lis_vector_nrm2(w->r,&rn)) ||
++       (rc=lis_vector_nrm2(w->b,&bn)) ||
++       (rc=lis_vector_copy(w->x,w->r)) ||
++       (rc=lis_vector_axpy(-1,w->truth,w->r)) ||
++       (rc=lis_vector_nrm2(w->r,&en)) ||
++       (rc=lis_vector_nrm2(w->truth,&tn)))return rc;
++    if(!isfinite((double)bn)||!isfinite((double)rn)||
++       !isfinite((double)en)||!isfinite((double)tn)||tn<=0 ||
++       (bn>0?rn/bn:rn)>TOL)return LIS_MAXITER;
++    printf("%s,%lld,%lld,%lld,%lld,%.17g,%.17g,%.9g,1\n",
++           name,(long long)step,(long long)A->nnz,(long long)action,
++           (long long)iterations,(double)(bn>0?rn/bn:rn),(double)(en/tn),wall);
++    return LIS_SUCCESS;
++}
++static void print_header(void)
++{
++    puts("profile,step,nnz,action,iterations,physical_residual,forward_error,wall_s,certified");
++}
++#if defined(FEA_NEXT_STRUCTURAL) || defined(FEA_NEXT_AFFINE) || defined(FEA_NEXT_FALLBACK) || defined(FEA_NEXT_GROUPED)
++static int positive(const char *s,LIS_INT *v)
++{
++    char *end;long a;
++    errno=0;a=strtol(s,&end,10);
++    if(errno||end==s||*end||a<=0||a>INT_MAX)return 0;
++    *v=(LIS_INT)a;return 1;
++}
++#endif
++#if defined(FEA_NEXT_AFFINE) || defined(FEA_NEXT_GROUPED)
++static int number(const char *s,double *v)
++{
++    char *end;
++    errno=0;*v=strtod(s,&end);
++    return !errno&&end!=s&&!*end&&isfinite(*v);
++}
++#endif
++#if defined(FEA_NEXT_STRUCTURAL) || defined(FEA_NEXT_AFFINE) || defined(FEA_NEXT_RUIZ) || defined(FEA_NEXT_FALLBACK) || defined(FEA_NEXT_GROUPED)
++struct entry {LIS_INT j; LIS_SCALAR v;};
++static int cmp_entry(const void *a,const void *b)
++{
++    LIS_INT x=((const struct entry*)a)->j,y=((const struct entry*)b)->j;
++    return (x>y)-(x<y);
++}
++static LIS_INT load_csr(char *path,LIS_MATRIX *out)
++{
++    LIS_MATRIX A=NULL;struct entry *work=NULL;
++    LIS_INT i,j,k,len,maxrow=0,rc,changed=0;
++    *out=NULL;
++    rc=lis_matrix_create(LIS_COMM_WORLD,&A);if(rc)goto done;
++    rc=lis_input_matrix(A,path);if(rc)goto done;
++    rc=LIS_ERR_ILL_ARG;
++    if(A->matrix_type!=LIS_MATRIX_CSR||A->n<=0||A->n!=A->gn||
++       A->nnz<=0||!A->ptr||!A->index||!A->value||A->ptr[0]!=0||
++       A->ptr[A->n]!=A->nnz||A->is_scaled||A->is_splited)goto done;
++    for(i=0;i<A->n;i++){
++        if(A->ptr[i]<0||A->ptr[i]>A->ptr[i+1]||A->ptr[i+1]>A->nnz)goto done;
++        len=A->ptr[i+1]-A->ptr[i];if(len>maxrow)maxrow=len;
++        for(k=A->ptr[i];k<A->ptr[i+1];k++)
++            if(A->index[k]<0||A->index[k]>=A->n||!isfinite((double)A->value[k]))goto done;
++    }
++    if((size_t)maxrow>SIZE_MAX/sizeof(*work)){rc=LIS_OUT_OF_MEMORY;goto done;}
++    work=malloc((size_t)maxrow*sizeof(*work));if(!work){rc=LIS_OUT_OF_MEMORY;goto done;}
++    for(i=0;i<A->n;i++){
++        len=A->ptr[i+1]-A->ptr[i];
++        for(j=0;j<len;j++){
++            k=A->ptr[i]+j;work[j].j=A->index[k];work[j].v=A->value[k];
++        }
++        qsort(work,(size_t)len,sizeof(*work),cmp_entry);
++        for(j=1;j<len;j++)if(work[j-1].j==work[j].j)goto done;
++        for(j=0;j<len;j++){
++            k=A->ptr[i]+j;if(A->index[k]!=work[j].j)changed=1;
++            A->index[k]=work[j].j;A->value[k]=work[j].v;
++        }
++    }
++    rc=changed?lis_matrix_mark_structure_changed(A):LIS_SUCCESS;if(rc)goto done;
++    A->is_sorted=LIS_TRUE;*out=A;A=NULL;
++done:
++    free(work);if(A)lis_matrix_destroy(A);return rc;
++}
++#endif
++#if defined(FEA_NEXT_SPLIT) || defined(FEA_NEXT_AFFINE) || defined(FEA_NEXT_STRUCTURAL) || defined(FEA_NEXT_GROUPED)
++static LIS_INT checked_status(LIS_SOLVER s,LIS_INT *iterations)
++{
++    LIS_INT rc,status;
++    rc=lis_solver_get_status(s,&status);if(rc)return rc;
++    if(status!=LIS_SUCCESS)return status;
++    return lis_solver_get_iter(s,iterations);
++}
++#endif
++#ifdef FEA_NEXT_SPLIT
++/* Real64 arrays in application-owned split lower-column storage.
++ * The layout is explicit, not inferred from FE package numbering. */
++static LIS_INT split_demo(void)
++{
++    int64_t ptr[]={1,3,4,4},index[]={2,3,3};
++    double diag[]={5,6,7},lower[]={-1,0.2,-0.5},upper[]={-0.8,0.3,-0.4};
++    LIS_MATRIX A=NULL;LIS_SOLVER s=NULL;
++    LIS_MATRIX_SPLIT_TRIANGULAR_TOPOLOGY t=NULL;
++    struct workspace w={0};LIS_INT step,it,rc;double start;
++    TRY(lis_matrix_create_split_triangular_topology_i64(3,3,ptr,index,1,&t));
++    TRY(lis_matrix_create_split_triangular_csr_real64(LIS_COMM_WORLD,t,diag,lower,upper,&A));
++    TRY(make_work(A,&w));print_header();
++    for(step=0;step<3;step++){
++        start=lis_wtime();
++        if(step){diag[1]+=0.25;TRY(lis_matrix_split_triangular_csr_set_values_real64(t,diag,lower,upper,A));}
++        TRY(manufacture(A,&w,step));TRY(lis_vector_set_all(0,w.x));
++        TRY(lis_solver_create(&s));
++        TRY(lis_solver_set_option("-i fgmres -p jacobi -scale none -tol 1e-11",s));
++        TRY(lis_solve(A,w.b,w.x,s));TRY(checked_status(s,&it));
++        TRY(certify(A,&w,"split-import",step,step?1:0,it,lis_wtime()-start));
++        lis_solver_destroy(s);s=NULL;
++    }
++done:
++    if(s)lis_solver_destroy(s);
++    destroy_work(&w);if(A)lis_matrix_destroy(A);
++    if(t)lis_matrix_split_triangular_topology_destroy(t);
++    return rc;
++}
++#endif
++#ifdef FEA_NEXT_STRUCTURAL
++static LIS_INT structural_demo(int argc,char **argv)
++{
++    LIS_MATRIX A=NULL,previous=NULL;
++    LIS_STRUCTURAL_REUSE session=NULL;LIS_SOLVER s=NULL;
++    struct workspace w={0};LIS_INT rc,it,action,limit,step;
++    LIS_REAL rel;double start;
++    if(argc<5||!positive(argv[2],&limit))return LIS_ERR_ILL_ARG;
++    TRY(lis_structural_reuse_create(2,limit,&session));
++    TRY(lis_structural_reuse_get_solver(session,&s));
++    TRY(lis_solver_set_option("-i fgmres -p jacobi -scale none -tol 1e-11 -maxiter 1000",s));
++    print_header();
++    for(step=0;step<argc-3;step++){
++        TRY(load_csr(argv[step+3],&A));
++        if(!step)TRY(make_work(A,&w));
++        else if(A->n!=previous->n){rc=LIS_ERR_ILL_ARG;goto done;}
++        TRY(manufacture(A,&w,step));
++        start=lis_wtime();
++        TRY(lis_structural_reuse_solve(session,A,w.b,w.x,&action,&rel));
++        TRY(checked_status(s,&it));
++        if(!isfinite((double)rel)||rel>TOL){rc=LIS_MAXITER;goto done;}
++        TRY(certify(A,&w,"sequence-structural",step,action,it,lis_wtime()-start));
++        if(previous)lis_matrix_destroy(previous);
++        previous=A;A=NULL;
++    }
++done:
++    if(session)lis_structural_reuse_destroy(session);
++    destroy_work(&w);if(A)lis_matrix_destroy(A);if(previous)lis_matrix_destroy(previous);
++    return rc;
++}
++#endif
++#ifdef FEA_NEXT_AFFINE
++static LIS_INT affine_demo(int argc,char **argv)
++{
++    LIS_MATRIX terms[3]={NULL,NULL,NULL},A=NULL;
++    LIS_CSR_AFFINE plan=NULL;LIS_SOLVER s=NULL;
++    LIS_SCALAR alpha[3];struct workspace w={0};
++    LIS_INT k,step,rc,it,limit;double v,start;
++    if(argc<9||(argc-6)%3||!positive(argv[2],&limit))return LIS_ERR_ILL_ARG;
++    for(k=0;k<3;k++)TRY(load_csr(argv[3+k],&terms[k]));
++    print_header();
++    for(step=0;step<(argc-6)/3;step++){
++        for(k=0;k<3;k++){
++            if(!number(argv[6+3*step+k],&v)){rc=LIS_ERR_ILL_ARG;goto done;}
++            alpha[k]=v;
++        }
++        start=lis_wtime();
++        if(!step){
++            TRY(lis_csr_affine_create(3,terms,alpha,limit,&plan,&A));
++            TRY(make_work(A,&w));TRY(lis_solver_create(&s));
++            TRY(lis_solver_set_option("-i fgmres -p jacobi -scale none -tol 1e-11 -maxiter 1000",s));
++            TRY(lis_solver_set_sequence_policy(s,LIS_SEQUENCE_POLICY_AUTO));
++            TRY(lis_solver_set_sequence_precon_refresh_policy(s,LIS_SEQUENCE_PRECON_REFRESH_JACOBI_NUMERIC));
++        }else TRY(lis_csr_affine_update(plan,alpha));
++        TRY(manufacture(A,&w,step));TRY(lis_solve_sequence(A,w.b,w.x,s));
++        TRY(checked_status(s,&it));
++        TRY(certify(A,&w,"parametric-csr",step,step?1:0,it,lis_wtime()-start));
++    }
++done:
++    if(s)lis_solver_destroy(s);
++    destroy_work(&w);lis_csr_affine_destroy(plan);
++    for(k=0;k<3;k++)if(terms[k])lis_matrix_destroy(terms[k]);
++    return rc;
++}
++#endif
++#ifdef FEA_NEXT_RUIZ
++static LIS_INT ruiz_demo(char *path,int spd)
++{
++    LIS_MATRIX A=NULL;struct workspace w={0};
++    LIS_RUIZ_REPORT report;LIS_INT rc;double start;
++    TRY(load_csr(path,&A));TRY(make_work(A,&w));TRY(manufacture(A,&w,0));print_header();
++    start=lis_wtime();
++    TRY(lis_solve_ruiz(A,w.b,w.x,spd,80,0.01,TOL,
++        spd?"-i cg -p jacobi -tol 1e-12 -maxiter 1000":
++            "-i fgmres -p jacobi -tol 1e-12 -maxiter 1000",&report));
++    fprintf(stderr,"Ruiz sweeps=%lld norm_ratio=%.9g backward_error=%.9g\n",
++        (long long)report.sweeps,(double)report.norm_ratio,(double)report.backward_error);
++    TRY(certify(A,&w,spd?"ruiz-spd":"ruiz-general",0,report.sweeps,
++        report.iterations,lis_wtime()-start));
++done:
++    destroy_work(&w);if(A)lis_matrix_destroy(A);return rc;
++}
++#endif
++#ifdef FEA_NEXT_FALLBACK
++static LIS_INT fallback_demo(char *path,LIS_INT budget,LIS_INT first)
++{
++    LIS_MATRIX A=NULL;struct workspace w={0};LIS_INT rc,k,it=0;double start;
++    LIS_FALLBACK_REPORT report;
++    LIS_FALLBACK_STAGE stages[]={
++        {"-i fgmres -p jacobi -tol 1e-11 -restart 30",first},
++        {"-i fgmres -p ilut -ilutp 1 -ilut_drop 0.02 -ilut_rate 2 -tol 1e-11",100},
++        {"-i fgmres -p ilut -ilutp 1 -ilut_drop 0.001 -ilut_rate 4 -tol 1e-11",300}
++    };
++    TRY(load_csr(path,&A));TRY(make_work(A,&w));TRY(manufacture(A,&w,0));print_header();
++    start=lis_wtime();
++    rc=lis_solve_fallback(A,w.b,w.x,3,stages,budget,TOL,&report);
++    for(k=0;k<report.attempts;k++){
++        fprintf(stderr,"fallback attempt=%lld budget=%lld iterations=%lld status=%lld physical=%.9g\n",
++            (long long)k,(long long)report.attempt[k].budget,
++            (long long)report.attempt[k].iterations,(long long)report.attempt[k].solver_status,
++            (double)report.attempt[k].physical_residual);
++        if(report.attempt[k].iterations>=0 &&
++           report.attempt[k].iterations<=INT_MAX-it)it+=report.attempt[k].iterations;
++    }
++    if(rc)goto done;
++    TRY(certify(A,&w,"fallback-native",0,report.accepted_stage,it,lis_wtime()-start));
++done:
++    destroy_work(&w);if(A)lis_matrix_destroy(A);return rc;
++}
++#endif
++#ifdef FEA_NEXT_GROUPED
++/* Explicit row-wise group + interpolation basis input, not inferred DOFs.
++ * Header: n groups modes, then one group ID and modes values per equation. */
++static LIS_INT grouped_demo(char *path,char *map)
++{
++    LIS_MATRIX A=NULL;LIS_SOLVER s=NULL;LIS_PRECON pc=NULL;
++    LIS_VECTOR basis[8]={NULL};struct workspace w={0};
++    LIS_INT rc,n,groups,modes=0,i,k,it,*id=NULL,g;FILE *f=NULL;
++    char token[128],*end;long v;double a,start;
++    TRY(load_csr(path,&A));
++    f=fopen(map,"r");if(!f){rc=LIS_ERR_FILE_IO;goto done;}
++    rc=LIS_ERR_ILL_ARG;
++    if(fscanf(f,"%127s",token)!=1||!positive(token,&n)||n!=A->n||
++       fscanf(f,"%127s",token)!=1||!positive(token,&groups)||groups>n||
++       fscanf(f,"%127s",token)!=1||!positive(token,&modes)||modes<2||modes>8)goto done;
++    id=malloc((size_t)n*sizeof(*id));if(!id){rc=LIS_OUT_OF_MEMORY;goto done;}
++    for(k=0;k<modes;k++)TRY(lis_vector_duplicate(A,&basis[k]));
++    for(i=0;i<n;i++){
++        rc=LIS_ERR_ILL_ARG;
++        if(fscanf(f,"%127s",token)!=1)goto done;
++        errno=0;v=strtol(token,&end,10);
++        if(errno||end==token||*end||v<0||v>=groups)goto done;
++        g=(LIS_INT)v;id[i]=g;
++        for(k=0;k<modes;k++){
++            if(fscanf(f,"%127s",token)!=1||!number(token,&a))goto done;
++            basis[k]->value[i]=a;
++        }
++    }
++    if(fscanf(f,"%127s",token)==1||ferror(f)){rc=LIS_ERR_ILL_ARG;goto done;}
++    TRY(make_work(A,&w));TRY(manufacture(A,&w,0));print_header();
++    start=lis_wtime();
++    TRY(lis_solver_create(&s));
++    TRY(lis_solver_set_option("-i fgmres -p mfamg -scale none -tol 1e-11 -maxiter 1000",s));
++    TRY(lis_solver_set_amg_coarse_basis(s,modes,basis));
++    TRY(lis_solver_set_matrix(A,s));
++    TRY(lis_precon_create_mfamg_grouped(s,groups,id,2,&pc));
++    s->precon=pc;
++    TRY(lis_solve_kernel(A,w.b,w.x,s,pc));TRY(checked_status(s,&it));
++    TRY(certify(A,&w,"vector-amg-grouped",0,0,it,lis_wtime()-start));
++done:
++    if(f)fclose(f);
++    free(id);
++    if(s){s->precon=NULL;lis_solver_destroy(s);}
++    if(pc)lis_precon_destroy(pc);
++    for(k=0;k<8;k++)if(basis[k])lis_vector_destroy(basis[k]);
++    destroy_work(&w);if(A)lis_matrix_destroy(A);return rc;
++}
++#endif
++#endif /* NEXT_ENABLED */
++
++static void list_profiles(void)
++{
++#ifdef NEXT_ENABLED
++#ifdef FEA_NEXT_SPLIT
++    puts("split-import");
++#endif
++#ifdef FEA_NEXT_STRUCTURAL
++    puts("sequence-structural");
++#endif
++#ifdef FEA_NEXT_AFFINE
++    puts("parametric-csr");
++#endif
++#ifdef FEA_NEXT_RUIZ
++    puts("ruiz-general");puts("ruiz-spd");
++#endif
++#ifdef FEA_NEXT_FALLBACK
++    puts("fallback-native");
++#endif
++#ifdef FEA_NEXT_GROUPED
++    puts("vector-amg-grouped");
++#endif
++#endif
++}
++int main(int argc,char **argv)
++{
++    if(argc==2&&!strcmp(argv[1],"--list")){
++        if(sizeof(LIS_INT)==4&&sizeof(LIS_SCALAR)==8)list_profiles();
++        return 0;
++    }
++#ifdef NEXT_ENABLED
++    if(argc>1&&sizeof(LIS_INT)==4&&sizeof(LIS_SCALAR)==8){
++        int ac=1;char *av[]={argv[0],NULL},**args=av;
++        LIS_INT rc=LIS_ERR_ILL_ARG;
++        if(lis_initialize(&ac,&args))return 2;
++#ifdef FEA_NEXT_SPLIT
++        if(argc==2&&!strcmp(argv[1],"split-import"))rc=split_demo();else
++#endif
++#ifdef FEA_NEXT_STRUCTURAL
++        if(!strcmp(argv[1],"sequence-structural"))rc=structural_demo(argc,argv);else
++#endif
++#ifdef FEA_NEXT_AFFINE
++        if(!strcmp(argv[1],"parametric-csr"))rc=affine_demo(argc,argv);else
++#endif
++#ifdef FEA_NEXT_RUIZ
++        if(argc==3&&(!strcmp(argv[1],"ruiz-general")||!strcmp(argv[1],"ruiz-spd")))
++            rc=ruiz_demo(argv[2],!strcmp(argv[1],"ruiz-spd"));else
++#endif
++#ifdef FEA_NEXT_FALLBACK
++        if(argc==5&&!strcmp(argv[1],"fallback-native")){
++            LIS_INT budget,first;
++            if(positive(argv[3],&budget)&&positive(argv[4],&first))
++                rc=fallback_demo(argv[2],budget,first);
++        }else
++#endif
++#ifdef FEA_NEXT_GROUPED
++        if(argc==4&&!strcmp(argv[1],"vector-amg-grouped"))rc=grouped_demo(argv[2],argv[3]);else
++#endif
++        {fprintf(stderr,"unknown or unavailable profile; see --list and README\n");}
++        if(lis_finalize())return 2;
++        return rc==LIS_SUCCESS?0:(rc==LIS_BREAKDOWN||rc==LIS_MAXITER)?10:2;
++    }
++#endif
++    fprintf(stderr,"No enabled compatible experimental profile; see --list and README\n");
++    return 2;
++}
+diff --git a/examples/fea_quickstart/fea_rbm.h b/examples/fea_quickstart/fea_rbm.h
+new file mode 100644
+--- /dev/null
++++ b/examples/fea_quickstart/fea_rbm.h
+@@ -0,0 +1,96 @@
++/* Optional application-side FEA helpers; follows the LIS BSD license.
++ * No LIS dependency, no installed ABI change. C99.
++ */
++#ifndef FEA_RBM_H
++#define FEA_RBM_H
++#include <stddef.h>
++#include <stdint.h>
++#include <stdlib.h>
++#include <math.h>
++
++#define FEA_RBM_MAX 6
++/* Return codes: 0 success, 1 invalid argument, 2 allocation failure.
++ * xyz: nnodes*dim coordinates, row: same shape; -1 means eliminated DOF.
++ * Remaining unmapped equations (e.g. multipliers) receive zero.
++ * On success *basis owns a mode-major allocation of up to 6*n doubles.
++ * The caller frees it. Rank-zero is valid. Outputs cleared on failure.
++ * Only translational nodal DOFs; no shell/beam rotations or MPC transform.
++ */
++static int fea_rbm_build(size_t n, size_t nnodes, int dim,
++                         const double *xyz, const int64_t *row,
++                         double **basis, size_t *rank)
++{
++    size_t i,j,k,m,d,slots,r=0;
++    double lo[3],hi[3],center[3],scale=0.0,*q=NULL;
++    unsigned char *seen=NULL;
++    if(!basis || !rank) return 1;
++    *basis=NULL; *rank=0;
++    if(!n || !nnodes || (dim!=2 && dim!=3) || !xyz || !row ||
++       nnodes>SIZE_MAX/(size_t)dim ||
++       n>SIZE_MAX/(FEA_RBM_MAX*sizeof(double))) return 1;
++    d=(size_t)dim; slots=nnodes*d;
++    for(j=0;j<d;j++){
++        lo[j]=hi[j]=xyz[j];
++        if(!isfinite(xyz[j])) return 1;
++    }
++    seen=calloc(n,1);
++    if(!seen) return 2;
++    for(i=0;i<slots;i++){
++        double x=xyz[i];
++        j=i%d;
++        if(!isfinite(x) || row[i]<-1 ||
++           (row[i]>=0 && ((uint64_t)row[i]>=n || seen[(size_t)row[i]]))){
++            free(seen); return 1;
++        }
++        if(row[i]>=0) seen[(size_t)row[i]]=1;
++        if(x<lo[j]) lo[j]=x;
++        if(x>hi[j]) hi[j]=x;
++    }
++    free(seen);
++    /* Midpoint and common coordinate scale prevent overflow and improve
++       independence of translations and rotations on shifted meshes. */
++    for(j=0;j<d;j++){
++        center[j]=0.5*lo[j]+0.5*hi[j];
++        scale=fmax(scale,fmax(fabs(lo[j]-center[j]),fabs(hi[j]-center[j])));
++    }
++    if(!isfinite(scale)) return 1;
++    if(scale==0.0) scale=1.0;
++    m=(dim==2)?3:6;
++    q=calloc(m*n,sizeof(*q));
++    if(!q) return 2;
++    for(k=0;k<m;k++){
++        double *v=q+r*n, initial=0.0, norm=0.0;
++        size_t pass,t;
++        for(i=0;i<n;i++) v[i]=0.0;
++        for(i=0;i<nnodes;i++){
++            double x=(xyz[i*d]-center[0])/scale;
++            double y=(xyz[i*d+1]-center[1])/scale;
++            double z=dim==3?(xyz[i*d+2]-center[2])/scale:0.0;
++            double u[3]={0.0,0.0,0.0};
++            if(k<d) u[k]=1.0;
++            else if(dim==2 || k==5){u[0]=-y; u[1]=x;}
++            else if(k==3){u[1]=-z;u[2]=y;}
++            else {u[0]=z;u[2]=-x;}
++            for(j=0;j<d;j++) if(row[i*d+j]>=0)
++                v[(size_t)row[i*d+j]]=u[j];
++        }
++        for(i=0;i<n;i++) initial+=v[i]*v[i];
++        if(initial==0.0) continue;
++        for(pass=0;pass<2;pass++) for(t=0;t<r;t++){
++            double dot=0.0,*w=q+t*n;
++            for(i=0;i<n;i++) dot+=w[i]*v[i];
++            for(i=0;i<n;i++) v[i]-=dot*w[i];
++        }
++        for(i=0;i<n;i++) norm+=v[i]*v[i];
++        /* Relative rank filter; no regularization of dependent modes. */
++        if(norm<=1e-20*initial) continue;
++        if(!isfinite(norm)){free(q);return 1;}
++        norm=sqrt(norm);
++        for(i=0;i<n;i++) v[i]/=norm;
++        r++;
++    }
++    if(!r){free(q);q=NULL;}
++    *basis=q; *rank=r;
++    return 0;
++}
++#endif
+diff --git a/examples/fea_quickstart/fea_typed.c b/examples/fea_quickstart/fea_typed.c
+new file mode 100644
+--- /dev/null
++++ b/examples/fea_quickstart/fea_typed.c
+@@ -0,0 +1,124 @@
++/* Generic typed FEA profile driver: multi-RHS and symmetric modal pencil.
++ * No application-specific numbering or input format. */
++#ifdef HAVE_CONFIG_H
++#include "lis_config.h"
++#endif
++#include "lis.h"
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <math.h>
++#if !defined(USE_MPI) && !defined(USE_COMPLEX) && !defined(_COMPLEX)
++#define TOL 1e-8
++#define TRY(c) do{rc=(c);if(rc!=LIS_SUCCESS){fprintf(stderr,"%s: %lld\n",#c,(long long)rc);goto done;}}while(0)
++enum { PCG, BLOCK_GENERAL, MODAL };
++static int run(int profile,char *path,char *mass,LIS_INT k)
++{
++    LIS_MATRIX A=NULL,B=NULL;
++    LIS_VECTOR b[16]={NULL},x[16]={NULL},d=NULL,r=NULL,truth=NULL;
++    LIS_INT i,j,n,local,nb,lb,rc=0,steps=0,scalar[16]={0},batches=0;
++    LIS_REAL rel[16],physical[16],bn,rn,err;
++    LIS_SCALAR lambda[16],v;
++    double start,wall;
++    int fail=1;
++    if(sizeof(LIS_SCALAR)!=8)return 2;
++    TRY(lis_matrix_create(LIS_COMM_WORLD,&A));TRY(lis_input_matrix(A,path));
++    TRY(lis_matrix_get_size(A,&local,&n));
++    if(n<k||local!=n)goto done;
++    if(profile==MODAL){
++        TRY(lis_matrix_create(LIS_COMM_WORLD,&B));TRY(lis_input_matrix(B,mass));
++        TRY(lis_matrix_get_size(B,&lb,&nb));if(nb!=n||lb!=n)goto done;
++    }
++    TRY(lis_vector_duplicate(A,&r));TRY(lis_vector_duplicate(A,&truth));
++    for(j=0;j<k;j++){
++        TRY(lis_vector_duplicate(A,&x[j]));
++        TRY(lis_vector_duplicate(A,&b[j]));
++        if(profile==MODAL){
++            for(i=0;i<n;i++)TRY(lis_vector_set_value(LIS_INS_VALUE,i,
++                sin(0.37*(i+1)*(j+1))+0.1*cos(0.13*(i+1)*(j+2)),x[j]));
++        }else{
++            for(i=0;i<n;i++)TRY(lis_vector_set_value(LIS_INS_VALUE,i,
++                1.0+0.25*sin(0.13*(i+1)*(j+1)),truth));
++            TRY(lis_matvec(A,truth,b[j]));TRY(lis_vector_set_all(0,x[j]));
++        }
++    }
++    if(profile==PCG){
++        TRY(lis_vector_duplicate(A,&d));TRY(lis_matrix_get_diagonal(A,d));
++        for(i=0;i<n;i++){
++            TRY(lis_vector_get_value(d,i,&v));
++            if(!isfinite((double)v)||v<=0||!isfinite(1.0/v))goto done;
++            TRY(lis_vector_set_value(LIS_INS_VALUE,i,1.0/v,d));
++        }
++    }
++    start=lis_wtime();
++    if(profile==PCG){
++        TRY(lis_solve_block_pcg_diag(A,k,b,x,d,1000,TOL,&steps,scalar,rel));
++    }else if(profile==BLOCK_GENERAL){
++        TRY(lis_solve_block_fgmres(A,k,b,x,1000,32,TOL,NULL,NULL,&steps,&batches,rel));
++    }else{
++        /* Normwise gate supports free-body zero modes; report the
++         * action-relative residual separately without imposing it. */
++        TRY(lis_gesolve_lobpcg_ex(A,B,k,x,300,1e-10,0,NULL,NULL,lambda,rel,physical,&steps));
++    }
++    wall=lis_wtime()-start;
++    if(profile==MODAL){
++        puts("profile,mode,eigenvalue,normwise_residual,action_relative_residual,iterations,wall_s");
++        for(j=0;j<k;j++){
++            if(!isfinite((double)lambda[j])||!isfinite((double)rel[j])||
++               rel[j]>1e-10||!isfinite((double)physical[j]))goto done;
++            printf("modal-lowest,%lld,%.17g,%.17g,%.17g,%lld,%.9g\n",
++                   (long long)j,(double)lambda[j],(double)rel[j],(double)physical[j],(long long)steps,wall);
++        }
++    }else{
++        puts("profile,rhs,relative_residual,relative_forward_error,shared_steps,scalar_steps,arnoldi_batches,wall_s");
++        for(j=0;j<k;j++){
++            TRY(lis_matvec(A,x[j],r));TRY(lis_vector_axpy(-1,b[j],r));
++            TRY(lis_vector_nrm2(b[j],&bn));TRY(lis_vector_nrm2(r,&rn));
++            if(!isfinite((double)bn)||!isfinite((double)rn)||
++               (bn>0?rn/bn:rn)>TOL)goto done;
++            for(i=0;i<n;i++)TRY(lis_vector_set_value(LIS_INS_VALUE,i,
++                1.0+0.25*sin(0.13*(i+1)*(j+1)),truth));
++            TRY(lis_vector_nrm2(truth,&err));TRY(lis_vector_copy(x[j],r));
++            TRY(lis_vector_axpy(-1,truth,r));TRY(lis_vector_nrm2(r,&rn));
++            if(!(err>0)||!isfinite((double)rn))goto done;
++            printf("%s,%lld,%.17g,%.17g,%lld,%lld,%lld,%.9g\n",
++                   profile==PCG?"multi-rhs-spd":"multi-rhs-general",(long long)j,
++                   (double)rel[j],(double)(rn/err),(long long)steps,
++                   (long long)scalar[j],(long long)batches,wall);
++        }
++    }
++    fail=0;
++done:
++    for(j=0;j<k;j++){if(x[j])lis_vector_destroy(x[j]);if(b[j])lis_vector_destroy(b[j]);}
++    if(d)lis_vector_destroy(d);
++    if(r)lis_vector_destroy(r);
++    if(truth)lis_vector_destroy(truth);
++    if(B)lis_matrix_destroy(B);
++    if(A)lis_matrix_destroy(A);
++    return fail;
++}
++int main(int argc,char **argv)
++{
++    int p,rc,ac=1;long k;char *end,*mass=NULL,*av[]={argv[0],NULL},**args=av;
++    if(argc==2&&!strcmp(argv[1],"--list")){
++        puts("multi-rhs-spd\nmulti-rhs-general\nmodal-lowest");return 0;
++    }
++    if(argc<4)goto usage;
++    if(!strcmp(argv[1],"multi-rhs-spd"))p=PCG;
++    else if(!strcmp(argv[1],"multi-rhs-general"))p=BLOCK_GENERAL;
++    else if(!strcmp(argv[1],"modal-lowest"))p=MODAL;
++    else goto usage;
++    if(argc!=(p==MODAL?5:4))goto usage;
++    if(p==MODAL)mass=argv[3];
++    k=strtol(argv[argc-1],&end,10);
++    if(*end||k<1||k>(p==PCG?16:8))goto usage;
++    if(lis_initialize(&ac,&args))return 2;
++    rc=run(p,argv[2],mass,(LIS_INT)k);
++    if(lis_finalize())return 2;
++    return rc;
++usage:
++    fprintf(stderr,"usage: %s multi-rhs-spd|multi-rhs-general A.mtx nrhs\n       %s modal-lowest A.mtx B.mtx nmodes\n",argv[0],argv[0]);return 2;
++}
++#else
++int main(void){return 77;}
++#endif
+diff --git a/examples/fea_quickstart/test_auto.py b/examples/fea_quickstart/test_auto.py
+new file mode 100644
+--- /dev/null
++++ b/examples/fea_quickstart/test_auto.py
+@@ -0,0 +1,67 @@
++"""Policy regression without external datasets or LIS dependency."""
++import contextlib
++import io
++from pathlib import Path
++import subprocess
++from types import SimpleNamespace
++import unittest
++from unittest.mock import patch
++import fea_auto as auto
++
++class PolicyTests(unittest.TestCase):
++    def execute(self, codes, geometry=None, maximum=6):
++        args = SimpleNamespace(bench=Path("fea_bench"), matrix=Path("A.mtx"),
++                               geometry=geometry, timeout=30, memory_mib=256,
++                               max_attempts=maximum)
++        outputs = [subprocess.CompletedProcess([], c, f"out{c}\n", "") for c in codes]
++        with patch.object(auto.subprocess, "run", side_effect=outputs) as runner:
++            with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as log:
++                rc = auto.run(args)
++            profiles = [call.args[0][2] for call in runner.call_args_list]
++            for call in runner.call_args_list:
++                self.assertEqual(call.kwargs["env"]["OMP_NUM_THREADS"], "1")
++                self.assertGreater(call.kwargs["timeout"], 0)
++                self.assertLessEqual(call.kwargs["timeout"], 30)
++            return rc, profiles, out.getvalue(), log.getvalue()
++
++    def test_retry_and_stop_at_success(self):
++        rc, names, out, log = self.execute([10, 10, 0])
++        self.assertEqual((rc, names), (0, ["general", "ilutp-light", "ilutp"]))
++        self.assertEqual(out, "out0\n")
++        self.assertIn("out10", log)
++
++    def test_geometry_path(self):
++        rc, names, _, _ = self.execute([10, 10, 0], Path("geo.txt"))
++        self.assertEqual((rc, names), (0, ["elasticity", "contact-penalty", "ilutp-light"]))
++
++    def test_fatal_does_not_escalate(self):
++        for code in (1, 2, -9, -11):
++            rc, names, out, _ = self.execute([10, code])
++            self.assertEqual((rc, names, out), (auto.FATAL, ["general", "ilutp-light"], ""))
++
++    def test_budget(self):
++        rc, names, _, _ = self.execute([10, 10], maximum=2)
++        self.assertEqual((rc, names), (auto.EXHAUSTED, ["general", "ilutp-light"]))
++
++    def test_timeout(self):
++        args = SimpleNamespace(bench=Path("fea_bench"), matrix=Path("A.mtx"),
++                               geometry=None, timeout=30, memory_mib=256,
++                               max_attempts=6)
++        with patch.object(auto.subprocess, "run", side_effect=subprocess.TimeoutExpired("bench", 30)) as runner:
++            with contextlib.redirect_stderr(io.StringIO()):
++                self.assertEqual(auto.run(args), auto.LIMIT)
++            self.assertEqual(runner.call_count, 1)
++
++    def test_memory_limit_in_child(self):
++        import resource
++        import sys
++        child = subprocess.run(
++            [sys.executable, "-c", "import resource; print(resource.getrlimit(resource.RLIMIT_AS)[0])"],
++            text=True, capture_output=True, check=True,
++            preexec_fn=lambda: auto.memory_limit(256*1024**2))
++        soft, hard = resource.getrlimit(resource.RLIMIT_AS)
++        expected = min([256*1024**2] + [v for v in (soft, hard) if v != resource.RLIM_INFINITY])
++        self.assertEqual(int(child.stdout), expected)
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/examples/fea_quickstart/test_next.py b/examples/fea_quickstart/test_next.py
+new file mode 100644
+--- /dev/null
++++ b/examples/fea_quickstart/test_next.py
+@@ -0,0 +1,92 @@
++"""Regression for the opt-in native example driver; no external dependencies."""
++import csv
++import io
++import os
++import re
++from pathlib import Path
++import subprocess
++import tempfile
++import unittest
++
++BIN = Path(__file__).with_name("fea_next")
++def invoke(*args):
++    return subprocess.run([str(BIN), *map(str,args)], text=True,
++                          capture_output=True, timeout=60, check=False)
++
++def matrix(path,n,entries):
++    path.write_text("%%MatrixMarket matrix coordinate real general\n"
++                    + f"{n} {n} {len(entries)}\n"
++                    + "".join(f"{i+1} {j+1} {v}\n" for i,j,v in entries))
++    return path
++
++class NativeExamples(unittest.TestCase):
++    def test_examples(self):
++        listed=invoke("--list")
++        self.assertEqual(listed.returncode,0,listed.stderr)
++        enabled=set(listed.stdout.splitlines())
++        expected=set(os.environ.get("FEA_NEXT_EXPECT","").split())
++        self.assertEqual(enabled,expected)
++        self.assertNotEqual(invoke("not-a-profile").returncode,0)
++        if not enabled:
++            self.assertNotEqual(invoke("split-import").returncode,0)
++            return
++        with tempfile.TemporaryDirectory() as td:
++            p=Path(td)
++            d=matrix(p/"D.mtx",4,[(i,i,i+4) for i in range(4)])
++            e=[(i,i,i+4) for i in range(4)]+[(i,i+1,-1) for i in range(3)]+[(i+1,i,-1) for i in range(3)]
++            a=matrix(p/"A.mtx",4,e)
++            c=matrix(p/"C.mtx",4,[(i,i,1) for i in range(4)]+[(0,3,0.2),(3,0,0.2)])
++            badscale=matrix(p/"S.mtx",4,[(i,i,10.0**(i*6-9)) for i in range(4)])
++            n=256; nodes=n//2
++            entries=[]
++            for i in range(n):
++                j=i%nodes
++                entries.extend([(i,i,4 if i<nodes else 3.5),(i,(i+nodes)%n,0.35)])
++                if j: entries.append((i,i-1,-1))
++                if j+1<nodes: entries.append((i,i+1,-1))
++            vec=matrix(p/"V.mtx",n,entries)
++            groups=p/"groups.txt"
++            groups.write_text(f"{n} {nodes} 2\n"+"".join(
++                f"{i%nodes} {int(i<nodes)} {int(i>=nodes)}\n" for i in range(n)))
++            cases={
++                "split-import": ([],3,[0,1,1]),
++                "sequence-structural": ([32,d,a,a,d],4,[0,1,1,0]),
++                "parametric-csr": ([32,a,d,c,1,2,0,1,4,1],2,[0,1]),
++                "ruiz-general": ([a],1,None),
++                "ruiz-spd": ([badscale],1,None),
++                "fallback-native": ([a,401,1],1,None),
++                "vector-amg-grouped": ([vec,groups],1,[0]),
++            }
++            for name in sorted(enabled):
++                with self.subTest(profile=name):
++                    args,count,actions=cases[name]
++                    result=invoke(name,*args)
++                    self.assertEqual(result.returncode,0,result.stderr+result.stdout)
++                    # LIS Matrix Market input emits a size diagnostic on stdout.
++                    # Remove only that known diagnostic, not arbitrary malformed CSV.
++                    lines=[line for line in result.stdout.splitlines()
++                           if line.strip() and not re.fullmatch(
++                               r"matrix size = \d+ x \d+ \(\d+ nonzero entries\)",line)]
++                    self.assertTrue(lines,result.stdout)
++                    self.assertEqual(lines[0],
++                        "profile,step,nnz,action,iterations,physical_residual,forward_error,wall_s,certified")
++                    rows=list(csv.DictReader(io.StringIO("\n".join(lines))))
++                    self.assertEqual(len(rows),count)
++                    for i,row in enumerate(rows):
++                        self.assertEqual(row["profile"],name)
++                        self.assertEqual(int(row["step"]),i)
++                        self.assertEqual(row["certified"],"1")
++                        self.assertLessEqual(float(row["physical_residual"]),1e-8)
++                        self.assertLess(float(row["forward_error"]),1e-6)
++                    if actions is not None:
++                        self.assertEqual([int(r["action"]) for r in rows],actions)
++                    if name=="sequence-structural":
++                        self.assertNotEqual(rows[0]["nnz"],rows[1]["nnz"])
++                    if name=="parametric-csr":
++                        self.assertEqual(rows[0]["nnz"],rows[1]["nnz"])
++                        self.assertNotEqual(invoke(name,1,a,d,c,1,1,1).returncode,0)
++                    if name=="fallback-native":
++                        self.assertGreater(int(rows[0]["action"]),0)
++                        self.assertNotEqual(invoke(name,a,1,1).returncode,0)
++if __name__=="__main__":
++    unittest.main()
+diff --git a/examples/fea_quickstart/test_profiles.py b/examples/fea_quickstart/test_profiles.py
+new file mode 100644
+--- /dev/null
++++ b/examples/fea_quickstart/test_profiles.py
+@@ -0,0 +1,152 @@
++#!/usr/bin/env python3
++"""Exercise every advertised scalar and typed profile, including output contracts.
++
++Synthetic fixtures verify the example drivers, not production FE performance.
++Run after building fea_bench and fea_typed against the same LIS.
++"""
++import csv
++import io
++import math
++import os
++from pathlib import Path
++import subprocess
++import tempfile
++import unittest
++
++HERE = Path(__file__).resolve().parent
++ENV = dict(os.environ, OMP_NUM_THREADS="1", OMP_DYNAMIC="FALSE")
++
++def matrix(path, n, entries, symmetric=True):
++    kind = "symmetric" if symmetric else "general"
++    with path.open("w") as f:
++        f.write(f"%%MatrixMarket matrix coordinate real {kind}\n")
++        f.write(f"{n} {n} {len(entries)}\n")
++        for i,j,v in entries:
++            f.write(f"{i+1} {j+1} {v:.17g}\n")
++    return str(path)
++
++class Profiles(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls):
++        cls.temp = tempfile.TemporaryDirectory()
++        cls.addClassCleanup(cls.temp.cleanup)
++        p = Path(cls.temp.name)
++        cls.chain = matrix(p/"chain.mtx",32,[(i,i,4) for i in range(32)]+
++                           [(i,i-1,-1) for i in range(1,32)])
++        cls.geo = str(p/"geo.txt")
++        (p/"geo.txt").write_text("2 16\n"+"".join(f"{i} 0 {2*i} {2*i+1}\n" for i in range(16)))
++        cls.kkt = matrix(p/"kkt.mtx",4,[(0,0,4),(1,1,5),(1,0,-1),
++                         (2,0,1),(2,1,-1),(2,2,-0.5),(3,1,1),(3,3,-0.4)])
++        cls.general = matrix(p/"general.mtx",4,[(0,0,4),(0,1,-0.5),(1,0,-1),
++                             (1,1,5),(2,2,6),(2,3,0.3),(3,2,-0.8),(3,3,7)],False)
++        cls.stiffness = matrix(p/"stiffness.mtx",4,[(i,i,d) for i,d in enumerate([4,10,18,28])])
++        cls.mass = matrix(p/"mass.mtx",4,[(i,i,d) for i,d in enumerate([1,2,3,4])])
++        # General numerical values, symmetric sparsity. Reverse coordinate
++        # order to force unsorted rows in the Matrix Market CSR reader.
++        entries = [(i,i,5+i/32) for i in range(32)]+[(i,i-1,-1.2) for i in range(1,32)]+[(i-1,i,-0.6) for i in range(1,32)]
++        cls.unsorted = matrix(p/"unsorted.mtx",32,sorted(entries,reverse=True),False)
++        cls.sorted = matrix(p/"sorted.mtx",32,sorted(entries),False)
++        cls.duplicate = matrix(p/"duplicate.mtx",2,[(0,0,4),(1,1,5),(0,1,-1),(0,1,-2),(1,0,-1)],False)
++        cls.asymmetric_pattern = matrix(p/"asym_pattern.mtx",2,[(0,0,4),(1,1,5),(0,1,-1)],False)
++
++    def invoke(self, tool, *args, expected=0):
++        result = subprocess.run([str(HERE/tool),*map(str,args)],
++                                capture_output=True,text=True,env=ENV,timeout=45)
++        if expected is None:
++            self.assertNotEqual(result.returncode,0,result.stdout+result.stderr)
++        else:
++            self.assertEqual(result.returncode,expected,result.stdout+result.stderr)
++        return result.stdout
++
++    def records(self, output, header, profile, count):
++        # LIS may print matrix-size diagnostics before the CSV header.
++        rows = output.splitlines()
++        heads = [i for i,line in enumerate(rows) if line.startswith(header)]
++        self.assertEqual(len(heads),1,output)
++        data = list(csv.DictReader(io.StringIO("\n".join(
++            [rows[heads[0]]]+[line for line in rows[heads[0]+1:] if line.startswith(profile+",")]))))
++        self.assertEqual(len(data),count,output)
++        self.assertTrue(all(None not in row and None not in row.values() for row in data),output)
++        return data
++
++    def test_all_scalar(self):
++        cases = {}
++        for profile in ("spd","spd-ssor","spd-amg"):
++            cases[profile] = (self.chain,(),1)
++        for profile in ("general","ilutp","ilutp-light","ilutp-strong","ilutp-max",
++                        "general-low-memory","general-fp32"):
++            cases[profile] = (self.general,(),1)
++        for profile in ("elasticity","balanced","contact-penalty"):
++            cases[profile] = (self.chain,(self.geo,),1)
++        for profile in ("symmetric-indefinite","indefinite-robust"):
++            cases[profile] = (self.kkt,(),1)
++        for profile in ("saddle-point","saddle-point-small"):
++            cases[profile] = (self.kkt,("2",),1)
++        for profile in ("sequence-jacobi","sequence-recycle","sequence-amg",
++                        "sequence-symbolic","sequence-symbolic-adaptive"):
++            cases[profile] = (self.chain,(),3)
++        cases["sequence"] = (self.chain,(self.geo,),3)
++        names = [l.split("\t")[0] for l in self.invoke("fea_bench","--list").splitlines()]
++        self.assertCountEqual(names,cases)
++        for profile,(path,extra,count) in cases.items():
++            with self.subTest(profile=profile):
++                rows = self.records(self.invoke("fea_bench",path,profile,*extra),
++                                    "profile,n,nnz,",profile,count)
++                for row in rows:
++                    self.assertEqual(row["certified"],"1")
++                    self.assertEqual(row["status"],"0")
++                    self.assertLessEqual(float(row["relative_residual"]),1e-8)
++                    self.assertTrue(math.isfinite(float(row["relative_forward_error"])))
++                    if profile in ("spd-amg","sequence-amg"):
++                        self.assertEqual(row["rank"],"1")
++                print(f"PROFILE PASS {profile} rows={count}",flush=True)
++
++    def test_all_typed(self):
++        names = self.invoke("fea_typed","--list").splitlines()
++        self.assertCountEqual(names,["multi-rhs-spd","multi-rhs-general","modal-lowest"])
++        for profile,path in (("multi-rhs-spd",self.chain),("multi-rhs-general",self.general)):
++            with self.subTest(profile=profile):
++                rows = self.records(self.invoke("fea_typed",profile,path,2),"profile,rhs,",profile,2)
++                for j,row in enumerate(rows):
++                    self.assertEqual(int(row["rhs"]),j)
++                    self.assertLessEqual(float(row["relative_residual"]),1e-8)
++                    self.assertLess(float(row["relative_forward_error"]),1e-6)
++                print(f"PROFILE PASS {profile} rows=2",flush=True)
++        rows = self.records(self.invoke("fea_typed","modal-lowest",self.stiffness,self.mass,2),
++                            "profile,mode,","modal-lowest",2)
++        for j,(row,want) in enumerate(zip(rows,[4.0,5.0])):
++            self.assertEqual(int(row["mode"]),j)
++            self.assertAlmostEqual(float(row["eigenvalue"]),want,places=7)
++            self.assertLessEqual(float(row["normwise_residual"]),1e-10)
++            self.assertTrue(math.isfinite(float(row["action_relative_residual"])))
++        print("PROFILE PASS modal-lowest eigenvalues=4,5",flush=True)
++
++    def test_symbolic_input_order(self):
++        for profile in ("sequence-symbolic","sequence-symbolic-adaptive"):
++            for path in (self.sorted,self.unsorted):
++                with self.subTest(profile=profile,path=path):
++                    rows = self.records(self.invoke("fea_bench",path,profile),
++                                        "profile,n,nnz,",profile,3)
++                    for row in rows:
++                        self.assertEqual(row["certified"],"1")
++                        self.assertLessEqual(float(row["relative_residual"]),1e-8)
++                        self.assertLess(float(row["relative_forward_error"]),1e-6)
++            for path in (self.duplicate,self.asymmetric_pattern):
++                with self.subTest(profile=profile,rejected=path):
++                    self.invoke("fea_bench",path,profile,expected=None)
++
++    def test_invalid_args(self):
++        for profile,extra in (("balanced",()),("saddle-point",()),
++                              ("saddle-point",("0",)),("saddle-point",("4",)),
++                              ("saddle-point",("2x",)),("general",("unexpected",)),
++                              ("unknown",())):
++            with self.subTest(profile=profile,extra=extra):
++                self.invoke("fea_bench",self.kkt,profile,*extra,expected=2)
++        for args in (("modal-lowest",self.stiffness,self.mass,9),
++                     ("multi-rhs-spd",self.chain,17),
++                     ("multi-rhs-general",self.general,0)):
++            self.invoke("fea_typed",*args,expected=2)
++        self.invoke("fea_typed","modal-lowest",self.stiffness,self.chain,2,expected=None)
++
++if __name__=="__main__":
++    unittest.main(verbosity=2)
+diff --git a/examples/fea_quickstart/test_rbm.c b/examples/fea_quickstart/test_rbm.c
+new file mode 100644
+--- /dev/null
++++ b/examples/fea_quickstart/test_rbm.c
+@@ -0,0 +1,52 @@
++/* Standalone geometry regression; no LIS build required. */
++#include "fea_rbm.h"
++#include <stdio.h>
++#define CHECK(c) do { if(!(c)){fprintf(stderr,"line %d: %s\n",__LINE__,#c);return 1;} } while(0)
++static int orthogonal(const double *q,size_t n,size_t rank){
++    size_t i,j,k;
++    for(i=0;i<rank;i++)for(j=0;j<rank;j++){
++        double s=0;
++        for(k=0;k<n;k++)s+=q[i*n+k]*q[j*n+k];
++        if(fabs(s-(i==j?1.0:0.0))>1e-12)return 0;
++    }
++    return 1;
++}
++int main(void){
++    double *q=NULL,*r=NULL;
++    size_t rank=0,rank2=0,i;
++    double triangle[]={0,0,2,0,0,1};
++    double shifted[]={1000,-100,1006,-100,1000,-97};
++    int64_t rows2[]={0,1,2,3,4,5};
++    double tetra[]={0,0,0,1,0,0,0,1,0,0,0,1};
++    int64_t rows3[]={0,1,2,3,4,5,6,7,8,9,10,11};
++    double line[]={0,0,0,1,0,0};
++    int64_t eliminated[]={-1,-1,-1,-1,-1,-1};
++    int64_t reduced[]={-1,-1,1,-1,-1,3};
++    int64_t duplicate[]={0,1,0,3,4,5};
++    int64_t outside[]={0,1,2,3,4,6};
++    CHECK(fea_rbm_build(6,3,2,triangle,rows2,&q,&rank)==0);
++    CHECK(rank==3 && orthogonal(q,6,rank));
++    CHECK(fea_rbm_build(6,3,2,shifted,rows2,&r,&rank2)==0);
++    CHECK(rank2==rank && orthogonal(r,6,rank2));
++    for(i=0;i<rank*6;i++)CHECK(fabs(q[i]-r[i])<1e-12);
++    free(q);free(r);q=r=NULL;
++    CHECK(fea_rbm_build(13,4,3,tetra,rows3,&q,&rank)==0);
++    CHECK(rank==6 && orthogonal(q,13,rank));
++    for(i=0;i<rank;i++)CHECK(q[i*13+12]==0);
++    free(q);q=NULL;
++    CHECK(fea_rbm_build(6,2,3,line,rows3,&q,&rank)==0);
++    CHECK(rank==5 && orthogonal(q,6,rank));
++    free(q);q=NULL;
++    CHECK(fea_rbm_build(4,3,2,triangle,reduced,&q,&rank)==0);
++    CHECK(rank==2 && orthogonal(q,4,rank));
++    for(i=0;i<rank;i++)CHECK(q[i*4]==0 && q[i*4+2]==0);
++    free(q);q=NULL;
++    CHECK(fea_rbm_build(6,3,2,triangle,eliminated,&q,&rank)==0);
++    CHECK(!q && rank==0);
++    CHECK(fea_rbm_build(6,3,2,triangle,duplicate,&q,&rank)==1 && !q && !rank);
++    CHECK(fea_rbm_build(6,3,2,triangle,outside,&q,&rank)==1 && !q && !rank);
++    triangle[0]=NAN;
++    CHECK(fea_rbm_build(6,3,2,triangle,rows2,&q,&rank)==1 && !q && !rank);
++    puts("FEA RBM tests passed");
++    return 0;
++}

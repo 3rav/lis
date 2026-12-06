@@ -1,0 +1,694 @@
+diff --git a/.github/workflows/fea-csr-operators.yml b/.github/workflows/fea-csr-operators.yml
+new file mode 100644
+--- /dev/null
++++ b/.github/workflows/fea-csr-operators.yml
+@@ -0,0 +1,61 @@
++name: FEA native CSR operators
++on:
++  push:
++    branches: [pr-fea-csr-operators]
++  pull_request:
++    paths:
++      - 'include/lis.h'
++      - 'include/lis_matrix_split_view.h'
++      - 'src/matrix/lis_matrix_csr.c'
++      - 'src/matrix/lis_matrix_split_view_i64.c'
++      - 'test/testsplitview*.c'
++      - 'test/testmatrixgeneration.c'
++      - '.github/workflows/fea-csr-operators.yml'
++  workflow_dispatch:
++permissions:
++  contents: read
++jobs:
++  regression:
++    runs-on: ubuntu-latest
++    timeout-minutes: 20
++    strategy:
++      fail-fast: false
++      matrix:
++        include:
++          - mode: serial
++            flags: ''
++            cflags: '-O2 -g'
++            ldflags: ''
++          - mode: openmp
++            flags: '--enable-omp'
++            cflags: '-O2 -g'
++            ldflags: '-fopenmp'
++          - mode: sanitizer
++            flags: ''
++            cflags: '-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer'
++            ldflags: '-fsanitize=address,undefined -no-pie'
++    env:
++      OMP_NUM_THREADS: 4
++      OMP_DYNAMIC: 'FALSE'
++      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
++      UBSAN_OPTIONS: halt_on_error=1
++      CFLAGS: ${{ matrix.cflags }}
++      LDFLAGS: ${{ matrix.ldflags }}
++      FLAGS: ${{ matrix.flags }}
++    steps:
++      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
++      - name: Configure and build
++        run: |
++          ./configure --enable-test --disable-mpi --disable-fortran --disable-f90 --disable-saamg $FLAGS
++          make -j2
++      - name: Direct split import and persistent affine CSR regressions
++        run: |
++          set -o pipefail
++          test/testsplitview
++          test/testsplitviewi64
++          test/testsplitviewreal64 | tee direct-split.log
++          grep -q '^DIRECT_SPLIT_CSR .*PASS$' direct-split.log
++          test/testmatrixgeneration | tee affine.log
++          grep -q '^CSR_AFFINE .*PASS$' affine.log
++          test/testmatrixmaterialize
++          test/testmatrixoperatorlifecycle
+diff --git a/doc/parametric-csr.md b/doc/parametric-csr.md
+new file mode 100644
+--- /dev/null
++++ b/doc/parametric-csr.md
+@@ -0,0 +1,23 @@
++# Persistent affine CSR combinations (experimental)
++
++A native assembled CSR for a fixed union of sparse patterns can represent A = sum(alpha[k] * A[k]), for example stiffness, mass and damping, without rebuilding the structure when coefficients change. This is complementary to the existing matrix-free two-operand operator. It supports one to eight terms with distinct sparsity patterns and the same physical equation order.
++
++```c
++LIS_MATRIX terms[3] = {K, M, C};
++LIS_SCALAR alpha[3] = {1, a0, a1};
++LIS_CSR_AFFINE plan = NULL;
++LIS_MATRIX A = NULL;
++/* Check every return code. */
++lis_csr_affine_create(3, terms, alpha, entry_limit, &plan, &A);
++/* After a parameter change or numerical update of operands: */
++alpha[1] = next_a0; alpha[2] = next_a1;
++lis_csr_affine_update(plan, alpha);
++/* Use A with native CSR solvers. Reset/destroy dependent solver state first. */
++lis_csr_affine_destroy(plan);
++```
++
++The plan owns A, the input-entry-to-union-entry maps and one numerical scratch buffer; A is borrowed and must not be destroyed separately. The operand matrix objects and their arrays are borrowed and must remain alive until plan destruction; coefficients are read only for the duration of a call. Operand values may change, but a structural-generation change or incompatible pattern requires a new plan. The caller must preserve equation numbering and publish operand changes normally. Do not modify the output pattern, replace its storage or use concurrent calls. Use unscaled, unsplit matrices; if a solver creates derived split/diagonal storage, retire it or rebuild the plan before an update.
++
++Creation uses a bounded sorted k-way union, with zero coefficients retaining their structural entries. Each update verifies the source patterns and target and accumulates into preallocated scratch. Nonfinite input or intermediate overflow, pattern mismatch and generation exhaustion fail before publishing new values. The output structure and array addresses remain unchanged; successful updates advance only its value generation. The limit caps union entries, not total memory: maps cost one LIS_INT per source entry, scratch one LIS_SCALAR per union entry. The initial implementation is real-double, int32, non-MPI, sorted assembled CSR, no Fortran bindings. Large per-term accumulation is OpenMP parallel; no measured performance claim yet.
++
++The regression in testmatrixgeneration checks three terms, two different patterns, exact union cap, coefficient changes including all-zero, operand numeric changes, comparison against independent matvecs, stable allocations and generations, and atomic rejection of bad inputs.
+diff --git a/doc/split-csr-import.md b/doc/split-csr-import.md
+new file mode 100644
+--- /dev/null
++++ b/doc/split-csr-import.md
+@@ -0,0 +1,24 @@
++# Direct split-triangular CSR import (experimental)
++
++The existing immutable split-triangular topology is a reusable mapping from strict-lower column storage (0- or 1-based, with native or signed-64-bit index input) to sorted full CSR. The new real64 functions in `lis_matrix_split_view.h` use that mapping directly, without USER row callbacks or generic CSR materialization.
++
++```c
++LIS_MATRIX_SPLIT_TRIANGULAR_TOPOLOGY topology = NULL;
++LIS_MATRIX A = NULL;
++/* Check every return code in production. */
++lis_matrix_create_split_triangular_topology_i64(n, nz, ptr, index, 1, &topology);
++lis_matrix_create_split_triangular_csr_real64(LIS_COMM_WORLD, topology,
++    diagonal, lower, upper, &A);
++/* After a fixed-pattern numerical update, between solver calls: */
++lis_matrix_split_triangular_csr_set_values_real64(topology,
++    diagonal_next, lower_next, upper_next, A);
++/* Retire solver state before destroying A. */
++lis_matrix_destroy(A);
++lis_matrix_split_triangular_topology_destroy(topology);
++```
++
++The CSR matrix owns its independent native arrays. The caller retains topology for subsequent refresh, not for matrix lifetime. Numerical arrays must not overlap CSR storage and must remain stable during each call. A NULL upper array mirrors lower values, without conjugation. Update verifies the exact CSR structure and finite real64 inputs before any writes; it does not allocate, change CSR addresses or advance structure generation. The value generation is advanced exactly once. Large fills use OpenMP when available. Derived split/diagonal caches, scaling and external CSR storage are rejected; callers must manage solver lifetime and incompatible cached factors. This initial API is non-MPI only. No distributed or Fortran wrapper is added.
++
++The existing shared USER view is still preferable for zero-copy matrix-vector operations. The direct CSR path is for native CSR preconditioners and solver sequences. It trades a native value copy and independent CSR structure for bypassing generic row callbacks. There is no measured speedup claim yet; the exact pattern and finite-input checks remain O(n+nnz).
++
++Regression: existing `testsplitviewreal64` covers direct import, one-based i64 structure, general/symmetric values, diagonal-only cases, pointer and generation stability, validation failures and ownership.
+diff --git a/include/lis.h b/include/lis.h
+--- a/include/lis.h
++++ b/include/lis.h
+@@ -1596,6 +1596,20 @@ extern LIS_INT lis_vector_export_real64_tolerant(
+      * reset any solver sequence that retains it. Matrix generations are
+      * object-local, not lifetime identifiers. See ilutp-symbolic.md. */
+ 	extern LIS_INT lis_matrix_csr_union_step(LIS_MATRIX old,LIS_MATRIX current,LIS_INT limit,LIS_MATRIX *replacement,LIS_INT *added);
++    /* Fixed-pattern affine CSR plan; owns the returned matrix and scratch.
++     * Operands are borrowed and their structure must remain unchanged.
++     * Real double, int32, non-MPI, sorted assembled unsplit CSR only.
++     * Reset/destroy dependent solver state before destroying the plan.
++     * See parametric-csr.md for lifetime and update constraints. */
++    #define LIS_CSR_AFFINE_MAX_TERMS 8
++    typedef struct LIS_CSR_AFFINE_STRUCT *LIS_CSR_AFFINE;
++    extern LIS_INT lis_csr_affine_create(LIS_INT count, LIS_MATRIX operands[],
++        const LIS_SCALAR coefficients[], LIS_INT entry_limit,
++        LIS_CSR_AFFINE *plan, LIS_MATRIX *matrix);
++    extern LIS_INT lis_csr_affine_update(LIS_CSR_AFFINE plan,
++        const LIS_SCALAR coefficients[]);
++    extern void lis_csr_affine_destroy(LIS_CSR_AFFINE plan);
++
+     /*
+      * Attach application-owned CSR storage.
+      * LIS borrows ptr, index, and value and never frees those arrays.
+diff --git a/include/lis_matrix_split_view.h b/include/lis_matrix_split_view.h
+--- a/include/lis_matrix_split_view.h
++++ b/include/lis_matrix_split_view.h
+@@ -155,6 +155,36 @@ LIS_INT lis_matrix_split_triangular_shared_view_set_values_real64(
+     const double lower_values[],
+     const double upper_values[]);
+ 
++/*
++ * Direct owned CSR import from the same immutable split topology.
++ * Real64 input values are copied to native LIS_SCALAR storage. The matrix
++ * owns its CSR arrays independently of the topology and caller arrays.
++ * upper_values==NULL mirrors the strict lower coefficients (not conjugated).
++ * Inputs must be finite, stable and nonoverlapping with target CSR storage.
++ * Single-process non-MPI builds only; no automatic scaling or factor reuse.
++ * On error create leaves *A NULL.
++ */
++LIS_INT lis_matrix_create_split_triangular_csr_real64(
++    LIS_Comm comm, LIS_MATRIX_SPLIT_TRIANGULAR_TOPOLOGY topology,
++    const double diag[], const double lower_values[],
++    const double upper_values[], LIS_MATRIX *A);
++
++/*
++ * Refresh values in an assembled owned, unsplit, unscaled CSR with exactly
++ * this topology. The caller retains the topology for subsequent updates.
++ * No allocation or row callback: validate the entire pattern and all input
++ * values first, then overwrite the existing CSR values and advance only its
++ * value generation. Reject derived split/diagonal caches; retire those or
++ * recreate the matrix before updating. Caller must reset any solver state
++ * that retains incompatible storage, and must not mutate concurrently.
++ * The symmetric/asymmetric choice may change without changing the pattern.
++ * Validation failure leaves the matrix unchanged.
++ */
++LIS_INT lis_matrix_split_triangular_csr_set_values_real64(
++    LIS_MATRIX_SPLIT_TRIANGULAR_TOPOLOGY topology,
++    const double diag[], const double lower_values[],
++    const double upper_values[], LIS_MATRIX A);
++
+ void lis_matrix_split_triangular_topology_destroy(
+     LIS_MATRIX_SPLIT_TRIANGULAR_TOPOLOGY topology);
+ 
+diff --git a/src/matrix/lis_matrix_csr.c b/src/matrix/lis_matrix_csr.c
+--- a/src/matrix/lis_matrix_csr.c
++++ b/src/matrix/lis_matrix_csr.c
+@@ -2311,3 +2311,181 @@ LIS_INT lis_matrix_csr_union_step(LIS_MATRIX old,LIS_MATRIX current,LIS_INT limi
+     return err;
+ #endif
+ }
++
++/* Persistent source-entry -> union-entry maps for affine combinations.
++ * Numeric updates use one preallocated scratch buffer, then commit. */
++struct LIS_CSR_AFFINE_STRUCT
++{
++    LIS_INT count;
++    LIS_MATRIX operands[LIS_CSR_AFFINE_MAX_TERMS],matrix;
++    LIS_INT *map[LIS_CSR_AFFINE_MAX_TERMS];
++    LIS_INT nnz[LIS_CSR_AFFINE_MAX_TERMS],entries,n;
++    LIS_UNSIGNED_INT sg[LIS_CSR_AFFINE_MAX_TERMS],target_sg;
++    LIS_SCALAR *scratch;
++};
++
++void lis_csr_affine_destroy(LIS_CSR_AFFINE p)
++{
++    LIS_INT k;
++    if(!p)return;
++    for(k=0;k<p->count;k++)lis_free(p->map[k]);
++    lis_free(p->scratch);
++    if(p->matrix)lis_matrix_destroy(p->matrix);
++    lis_free(p);
++}
++
++#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
++/* Bounded k-way merge, first count, then build sorted CSR and maps.
++ * Zero coefficients do not remove structural entries. */
++static LIS_INT csr_affine_merge(LIS_CSR_AFFINE p,LIS_INT limit,
++    LIS_INT *ptr,LIS_INT *index)
++{
++    LIS_INT i,k,col,nz=0,pos[LIS_CSR_AFFINE_MAX_TERMS],end[LIS_CSR_AFFINE_MAX_TERMS];
++    if(ptr)ptr[0]=0;
++    for(i=0;i<p->n;i++)
++    {
++        for(k=0;k<p->count;k++){
++            pos[k]=p->operands[k]->ptr[i];
++            end[k]=p->operands[k]->ptr[i+1];
++        }
++        for(;;)
++        {
++            col=p->n;
++            for(k=0;k<p->count;k++)
++                if(pos[k]<end[k] && p->operands[k]->index[pos[k]]<col)
++                    col=p->operands[k]->index[pos[k]];
++            if(col==p->n)break;
++            if(nz==limit)return -1;
++            if(index)index[nz]=col;
++            for(k=0;k<p->count;k++)
++                if(pos[k]<end[k] && p->operands[k]->index[pos[k]]==col)
++                {
++                    if(index)p->map[k][pos[k]]=nz;
++                    pos[k]++;
++                }
++            nz++;
++        }
++        if(ptr)ptr[i+1]=nz;
++    }
++    return nz;
++}
++#endif
++
++#undef __FUNC__
++#define __FUNC__ "lis_csr_affine_update"
++LIS_INT lis_csr_affine_update(LIS_CSR_AFFINE p,const LIS_SCALAR coefficients[])
++{
++#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX)
++    (void)p;(void)coefficients;return LIS_ERR_NOT_IMPLEMENTED;
++#else
++    LIS_MATRIX A,B;
++    LIS_INT i,j,k,m,err;
++    LIS_SCALAR v,alpha[LIS_CSR_AFFINE_MAX_TERMS];
++    if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8)return LIS_ERR_NOT_IMPLEMENTED;
++    if(!p || !coefficients)return LIS_ERR_ILL_ARG;
++    A=p->matrix;
++    if(!lis_union_valid_csr(A) || A->n!=p->n || A->nnz!=p->entries ||
++       A->structure_generation!=p->target_sg ||
++       A->value_generation==(LIS_UNSIGNED_INT)-1 ||
++       A->csr_external || !A->is_destroy || A->is_fallocated)
++        return LIS_ERR_ILL_ARG;
++    for(k=0;k<p->count;k++)
++    {
++        alpha[k]=coefficients[k];
++        B=p->operands[k];
++        if(!isfinite((double)alpha[k]) || !lis_union_valid_csr(B) ||
++           B->n!=p->n || B->nnz!=p->nnz[k] ||
++           B->structure_generation!=p->sg[k] || lis_union_storage_overlaps(A,B))
++            return LIS_ERR_ILL_ARG;
++        /* Also detect an unannounced pattern edit, not just generation changes. */
++        for(i=0;i<p->n;i++)
++            for(j=B->ptr[i];j<B->ptr[i+1];j++)
++            {
++                m=p->map[k][j];
++                if(m<A->ptr[i] || m>=A->ptr[i+1] ||
++                   A->index[m]!=B->index[j])return LIS_ERR_ILL_ARG;
++            }
++    }
++    memset(p->scratch,0,(size_t)p->entries*sizeof(*p->scratch));
++    for(k=0;k<p->count;k++)
++    {
++        B=p->operands[k];
++        if(alpha[k]==0)continue;
++        /* Each input pattern is unique within rows, hence its map is
++         * injective; contributions from distinct terms are ordered. */
++#ifdef _OPENMP
++#pragma omp parallel for private(m,v) schedule(static) if(B->nnz>=65536)
++#endif
++        for(j=0;j<B->nnz;j++)
++        {
++            m=p->map[k][j];
++            v=alpha[k]*B->value[j];
++            p->scratch[m]+=v;
++        }
++    }
++    for(j=0;j<p->entries;j++)
++        if(!isfinite((double)p->scratch[j]))return LIS_ERR_ILL_ARG;
++    err=lis_matrix_mark_values_changed(A);if(err)return err;
++    memcpy(A->value,p->scratch,(size_t)p->entries*sizeof(*A->value));
++    return LIS_SUCCESS;
++#endif
++}
++
++#undef __FUNC__
++#define __FUNC__ "lis_csr_affine_create"
++LIS_INT lis_csr_affine_create(LIS_INT count,LIS_MATRIX operands[],
++    const LIS_SCALAR coefficients[],LIS_INT entry_limit,
++    LIS_CSR_AFFINE *out,LIS_MATRIX *matrix)
++{
++    if(!out || !matrix)return LIS_ERR_ILL_ARG;
++    *out=NULL;*matrix=NULL;
++#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX)
++    (void)count;(void)operands;(void)coefficients;(void)entry_limit;
++    return LIS_ERR_NOT_IMPLEMENTED;
++#else
++    LIS_CSR_AFFINE p=NULL;
++    LIS_INT k,n,entries,err,*ptr=NULL,*index=NULL;
++    LIS_SCALAR *value=NULL;
++    if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8)return LIS_ERR_NOT_IMPLEMENTED;
++    if(count<=0 || count>LIS_CSR_AFFINE_MAX_TERMS || !operands ||
++       !coefficients || entry_limit<=0 || !lis_union_valid_csr(operands[0]))
++        return LIS_ERR_ILL_ARG;
++    n=operands[0]->n;
++    for(k=0;k<count;k++)
++        if(!lis_union_valid_csr(operands[k]) || operands[k]->n!=n ||
++           !isfinite((double)coefficients[k]))return LIS_ERR_ILL_ARG;
++    p=lis_malloc(sizeof(*p),"affine CSR plan");
++    if(!p)return LIS_OUT_OF_MEMORY;
++    memset(p,0,sizeof(*p));p->count=count;p->n=n;
++    for(k=0;k<count;k++){
++        p->operands[k]=operands[k];
++        p->nnz[k]=operands[k]->nnz;
++        p->sg[k]=operands[k]->structure_generation;
++    }
++    entries=csr_affine_merge(p,entry_limit,NULL,NULL);
++    if(entries<=0){err=LIS_OUT_OF_MEMORY;goto done;}
++    p->entries=entries;
++    if((size_t)entries>SIZE_MAX/sizeof(*value)){err=LIS_OUT_OF_MEMORY;goto done;}
++    for(k=0;k<count;k++){
++        p->map[k]=lis_malloc((size_t)p->nnz[k]*sizeof(*p->map[k]),"affine CSR map");
++        if(!p->map[k]){err=LIS_OUT_OF_MEMORY;goto done;}
++    }
++    p->scratch=lis_malloc((size_t)entries*sizeof(*p->scratch),"affine CSR scratch");
++    if(!p->scratch){err=LIS_OUT_OF_MEMORY;goto done;}
++    err=lis_matrix_create(LIS_COMM_WORLD,&p->matrix);if(err)goto done;
++    err=lis_matrix_set_size(p->matrix,0,n);if(err)goto done;
++    err=lis_matrix_malloc_csr(n,entries,&ptr,&index,&value);if(err)goto done;
++    if(csr_affine_merge(p,entries,ptr,index)!=entries){err=LIS_ERR_ILL_ARG;goto done;}
++    memset(value,0,(size_t)entries*sizeof(*value));
++    err=lis_matrix_set_csr(entries,ptr,index,value,p->matrix);if(err)goto done;
++    ptr=NULL;index=NULL;value=NULL;
++    err=lis_matrix_assemble(p->matrix);if(err)goto done;
++    p->matrix->is_sorted=LIS_TRUE;p->target_sg=p->matrix->structure_generation;
++    err=lis_csr_affine_update(p,coefficients);if(err)goto done;
++    *matrix=p->matrix;*out=p;p=NULL;
++done:
++    lis_free(ptr);lis_free(index);lis_free(value);
++    lis_csr_affine_destroy(p);
++    return err;
++#endif
++}
+diff --git a/src/matrix/lis_matrix_split_view_i64.c b/src/matrix/lis_matrix_split_view_i64.c
+--- a/src/matrix/lis_matrix_split_view_i64.c
++++ b/src/matrix/lis_matrix_split_view_i64.c
+@@ -13,6 +13,7 @@
+ #endif
+ 
+ #include <limits.h>
++#include <math.h>
+ #include <stdint.h>
+ #include <stddef.h>
+ #include <string.h>
+@@ -894,3 +895,112 @@ lis_matrix_create_split_triangular_view_i64(
+     lis_free(ptr_lis);
+     return err;
+ }
++
++/* Direct split-topology -> owned CSR path. Reuse row_src rather than
++ * routing each row through the generic USER materialization machinery. */
++#ifndef USE_MPI
++static LIS_INT split_csr_check_values(
++    LIS_MATRIX_SPLIT_TRIANGULAR_TOPOLOGY t,
++    const double *diag,const double *lower,const double *upper)
++{
++    LIS_INT i;
++    if(!t || t->refs<=0 || t->n<=0 || !diag ||
++       (t->nnz>0 && !lower))return LIS_ERR_ILL_ARG;
++    for(i=0;i<t->n;i++)if(!isfinite(diag[i]))return LIS_ERR_ILL_ARG;
++    for(i=0;i<t->nnz;i++)
++        if(!isfinite(lower[i]) || (upper && !isfinite(upper[i])))
++            return LIS_ERR_ILL_ARG;
++    return LIS_SUCCESS;
++}
++
++static void split_csr_fill_values(
++    LIS_MATRIX_SPLIT_TRIANGULAR_TOPOLOGY t,
++    const double *diag,const double *lower,const double *upper,
++    LIS_SCALAR *value)
++{
++    LIS_INT p,entries=t->row_ptr[t->n];
++    const double *u=upper?upper:lower;
++#ifdef _OPENMP
++#pragma omp parallel for schedule(static) if(entries>=65536)
++#endif
++    for(p=0;p<entries;p++)
++    {
++        LIS_INT src=t->row_src[p];
++        value[p]=(LIS_SCALAR)(src<0?diag[-(src+1)]:
++            src<=t->nnz?lower[src-1]:u[src-t->nnz-1]);
++    }
++}
++#endif
++
++#undef __FUNC__
++#define __FUNC__ "lis_matrix_create_split_triangular_csr_real64"
++LIS_INT lis_matrix_create_split_triangular_csr_real64(
++    LIS_Comm comm,LIS_MATRIX_SPLIT_TRIANGULAR_TOPOLOGY t,
++    const double diag[],const double lower[],const double upper[],
++    LIS_MATRIX *A)
++{
++    if(!A)return LIS_ERR_ILL_ARG;
++    *A=NULL;
++#ifdef USE_MPI
++    (void)comm;(void)t;(void)diag;(void)lower;(void)upper;
++    return LIS_ERR_NOT_IMPLEMENTED;
++#else
++    LIS_MATRIX m=NULL;
++    LIS_INT *ptr=NULL,*index=NULL,entries,err;
++    LIS_SCALAR *value=NULL;
++    err=split_csr_check_values(t,diag,lower,upper);
++    if(err)return err;
++    entries=t->row_ptr[t->n];
++    if((uintmax_t)t->n+1>SIZE_MAX/sizeof(*ptr) ||
++       (uintmax_t)entries>SIZE_MAX/sizeof(*index) ||
++       (uintmax_t)entries>SIZE_MAX/sizeof(*value))return LIS_OUT_OF_MEMORY;
++    err=lis_matrix_create(comm,&m);if(err)goto done;
++    err=lis_matrix_set_size(m,0,t->n);if(err)goto done;
++    ptr=lis_malloc(((size_t)t->n+1)*sizeof(*ptr),"split CSR pointers");
++    if(!ptr){err=LIS_OUT_OF_MEMORY;goto done;}
++    index=lis_malloc((size_t)entries*sizeof(*index),"split CSR indices");
++    if(!index){err=LIS_OUT_OF_MEMORY;goto done;}
++    value=lis_malloc((size_t)entries*sizeof(*value),"split CSR values");
++    if(!value){err=LIS_OUT_OF_MEMORY;goto done;}
++    memcpy(ptr,t->row_ptr,((size_t)t->n+1)*sizeof(*ptr));
++    memcpy(index,t->row_col,(size_t)entries*sizeof(*index));
++    split_csr_fill_values(t,diag,lower,upper,value);
++    err=lis_matrix_set_csr(entries,ptr,index,value,m);if(err)goto done;
++    ptr=NULL;index=NULL;value=NULL;
++    err=lis_matrix_assemble(m);if(err)goto done;
++    m->is_sorted=LIS_TRUE;
++    *A=m;m=NULL;
++done:
++    if(m)lis_matrix_destroy(m);
++    lis_free(ptr);lis_free(index);lis_free(value);
++    return err;
++#endif
++}
++
++#undef __FUNC__
++#define __FUNC__ "lis_matrix_split_triangular_csr_set_values_real64"
++LIS_INT lis_matrix_split_triangular_csr_set_values_real64(
++    LIS_MATRIX_SPLIT_TRIANGULAR_TOPOLOGY t,
++    const double diag[],const double lower[],const double upper[],
++    LIS_MATRIX A)
++{
++#ifdef USE_MPI
++    (void)t;(void)diag;(void)lower;(void)upper;(void)A;
++    return LIS_ERR_NOT_IMPLEMENTED;
++#else
++    LIS_INT entries,err;
++    err=split_csr_check_values(t,diag,lower,upper);
++    if(err)return err;
++    entries=t->row_ptr[t->n];
++    if(!A || !lis_matrix_is_assembled(A) || A->matrix_type!=LIS_MATRIX_CSR ||
++       A->n!=t->n || A->gn!=t->n || A->nnz!=entries ||
++       A->csr_external || !A->is_destroy || A->is_splited || A->is_scaled ||
++       A->WD || A->use_wd || !A->ptr || !A->index || !A->value)
++        return LIS_ERR_ILL_ARG;
++    if(memcmp(A->ptr,t->row_ptr,((size_t)t->n+1)*sizeof(*A->ptr)) ||
++       memcmp(A->index,t->row_col,(size_t)entries*sizeof(*A->index)))
++        return LIS_ERR_ILL_ARG;
++    split_csr_fill_values(t,diag,lower,upper,A->value);
++    return lis_matrix_mark_values_changed(A);
++#endif
++}
+diff --git a/test/testmatrixgeneration.c b/test/testmatrixgeneration.c
+--- a/test/testmatrixgeneration.c
++++ b/test/testmatrixgeneration.c
+@@ -9,6 +9,7 @@
+ #include <stdio.h>
+ #include "lis.h"
+ #include <math.h>
++#include <float.h>
+ 
+ static int check_generation(
+ 	LIS_MATRIX A,
+@@ -428,6 +429,87 @@ static int check_csr_union(void)
+ }
+ #endif
+ 
++#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
++static int check_csr_affine(void)
++{
++    LIS_MATRIX operands[3]={NULL,NULL,NULL},A=NULL,rejected=NULL;
++    LIS_CSR_AFFINE p=NULL,invalid=NULL;
++    LIS_VECTOR x=NULL,y=NULL,ref=NULL,tmp=NULL;
++    LIS_SCALAR coeff[3]={1,2,-0.5},saved[8],old;
++    LIS_INT *ptr=NULL,*index=NULL,i,k,step,oldcol;
++    LIS_SCALAR *value=NULL;
++    LIS_UNSIGNED_INT sg,vg,sg1,vg1;
++    LIS_REAL norm;
++    int fail=1;
++    if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8)return 0;
++#define AFFINE_CHECK(e) do{if(!(e)){fprintf(stderr,"affine CSR line %d: %s\n",__LINE__,#e);goto done;}}while(0)
++    for(k=0;k<3;k++)AFFINE_CHECK(!make_union_matrix(k,&operands[k]));
++    AFFINE_CHECK(lis_csr_affine_create(3,operands,coeff,7,&invalid,&rejected)==LIS_OUT_OF_MEMORY && !invalid && !rejected);
++    AFFINE_CHECK(!lis_csr_affine_create(3,operands,coeff,8,&p,&A));
++    AFFINE_CHECK(A && A->nnz==8 && A->is_sorted);
++    ptr=A->ptr;index=A->index;value=A->value;
++    AFFINE_CHECK(!lis_matrix_get_generation(A,&sg,&vg));
++    AFFINE_CHECK(!lis_vector_duplicate(A,&x) && !lis_vector_duplicate(A,&y) &&
++                 !lis_vector_duplicate(A,&ref) && !lis_vector_duplicate(A,&tmp));
++    for(i=0;i<4;i++)x->value[i]=i+1.0;
++    for(step=0;step<4;step++)
++    {
++        if(step==1){coeff[0]=0;coeff[1]=-2;coeff[2]=3;}
++        if(step==2){coeff[0]=coeff[1]=coeff[2]=0;}
++        if(step==3){
++            coeff[0]=1;coeff[1]=2;coeff[2]=1;
++            operands[1]->value[0]+=0.5;
++            AFFINE_CHECK(!lis_matrix_mark_values_changed(operands[1]));
++        }
++        if(step)AFFINE_CHECK(!lis_csr_affine_update(p,coeff));
++        AFFINE_CHECK(A->ptr==ptr && A->index==index && A->value==value && A->nnz==8);
++        AFFINE_CHECK(!lis_matrix_get_generation(A,&sg1,&vg1) && sg1==sg && vg1==vg+(LIS_UNSIGNED_INT)step);
++        AFFINE_CHECK(!lis_vector_set_all(0,ref));
++        for(k=0;k<3;k++){
++            AFFINE_CHECK(!lis_matvec(operands[k],x,tmp));
++            AFFINE_CHECK(!lis_vector_axpy(coeff[k],tmp,ref));
++        }
++        AFFINE_CHECK(!lis_matvec(A,x,y) && !lis_vector_axpy(-1,ref,y));
++        AFFINE_CHECK(!lis_vector_nrm2(y,&norm) && norm<1e-12);
++    }
++    for(i=0;i<8;i++)saved[i]=value[i];
++    coeff[0]=DBL_MAX;
++    AFFINE_CHECK(lis_csr_affine_update(p,coeff)==LIS_ERR_ILL_ARG);
++    coeff[0]=NAN;
++    AFFINE_CHECK(lis_csr_affine_update(p,coeff)==LIS_ERR_ILL_ARG);
++    coeff[0]=1;
++    old=operands[1]->value[0];operands[1]->value[0]=INFINITY;
++    AFFINE_CHECK(lis_csr_affine_update(p,coeff)==LIS_ERR_ILL_ARG);
++    operands[1]->value[0]=old;
++    /* Sorted, in-range edit at a previously diagonal-only row. */
++    oldcol=operands[1]->index[0];operands[1]->index[0]=1;
++    AFFINE_CHECK(lis_csr_affine_update(p,coeff)==LIS_ERR_ILL_ARG);
++    operands[1]->index[0]=oldcol;
++    AFFINE_CHECK(!lis_matrix_mark_structure_changed(operands[2]));
++    AFFINE_CHECK(lis_csr_affine_update(p,coeff)==LIS_ERR_ILL_ARG);
++    AFFINE_CHECK(!lis_matrix_get_generation(A,&sg,&vg) && sg==sg1 && vg==vg1);
++    for(i=0;i<8;i++)AFFINE_CHECK(value[i]==saved[i]);
++    puts("CSR_AFFINE union, parameter updates, zero coefficients, generation and failure atomicity: PASS");
++    fail=0;
++done:
++    if(tmp)lis_vector_destroy(tmp);
++    if(ref)lis_vector_destroy(ref);
++    if(y)lis_vector_destroy(y);
++    if(x)lis_vector_destroy(x);
++    lis_csr_affine_destroy(p);
++    lis_csr_affine_destroy(invalid);
++    for(k=0;k<3;k++)if(operands[k])lis_matrix_destroy(operands[k]);
++    return fail;
++#undef AFFINE_CHECK
++}
++#else
++static int check_csr_affine(void)
++{
++    LIS_CSR_AFFINE p=NULL;LIS_MATRIX A=NULL;
++    return lis_csr_affine_create(0,NULL,NULL,1,&p,&A)!=LIS_ERR_NOT_IMPLEMENTED || p || A;
++}
++#endif
++
+ int main(int argc, char **argv)
+ {
+ 	LIS_MATRIX A = NULL;
+@@ -563,6 +645,7 @@ int main(int argc, char **argv)
+ 	    check_incremental_add_assembly();
+ 
+ 	failed |= check_csr_union();
++	failed |= check_csr_affine();
+ 	lis_finalize();
+ 
+ 	return failed ? 1 : 0;
+diff --git a/test/testsplitviewreal64.c b/test/testsplitviewreal64.c
+--- a/test/testsplitviewreal64.c
++++ b/test/testsplitviewreal64.c
+@@ -5,6 +5,7 @@
+ #include <stdint.h>
+ #include <stdio.h>
+ #include <math.h>
++#include <string.h>
+ #ifdef _COMPLEX
+ #include <complex.h>
+ #endif
+@@ -25,6 +26,69 @@ static int check_vector(LIS_VECTOR x,const double want[3])
+            near(x->value[2],want[2]);
+ }
+ 
++#ifndef USE_MPI
++/* Direct CSR uses the existing topology map without a USER row callback.
++ * Check allocation identity, value generations and failure atomicity. */
++static int check_direct_csr(void)
++{
++    const int64_t ptr[4]={1,3,4,4},idx[3]={2,3,3};
++    const int64_t dptr[4]={1,1,1,1};
++    const double d[3]={4,5,6},l[3]={1,2,3},u[3]={7,8,9};
++    const double d2[3]={10,5,6},bad[3]={10,5,NAN};
++    const double expected[3]={42,38,26},trans[3]={12,26,44};
++    const double sym[3]={18,20,26},diagonal[3]={4,10,18};
++    LIS_MATRIX_SPLIT_TRIANGULAR_TOPOLOGY t=NULL,dt=NULL;
++    LIS_MATRIX A=NULL,D=NULL,invalid=NULL;
++    LIS_VECTOR x=NULL,y=NULL;
++    LIS_INT *p=NULL,*j=NULL,oldcol;
++    LIS_SCALAR *v=NULL,saved[9];
++    LIS_UNSIGNED_INT s0,v0,s1,v1;
++    int fail=1;
++#define DIRECT_CHECK(e) do{if(!(e)){fprintf(stderr,"direct split CSR line %d: %s\n",__LINE__,#e);goto done;}}while(0)
++    DIRECT_CHECK(!lis_matrix_create_split_triangular_topology_i64(3,3,ptr,idx,1,&t));
++    DIRECT_CHECK(!lis_matrix_create_split_triangular_csr_real64(LIS_COMM_WORLD,t,d,l,u,&A));
++    DIRECT_CHECK(A && A->matrix_type==LIS_MATRIX_CSR && A->nnz==9 && A->is_sorted);
++    p=A->ptr;j=A->index;v=A->value;
++    DIRECT_CHECK(!lis_vector_duplicate(A,&x) && !lis_vector_duplicate(A,&y));
++    x->value[0]=1;x->value[1]=2;x->value[2]=3;
++    DIRECT_CHECK(!lis_matvec(A,x,y) && check_vector(y,expected));
++    DIRECT_CHECK(!lis_matvech(A,x,y) && check_vector(y,trans));
++    DIRECT_CHECK(!lis_matrix_get_generation(A,&s0,&v0));
++    DIRECT_CHECK(!lis_matrix_split_triangular_csr_set_values_real64(t,d2,l,NULL,A));
++    DIRECT_CHECK(A->ptr==p && A->index==j && A->value==v);
++    DIRECT_CHECK(!lis_matrix_get_generation(A,&s1,&v1) && s1==s0 && v1==v0+1);
++    DIRECT_CHECK(!lis_matvec(A,x,y) && check_vector(y,sym));
++    memcpy(saved,v,sizeof(saved));
++    DIRECT_CHECK(lis_matrix_split_triangular_csr_set_values_real64(t,bad,l,u,A)==LIS_ERR_ILL_ARG);
++    DIRECT_CHECK(!memcmp(saved,v,sizeof(saved)));
++    oldcol=j[0];j[0]=1;
++    DIRECT_CHECK(lis_matrix_split_triangular_csr_set_values_real64(t,d,l,u,A)==LIS_ERR_ILL_ARG);
++    j[0]=oldcol;
++    DIRECT_CHECK(!memcmp(saved,v,sizeof(saved)));
++    DIRECT_CHECK(!lis_matrix_get_generation(A,&s0,&v0) && s0==s1 && v0==v1);
++    DIRECT_CHECK(lis_matrix_create_split_triangular_csr_real64(LIS_COMM_WORLD,t,bad,l,u,&invalid)==LIS_ERR_ILL_ARG && !invalid);
++    DIRECT_CHECK(!lis_matrix_create_split_triangular_topology_i64(3,0,dptr,NULL,1,&dt));
++    DIRECT_CHECK(!lis_matrix_create_split_triangular_csr_real64(LIS_COMM_WORLD,dt,d,NULL,NULL,&D));
++    DIRECT_CHECK(!lis_matvec(D,x,y) && check_vector(y,diagonal));
++    DIRECT_CHECK(lis_matrix_split_triangular_csr_set_values_real64(dt,d,NULL,NULL,A)==LIS_ERR_ILL_ARG);
++    DIRECT_CHECK(!lis_matrix_split_triangular_csr_set_values_real64(t,d,l,u,A));
++    lis_matrix_split_triangular_topology_destroy(t);t=NULL;
++    DIRECT_CHECK(!lis_matvec(A,x,y) && check_vector(y,expected));
++    puts("DIRECT_SPLIT_CSR generation, pattern, finite values, ownership and matvec: PASS");
++    fail=0;
++done:
++    if(invalid)lis_matrix_destroy(invalid);
++    if(y)lis_vector_destroy(y);
++    if(x)lis_vector_destroy(x);
++    if(A)lis_matrix_destroy(A);
++    if(D)lis_matrix_destroy(D);
++    if(t)lis_matrix_split_triangular_topology_destroy(t);
++    if(dt)lis_matrix_split_triangular_topology_destroy(dt);
++    return fail;
++#undef DIRECT_CHECK
++}
++#endif
++
+ int main(int argc,char **argv)
+ {
+     const int64_t ptr[4]={0,2,3,3};
+@@ -165,6 +229,9 @@ int main(int argc,char **argv)
+     }
+ #endif
+ 
++#ifndef USE_MPI
++    if(check_direct_csr())goto done;
++#endif
+     failed=0;
+ done:
+     if(failed)fprintf(stderr,"real64 shared view regression failed (err=%d)\n",(int)err);
