@@ -1066,7 +1066,9 @@ static int check_native_kkt(void)
             p[5][5]=(mode?-1:1)*(c+4.0/6+1.0/7);
             if(mode){p[4][0]=1;p[4][1]=-1;p[5][2]=2;p[5][3]=-1;}
             if(mode==2){
-                /* Diagonal K makes SGS exact; full block mode is A^-1. */
+                /* Independent H=(D+L)D^-1(D+L)^T for the fixture. */
+                p[0][1]=p[1][0]=-1;p[1][1]+=1.0/4;
+                p[2][3]=p[3][2]=-1;p[3][3]+=1.0/6;
                 p[0][4]=1;p[1][4]=-1;p[2][5]=2;p[3][5]=-1;
                 p[4][4]=-c;p[5][5]=-c;
             }
