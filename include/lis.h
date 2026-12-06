@@ -1790,6 +1790,13 @@ extern LIS_INT lis_vector_export_real64_tolerant(
             LIS_MATRIX A, LIS_INT nrhs, LIS_VECTOR b[], LIS_VECTOR x[],
             LIS_INT maxiter, LIS_REAL tol, LIS_INT *block_steps,
             LIS_INT scalar_steps[], LIS_REAL relative_residual[]);
+        /* Block PCG with a fixed, finite, strictly positive inverse diagonal.
+         * Same layout, physical residual and iteration budget as Block CG.
+         * invdiag is borrowed read-only and must not overlap any solution. */
+        extern LIS_INT lis_solve_block_pcg_diag(
+            LIS_MATRIX A, LIS_INT nrhs, LIS_VECTOR b[], LIS_VECTOR x[],
+            LIS_VECTOR invdiag, LIS_INT maxiter, LIS_REAL tol, LIS_INT *block_steps,
+            LIS_INT scalar_steps[], LIS_REAL relative_residual[]);
         /* Restarted flexible block GMRES. Optional callback writes z=M_j^-1 v;
          * the global zero-based direction index is passed to the callback. */
         #define LIS_BLOCK_FGMRES_MAX_RHS 8
