@@ -266,8 +266,12 @@ equations for the two saddle-point profiles. No automatic split
 inference is performed. Unknown extra arguments are rejected.
 Symbolic profiles request ND (may fall back to MD), cap strict
 factor entries at 10 million, and require a structurally symmetric
-pattern, even if numerical values are nonsymmetric. The entry cap
-is not an RSS cap. The default sequence symbolic profile deliberately
+pattern, even if numerical values are nonsymmetric. The driver sorts
+owned CSR column/value pairs once before the first symbolic setup;
+Matrix Market coordinate order need not be sorted. It rejects duplicate
+columns and invalid indices/values rather than silently changing the
+operator, and the native ordering rejects a nonsymmetric pattern.
+The entry cap is not an RSS cap. The default sequence symbolic profile deliberately
 uses serial factor refresh/application pending workload-specific
 performance evidence; parallel modes remain separately benchmarkable.
 
@@ -342,7 +346,8 @@ python3 examples/fea_quickstart/test_profiles.py
 This tests all 23 scalar and three typed profile names advertised by
 the drivers, including six three-step sequences, physical residual
 and output contracts, a nonidentity SPD mass pencil with known
-eigenvalues, and invalid input rejection. Tests run with one OpenMP
+eigenvalues, sorted and unsorted symbolic input, unsupported sparse
+patterns, and invalid input rejection. Tests run with one OpenMP
 thread, report independent failures, and are part of FEA quickstart CI.
 These manufactured fixtures validate example integration, not
 application-specific production settings or full FE analysis.
