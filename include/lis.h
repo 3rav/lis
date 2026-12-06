@@ -1812,6 +1812,23 @@ extern LIS_INT lis_vector_export_real64_tolerant(
      extern LIS_INT lis_solve_sequence(LIS_MATRIX A, LIS_VECTOR b, LIS_VECTOR x, LIS_SOLVER solver);
      extern LIS_INT lis_solve_sequence_with_precon_matrix(LIS_MATRIX A, LIS_MATRIX precon_A, LIS_VECTOR b, LIS_VECTOR x, LIS_SOLVER solver);
      extern LIS_INT lis_solver_reset_sequence(LIS_SOLVER solver);
+     /* Opt-in structural reuse across compatible physical CSR matrices.
+      * The session owns a solver and an immutable numerical snapshot P.
+      * Configure the borrowed solver only between calls; reset before
+      * changing configuration or physical equation numbering.
+      * No MPI/complex/wide-index support in this initial implementation.
+      * A, b and x are borrowed; keep them alive until the next solve or
+      * reset/destroy. No concurrent use. See structural-reuse.md. */
+     typedef struct LIS_STRUCTURAL_REUSE_STRUCT *LIS_STRUCTURAL_REUSE;
+     #define LIS_STRUCTURAL_REUSE_REBUILT 0
+     #define LIS_STRUCTURAL_REUSE_RETAINED 1
+     #define LIS_STRUCTURAL_REUSE_RETRIED 2
+     extern LIS_INT lis_structural_reuse_create(LIS_INT max_age,LIS_INT entry_limit,LIS_STRUCTURAL_REUSE *session);
+     extern LIS_INT lis_structural_reuse_get_solver(LIS_STRUCTURAL_REUSE session,LIS_SOLVER *solver);
+     extern LIS_INT lis_structural_reuse_solve(LIS_STRUCTURAL_REUSE session,LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR x,LIS_INT *action,LIS_REAL *relative_residual);
+     extern LIS_INT lis_structural_reuse_reset(LIS_STRUCTURAL_REUSE session);
+     extern void lis_structural_reuse_destroy(LIS_STRUCTURAL_REUSE session);
+
 	extern LIS_INT lis_solve_setup(LIS_MATRIX A, LIS_SOLVER solver);
 	extern LIS_INT lis_solve_kernel(LIS_MATRIX A, LIS_VECTOR b, LIS_VECTOR x, LIS_SOLVER solver, LIS_PRECON precon);
 	extern LIS_PRECON_REGISTER *precon_register_top;

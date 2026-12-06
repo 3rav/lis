@@ -2311,3 +2311,165 @@ done:
     return err;
 #endif
 }
+
+/* Bounded stale numerical preconditioner over a separate owned snapshot.
+ * Physical CSR is never padded or altered. All acceptance is against A. */
+struct LIS_STRUCTURAL_REUSE_STRUCT
+{
+    LIS_SOLVER solver;
+    LIS_MATRIX snapshot;
+    LIS_INT age,max_age,entry_limit;
+};
+
+#undef __FUNC__
+#define __FUNC__ "lis_structural_reuse_create"
+LIS_INT lis_structural_reuse_create(LIS_INT max_age,LIS_INT entry_limit,
+                                   LIS_STRUCTURAL_REUSE *out)
+{
+    if(!out)return LIS_ERR_ILL_ARG;
+    *out=NULL;
+    if(max_age<0 || entry_limit<=0)return LIS_ERR_ILL_ARG;
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX)
+    return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_STRUCTURAL_REUSE s;
+    LIS_INT err;
+    if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8)return LIS_ERR_NOT_IMPLEMENTED;
+    s=lis_malloc(sizeof(*s),"structural reuse session");
+    if(!s)return LIS_OUT_OF_MEMORY;
+    memset(s,0,sizeof(*s));
+    s->max_age=max_age;s->entry_limit=entry_limit;
+    err=lis_solver_create(&s->solver);
+    if(!err)err=lis_solver_set_option("-i fgmres -p jacobi -scale none",s->solver);
+    if(!err)err=lis_solver_set_sequence_policy(s->solver,LIS_SEQUENCE_POLICY_AUTO);
+    if(err){if(s->solver)lis_solver_destroy(s->solver);lis_free(s);return err;}
+    *out=s;
+    return LIS_SUCCESS;
+#endif
+}
+
+LIS_INT lis_structural_reuse_get_solver(LIS_STRUCTURAL_REUSE s,LIS_SOLVER *solver)
+{
+    if(!s||!solver)return LIS_ERR_ILL_ARG;
+    *solver=s->solver;
+    return LIS_SUCCESS;
+}
+
+LIS_INT lis_structural_reuse_reset(LIS_STRUCTURAL_REUSE s)
+{
+    LIS_INT err;
+    if(!s)return LIS_ERR_ILL_ARG;
+    err=lis_solver_reset_sequence(s->solver);
+    if(err)return err;
+    if(s->snapshot)lis_matrix_destroy(s->snapshot);
+    s->snapshot=NULL;s->age=0;
+    return LIS_SUCCESS;
+}
+
+void lis_structural_reuse_destroy(LIS_STRUCTURAL_REUSE s)
+{
+    if(!s)return;
+    if(s->solver)lis_solver_destroy(s->solver);
+    if(s->snapshot)lis_matrix_destroy(s->snapshot);
+    lis_free(s);
+}
+
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+static LIS_INT structural_reuse_rebuild(LIS_STRUCTURAL_REUSE s,LIS_MATRIX A)
+{
+    LIS_MATRIX fresh=NULL;
+    LIS_INT added,err;
+    /* Construct the replacement before releasing the old usable state. */
+    err=lis_matrix_csr_union_step(NULL,A,s->entry_limit,&fresh,&added);
+    if(err)return err;
+    if(!fresh)return LIS_ERR_ILL_ARG;
+    err=lis_structural_reuse_reset(s);
+    if(err){lis_matrix_destroy(fresh);return err;}
+    s->snapshot=fresh;
+    return LIS_SUCCESS;
+}
+
+static int structural_reuse_certified(LIS_SOLVER solver,double tol)
+{
+    return solver->sequence_true_residual_valid &&
+           isfinite((double)solver->sequence_true_relative_residual) &&
+           solver->sequence_true_relative_residual<=tol &&
+           solver->retcode==LIS_SUCCESS;
+}
+#endif
+
+#undef __FUNC__
+#define __FUNC__ "lis_structural_reuse_solve"
+LIS_INT lis_structural_reuse_solve(LIS_STRUCTURAL_REUSE s,LIS_MATRIX A,
+    LIS_VECTOR b,LIS_VECTOR x,LIS_INT *action,LIS_REAL *relative_residual)
+{
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX)
+    (void)s;(void)A;(void)b;(void)x;(void)action;(void)relative_residual;
+    return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_SOLVER solver;
+    LIS_INT err,which,method;
+    double tol;
+    if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8)return LIS_ERR_NOT_IMPLEMENTED;
+    if(!s || !A || !b || !x || b==x || !b->value || !x->value ||
+       !lis_union_valid_csr(A) || b->n!=A->n || x->n!=A->n ||
+       b->gn!=A->gn || x->gn!=A->gn || b->value==x->value)
+        return LIS_ERR_ILL_ARG;
+    if(A->nnz>s->entry_limit)return LIS_OUT_OF_MEMORY;
+    solver=s->solver;method=solver->options[LIS_OPTIONS_PRECON];
+    tol=(double)solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN];
+    if(!isfinite(tol)||tol<=0)return LIS_ERR_ILL_ARG;
+    if(solver->options[LIS_OPTIONS_SOLVER]!=LIS_SOLVER_FGMRES ||
+       (method!=LIS_PRECON_TYPE_JACOBI && method!=LIS_PRECON_TYPE_ILUT) ||
+       solver->sequence_policy!=LIS_SEQUENCE_POLICY_AUTO ||
+       solver->sequence_precon_refresh_policy!=LIS_SEQUENCE_PRECON_REFRESH_SAFE ||
+       solver->sequence_mfamg_max_age || solver->options[LIS_OPTIONS_ADDS] ||
+       solver->options[LIS_OPTIONS_SCALE]!=LIS_SCALE_NONE ||
+       solver->options[LIS_OPTIONS_PRECISION]!=LIS_PRECISION_DOUBLE ||
+       solver->precon_half_mode!=LIS_PRECON_HALF_OFF ||
+       solver->nullspace_dim || solver->near_nullspace_dim ||
+       solver->setup || solver->convergence || solver->monitor)
+        return LIS_ERR_NOT_IMPLEMENTED;
+
+    if(!s->snapshot || s->snapshot->n!=A->n ||
+       s->age>=s->max_age || !solver->sequence_precon)
+    {
+        err=structural_reuse_rebuild(s,A);
+        if(err)return err;
+        which=LIS_STRUCTURAL_REUSE_REBUILT;
+    }
+    else
+        which=LIS_STRUCTURAL_REUSE_RETAINED;
+
+    err=lis_solve_sequence_with_precon_matrix(A,s->snapshot,b,x,solver);
+    if(err)goto hard_failure;
+    /* Only numerical nonconvergence or a failed certificate is eligible
+     * for a fresh-snapshot retry; never retry an unrelated API error. */
+    if(which==LIS_STRUCTURAL_REUSE_RETAINED &&
+       !structural_reuse_certified(solver,tol) &&
+       (solver->retcode==LIS_SUCCESS || solver->retcode==LIS_MAXITER ||
+        solver->retcode==LIS_BREAKDOWN))
+    {
+        err=structural_reuse_rebuild(s,A);if(err)goto hard_failure;
+        err=lis_vector_set_all(0,x);if(err)goto hard_failure;
+        which=LIS_STRUCTURAL_REUSE_RETRIED;
+        err=lis_solve_sequence_with_precon_matrix(A,s->snapshot,b,x,solver);
+        if(err)goto hard_failure;
+    }
+    if(!structural_reuse_certified(solver,tol))
+    {
+        if(solver->retcode==LIS_SUCCESS)solver->retcode=LIS_MAXITER;
+        /* Require a fresh snapshot on the next call after any failure. */
+        s->age=s->max_age;
+    }
+    else if(which==LIS_STRUCTURAL_REUSE_RETAINED)
+        s->age++;
+    if(action)*action=which;
+    if(relative_residual)*relative_residual=solver->sequence_true_residual_valid?
+        solver->sequence_true_relative_residual:(LIS_REAL)HUGE_VAL;
+    return LIS_SUCCESS;
+hard_failure:
+    s->age=s->max_age;
+    return err;
+#endif
+}
