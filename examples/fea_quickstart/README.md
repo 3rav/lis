@@ -147,3 +147,29 @@ standard library and does not change installed LIS dependencies.
 Policy tests: `python3 examples/fea_quickstart/test_auto.py`.
 This is a cold-solve adaptive tier selector, not persistent tuning of
 ILUTP parameters across Newton steps, and not a production solver policy.
+
+## Native diagonal Block PCG and DOF classes
+
+The opt-in native C entry point lis_solve_block_pcg_diag accepts a
+fixed positive inverse diagonal, supporting standard Jacobi or
+group-wise preconditioning without forming a scaled CSR copy.
+See [Block CG documentation](../../doc/block-cg.md) for its API.
+The application-side fea_dof_scale.h helper computes one reciprocal
+maximum diagonal per caller-supplied DOF class (e.g. translations
+versus rotations), up to 16 classes. This changes neither the
+physical RHS nor the physical solution. It requires finite positive
+diagonal entries; it is not intended for multiplier/KKT rows.
+There is no automatic inference of field or rotational DOF labels.
+
+```sh
+./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra \
+  examples/fea_quickstart/test_block_pcg.c src/liblis.la -lm -o examples/fea_quickstart/test_block_pcg
+examples/fea_quickstart/test_block_pcg
+```
+
+The regression compares unpreconditioned block CG, point Jacobi PCG
+and class-scaled PCG on a manufactured diagonal SPD problem, then
+exercises multiple block iterations on a coupled SPD operator. It
+also verifies physical residuals, solution errors, repeated RHS,
+zero budget, exact warm start, and invalid inverse diagonal rejection.
+These synthetic fixtures do not establish large-mesh performance.
