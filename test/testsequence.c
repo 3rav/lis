@@ -3,6 +3,9 @@
 #endif
 
 #include "lis.h"
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 #include "lis_precon.h"
 #include "lis_solver.h"
 
@@ -326,11 +329,19 @@ static int check_structural_reuse(void)
         SR_CHECK(!lis_structural_reuse_create(1,32,&s));
         SR_CHECK(!lis_structural_reuse_get_solver(s,&solver));
         /* Native full ILUTP without symbolic factors requires one thread. */
-        if(trial)SR_CHECK(!lis_solver_set_num_threads(solver,1));
         SR_CHECK(!lis_solver_set_option(trial?
             "-i fgmres -p ilut -ilutp 1 -ilutp_full 1 -ilutp_threshold 0 -scale none -tol 1e-10 -maxiter 1 -restart 10":
             "-i fgmres -p jacobi -scale none -tol 1e-10 -maxiter 30 -restart 10",solver));
         SR_CHECK(!lis_matvec(A,truth,b) && !lis_vector_set_all(0,x));
+#ifdef _OPENMP
+        if(trial && omp_get_max_threads()>1)
+        {
+            SR_CHECK(lis_structural_reuse_solve(s,A,b,x,&action,&rel)==LIS_ERR_NOT_IMPLEMENTED);
+            SR_CHECK(!solver->sequence_precon);
+            for(i=0;i<4;i++)SR_CHECK(x->value[i]==0);
+        }
+#endif
+        if(trial)SR_CHECK(!lis_solver_set_num_threads(solver,1));
         SR_CHECK(!lis_structural_reuse_solve(s,A,b,x,&action,&rel));
         SR_CHECK(action==LIS_STRUCTURAL_REUSE_REBUILT && rel<=1e-10);
         SR_CHECK(!lis_solver_get_status(solver,&status) && status==LIS_SUCCESS);

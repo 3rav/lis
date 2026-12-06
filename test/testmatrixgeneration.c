@@ -490,6 +490,26 @@ static int check_ruiz(void)
         lis_vector_destroy(b);b=NULL;
         lis_matrix_destroy(A);A=NULL;
     }
+    /* Native GMRES and FGMRES can stop at MAXITER while the independent
+     * physical certificate already meets a looser requested tolerance. */
+    RUIZ_CHECK(!make_union_matrix(0,&A));
+    RUIZ_CHECK(!lis_vector_duplicate(A,&b) && !lis_vector_duplicate(A,&x) &&
+               !lis_vector_duplicate(A,&truth));
+    for(i=0;i<A->n;i++)truth->value[i]=i+1;
+    RUIZ_CHECK(!lis_matvec(A,truth,b));
+    for(mode=0;mode<2;mode++)
+    {
+        const char *opt=mode?"-i fgmres -p none -tol 1e-15 -maxiter 1 -restart 10":
+                            "-i gmres -p none -tol 1e-15 -maxiter 1 -restart 10";
+        RUIZ_CHECK(!lis_vector_set_all(99,x));
+        RUIZ_CHECK(!lis_solve_ruiz(A,b,x,0,1,0.01,0.99,(char *)opt,&report));
+        RUIZ_CHECK(report.solver_status==LIS_MAXITER && isfinite(report.physical_residual) &&
+                   report.physical_residual<=0.99 && report.physical_residual>1e-15);
+        RUIZ_CHECK(!lis_vector_set_all(99,x));
+        RUIZ_CHECK(lis_solve_ruiz(A,b,x,0,1,0.01,1e-15,(char *)opt,&report)==LIS_MAXITER);
+        RUIZ_CHECK(isfinite(report.physical_residual) && report.physical_residual>1e-15);
+        for(i=0;i<A->n;i++)RUIZ_CHECK(x->value[i]==99);
+    }
     puts("RUIZ_SCALING symmetric, general, physical certification and failure atomicity: PASS");
     fail=0;
 done:

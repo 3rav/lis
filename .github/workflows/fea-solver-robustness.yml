@@ -56,7 +56,7 @@ jobs:
           grep -q '^NATIVE_FALLBACK .*PASS$' matrix.log
           test/testmatrixoperatorlifecycle
           test/testmatrixmaterialize
-      - name: Structural reuse with four OpenMP threads
+      - name: Robust solve APIs with four OpenMP threads
         if: matrix.mode == 'openmp'
         env:
           OMP_NUM_THREADS: 4
@@ -64,3 +64,6 @@ jobs:
           set -o pipefail
           test/testsequence | tee sequence-omp4.log
           grep -q '^STRUCTURAL_REUSE .*PASS$' sequence-omp4.log
+          test/testmatrixgeneration | tee matrix-omp4.log
+          grep -q '^RUIZ_SCALING .*PASS$' matrix-omp4.log
+          grep -q '^NATIVE_FALLBACK .*PASS$' matrix-omp4.log

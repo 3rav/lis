@@ -11,6 +11,7 @@ LIS_REAL residual;
 lis_structural_reuse_create(2, 10000000, &session);
 lis_structural_reuse_get_solver(session, &solver);
 lis_solver_set_option("-i fgmres -p ilut -ilutp 1 -scale none -tol 1e-8", solver);
+lis_solver_set_num_threads(solver,1); /* conservative ILUTP contract */
 /* For each related assembled CSR A, b, x: */
 lis_structural_reuse_solve(session, A, b, x, &action, &residual);
 lis_solver_get_status(solver, &status);
@@ -23,3 +24,5 @@ A successful API call is not sufficient: check status and the physical residual.
 The existing paired solver can perform its bounded native recovery on P; this wrapper adds at most one fresh-P attempt. Hard API errors are not retried. A failed certificate is never reported as LIS_SUCCESS solver status. Snapshot allocation is bounded by the entry cap, not total factor memory. Replacement is allocated before old state is released; peak memory can include both snapshots. No speedup is claimed until measured.
 
 Initial scope: non-MPI, real-double, 32-bit indices; sorted duplicate-free assembled, unsplit, unscaled CSR; FGMRES with native Jacobi or ILUT, no custom callbacks, scaling, nullspaces, half storage, adaptive refresh or recycle. Existing paired preconditioner restrictions apply. Matrix dimensions and equation numbering must remain physically compatible. The generic CSR union API remains available for applications that prefer a bounded union pattern instead of a stale snapshot.
+
+ILUTP requires an effective single solver thread in this wrapper; incompatible configurations are rejected before snapshot setup. Reuse retains the native sequence convention (API success and separate numerical status, possibly an updated approximation on nonconvergence); unlike Ruiz/fallback it is not an output-only transactional solve. Matrix and vector storage must be disjoint, and vectors must have default precision.
