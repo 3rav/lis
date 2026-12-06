@@ -325,6 +325,8 @@ static int check_structural_reuse(void)
     {
         SR_CHECK(!lis_structural_reuse_create(1,32,&s));
         SR_CHECK(!lis_structural_reuse_get_solver(s,&solver));
+        /* Native full ILUTP without symbolic factors requires one thread. */
+        if(trial)SR_CHECK(!lis_solver_set_num_threads(solver,1));
         SR_CHECK(!lis_solver_set_option(trial?
             "-i fgmres -p ilut -ilutp 1 -ilutp_full 1 -ilutp_threshold 0 -scale none -tol 1e-10 -maxiter 1 -restart 10":
             "-i fgmres -p jacobi -scale none -tol 1e-10 -maxiter 30 -restart 10",solver));
