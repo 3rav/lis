@@ -1050,9 +1050,9 @@ static int check_native_kkt(void)
            lis_solver_set_sequence_policy(solver,LIS_SEQUENCE_POLICY_AUTO))goto done;
         if(solver->options[LIS_OPTIONS_PRECON]!=LIS_PRECON_TYPE_KKT ||
            solver->kkt_primal!=4 || solver->kkt_triangular!=0)goto done;
-        for(mode=0;mode<2;mode++)
+        for(mode=0;mode<3;mode++)
         {
-            if(lis_solver_set_option(mode?"-kkt_triangular 1":"-kkt_triangular 0",solver))
+            if(lis_solver_set_option(mode==2?"-kkt_triangular 2":mode?"-kkt_triangular 1":"-kkt_triangular 0",solver))
                 goto done;
 #ifdef LIS_TEST_OOM
             if(!trial && mode && check_native_kkt_oom(solver))goto done;
@@ -1065,6 +1065,11 @@ static int check_native_kkt(void)
             p[4][4]=(mode?-1:1)*(c+1.0/4+1.0/5);
             p[5][5]=(mode?-1:1)*(c+4.0/6+1.0/7);
             if(mode){p[4][0]=1;p[4][1]=-1;p[5][2]=2;p[5][3]=-1;}
+            if(mode==2){
+                /* Diagonal K makes SGS exact; full block mode is A^-1. */
+                p[0][4]=1;p[1][4]=-1;p[2][5]=2;p[3][5]=-1;
+                p[4][4]=-c;p[5][5]=-c;
+            }
             for(i=0;i<6;i++)b->value[i]=(LIS_SCALAR)(i+0.5);
             for(adj=0;adj<2;adj++)
             {
