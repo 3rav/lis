@@ -15,6 +15,7 @@
 
 #if !defined(USE_MPI) && !defined(USE_COMPLEX) && !defined(_COMPLEX)
 #define TOL 1e-8
+#define SOLVER_TOL "5e-9"
 #define TRY(expr) do { rc=(expr); if(rc!=LIS_SUCCESS) { \
     fprintf(stderr,"%s: LIS error %lld\n",#expr,(long long)rc); goto done; } } while(0)
 
@@ -94,10 +95,11 @@ static int csr_entry_cmp(const void *a,const void *b)
     LIS_INT i=((const struct csr_entry*)a)->col,j=((const struct csr_entry*)b)->col;
     return (i>j)-(i<j);
 }
-static LIS_INT prepare_symbolic_csr(LIS_MATRIX a)
+static LIS_INT prepare_symbolic_csr(LIS_MATRIX a,LIS_INT *sorted_rows)
 {
     LIS_INT i,k,j,len,maxrow=0,rc=LIS_SUCCESS;
     struct csr_entry *work=NULL;
+    if(sorted_rows)*sorted_rows=0;
     if(!a || a->matrix_type!=LIS_MATRIX_CSR || a->is_scaled || a->is_splited ||
        a->n<=0 || a->nnz<=0 || !a->ptr || !a->index || !a->value ||
        a->ptr[0]!=0 || a->ptr[a->n]!=a->nnz)return LIS_ERR_ILL_ARG;
@@ -135,6 +137,7 @@ static LIS_INT prepare_symbolic_csr(LIS_MATRIX a)
         for(j=0;j<len;j++){
             k=a->ptr[i]+j;a->index[k]=work[j].col;a->value[k]=work[j].value;
         }
+        if(sorted_rows)(*sorted_rows)++;
     }
     /* Notify LIS of physical CSR ordering changes before first solve. */
     if(maxrow)rc=lis_matrix_mark_structure_changed(a);
@@ -174,8 +177,11 @@ static int benchmark(const char *path,const struct profile *p,const char *geo){
         fprintf(stderr,"nonempty serial matrix required\n");goto done;
     }
     if(split_profile && split>=n){exit_code=2;goto done;}
-    if(p->sequence==SEQUENCE_LU || p->sequence==SEQUENCE_LU_ADAPTIVE)
-        TRY(prepare_symbolic_csr(A));
+    if(p->sequence==SEQUENCE_LU || p->sequence==SEQUENCE_LU_ADAPTIVE){
+        LIS_INT sorted_rows=0;
+        TRY(prepare_symbolic_csr(A,&sorted_rows));
+        fprintf(stderr,"symbolic CSR: sorted_rows=%lld\n",(long long)sorted_rows);
+    }
     TRY(lis_vector_duplicate(A,&b));TRY(lis_vector_duplicate(A,&x));
     TRY(lis_vector_duplicate(A,&truth));TRY(lis_vector_duplicate(A,&res));
     /* Nonconstant deterministic manufactured solution. */
@@ -188,7 +194,7 @@ static int benchmark(const char *path,const struct profile *p,const char *geo){
     }
     TRY(lis_vector_set_all(0,x));
     TRY(lis_solver_create(&solver));
-    snprintf(options,sizeof(options),"%s -scale none -tol 1e-8 -maxiter 1000",p->options);
+    snprintf(options,sizeof(options),"%s -scale none -tol " SOLVER_TOL " -maxiter 1000",p->options);
     if(split_profile){size_t len=strlen(options);snprintf(options+len,sizeof(options)-len," -kkt_primal %" PRId64,split);}
     TRY(lis_solver_set_option(options,solver));
     if(p->basis){
