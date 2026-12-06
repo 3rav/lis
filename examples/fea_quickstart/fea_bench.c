@@ -145,6 +145,14 @@ static int benchmark(const char *path,const struct profile *p,const char *geo){
         free(q);q=NULL;
         for(k=0;k<rank;k++){lis_vector_destroy(modes[k]);modes[k]=NULL;}
     }
+    /* MFAMG requires an explicit interpolation basis even for scalar
+       diffusion. Use the algebraic constant, not invented geometry. */
+    if(!strcmp(p->name,"spd-amg") || !strcmp(p->name,"sequence-amg")){
+        TRY(lis_vector_duplicate(A,&modes[0]));
+        TRY(lis_vector_set_all(1,modes[0]));
+        TRY(lis_solver_set_amg_coarse_basis(solver,1,modes));
+        lis_vector_destroy(modes[0]);modes[0]=NULL;rank=1;
+    }
     if(p->sequence){
         TRY(lis_solver_set_sequence_policy(solver,LIS_SEQUENCE_POLICY_AUTO));
         if(p->sequence==MFAMG_ADAPTIVE)
