@@ -520,7 +520,78 @@ done:
     return fail;
 #undef RUIZ_CHECK
 }
+/* Range and validation boundaries, including a consistent singular system.
+ * All rejected cases must leave the published approximation unchanged. */
+static int check_ruiz_edges(void)
+{
+    LIS_MATRIX A=NULL;
+    LIS_VECTOR b=NULL,x=NULL;
+    LIS_SCALAR *saved_x=NULL;
+    LIS_RUIZ_REPORT report;
+    LIS_INT i,j,mode,err;
+    int fail=1;
+    const double vals[3][4]={{1e-100,1e-10,1e-10,1e100},
+                             {1e300,1e-300,1e-300,1e300},
+                             {2,0,0,0}};
+    if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8)return 0;
+#define EDGE_CHECK(e) do{if(!(e)){fprintf(stderr,"Ruiz edge line %d: %s\n",__LINE__,#e);goto done;}}while(0)
+    for(mode=0;mode<3;mode++)
+    {
+        EDGE_CHECK(!lis_matrix_create(LIS_COMM_WORLD,&A) && !lis_matrix_set_size(A,0,2));
+        for(i=0;i<2;i++)for(j=0;j<2;j++)
+            if(vals[mode][2*i+j]!=0)
+                EDGE_CHECK(!lis_matrix_set_value(LIS_INS_VALUE,i,j,vals[mode][2*i+j],A));
+        EDGE_CHECK(!lis_matrix_set_type(A,LIS_MATRIX_CSR) && !lis_matrix_assemble(A));
+        EDGE_CHECK(!lis_vector_duplicate(A,&b) && !lis_vector_duplicate(A,&x));
+        b->value[0]=vals[mode][0]+vals[mode][1];
+        b->value[1]=vals[mode][2]+vals[mode][3];
+        EDGE_CHECK(!lis_vector_set_all(99,x));
+        err=lis_solve_ruiz(A,b,x,1,80,0.01,1e-10,
+                "-i fgmres -p none -tol 1e-13 -maxiter 30 -restart 10",&report);
+        if(mode==1)
+        {
+            EDGE_CHECK(err==LIS_BREAKDOWN && x->value[0]==99 && x->value[1]==99);
+            EDGE_CHECK(A->value[1]==1e-300);
+        }
+        else
+        {
+            EDGE_CHECK(!err && isfinite(report.physical_residual) && report.physical_residual<=1e-10);
+            if(mode==2)EDGE_CHECK(fabs(x->value[0]-1)<1e-8);
+        }
+        EDGE_CHECK(!lis_vector_set_all(99,x));
+        if(mode==2)
+        {
+            b->value[1]=1;
+            EDGE_CHECK(lis_solve_ruiz(A,b,x,0,4,0.01,1e-12,
+               "-i fgmres -p none -tol 1e-14 -maxiter 4 -restart 4",&report)!=LIS_SUCCESS);
+            EDGE_CHECK(x->value[0]==99 && x->value[1]==99);
+        }
+        b->value[0]=INFINITY;
+        EDGE_CHECK(lis_solve_ruiz(A,b,x,0,4,0.01,1e-10,NULL,&report)==LIS_ERR_ILL_ARG);
+        b->value[0]=1;
+        saved_x=x->value;
+        x->value=b->value+1;
+        err=lis_solve_ruiz(A,b,x,0,4,0.01,1e-10,NULL,&report);
+        x->value=saved_x;saved_x=NULL;
+        EDGE_CHECK(err==LIS_ERR_ILL_ARG);
+        saved_x=x->value;x->value=(LIS_SCALAR *)A->ptr;
+        err=lis_solve_ruiz(A,b,x,0,4,0.01,1e-10,NULL,&report);
+        x->value=saved_x;saved_x=NULL;
+        EDGE_CHECK(err==LIS_ERR_ILL_ARG && x->value[0]==99 && x->value[1]==99);
+        lis_vector_destroy(x);x=NULL;
+        lis_vector_destroy(b);b=NULL;
+        lis_matrix_destroy(A);A=NULL;
+    }
+    puts("RUIZ_EDGE extreme scales, underflow, zero rows and alias rejection PASS");
+    fail=0;
+done:
+    if(saved_x && x)x->value=saved_x;
+    if(x)lis_vector_destroy(x);if(b)lis_vector_destroy(b);if(A)lis_matrix_destroy(A);
+    return fail;
+#undef EDGE_CHECK
+}
 #else
+static int check_ruiz_edges(void){return 0;}
 static int check_ruiz(void){return lis_solve_ruiz(NULL,NULL,NULL,0,1,0.1,1e-8,NULL,NULL)!=LIS_ERR_NOT_IMPLEMENTED;}
 #endif
 

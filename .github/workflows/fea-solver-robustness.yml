@@ -1,7 +1,12 @@
 name: FEA robust native solve workflows
 on:
   push:
-    branches: [pr-fea-solver-robustness]
+    paths:
+      - 'include/lis.h'
+      - 'src/matrix/lis_matrix_csr.c'
+      - 'test/testsequence.c'
+      - 'test/testmatrixgeneration.c'
+      - '.github/workflows/fea-solver-robustness.yml'
   pull_request:
     paths:
       - 'include/lis.h'
@@ -52,7 +57,105 @@ jobs:
           test/testsequence | tee sequence.log
           grep -q '^STRUCTURAL_REUSE .*PASS$' sequence.log
           test/testmatrixgeneration | tee matrix.log
-          grep -q '^RUIZ_SCALING .*PASS$' matrix.log
+          grep -q '^RUIZ_SCALING .*PASS
+          grep -q '^NATIVE_FALLBACK .*PASS$' matrix.log
+          test/testmatrixoperatorlifecycle
+          test/testmatrixmaterialize
+      - name: Robust solve APIs with four OpenMP threads
+        if: matrix.mode == 'openmp'
+        env:
+          OMP_NUM_THREADS: 4
+        run: |
+          set -o pipefail
+          test/testsequence | tee sequence-omp4.log
+          grep -q '^STRUCTURAL_REUSE .*PASS$' sequence-omp4.log
+          test/testmatrixgeneration | tee matrix-omp4.log
+          grep -q '^RUIZ_SCALING .*PASS
+          grep -q '^NATIVE_FALLBACK .*PASS$' matrix-omp4.log
+ matrix.log
+          grep -q '^RUIZ_EDGE .*PASS
+          grep -q '^NATIVE_FALLBACK .*PASS$' matrix.log
+          test/testmatrixoperatorlifecycle
+          test/testmatrixmaterialize
+      - name: Robust solve APIs with four OpenMP threads
+        if: matrix.mode == 'openmp'
+        env:
+          OMP_NUM_THREADS: 4
+        run: |
+          set -o pipefail
+          test/testsequence | tee sequence-omp4.log
+          grep -q '^STRUCTURAL_REUSE .*PASS$' sequence-omp4.log
+          test/testmatrixgeneration | tee matrix-omp4.log
+          grep -q '^RUIZ_SCALING .*PASS$' matrix-omp4.log
+          grep -q '^NATIVE_FALLBACK .*PASS$' matrix-omp4.log
+ matrix.log
+          grep -q '^NATIVE_FALLBACK .*PASS$' matrix.log
+          test/testmatrixoperatorlifecycle
+          test/testmatrixmaterialize
+      - name: Robust solve APIs with four OpenMP threads
+        if: matrix.mode == 'openmp'
+        env:
+          OMP_NUM_THREADS: 4
+        run: |
+          set -o pipefail
+          test/testsequence | tee sequence-omp4.log
+          grep -q '^STRUCTURAL_REUSE .*PASS$' sequence-omp4.log
+          test/testmatrixgeneration | tee matrix-omp4.log
+          grep -q '^RUIZ_SCALING .*PASS$' matrix-omp4.log
+          grep -q '^NATIVE_FALLBACK .*PASS$' matrix-omp4.log
+ matrix-omp4.log
+          grep -q '^RUIZ_EDGE .*PASS
+          grep -q '^NATIVE_FALLBACK .*PASS$' matrix-omp4.log
+ matrix.log
+          grep -q '^RUIZ_EDGE .*PASS
+          grep -q '^NATIVE_FALLBACK .*PASS$' matrix.log
+          test/testmatrixoperatorlifecycle
+          test/testmatrixmaterialize
+      - name: Robust solve APIs with four OpenMP threads
+        if: matrix.mode == 'openmp'
+        env:
+          OMP_NUM_THREADS: 4
+        run: |
+          set -o pipefail
+          test/testsequence | tee sequence-omp4.log
+          grep -q '^STRUCTURAL_REUSE .*PASS$' sequence-omp4.log
+          test/testmatrixgeneration | tee matrix-omp4.log
+          grep -q '^RUIZ_SCALING .*PASS$' matrix-omp4.log
+          grep -q '^NATIVE_FALLBACK .*PASS$' matrix-omp4.log
+ matrix.log
+          grep -q '^NATIVE_FALLBACK .*PASS$' matrix.log
+          test/testmatrixoperatorlifecycle
+          test/testmatrixmaterialize
+      - name: Robust solve APIs with four OpenMP threads
+        if: matrix.mode == 'openmp'
+        env:
+          OMP_NUM_THREADS: 4
+        run: |
+          set -o pipefail
+          test/testsequence | tee sequence-omp4.log
+          grep -q '^STRUCTURAL_REUSE .*PASS$' sequence-omp4.log
+          test/testmatrixgeneration | tee matrix-omp4.log
+          grep -q '^RUIZ_SCALING .*PASS$' matrix-omp4.log
+          grep -q '^NATIVE_FALLBACK .*PASS$' matrix-omp4.log
+ matrix-omp4.log
+          grep -q '^NATIVE_FALLBACK .*PASS$' matrix-omp4.log
+ matrix.log
+          grep -q '^RUIZ_EDGE .*PASS
+          grep -q '^NATIVE_FALLBACK .*PASS$' matrix.log
+          test/testmatrixoperatorlifecycle
+          test/testmatrixmaterialize
+      - name: Robust solve APIs with four OpenMP threads
+        if: matrix.mode == 'openmp'
+        env:
+          OMP_NUM_THREADS: 4
+        run: |
+          set -o pipefail
+          test/testsequence | tee sequence-omp4.log
+          grep -q '^STRUCTURAL_REUSE .*PASS$' sequence-omp4.log
+          test/testmatrixgeneration | tee matrix-omp4.log
+          grep -q '^RUIZ_SCALING .*PASS$' matrix-omp4.log
+          grep -q '^NATIVE_FALLBACK .*PASS$' matrix-omp4.log
+ matrix.log
           grep -q '^NATIVE_FALLBACK .*PASS$' matrix.log
           test/testmatrixoperatorlifecycle
           test/testmatrixmaterialize
