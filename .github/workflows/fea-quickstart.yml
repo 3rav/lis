@@ -1,0 +1,56 @@
+name: FEA quickstart
+
+on:
+  push:
+    branches: [fea-quickstart]
+    paths:
+      - 'examples/fea_quickstart/**'
+      - '.github/workflows/fea-quickstart.yml'
+  pull_request:
+    paths:
+      - 'examples/fea_quickstart/**'
+      - '.github/workflows/fea-quickstart.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  serial:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      OMP_NUM_THREADS: 1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Standalone rigid mode regression
+        run: |
+          cc -std=c99 -O2 -Wall -Wextra -Werror examples/fea_quickstart/test_rbm.c -lm -o /tmp/test_rbm
+          /tmp/test_rbm
+          cc -std=c99 -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer examples/fea_quickstart/test_rbm.c -lm -o /tmp/test_rbm_asan
+          /tmp/test_rbm_asan
+      - name: Build real serial LIS
+        run: |
+          ./configure --enable-test --disable-mpi --disable-fortran --disable-f90 --disable-saamg CFLAGS="-O2 -g"
+          make -j2
+      - name: Build and smoke-test FEA profiles
+        run: |
+          ./libtool --mode=link gcc -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra examples/fea_quickstart/fea_bench.c src/liblis.la -lm -o examples/fea_quickstart/fea_bench
+          cat >/tmp/fea.mtx <<'EOF'
+          %%MatrixMarket matrix coordinate real symmetric
+          4 4 4
+          1 1 4
+          2 2 5
+          3 3 6
+          4 4 7
+          EOF
+          cat >/tmp/geo.txt <<'EOF'
+          2 2
+          0 0 0 1
+          1 0 2 3
+          EOF
+          examples/fea_quickstart/fea_bench /tmp/fea.mtx spd
+          examples/fea_quickstart/fea_bench /tmp/fea.mtx general
+          examples/fea_quickstart/fea_bench /tmp/fea.mtx ilutp
+          examples/fea_quickstart/fea_bench /tmp/fea.mtx balanced /tmp/geo.txt
+          if examples/fea_quickstart/fea_bench /tmp/fea.mtx balanced; then exit 1; fi
