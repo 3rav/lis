@@ -1510,7 +1510,7 @@ callback_failure:
 
 
 
-/* Native bounded-width, unpreconditioned block CG. No changes to the
+/* Native bounded-width block CG and fixed positive diagonal PCG. No changes to the
  * scalar solver dispatch or to the persistent LIS_SOLVER lifecycle. */
 #if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
 #define BCG_WIDTH LIS_BLOCK_CG_MAX_RHS
@@ -1602,6 +1602,23 @@ static LIS_INT lis_bcg_gram(LIS_INT k,LIS_VECTOR u[],LIS_VECTOR v[],
     return LIS_SUCCESS;
 }
 
+/* Weighted residual Gram is mathematically symmetric. Preserve the
+ * existing asymmetry rejection before averaging rounding differences,
+ * so the same symmetric matrix is used on both sides of small solves. */
+static LIS_INT lis_bcg_symmetrize(LIS_INT k,LIS_SCALAR *g)
+{
+    LIS_INT i,j;
+    double scale=0.0,tol=64.0*DBL_EPSILON*k;
+    for(i=0;i<k*k;i++)if(fabs(g[i])>scale)scale=fabs(g[i]);
+    if(!(scale>0))return LIS_BREAKDOWN;
+    for(i=0;i<k;i++)for(j=0;j<i;j++)
+    {
+        if(fabs(g[i*k+j]/scale-g[j*k+i]/scale)>tol)return LIS_BREAKDOWN;
+        g[i*k+j]=g[j*k+i]=0.5*g[i*k+j]+0.5*g[j*k+i];
+    }
+    return LIS_SUCCESS;
+}
+
 /* Recompute physical residuals. For a zero RHS use absolute residual. */
 static LIS_INT lis_bcg_residual(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
     LIS_VECTOR x[],LIS_VECTOR r[],const LIS_REAL *bn,LIS_REAL *rel)
@@ -1625,7 +1642,7 @@ static LIS_INT lis_bcg_residual(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
  * before deciding whether scalar recovery is necessary.
  * The same recurrence is reused at width one for scalar recovery. */
 static LIS_INT lis_bcg_segment(LIS_MATRIX a,LIS_INT k,LIS_VECTOR x[],
-    LIS_VECTOR r[],LIS_VECTOR p[],LIS_VECTOR ap[],const LIS_REAL *bn,
+    LIS_VECTOR r[],LIS_VECTOR p[],LIS_VECTOR ap[],LIS_VECTOR invdiag,const LIS_REAL *bn,
     LIS_INT budget,LIS_REAL tol,LIS_INT *steps)
 {
     LIS_SCALAR g[BCG_WIDTH*BCG_WIDTH],next[BCG_WIDTH*BCG_WIDTH];
@@ -1639,10 +1656,12 @@ static LIS_INT lis_bcg_segment(LIS_MATRIX a,LIS_INT k,LIS_VECTOR x[],
         rel=bn[j]>0?norm/bn[j]:norm;
         if(!isfinite((double)rel))return LIS_BREAKDOWN;
         if(rel<=tol)return LIS_SUCCESS;
-        err=lis_vector_copy(r[j],p[j]);if(err)return err;
+        err=invdiag?lis_vector_pmul(invdiag,r[j],p[j]):lis_vector_copy(r[j],p[j]);
+        if(err)return err;
     }
     if(!budget)return LIS_MAXITER;
-    err=lis_bcg_gram(k,r,r,g);if(err)return err;
+    err=lis_bcg_gram(k,r,p,g);if(err)return err;
+    if(invdiag){err=lis_bcg_symmetrize(k,g);if(err)return err;}
     /* Check rank of the initial residual before a block update. */
     err=lis_bcg_small_solve(k,g,g,c);if(err)return err;
     while(*steps<budget)
@@ -1666,13 +1685,19 @@ static LIS_INT lis_bcg_segment(LIS_MATRIX a,LIS_INT k,LIS_VECTOR x[],
             if(rel<=tol)return LIS_SUCCESS;
         }
         if(*steps==budget)break;
-        err=lis_bcg_gram(k,r,r,next);if(err)return err;
-        /* P_new=R_new+P (G_old^-1 G_new). Reuse AP as temporary
-         * storage so updating one direction never changes another. */
+        /* Z_new=M^-1 R_new. AP is no longer needed, so reuse its
+         * storage for Z and then P_new without extra block vectors. */
+        for(j=0;j<k;j++)
+        {
+            err=invdiag?lis_vector_pmul(invdiag,r[j],ap[j]):lis_vector_copy(r[j],ap[j]);
+            if(err)return err;
+        }
+        err=lis_bcg_gram(k,r,ap,next);if(err)return err;
+        if(invdiag){err=lis_bcg_symmetrize(k,next);if(err)return err;}
+        /* P_new=Z_new+P (G_old^-1 G_new). */
         err=lis_bcg_small_solve(k,g,next,c);if(err)return err;
         for(j=0;j<k;j++)
         {
-            err=lis_vector_copy(r[j],ap[j]);if(err)return err;
             for(i=0;i<k;i++)
             {
                 err=lis_vector_axpy(c[i*k+j],p[i],ap[j]);if(err)return err;
@@ -1706,15 +1731,15 @@ static LIS_INT lis_bcg_overlap(LIS_VECTOR a,LIS_VECTOR b,size_t bytes)
 #endif
 
 #undef __FUNC__
-#define __FUNC__ "lis_solve_block_cg"
-LIS_INT lis_solve_block_cg(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
-    LIS_VECTOR x[],LIS_INT maxiter,LIS_REAL tol,LIS_INT *block_steps,
+#define __FUNC__ "lis_solve_block_cg_impl"
+static LIS_INT lis_solve_block_cg_impl(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
+    LIS_VECTOR x[],LIS_VECTOR invdiag,LIS_INT maxiter,LIS_REAL tol,LIS_INT *block_steps,
     LIS_INT scalar_steps[],LIS_REAL relative_residual[])
 {
 #if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX)
-    (void)a;(void)k;(void)b;(void)x;(void)maxiter;(void)tol;
+    (void)a;(void)k;(void)b;(void)x;(void)invdiag;(void)maxiter;(void)tol;
     (void)block_steps;(void)scalar_steps;(void)relative_residual;
-    LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,"block CG requires a non-MPI real build\n");
+    LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,"block CG/PCG requires a non-MPI real build\n");
     return LIS_ERR_NOT_IMPLEMENTED;
 #else
     LIS_VECTOR r[BCG_WIDTH]={0},p[BCG_WIDTH]={0},ap[BCG_WIDTH]={0};
@@ -1728,7 +1753,7 @@ LIS_INT lis_solve_block_cg(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
     if(sizeof(LIS_SCALAR)!=8 || a->nprocs!=1 ||
        a->matrix_type!=LIS_MATRIX_CSR || a->is_scaled || a->is_splited)
     {
-        LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,"block CG requires unscaled real-double serial CSR\n");
+        LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,"block CG/PCG requires unscaled real-double serial CSR\n");
         return LIS_ERR_NOT_IMPLEMENTED;
     }
     if(a->label!=LIS_LABEL_MATRIX || a->status<=LIS_MATRIX_ASSEMBLING || a->n<=0 ||
@@ -1743,6 +1768,15 @@ LIS_INT lis_solve_block_cg(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
             if(lis_bcg_overlap(x[j],b[i],bytes) ||
                (i!=j && lis_bcg_overlap(x[j],x[i],bytes)))
                 return LIS_ERR_ILL_ARG;
+    if(invdiag)
+    {
+        if(!lis_bcg_vector_ok(a,invdiag))return LIS_ERR_ILL_ARG;
+        for(j=0;j<k;j++)
+            if(lis_bcg_overlap(x[j],invdiag,bytes))return LIS_ERR_ILL_ARG;
+        for(i=0;i<a->n;i++)
+            if(!isfinite((double)invdiag->value[i]) || !(invdiag->value[i]>0))
+                return LIS_ERR_ILL_ARG;
+    }
     *block_steps=0;
     for(j=0;j<k;j++)
     {
@@ -1760,7 +1794,7 @@ LIS_INT lis_solve_block_cg(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
     err=lis_bcg_residual(a,k,b,x,r,bn,relative_residual);if(err)goto fail;
     if(k>1 && maxiter>0)
     {
-        err=lis_bcg_segment(a,k,x,r,p,ap,bn,maxiter,tol,block_steps);
+        err=lis_bcg_segment(a,k,x,r,p,ap,invdiag,bn,maxiter,tol,block_steps);
         if(err!=LIS_SUCCESS && err!=LIS_MAXITER && err!=LIS_BREAKDOWN)goto fail;
         err=lis_bcg_residual(a,k,b,x,r,bn,relative_residual);if(err)goto fail;
     }
@@ -1773,7 +1807,7 @@ LIS_INT lis_solve_block_cg(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
         while(relative_residual[j]>tol &&
               (remaining=maxiter-*block_steps-scalar_steps[j])>0)
         {
-            err=lis_bcg_segment(a,1,x+j,r+j,p+j,ap+j,bn+j,
+            err=lis_bcg_segment(a,1,x+j,r+j,p+j,ap+j,invdiag,bn+j,
                                 remaining,tol,&steps);
             scalar_steps[j]+=steps;
             if(err!=LIS_SUCCESS && err!=LIS_MAXITER && err!=LIS_BREAKDOWN)goto fail;
@@ -1800,4 +1834,25 @@ cleanup:
     }
     return ret;
 #endif
+}
+
+#undef __FUNC__
+#define __FUNC__ "lis_solve_block_cg"
+LIS_INT lis_solve_block_cg(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
+    LIS_VECTOR x[],LIS_INT maxiter,LIS_REAL tol,LIS_INT *block_steps,
+    LIS_INT scalar_steps[],LIS_REAL relative_residual[])
+{
+    return lis_solve_block_cg_impl(a,k,b,x,NULL,maxiter,tol,block_steps,
+                                  scalar_steps,relative_residual);
+}
+
+#undef __FUNC__
+#define __FUNC__ "lis_solve_block_pcg_diag"
+LIS_INT lis_solve_block_pcg_diag(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
+    LIS_VECTOR x[],LIS_VECTOR invdiag,LIS_INT maxiter,LIS_REAL tol,
+    LIS_INT *block_steps,LIS_INT scalar_steps[],LIS_REAL relative_residual[])
+{
+    if(!invdiag)return LIS_ERR_ILL_ARG;
+    return lis_solve_block_cg_impl(a,k,b,x,invdiag,maxiter,tol,block_steps,
+                                  scalar_steps,relative_residual);
 }
