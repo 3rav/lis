@@ -32,14 +32,14 @@ See the adjacent reference driver for configuration and sanitizer flags.
 | sequence | FGMRES / adaptive MFAMG | Geometry; adaptive hierarchy sequence |
 | contact-penalty | FGMRES / MFAMG+ILUTP | Geometry; experimental composite |
 | spd-ssor | CG / SSOR | SPD; symmetric positive preconditioner |
-| spd-amg | FGMRES / MFAMG | Suitable SPD operator, default scalar basis |
+| spd-amg | FGMRES / MFAMG | Suitable SPD scalar operator, explicit constant basis |
 | symmetric-indefinite | MINRES / identity | Real symmetric, nonsingular; no SPD claim |
 | indefinite-robust | FGMRES / stronger ILUTP | Indefinite or nonsymmetric; usable pivots |
 | general-low-memory | BiCGSTAB / Jacobi | General; usable diagonal; bounded Krylov storage |
 | general-fp32 | FGMRES / packed FP32 ILUTP | Real double arithmetic, reduced coefficient storage, one thread |
 | sequence-jacobi | FGMRES / Jacobi numeric refresh | Fixed-pattern numerical changes, usable diagonal |
 | sequence-recycle | FGCRO-DR / ILUTP, AUTO SAFE | Related general systems; recycle state |
-| sequence-amg | FGMRES / adaptive MFAMG | Suitable operator; default scalar basis |
+| sequence-amg | FGMRES / adaptive MFAMG | Suitable scalar operator; explicit constant basis |
 | sequence-symbolic | FGMRES / full symbolic ND ILUTP | Structurally symmetric sorted CSR, no dynamic pivoting, bounded fill |
 | sequence-symbolic-adaptive | FGMRES / adaptive symbolic ILUTP | Same, stale age max 3 with physical acceptance gate |
 | saddle-point | FGMRES / lower KKT | Explicit contiguous split, positive primal/Schur diagonals |
@@ -88,6 +88,10 @@ DOFs. For a two-node planar model with four equations:
 The benchmark copies the candidates into LIS vectors and calls either
 the MFAMG interpolation setter or the balanced near-nullspace setter,
 not both. The native setters own copies, so temporary vectors are freed.
+Scalar AMG profiles explicitly install a constant interpolation vector.
+The geometry-based MFAMG profiles request fine aggregate target 2 times
+the basis rank via -mfamg_fine_agg_factor 2, rather than the historical
+pairwise target. Coarsening is still not guaranteed for every graph.
 To integrate the helper into an application, use the same procedure
 with your own coordinates and DOF map.
 
@@ -310,7 +314,7 @@ operator; the analysis name alone is not a certificate.
 | Geometric/material nonlinear static | sequence-amg, sequence, sequence-symbolic-adaptive, sequence-recycle | Fixed pattern in these demos; nonsymmetric tangent use general family |
 | Penalty contact, friction, condensed mortar, tied constraints | sequence-recycle, indefinite-robust, contact-penalty | Condensed operator is not automatically a KKT system; geometry-dependent composite optional |
 | Explicit Lagrange multiplier system | saddle-point, saddle-point-small | Caller supplies true contiguous primal split; small mode <=64 |
-| Steady thermal conduction, electrostatics, diffusion | spd-amg, spd-ssor, spd | SPD after boundary conditions; default scalar AMG basis |
+| Steady thermal conduction, electrostatics, diffusion | spd-amg, spd-ssor, spd | SPD after boundary conditions; explicit constant AMG basis |
 | Transient thermal, diffusion, implicit dynamics | sequence-amg, sequence-jacobi, sequence-symbolic | Application assembles effective tangent; fixed pattern only in demo |
 | Thermomechanical, coupled fields, flow/advection | general, general-low-memory, sequence-recycle, indefinite-robust | General nonsymmetric baseline, no automatic field split |
 | Modal vibration, free vibration | modal-lowest | Symmetric stiffness and SPD mass; zero/rigid modes may be returned |
@@ -326,3 +330,19 @@ reset sequence when numbering changes, or rebuild. Actual modal/buckling
 extraction, complex analysis, nonlinear control, assembly and physical
 field convergence remain application responsibilities. Profiles are
 examples and not certified production settings.
+
+### Full catalogue regression
+
+After building both drivers, run:
+
+```sh
+python3 examples/fea_quickstart/test_profiles.py
+```
+
+This tests all 23 scalar and three typed profile names advertised by
+the drivers, including six three-step sequences, physical residual
+and output contracts, a nonidentity SPD mass pencil with known
+eigenvalues, and invalid input rejection. Tests run with one OpenMP
+thread, report independent failures, and are part of FEA quickstart CI.
+These manufactured fixtures validate example integration, not
+application-specific production settings or full FE analysis.
