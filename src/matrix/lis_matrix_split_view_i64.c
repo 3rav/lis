@@ -995,9 +995,13 @@ LIS_INT lis_matrix_split_triangular_csr_set_values_real64(
     return LIS_ERR_NOT_IMPLEMENTED;
 #else
     LIS_INT entries,err;
-    err=split_csr_check_values(t,diag,lower,upper);
-    if(err)return err;
+    /* Validate shape without reading input arrays before alias checks. */
+    if(!t || t->refs<=0 || t->n<=0 || !diag ||
+       (t->nnz>0 && !lower))return LIS_ERR_ILL_ARG;
     entries=t->row_ptr[t->n];
+    if((uintmax_t)t->n>SIZE_MAX/sizeof(double) ||
+       (uintmax_t)t->nnz>SIZE_MAX/sizeof(double))
+        return LIS_ERR_ILL_ARG;
     if(!A || !lis_matrix_is_assembled(A) || A->matrix_type!=LIS_MATRIX_CSR ||
        A->n!=t->n || A->gn!=t->n || A->nnz!=entries ||
        A->csr_external || !A->is_destroy || A->is_splited || A->is_scaled ||
@@ -1020,6 +1024,7 @@ LIS_INT lis_matrix_split_triangular_csr_set_values_real64(
                split_csr_overlap(src[k],sizes[k],A->index,(size_t)entries*sizeof(*A->index)))
                 return LIS_ERR_ILL_ARG;
     }
+    err=split_csr_check_values(t,diag,lower,upper);if(err)return err;
     err=lis_matrix_mark_values_changed(A);if(err)return err;
     split_csr_fill_values(t,diag,lower,upper,A->value);
     return LIS_SUCCESS;

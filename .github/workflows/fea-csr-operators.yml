@@ -1,7 +1,14 @@
 name: FEA native CSR operators
 on:
   push:
-    branches: [pr-fea-csr-operators]
+    paths:
+      - 'include/lis.h'
+      - 'include/lis_matrix_split_view.h'
+      - 'src/matrix/lis_matrix_csr.c'
+      - 'src/matrix/lis_matrix_split_view_i64.c'
+      - 'test/testsplitview*.c'
+      - 'test/testmatrixgeneration.c'
+      - '.github/workflows/fea-csr-operators.yml'
   pull_request:
     paths:
       - 'include/lis.h'

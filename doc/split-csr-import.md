@@ -22,3 +22,5 @@ The CSR matrix owns its independent native arrays. The caller retains topology f
 The existing shared USER view is still preferable for zero-copy matrix-vector operations. The direct CSR path is for native CSR preconditioners and solver sequences. It trades a native value copy and independent CSR structure for bypassing generic row callbacks. There is no measured speedup claim yet; the exact pattern and finite-input checks remain O(n+nnz).
 
 Regression: existing `testsplitviewreal64` covers direct import, one-based i64 structure, general/symmetric values, diagonal-only cases, pointer and generation stability, validation failures and ownership.
+
+Refresh rejects exhausted value generations and overlapping source/CSR storage before reading values or mutating the matrix. The regression also exercises 98,305 entries, beyond the production parallel fill threshold.
