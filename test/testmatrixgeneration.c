@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include "lis.h"
 #include <math.h>
+#include <float.h>
 
 static int check_generation(
 	LIS_MATRIX A,
@@ -428,6 +429,87 @@ static int check_csr_union(void)
 }
 #endif
 
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+static int check_csr_affine(void)
+{
+    LIS_MATRIX operands[3]={NULL,NULL,NULL},A=NULL,rejected=NULL;
+    LIS_CSR_AFFINE p=NULL,invalid=NULL;
+    LIS_VECTOR x=NULL,y=NULL,ref=NULL,tmp=NULL;
+    LIS_SCALAR coeff[3]={1,2,-0.5},saved[8],old;
+    LIS_INT *ptr=NULL,*index=NULL,i,k,step,oldcol;
+    LIS_SCALAR *value=NULL;
+    LIS_UNSIGNED_INT sg,vg,sg1,vg1;
+    LIS_REAL norm;
+    int fail=1;
+    if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8)return 0;
+#define AFFINE_CHECK(e) do{if(!(e)){fprintf(stderr,"affine CSR line %d: %s\n",__LINE__,#e);goto done;}}while(0)
+    for(k=0;k<3;k++)AFFINE_CHECK(!make_union_matrix(k,&operands[k]));
+    AFFINE_CHECK(lis_csr_affine_create(3,operands,coeff,7,&invalid,&rejected)==LIS_OUT_OF_MEMORY && !invalid && !rejected);
+    AFFINE_CHECK(!lis_csr_affine_create(3,operands,coeff,8,&p,&A));
+    AFFINE_CHECK(A && A->nnz==8 && A->is_sorted);
+    ptr=A->ptr;index=A->index;value=A->value;
+    AFFINE_CHECK(!lis_matrix_get_generation(A,&sg,&vg));
+    AFFINE_CHECK(!lis_vector_duplicate(A,&x) && !lis_vector_duplicate(A,&y) &&
+                 !lis_vector_duplicate(A,&ref) && !lis_vector_duplicate(A,&tmp));
+    for(i=0;i<4;i++)x->value[i]=i+1.0;
+    for(step=0;step<4;step++)
+    {
+        if(step==1){coeff[0]=0;coeff[1]=-2;coeff[2]=3;}
+        if(step==2){coeff[0]=coeff[1]=coeff[2]=0;}
+        if(step==3){
+            coeff[0]=1;coeff[1]=2;coeff[2]=1;
+            operands[1]->value[0]+=0.5;
+            AFFINE_CHECK(!lis_matrix_mark_values_changed(operands[1]));
+        }
+        if(step)AFFINE_CHECK(!lis_csr_affine_update(p,coeff));
+        AFFINE_CHECK(A->ptr==ptr && A->index==index && A->value==value && A->nnz==8);
+        AFFINE_CHECK(!lis_matrix_get_generation(A,&sg1,&vg1) && sg1==sg && vg1==vg+(LIS_UNSIGNED_INT)step);
+        AFFINE_CHECK(!lis_vector_set_all(0,ref));
+        for(k=0;k<3;k++){
+            AFFINE_CHECK(!lis_matvec(operands[k],x,tmp));
+            AFFINE_CHECK(!lis_vector_axpy(coeff[k],tmp,ref));
+        }
+        AFFINE_CHECK(!lis_matvec(A,x,y) && !lis_vector_axpy(-1,ref,y));
+        AFFINE_CHECK(!lis_vector_nrm2(y,&norm) && norm<1e-12);
+    }
+    for(i=0;i<8;i++)saved[i]=value[i];
+    coeff[0]=DBL_MAX;
+    AFFINE_CHECK(lis_csr_affine_update(p,coeff)==LIS_ERR_ILL_ARG);
+    coeff[0]=NAN;
+    AFFINE_CHECK(lis_csr_affine_update(p,coeff)==LIS_ERR_ILL_ARG);
+    coeff[0]=1;
+    old=operands[1]->value[0];operands[1]->value[0]=INFINITY;
+    AFFINE_CHECK(lis_csr_affine_update(p,coeff)==LIS_ERR_ILL_ARG);
+    operands[1]->value[0]=old;
+    /* Sorted, in-range edit at a previously diagonal-only row. */
+    oldcol=operands[1]->index[0];operands[1]->index[0]=1;
+    AFFINE_CHECK(lis_csr_affine_update(p,coeff)==LIS_ERR_ILL_ARG);
+    operands[1]->index[0]=oldcol;
+    AFFINE_CHECK(!lis_matrix_mark_structure_changed(operands[2]));
+    AFFINE_CHECK(lis_csr_affine_update(p,coeff)==LIS_ERR_ILL_ARG);
+    AFFINE_CHECK(!lis_matrix_get_generation(A,&sg,&vg) && sg==sg1 && vg==vg1);
+    for(i=0;i<8;i++)AFFINE_CHECK(value[i]==saved[i]);
+    puts("CSR_AFFINE union, parameter updates, zero coefficients, generation and failure atomicity: PASS");
+    fail=0;
+done:
+    if(tmp)lis_vector_destroy(tmp);
+    if(ref)lis_vector_destroy(ref);
+    if(y)lis_vector_destroy(y);
+    if(x)lis_vector_destroy(x);
+    lis_csr_affine_destroy(p);
+    lis_csr_affine_destroy(invalid);
+    for(k=0;k<3;k++)if(operands[k])lis_matrix_destroy(operands[k]);
+    return fail;
+#undef AFFINE_CHECK
+}
+#else
+static int check_csr_affine(void)
+{
+    LIS_CSR_AFFINE p=NULL;LIS_MATRIX A=NULL;
+    return lis_csr_affine_create(0,NULL,NULL,1,&p,&A)!=LIS_ERR_NOT_IMPLEMENTED || p || A;
+}
+#endif
+
 int main(int argc, char **argv)
 {
 	LIS_MATRIX A = NULL;
@@ -563,6 +645,7 @@ cleanup:
 	    check_incremental_add_assembly();
 
 	failed |= check_csr_union();
+	failed |= check_csr_affine();
 	lis_finalize();
 
 	return failed ? 1 : 0;
