@@ -15,6 +15,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: fea-quickstart-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   serial:
     runs-on: ubuntu-latest
@@ -59,7 +63,5 @@ jobs:
           examples/fea_quickstart/fea_bench /tmp/fea.mtx ilutp-strong
           examples/fea_quickstart/fea_bench /tmp/fea.mtx ilutp-max
           python3 examples/fea_quickstart/fea_auto.py /tmp/fea.mtx --memory-mib 256 --timeout 15 --max-attempts 2 >/tmp/result.csv
-          grep -q '^general,.*1
-          if examples/fea_quickstart/fea_bench /tmp/fea.mtx balanced; then exit 1; fi
- /tmp/result.csv
+          grep -q '^general,.*1$' /tmp/result.csv
           if examples/fea_quickstart/fea_bench /tmp/fea.mtx balanced; then exit 1; fi
