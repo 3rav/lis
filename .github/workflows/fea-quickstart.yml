@@ -8,6 +8,9 @@ on:
       - 'src/solver/lis_solver_cg.c'
       - 'src/solver/lis_solver.c'
       - 'src/precon/lis_precon_kkt.inc'
+      - 'src/precon/lis_precon_ilut.c'
+      - 'src/precon/lis_ilutp_refactor.inc'
+      - 'doc/ilutp-symbolic.md'
       - 'test/testcondense_lis.c'
       - 'doc/kkt-schur.md'
       - 'include/lis.h'
@@ -19,6 +22,9 @@ on:
       - 'src/solver/lis_solver_cg.c'
       - 'src/solver/lis_solver.c'
       - 'src/precon/lis_precon_kkt.inc'
+      - 'src/precon/lis_precon_ilut.c'
+      - 'src/precon/lis_ilutp_refactor.inc'
+      - 'doc/ilutp-symbolic.md'
       - 'test/testcondense_lis.c'
       - 'doc/kkt-schur.md'
       - 'include/lis.h'
@@ -89,3 +95,20 @@ jobs:
           python3 examples/fea_quickstart/fea_auto.py /tmp/fea.mtx --memory-mib 256 --timeout 15 --max-attempts 2 >/tmp/result.csv
           grep -q '^general,.*1$' /tmp/result.csv
           if examples/fea_quickstart/fea_bench /tmp/fea.mtx balanced; then exit 1; fi
+
+  openmp-tri:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      OMP_NUM_THREADS: 4
+      OMP_DYNAMIC: 'FALSE'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build OpenMP LIS
+        run: |
+          ./configure --enable-omp --disable-mpi --disable-fortran --disable-f90 --disable-saamg CFLAGS="-O2 -g"
+          make -j2
+      - name: Compare triangular level and serial applications
+        run: |
+          ./libtool --tag=CC --mode=link cc -fopenmp -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra examples/fea_quickstart/test_ilutp_tri_levels.c src/liblis.la -lm -o examples/fea_quickstart/test_ilutp_tri_levels
+          examples/fea_quickstart/test_ilutp_tri_levels
