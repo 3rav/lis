@@ -99,7 +99,7 @@ static int number(const char *s,int low,int high){
 }
 int main(int argc,char **argv){
     int mode,md,repeats,limit,rc,ac=1;char *av[]={argv[0],NULL},**p=av;
-    if(argc!=6||(mode=number(argv[2],1,3))<0||(md=number(argv[3],1,2))<0||
+    if(argc!=6||(mode=number(argv[2],1,4))<0||(md=number(argv[3],1,2))<0||
        (repeats=number(argv[4],1,10000))<0||(limit=number(argv[5],1,2147483647))<0){
         fprintf(stderr,"usage: %s matrix.mtx reuse_mode md_mode apply_repeats fill_limit\n",argv[0]);return 2;
     }
