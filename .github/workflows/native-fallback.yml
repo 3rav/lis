@@ -37,7 +37,8 @@ jobs:
             cflags: '-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer'
             ldflags: '-fsanitize=address,undefined -no-pie'
     env:
-      OMP_NUM_THREADS: 4
+      # Native numerical ILUTP requires one solver thread.
+      OMP_NUM_THREADS: 1
       OMP_DYNAMIC: 'FALSE'
       ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
       UBSAN_OPTIONS: halt_on_error=1
