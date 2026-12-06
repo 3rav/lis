@@ -1,0 +1,51 @@
+name: Experimental native FEA profiles
+on:
+  push:
+    branches: [fea-next-profile-integration]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: serial
+            flags: ''
+            cflags: '-O2 -g'
+            ldflags: ''
+          - mode: openmp
+            flags: '--enable-omp'
+            cflags: '-O2 -g -fopenmp'
+            ldflags: '-fopenmp'
+          - mode: sanitizer
+            flags: ''
+            cflags: '-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer'
+            ldflags: '-fsanitize=address,undefined -no-pie'
+    env:
+      OMP_NUM_THREADS: 1
+      OMP_DYNAMIC: 'FALSE'
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1
+      CFLAGS: ${{ matrix.cflags }}
+      LDFLAGS: ${{ matrix.ldflags }}
+      FLAGS: ${{ matrix.flags }}
+      FEA_NEXT_EXPECT: 'split-import sequence-structural parametric-csr ruiz-general ruiz-spd fallback-native vector-amg-grouped'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Configure and build combined experimental library
+        run: |
+          ./configure --enable-test --disable-mpi --disable-fortran --disable-f90 --disable-saamg $FLAGS
+          make -j2
+      - name: Test all seven opt-in examples
+        run: |
+          ./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude $CFLAGS $LDFLAGS -Wall -Wextra -Werror -DFEA_NEXT_SPLIT -DFEA_NEXT_STRUCTURAL -DFEA_NEXT_AFFINE -DFEA_NEXT_RUIZ -DFEA_NEXT_FALLBACK -DFEA_NEXT_GROUPED examples/fea_quickstart/fea_next.c src/liblis.la -lm -o examples/fea_quickstart/fea_next
+          python3 examples/fea_quickstart/test_next.py -v
+      - name: Baseline profiles regression
+        run: |
+          ./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude $CFLAGS $LDFLAGS examples/fea_quickstart/fea_bench.c src/liblis.la -lm -o examples/fea_quickstart/fea_bench
+          ./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude $CFLAGS $LDFLAGS examples/fea_quickstart/fea_typed.c src/liblis.la -lm -o examples/fea_quickstart/fea_typed
+          python3 examples/fea_quickstart/test_profiles.py
