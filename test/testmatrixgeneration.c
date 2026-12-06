@@ -428,6 +428,82 @@ static int check_csr_union(void)
 }
 #endif
 
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+static LIS_INT ruiz_fixture(int mode,LIS_MATRIX *A)
+{
+    const double vals[2][4]={{1e-12,0,0,1e12},{4e-8,1e-2,2e-2,3e4}};
+    LIS_INT i,j,err;
+    err=lis_matrix_create(LIS_COMM_WORLD,A);if(err)return err;
+    err=lis_matrix_set_size(*A,0,2);if(err)return err;
+    for(i=0;i<2;i++)for(j=0;j<2;j++)
+    {
+        if(!mode&&i!=j)continue;
+        err=lis_matrix_set_value(LIS_INS_VALUE,i,j,vals[mode][2*i+j],*A);
+        if(err)return err;
+    }
+    err=lis_matrix_set_type(*A,LIS_MATRIX_CSR);if(err)return err;
+    return lis_matrix_assemble(*A);
+}
+static int check_ruiz(void)
+{
+    LIS_MATRIX A=NULL;
+    LIS_VECTOR b=NULL,x=NULL,truth=NULL;
+    LIS_RUIZ_REPORT report;
+    LIS_SCALAR saved[4],rhs[2];
+    LIS_UNSIGNED_INT sg,vg,sg1,vg1;
+    LIS_INT mode,i,err;
+    int fail=1;
+    if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8)return 0;
+#define RUIZ_CHECK(e) do{if(!(e)){fprintf(stderr,"Ruiz line %d: %s\n",__LINE__,#e);goto done;}}while(0)
+    for(mode=0;mode<2;mode++)
+    {
+        RUIZ_CHECK(!ruiz_fixture(mode,&A));
+        RUIZ_CHECK(!lis_vector_duplicate(A,&b) && !lis_vector_duplicate(A,&x) &&
+                   !lis_vector_duplicate(A,&truth));
+        truth->value[0]=2;truth->value[1]=-3;
+        RUIZ_CHECK(!lis_matvec(A,truth,b));
+        for(i=0;i<A->nnz;i++)saved[i]=A->value[i];
+        for(i=0;i<2;i++)rhs[i]=b->value[i];
+        RUIZ_CHECK(!lis_matrix_get_generation(A,&sg,&vg));
+        RUIZ_CHECK(!lis_vector_set_all(99,x));
+        err=lis_solve_ruiz(A,b,x,!mode,80,0.01,1e-10,
+            mode?"-i fgmres -p none -tol 1e-13 -maxiter 30 -restart 10":
+                 "-i cg -p jacobi -tol 1e-13 -maxiter 30",&report);
+        RUIZ_CHECK(!err && report.sweeps>0 && report.norm_ratio<=1.01 &&
+                   report.physical_residual<=1e-10 && report.backward_error<=1e-10);
+        RUIZ_CHECK(fabs((double)x->value[0]-2)<1e-6 && fabs((double)x->value[1]+3)<1e-8);
+        RUIZ_CHECK(!lis_matrix_get_generation(A,&sg1,&vg1) && sg==sg1 && vg==vg1);
+        for(i=0;i<A->nnz;i++)RUIZ_CHECK(A->value[i]==saved[i]);
+        for(i=0;i<2;i++)RUIZ_CHECK(b->value[i]==rhs[i]);
+        RUIZ_CHECK(!lis_vector_set_all(99,x));
+        RUIZ_CHECK(lis_solve_ruiz(A,b,x,!mode,80,0.01,1e-10,
+                  "-i fgmres -scale jacobi",&report)==LIS_ERR_NOT_IMPLEMENTED);
+        RUIZ_CHECK(x->value[0]==99 && x->value[1]==99);
+        if(mode)
+        {
+            RUIZ_CHECK(lis_solve_ruiz(A,b,x,0,80,0.01,1e-14,
+                       "-i fgmres -p none -tol 1e-14 -maxiter 1 -restart 10",&report)!=LIS_SUCCESS);
+            RUIZ_CHECK(x->value[0]==99 && x->value[1]==99);
+        }
+        lis_vector_destroy(truth);truth=NULL;
+        lis_vector_destroy(x);x=NULL;
+        lis_vector_destroy(b);b=NULL;
+        lis_matrix_destroy(A);A=NULL;
+    }
+    puts("RUIZ_SCALING symmetric, general, physical certification and failure atomicity: PASS");
+    fail=0;
+done:
+    if(truth)lis_vector_destroy(truth);
+    if(x)lis_vector_destroy(x);
+    if(b)lis_vector_destroy(b);
+    if(A)lis_matrix_destroy(A);
+    return fail;
+#undef RUIZ_CHECK
+}
+#else
+static int check_ruiz(void){return lis_solve_ruiz(NULL,NULL,NULL,0,1,0.1,1e-8,NULL,NULL)!=LIS_ERR_NOT_IMPLEMENTED;}
+#endif
+
 int main(int argc, char **argv)
 {
 	LIS_MATRIX A = NULL;
@@ -563,6 +639,7 @@ cleanup:
 	    check_incremental_add_assembly();
 
 	failed |= check_csr_union();
+	failed |= check_ruiz();
 	lis_finalize();
 
 	return failed ? 1 : 0;

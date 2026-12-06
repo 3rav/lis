@@ -2321,7 +2321,7 @@ static int ruiz_product(double a,double b,double c,double *out)
     double ma,mb,mc,v;
     if(a==0 || b==0 || c==0){*out=0;return 1;}
     ma=frexp(a,&ea);mb=frexp(b,&eb);mc=frexp(c,&ec);
-    v=scalbn(ma*mb*mc,ea+eb+ec);
+    v=scalbn(ma*(mb*mc),ea+eb+ec);
     if(!isfinite(v) || v==0)return 0;
     *out=v;
     return 1;
