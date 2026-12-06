@@ -29,13 +29,15 @@ jobs:
           /tmp/test_rbm
           cc -std=c99 -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer examples/fea_quickstart/test_rbm.c -lm -o /tmp/test_rbm_asan
           /tmp/test_rbm_asan
+      - name: Fallback policy regression
+        run: python3 examples/fea_quickstart/test_auto.py
       - name: Build real serial LIS
         run: |
           ./configure --enable-test --disable-mpi --disable-fortran --disable-f90 --disable-saamg CFLAGS="-O2 -g"
           make -j2
       - name: Build and smoke-test FEA profiles
         run: |
-          ./libtool --mode=link gcc -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra examples/fea_quickstart/fea_bench.c src/liblis.la -lm -o examples/fea_quickstart/fea_bench
+          ./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra examples/fea_quickstart/fea_bench.c src/liblis.la -lm -o examples/fea_quickstart/fea_bench
           cat >/tmp/fea.mtx <<'EOF'
           %%MatrixMarket matrix coordinate real symmetric
           4 4 4
@@ -53,4 +55,11 @@ jobs:
           examples/fea_quickstart/fea_bench /tmp/fea.mtx general
           examples/fea_quickstart/fea_bench /tmp/fea.mtx ilutp
           examples/fea_quickstart/fea_bench /tmp/fea.mtx balanced /tmp/geo.txt
+          examples/fea_quickstart/fea_bench /tmp/fea.mtx ilutp-light
+          examples/fea_quickstart/fea_bench /tmp/fea.mtx ilutp-strong
+          examples/fea_quickstart/fea_bench /tmp/fea.mtx ilutp-max
+          python3 examples/fea_quickstart/fea_auto.py /tmp/fea.mtx --memory-mib 256 --timeout 15 --max-attempts 2 >/tmp/result.csv
+          grep -q '^general,.*1
+          if examples/fea_quickstart/fea_bench /tmp/fea.mtx balanced; then exit 1; fi
+ /tmp/result.csv
           if examples/fea_quickstart/fea_bench /tmp/fea.mtx balanced; then exit 1; fi
