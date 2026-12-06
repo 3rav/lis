@@ -40,6 +40,7 @@ typedef struct LIS_ILUTP_REUSE_STRUCT {
     LIS_INT *level_offset, *level_rows;
     LIS_INT upper_count,upper_max_width;
     LIS_INT *upper_offset,*upper_rows;
+    int tri_policy_cap,tri_lower_threads,tri_upper_threads;
 #endif
 } *LIS_ILUTP_REUSE;
 
@@ -128,7 +129,7 @@ static void reuse_tri_pass(LIS_MATRIX_ILU f,const LIS_SCALAR *d,LIS_SCALAR *x,
     const LIS_INT *rows,int threads)
 {
     LIS_INT i;
-    if(max_width<2*threads) {
+    if(threads<2 || max_width<2*threads) {
         if(d){for(i=n;i-->0;)reuse_tri_row(f,d,x,i);}
         else {for(i=0;i<n;i++)reuse_tri_row(f,d,x,i);}
         return;
@@ -155,28 +156,80 @@ static void reuse_tri_pass(LIS_MATRIX_ILU f,const LIS_SCALAR *d,LIS_SCALAR *x,
     }
 }
 
-/* Mode 3 is forward-only. Adjoint uses the established serial scatter
+/* Conservative work model for mode 4. Count coefficients and rows,
+ * not just width. Model the same wide/narrow groups as reuse_tri_pass.
+ * The constants are heuristic coefficient-equivalent costs, not clocks.
+ * Choose a team only if predicted savings exceed 20% of serial work. */
+static int reuse_tri_choose(LIS_MATRIX_ILU f,LIS_INT count,
+    const LIS_INT *offset,const LIS_INT *rows,int cap)
+{
+    const double barrier=8192.0,startup=32768.0;
+    double total=0,best=0;
+    int t,chosen=1;
+    LIS_INT l,q;
+    for(q=0;q<offset[count];q++)total+=(double)f->nnz[rows[q]]+1.0;
+    for(t=2;t<=cap;t*=2) {
+        double saving=-startup;
+        int narrow=0;
+        for(l=0;l<count;l++) {
+            LIS_INT begin=offset[l],end=offset[l+1];
+            double work=0,longest=0,w;
+            if(end-begin<2*t) {
+                if(!narrow)saving-=barrier;
+                narrow=1;continue;
+            }
+            narrow=0;
+            for(q=begin;q<end;q++) {
+                w=(double)f->nnz[rows[q]]+1.0;
+                work+=w;if(w>longest)longest=w;
+            }
+            saving+=work-fmax(work/t,longest)-barrier;
+        }
+        if(saving>best && saving>0.20*total){best=saving;chosen=t;}
+    }
+    return chosen;
+}
+
+/* Mode 3/4 is forward-only. Adjoint uses the established serial scatter
  * to avoid concurrent writes to the same entry. Allocation failure in
  * optional schedules leaves x untouched and selects serial substitution. */
-static LIS_INT reuse_level_apply(LIS_PRECON p,LIS_SCALAR *x,int *ran)
+static LIS_INT reuse_level_apply(LIS_PRECON p,LIS_SCALAR *x,int guarded,int *ran)
 {
     LIS_ILUTP_REUSE c=p->ilutp_reuse;
     LIS_INT err;
-    int threads=omp_get_max_threads();
+    int threads=omp_get_max_threads(),lower,upper;
     *ran=0;
     if(!c||threads<2||threads>64||omp_in_parallel())return LIS_SUCCESS;
+    if(guarded) {
+        if(threads>omp_get_num_procs())threads=omp_get_num_procs();
+        if(threads>omp_get_thread_limit())threads=omp_get_thread_limit();
+        if(threads<2)return LIS_SUCCESS;
+        if(c->tri_policy_cap==threads && c->tri_lower_threads==1 && c->tri_upper_threads==1)
+            return LIS_SUCCESS;
+    }
     err=reuse_build_levels(c,p->L);
     if(err==LIS_OUT_OF_MEMORY)return LIS_SUCCESS;
     if(err)return err;
     err=reuse_build_upper_levels(c,p->U);
     if(err==LIS_OUT_OF_MEMORY)return LIS_SUCCESS;
     if(err)return err;
-    if(c->level_max_width<2*threads && c->upper_max_width<2*threads)
+    lower=upper=threads;
+    if(guarded) {
+        if(c->tri_policy_cap!=threads) {
+            c->tri_lower_threads=reuse_tri_choose(p->L,c->level_count,
+                                      c->level_offset,c->level_rows,threads);
+            c->tri_upper_threads=reuse_tri_choose(p->U,c->upper_count,
+                                      c->upper_offset,c->upper_rows,threads);
+            c->tri_policy_cap=threads;
+        }
+        lower=c->tri_lower_threads;upper=c->tri_upper_threads;
+        if(lower==1 && upper==1)return LIS_SUCCESS;
+    } else if(c->level_max_width<2*threads && c->upper_max_width<2*threads)
         return LIS_SUCCESS;
     reuse_tri_pass(p->L,NULL,x,c->n,c->level_count,c->level_max_width,
-                   c->level_offset,c->level_rows,threads);
+                   c->level_offset,c->level_rows,lower);
     reuse_tri_pass(p->U,p->D->value,x,c->n,c->upper_count,c->upper_max_width,
-                   c->upper_offset,c->upper_rows,threads);
+                   c->upper_offset,c->upper_rows,upper);
     *ran=1;return LIS_SUCCESS;
 }
 
