@@ -21,7 +21,7 @@ jobs:
     env:
       OMP_NUM_THREADS: 1
       OMP_DYNAMIC: 'FALSE'
-      LARGE: ${{ inputs.large || github.ref_name == 'bench/fea-vector-amg-large' }}
+      LARGE: 'true' # explicit opt-in large benchmark branch
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Configure and compile
