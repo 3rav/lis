@@ -10,15 +10,16 @@
 #include <math.h>
 #if !defined(USE_MPI) && !defined(USE_COMPLEX) && !defined(_COMPLEX)
 #define TOL 1e-8
+#define SOLVER_TOL 5e-9
 #define TRY(c) do{rc=(c);if(rc!=LIS_SUCCESS){fprintf(stderr,"%s: %lld\n",#c,(long long)rc);goto done;}}while(0)
 enum { PCG, BLOCK_GENERAL, MODAL };
 static int run(int profile,char *path,char *mass,LIS_INT k)
 {
     LIS_MATRIX A=NULL,B=NULL;
-    LIS_VECTOR b[16]={NULL},x[16]={NULL},d=NULL,r=NULL,truth=NULL;
-    LIS_INT i,j,n,local,nb,lb,rc=0,steps=0,scalar[16]={0},batches=0;
-    LIS_REAL rel[16],physical[16],bn,rn,err;
-    LIS_SCALAR lambda[16],v;
+    LIS_VECTOR b[LIS_BLOCK_CG_MAX_RHS]={NULL},x[LIS_BLOCK_CG_MAX_RHS]={NULL},d=NULL,r=NULL,truth=NULL;
+    LIS_INT i,j,n,local,nb,lb,rc=0,steps=0,scalar[LIS_BLOCK_CG_MAX_RHS]={0},batches=0;
+    LIS_REAL rel[LIS_BLOCK_CG_MAX_RHS],physical[LIS_BLOCK_CG_MAX_RHS],bn,rn,err;
+    LIS_SCALAR lambda[LIS_BLOCK_CG_MAX_RHS],v;
     double start,wall;
     int fail=1;
     if(sizeof(LIS_SCALAR)!=8)return 2;
@@ -52,9 +53,9 @@ static int run(int profile,char *path,char *mass,LIS_INT k)
     }
     start=lis_wtime();
     if(profile==PCG){
-        TRY(lis_solve_block_pcg_diag(A,k,b,x,d,1000,TOL,&steps,scalar,rel));
+        TRY(lis_solve_block_pcg_diag(A,k,b,x,d,1000,SOLVER_TOL,&steps,scalar,rel));
     }else if(profile==BLOCK_GENERAL){
-        TRY(lis_solve_block_fgmres(A,k,b,x,1000,32,TOL,NULL,NULL,&steps,&batches,rel));
+        TRY(lis_solve_block_fgmres(A,k,b,x,1000,32,SOLVER_TOL,NULL,NULL,&steps,&batches,rel));
     }else{
         /* Normwise gate supports free-body zero modes; report the
          * action-relative residual separately without imposing it. */
@@ -111,7 +112,7 @@ int main(int argc,char **argv)
     if(argc!=(p==MODAL?5:4))goto usage;
     if(p==MODAL)mass=argv[3];
     k=strtol(argv[argc-1],&end,10);
-    if(*end||k<1||k>(p==PCG?16:8))goto usage;
+    if(*end||k<1||k>(p==PCG?LIS_BLOCK_CG_MAX_RHS:8))goto usage;
     if(lis_initialize(&ac,&args))return 2;
     rc=run(p,argv[2],mass,(LIS_INT)k);
     if(lis_finalize())return 2;
