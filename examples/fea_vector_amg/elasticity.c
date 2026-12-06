@@ -16,9 +16,8 @@
 
 extern LIS_INT lis_precon_mfamg_get_hierarchy_info(LIS_PRECON,LIS_INT,LIS_INT *,
     LIS_INT *,LIS_INT *,LIS_INT *);
-#ifndef FEA_GROUPED_SCALAR_REFERENCE
 extern LIS_INT lis_precon_mfamg_get_operator_complexity_for_test(LIS_PRECON,double *);
-#endif
+extern LIS_INT lis_precon_create_mfamg_grouped_scalar_for_test(LIS_SOLVER,LIS_INT,const LIS_INT *,LIS_INT,LIS_PRECON *);
 
 static void coords(int i,int side,int dim,int p[3])
 {
@@ -144,9 +143,9 @@ int main(int argc,char **argv)
     const char *profile,*options,*stage="input";
     char *av[]={argv[0],NULL},**args=av;
     if(argc!=4||!positive(argv[1],&dim)||dim>3||!positive(argv[2],&side)){
-        fprintf(stderr,"usage: %s 2|3 nodes_per_axis jacobi|ilutp|mfamg|grouped\n",argv[0]);return 2;
+        fprintf(stderr,"usage: %s 2|3 nodes_per_axis jacobi|ilutp|mfamg|grouped-scalar|grouped\n",argv[0]);return 2;
     }
-    profile=argv[3];grouped=!strcmp(profile,"grouped");
+    profile=argv[3];grouped=!strcmp(profile,"grouped")||!strcmp(profile,"grouped-scalar");
     multivector=grouped||!strcmp(profile,"mfamg");
     if(grouped)options="-i fgmres -p mfamg -scale none -print none -restart 30 -maxiter 1000 -tol 1e-10";
     else if(!strcmp(profile,"mfamg"))options="-i fgmres -p mfamg -mfamg_fine_agg_factor 3 -scale none -print none -restart 30 -maxiter 1000 -tol 1e-10";
@@ -193,16 +192,15 @@ int main(int argc,char **argv)
     /* Installing interpolation modes resets transient solver references. */
     TRY(lis_solver_set_matrix(A,solver));
     stage="setup";start=lis_wtime();
-    if(grouped)TRY(lis_precon_create_mfamg_grouped(solver,nodes,ids,4,&pc));
+    if(!strcmp(profile,"grouped-scalar"))TRY(lis_precon_create_mfamg_grouped_scalar_for_test(solver,nodes,ids,4,&pc));
+    else if(grouped)TRY(lis_precon_create_mfamg_grouped(solver,nodes,ids,4,&pc));
     else TRY(lis_precon_create(solver,&pc));
     setup=lis_wtime()-start;
     solver->precon=pc;
     if(multivector){
         TRY(lis_precon_mfamg_get_hierarchy_info(pc,32,&levels,&terminal,sizes,owned));
         grid=0;for(j=0;j<levels;j++)grid+=(double)sizes[j]/n;
-#ifndef FEA_GROUPED_SCALAR_REFERENCE
         TRY(lis_precon_mfamg_get_operator_complexity_for_test(pc,&op));
-#endif
     }
     stage="solve";start=lis_wtime();
     rc=lis_solve_kernel(A,b,x,solver,pc);solve=lis_wtime()-start;
@@ -218,9 +216,6 @@ int main(int argc,char **argv)
         exitcode=0;stage="certified";
     }else rc=LIS_MAXITER;
 done:
-#ifdef FEA_GROUPED_SCALAR_REFERENCE
-    if(grouped)profile="grouped-scalar";
-#endif
     memset(&usage,0,sizeof(usage));getrusage(RUSAGE_SELF,&usage);
     printf("VECTOR_FEA_BENCH,%s,%d,%d,%d,%d,%d,%d,%d,%d,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%ld,%s,%d\n",
         profile,dim,side,n,A?(int)A->nnz:0,(int)levels,(int)terminal,(int)it,(int)status,

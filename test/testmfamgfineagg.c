@@ -322,6 +322,14 @@ static int run_grouped_smoother_case(void)
     SM_CHECK(!lis_precon_mfamg_apply_group_smoother_for_test(A,3,ids,b,x,LIS_FALSE));
     for(i=0;i<N;i++)SM_CHECK(fabs(x->value[i]-(8.0/9.0)*truth->value[i])<1e-12);
     SM_CHECK(lis_precon_mfamg_apply_group_smoother_for_test(A,4,ids,b,x,LIS_TRUE)==LIS_ERR_ILL_ARG);
+    /* Force a singular two-row block with nonzero diagonals. The fallback
+     * must be scalar Jacobi, not a division by a zero LU pivot. */
+    for(i=0;i<N;i++)if(ids[i]==1)
+        for(j=A->ptr[i];j<A->ptr[i+1];j++)A->value[j]=1.0;
+    SM_CHECK(!lis_matvec(A,truth,b));
+    SM_CHECK(!lis_precon_mfamg_apply_group_smoother_for_test(A,3,ids,b,x,LIS_TRUE));
+    for(i=0;i<N;i++)
+        SM_CHECK(fabs(x->value[i]-(2.0/3.0)*(ids[i]==1?b->value[i]:truth->value[i]))<1e-12);
     printf("VECTOR_MFAMG_BLOCK widths=1,2,3 noncontiguous two_passes PASS\n");
     fail=0;
 done:
@@ -372,7 +380,13 @@ static int run_grouped_case(void)
     GROUP_CHECK(lis_precon_create_mfamg_grouped(solver,NODES,groups,2,&pc)==LIS_ERR_ILL_ARG && !pc);
     groups[0]=0;
     GROUP_CHECK(lis_precon_create_mfamg_grouped(solver,NODES,groups,1,&pc)==LIS_ERR_ILL_ARG && !pc);
+    GROUP_CHECK(!lis_solver_set_option("-mfamg_contact_aware 1",solver));
+    GROUP_CHECK(!lis_solver_set_matrix(A,solver));
+    GROUP_CHECK(lis_precon_create_mfamg_grouped(solver,NODES,groups,2,&pc)==LIS_ERR_NOT_IMPLEMENTED && !pc);
+    GROUP_CHECK(!lis_solver_set_option("-mfamg_contact_aware 0",solver));
+    GROUP_CHECK(!lis_solver_set_matrix(A,solver));
     GROUP_CHECK(!lis_precon_create_mfamg_grouped(solver,NODES,groups,2,&pc));
+    GROUP_CHECK(lis_precon_psd_update_mfamg(solver,pc)==LIS_ERR_NOT_IMPLEMENTED);
     GROUP_CHECK(!lis_precon_mfamg_get_hierarchy_info(pc,TEST_LEVEL_CAP,&nlevels,&coarse_n,levels,owned));
     GROUP_CHECK(nlevels>=4 && levels[0]==N && levels[1]==N/2);
     GROUP_CHECK(!lis_precon_mfamg_get_grouped_info(pc,NODES,groups,&checked,&violations));
@@ -407,7 +421,83 @@ done:
     return fail;
 #undef GROUP_CHECK
 }
+/* Mixed-width hierarchy, target 8, isolated zero-rank group and
+ * component-major numbering. A is strictly diagonally dominant SPD. */
+static int run_mixed_grouped_case(void)
+{
+    enum { G=128, CAP=16*G };
+    LIS_MATRIX A=NULL;
+    LIS_SOLVER solver=NULL;
+    LIS_PRECON pc=NULL;
+    LIS_VECTOR basis[2]={NULL,NULL},b=NULL,x=NULL,r=NULL,truth=NULL;
+    LIS_INT ids[CAP],rows[G][16],widths[G],n=0,i,j,k,h,nlevels,terminal,checked,violations;
+    LIS_INT sizes[TEST_LEVEL_CAP],owned[TEST_LEVEL_CAP],type,width,count,fallback;
+    LIS_REAL rn,bn;
+    int fail=1;
+    if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8)return 0;
+#define MIX_CHECK(e) do{if(!(e)){fprintf(stderr,"mixed grouped MFAMG line %d: %s\n",__LINE__,#e);goto done;}}while(0)
+    for(j=0;j<G;j++)widths[j]=(j%4==3)?16:1+j%4;
+    for(k=0;k<16;k++)for(j=0;j<G;j++)if(k<widths[j])
+    {rows[j][k]=n;ids[n++]=j;}
+    MIX_CHECK(!lis_matrix_create(LIS_COMM_WORLD,&A) && !lis_matrix_set_size(A,0,n));
+    for(i=0;i<n;i++)MIX_CHECK(!lis_matrix_set_value(LIS_INS_VALUE,i,i,5.0,A));
+    for(j=1;j<G;j++)
+    {
+        for(k=1;k<widths[j];k++)
+        {
+            i=rows[j][k-1];h=rows[j][k];
+            MIX_CHECK(!lis_matrix_set_value(LIS_INS_VALUE,i,h,-0.5,A));
+            MIX_CHECK(!lis_matrix_set_value(LIS_INS_VALUE,h,i,-0.5,A));
+        }
+        if(j+1<G)
+        {
+            i=rows[j][0];h=rows[j+1][0];
+            MIX_CHECK(!lis_matrix_set_value(LIS_INS_VALUE,i,h,-1.0,A));
+            MIX_CHECK(!lis_matrix_set_value(LIS_INS_VALUE,h,i,-1.0,A));
+        }
+    }
+    MIX_CHECK(!lis_matrix_set_type(A,LIS_MATRIX_CSR) && !lis_matrix_assemble(A));
+    for(k=0;k<2;k++)MIX_CHECK(!lis_vector_duplicate(A,&basis[k]));
+    for(j=0;j<G;j++)for(k=0;k<widths[j];k++)
+    {
+        i=rows[j][k];
+        basis[0]->value[i]=j?1.0:0.0;
+        basis[1]->value[i]=j>=G/2?(k%2?1.0:-1.0):0.0;
+    }
+    MIX_CHECK(!lis_solver_create(&solver));
+    MIX_CHECK(!lis_solver_set_option("-i fgmres -p mfamg -scale none -tol 1e-10 -maxiter 100 -restart 30",solver));
+    MIX_CHECK(!lis_solver_set_amg_coarse_basis(solver,2,basis) && !lis_solver_set_matrix(A,solver));
+    MIX_CHECK(!lis_precon_create_mfamg_grouped(solver,G,ids,8,&pc));
+    MIX_CHECK(!lis_precon_mfamg_get_hierarchy_info(pc,TEST_LEVEL_CAP,&nlevels,&terminal,sizes,owned));
+    MIX_CHECK(nlevels>=3 && sizes[0]==n);
+    MIX_CHECK(!lis_precon_mfamg_get_grouped_info(pc,G,ids,&checked,&violations));
+    MIX_CHECK(checked==nlevels-1 && violations==0);
+    MIX_CHECK(!lis_precon_mfamg_get_level_smoother_info(pc,0,&type,&width,&count,&fallback));
+    MIX_CHECK(type==1 && width==16 && count==G && fallback==0);
+    for(k=1;k<nlevels;k++)MIX_CHECK(sizes[k]<sizes[k-1]);
+    MIX_CHECK(!lis_vector_duplicate(A,&b) && !lis_vector_duplicate(A,&x) &&
+              !lis_vector_duplicate(A,&truth) && !lis_vector_duplicate(A,&r));
+    for(i=0;i<n;i++)truth->value[i]=1.0+0.1*sin(0.13*i);
+    MIX_CHECK(!lis_matvec(A,truth,b) && !lis_vector_set_all(0,x));
+    solver->precon=pc;
+    MIX_CHECK(!lis_solve_kernel(A,b,x,solver,pc));
+    MIX_CHECK(!lis_matvec(A,x,r) && !lis_vector_axpy(-1,b,r) &&
+              !lis_vector_nrm2(r,&rn) && !lis_vector_nrm2(b,&bn) && rn/bn<=1e-10);
+    printf("VECTOR_MFAMG_MIXED target=8 widths=1,2,3,16 levels=%d residual=%.9e PASS\n",
+           (int)nlevels,(double)(rn/bn));
+    fail=0;
+done:
+    if(solver){solver->precon=NULL;lis_solver_destroy(solver);}
+    if(pc)lis_precon_destroy(pc);
+    if(r)lis_vector_destroy(r);if(truth)lis_vector_destroy(truth);
+    if(x)lis_vector_destroy(x);if(b)lis_vector_destroy(b);
+    for(k=0;k<2;k++)if(basis[k])lis_vector_destroy(basis[k]);
+    if(A)lis_matrix_destroy(A);
+    return fail;
+#undef MIX_CHECK
+}
 #else
+static int run_mixed_grouped_case(void){return 0;}
 static int run_grouped_case(void){return 0;}
 static int run_grouped_smoother_case(void){return 0;}
 #endif
@@ -504,6 +594,7 @@ int main(int argc,char **argv)
     failed=run_test();
     failed|=run_grouped_case();
     failed|=run_grouped_smoother_case();
+    failed|=run_mixed_grouped_case();
     lis_finalize();
     return failed;
 }

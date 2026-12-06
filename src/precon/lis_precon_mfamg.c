@@ -156,6 +156,7 @@ struct LIS_MFAMG_STRUCT
     LIS_INT vcycle_smooth_steps;
     LIS_INT deep_sibling_merge;
     LIS_INT group_target; /* explicit grouped hierarchy, zero by default */
+    LIS_INT group_block_smoothing; /* benchmark reference can disable only smoothing */
     LIS_INT deep_merge_attempts;
     LIS_INT deep_merge_events;
     LIS_INT deep_merge_reduced;
@@ -4361,7 +4362,12 @@ lis_mfamg_build_grouped_aggregates(struct LIS_MFAMG_LEVEL *level,
             if(j<0 || j>=A->n || !isfinite(v))goto done;
             if(j==i)diag[i]=fabs(v);
         }
-        if(diag[i]<=0)goto done;
+        if(diag[i]<=0)
+        {
+            LIS_SETERR(LIS_ERR_ILL_ARG,
+                "Grouped MFAMG requires a finite nonzero diagonal on every level\n");
+            goto done;
+        }
         diag[i]=sqrt(diag[i]);
     }
     for(g=0;g<group_count;g++)
@@ -9576,7 +9582,7 @@ lis_mfamg_extend_hierarchy_multivector(
         }
 
 
-        if(state->group_target)
+        if(state->group_block_smoothing)
             err=lis_mfamg_prepare_group_work(level,0,NULL,&state->levels[level_id-1]);
         else
         err =
@@ -13902,7 +13908,8 @@ lis_precon_mfamg_get_half_coefficient_bytes(
 
         if(level->block_lu || level->block_lu_half)
         {
-            n=(size_t)level->block_count * (size_t)level->block_size *
+            n=level->group_lu_ptr ? level->group_lu_ptr[level->block_count] :
+                (size_t)level->block_count * (size_t)level->block_size *
                 (size_t)level->block_size;
             *reference_bytes+=n*sizeof(LIS_SCALAR);
             *resident_bytes+=n*(level->block_lu_half ?
@@ -13985,7 +13992,8 @@ static LIS_INT
 lis_precon_create_mfamg_impl(
     LIS_SOLVER solver,
     LIS_PRECON precon,
-    LIS_INT group_count,const LIS_INT *group_id,LIS_INT group_target)
+    LIS_INT group_count,const LIS_INT *group_id,LIS_INT group_target,
+    LIS_INT group_block_smoothing)
 {
 
     struct LIS_MFAMG_STRUCT *state;
@@ -14307,6 +14315,7 @@ lis_precon_create_mfamg_impl(
     state->deep_sibling_merge =
         solver->mfamg_deep_sibling_merge;
     state->group_target=group_target;
+    state->group_block_smoothing=group_block_smoothing;
 
     state->levels =
         (struct LIS_MFAMG_LEVEL *)
@@ -14848,7 +14857,7 @@ lis_precon_create_mfamg_impl(
     }
 
 
-    if(group_target)
+    if(group_block_smoothing)
         err=lis_mfamg_prepare_group_work(level,group_count,group_id,NULL);
     else
     err =
@@ -14979,7 +14988,7 @@ lis_precon_create_mfamg_impl(
             }
             if(err==LIS_SUCCESS)
             {
-                if(state->group_target)
+                if(state->group_block_smoothing)
                     err=lis_mfamg_prepare_group_work(terminal_level,0,NULL,
                         &state->levels[state->nlevels-2]);
                 else
@@ -14997,7 +15006,7 @@ lis_precon_create_mfamg_impl(
                     "(experimental, not an exact coarse solve)\n",
                     (int)state->nlevels,(int)state->coarse_n,
                     (int)terminal_limit,
-                    (state->group_target || state->smoother_block_size>1) ?
+                    (state->group_block_smoothing || state->smoother_block_size>1) ?
                         "block-jacobi" : "weighted-jacobi",
                     (int)passes);
             }
@@ -15046,19 +15055,19 @@ lis_precon_create_mfamg_impl(
 
 LIS_INT lis_precon_create_mfamg(LIS_SOLVER solver,LIS_PRECON precon)
 {
-    return lis_precon_create_mfamg_impl(solver,precon,0,NULL,0);
+    return lis_precon_create_mfamg_impl(solver,precon,0,NULL,0,0);
 }
 
 #undef __FUNC__
 #define __FUNC__ "lis_precon_create_mfamg_grouped"
-LIS_INT lis_precon_create_mfamg_grouped(LIS_SOLVER solver,
+static LIS_INT lis_precon_create_mfamg_grouped_impl(LIS_SOLVER solver,
     LIS_INT group_count,const LIS_INT group_id[],LIS_INT group_target,
-    LIS_PRECON *out)
+    LIS_INT block_smoothing,LIS_PRECON *out)
 {
     if(!out)return LIS_ERR_ILL_ARG;
     *out=NULL;
 #if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX)
-    (void)solver;(void)group_count;(void)group_id;(void)group_target;
+    (void)solver;(void)group_count;(void)group_id;(void)group_target;(void)block_smoothing;
     return LIS_ERR_NOT_IMPLEMENTED;
 #else
     LIS_PRECON pc;
@@ -15069,19 +15078,35 @@ LIS_INT lis_precon_create_mfamg_grouped(LIS_SOLVER solver,
         return LIS_ERR_ILL_ARG;
     if(solver->options[LIS_OPTIONS_PRECON]!=LIS_PRECON_TYPE_MFAMG ||
        solver->options[LIS_OPTIONS_ADDS] || solver->mfamg_contact_aware ||
+       solver->mfamg_contact_partition_n ||
        solver->mfamg_deep_sibling_merge || solver->mfamg_block_size!=1 ||
        solver->precon_half_mode!=LIS_PRECON_HALF_OFF ||
        lis_solver_amg_basis_dim(solver)<2 ||
+       lis_solver_amg_basis_dim(solver)>LIS_MFAMG_BLOCK_MAX_SIZE ||
        solver->A->matrix_type!=LIS_MATRIX_CSR)
         return LIS_ERR_NOT_IMPLEMENTED;
     pc=lis_malloc(sizeof(*pc),"grouped MFAMG preconditioner");
     if(!pc)return LIS_OUT_OF_MEMORY;
     lis_precon_init(pc);pc->precon_type=LIS_PRECON_TYPE_MFAMG;
-    err=lis_precon_create_mfamg_impl(solver,pc,group_count,group_id,group_target);
+    err=lis_precon_create_mfamg_impl(solver,pc,group_count,group_id,group_target,block_smoothing);
     if(err){lis_precon_destroy(pc);return err;}
     *out=pc;
     return LIS_SUCCESS;
 #endif
+}
+
+LIS_INT lis_precon_create_mfamg_grouped(LIS_SOLVER solver,
+    LIS_INT group_count,const LIS_INT group_id[],LIS_INT group_target,LIS_PRECON *out)
+{
+    return lis_precon_create_mfamg_grouped_impl(solver,group_count,group_id,group_target,1,out);
+}
+
+/* Internal benchmark reference: same groups and QR transfers, scalar
+ * smoothing only. No new public mode or fork-specific checkout. */
+LIS_INT lis_precon_create_mfamg_grouped_scalar_for_test(LIS_SOLVER solver,
+    LIS_INT group_count,const LIS_INT group_id[],LIS_INT group_target,LIS_PRECON *out)
+{
+    return lis_precon_create_mfamg_grouped_impl(solver,group_count,group_id,group_target,0,out);
 }
 
 /* Internal benchmark diagnostic, not part of the public API. */
@@ -15751,6 +15776,10 @@ lis_precon_psd_update_mfamg(
         return LIS_ERR_ILL_ARG;
     }
 
+
+    /* A grouped preconditioner cannot be rebuilt without its explicit
+     * group map. Do not silently replace it with an ungrouped hierarchy. */
+    if(precon->mfamg->group_target)return LIS_ERR_NOT_IMPLEMENTED;
 
     same_pattern =
         LIS_FALSE;

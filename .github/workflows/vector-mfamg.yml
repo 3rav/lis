@@ -1,7 +1,6 @@
 name: Grouped vector MFAMG regression
 on:
   push:
-    branches: [pr-fea-vector-amg]
     paths:
       - 'include/lis.h'
       - 'src/precon/lis_precon_mfamg.c'
@@ -56,6 +55,7 @@ jobs:
           test/testmfamgfineagg | tee vector-mfamg.log
           grep -q '^VECTOR_MFAMG_GROUPED .*PASS$' vector-mfamg.log
           grep -q '^VECTOR_MFAMG_BLOCK .*PASS$' vector-mfamg.log
+          grep -q '^VECTOR_MFAMG_MIXED .*PASS$' vector-mfamg.log
           test/testmfamgvcycle
           test/testmfamggalerkin
       - name: Exercise actual parallel grouped block kernels
@@ -68,3 +68,4 @@ jobs:
           test/testmfamgfineagg | tee vector-mfamg-omp4.log
           grep -q '^VECTOR_MFAMG_GROUPED .*PASS$' vector-mfamg-omp4.log
           grep -q '^VECTOR_MFAMG_BLOCK .*PASS$' vector-mfamg-omp4.log
+          grep -q '^VECTOR_MFAMG_MIXED .*PASS$' vector-mfamg-omp4.log

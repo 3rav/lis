@@ -1,7 +1,6 @@
 name: Structured Q1 vector elasticity benchmark
 on:
   push:
-    branches: [pr-fea-vector-amg]
     paths:
       - 'examples/fea_vector_amg/**'
       - 'src/precon/lis_precon_mfamg.c'
@@ -52,13 +51,13 @@ jobs:
             cat run.log
             grep '^VECTOR_FEA_BENCH,' run.log >> vector-fea.csv || printf 'VECTOR_FEA_BENCH,%s,%s,%s,,,,,,,,,,,,,,,timeout_or_error,%s\n' "$mode" "$dim" "$side" "$rc" >> vector-fea.csv
           }
-          for mode in jacobi ilutp mfamg grouped; do
+          for mode in jacobi ilutp mfamg grouped-scalar grouped; do
             run_case 2 72 "$mode"
             run_case 3 15 "$mode"
           done
           if [ "$LARGE" = true ]; then
             for side in 224 500 707; do
-              for mode in jacobi ilutp mfamg grouped; do
+              for mode in jacobi ilutp mfamg grouped-scalar grouped; do
                 run_case 2 "$side" "$mode"
               done
             done

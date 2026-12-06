@@ -33,8 +33,9 @@ The workflow runs strict grouped 2D/3D smoke cases and records both successes
 and failures in approximate 10k-DOF comparisons. Manual large mode adds
 2D grids of about 100k, 500k and 1m DOF; each attempt has a timeout.
 No claim of mesh-independent convergence, speedup, or production performance
-is made until measured. The optional grouped-scalar reference can be compiled manually with
-`-DFEA_GROUPED_SCALAR_REFERENCE` against a grouped-aggregation-only
-revision; operator complexity is unavailable on that revision. The upstream
-workflow does not fetch a fork-specific reference commit. Unstructured and
-heterogeneous elasticity cases and MPI remain future benchmark coverage.
+is made until measured. The grouped-scalar profile is an internal benchmark-only reference, using the
+same group IDs, aggregation target, interpolation modes and Galerkin hierarchy
+as grouped, with only the smoother changed to scalar Jacobi. Both run from
+the same binary and on the same runner. The ungrouped mfamg profile remains a
+comparison of different aggregation strategies, not an isolated smoother test.
+Unstructured and heterogeneous elasticity cases and MPI remain future coverage.
