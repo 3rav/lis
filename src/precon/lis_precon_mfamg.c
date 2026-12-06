@@ -4293,7 +4293,9 @@ lis_mfamg_build_grouped_aggregates(struct LIS_MFAMG_LEVEL *level,
     if(previous)
     {
         if(!previous->aggregate_offset || !previous->aggregate_rank ||
-           previous->aggregate_count<=0 || previous->nc!=A->n)
+           previous->aggregate_count<=0 || previous->nc!=A->n ||
+           previous->aggregate_offset[0]!=0 ||
+           previous->aggregate_offset[previous->aggregate_count]!=A->n)
             return LIS_ERR_ILL_ARG;
         owned=lis_malloc(nbytes,"MFAMG coarse group map");
         if(!owned)return LIS_OUT_OF_MEMORY;

@@ -286,6 +286,82 @@ done:
     return failed;
 }
 
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+extern LIS_INT lis_precon_mfamg_get_grouped_info(LIS_PRECON pc,
+    LIS_INT group_count,const LIS_INT group_id[],LIS_INT *levels,LIS_INT *violations);
+static int run_grouped_case(void)
+{
+    enum { NODES=128, N=2*NODES };
+    LIS_MATRIX A=NULL;
+    LIS_SOLVER solver=NULL;
+    LIS_PRECON pc=NULL;
+    LIS_VECTOR basis[2]={NULL,NULL},b=NULL,x=NULL,truth=NULL,r=NULL;
+    LIS_INT groups[N],levels[TEST_LEVEL_CAP],owned[TEST_LEVEL_CAP];
+    LIS_INT i,j,k,nlevels,coarse_n,checked,violations,status;
+    LIS_REAL rn,bn;
+    int fail=1;
+    if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8)return 0;
+#define GROUP_CHECK(e) do{if(!(e)){fprintf(stderr,"grouped MFAMG line %d: %s\n",__LINE__,#e);goto done;}}while(0)
+    GROUP_CHECK(!lis_matrix_create(LIS_COMM_WORLD,&A));
+    GROUP_CHECK(!lis_matrix_set_size(A,0,N));
+    /* Component-major numbering: the two DOFs of each node are 128
+     * rows apart. Coupled SPD vector chain, not disconnected scalars. */
+    for(i=0;i<N;i++)
+    {
+        j=i%NODES;groups[i]=j;
+        GROUP_CHECK(!lis_matrix_set_value(LIS_INS_VALUE,i,i,i<NODES?4.0:3.5,A));
+        GROUP_CHECK(!lis_matrix_set_value(LIS_INS_VALUE,i,(i+NODES)%N,0.35,A));
+        if(j>0)GROUP_CHECK(!lis_matrix_set_value(LIS_INS_VALUE,i,i-1,-1.0,A));
+        if(j+1<NODES)GROUP_CHECK(!lis_matrix_set_value(LIS_INS_VALUE,i,i+1,-1.0,A));
+    }
+    GROUP_CHECK(!lis_matrix_set_type(A,LIS_MATRIX_CSR) && !lis_matrix_assemble(A));
+    for(k=0;k<2;k++)
+    {
+        GROUP_CHECK(!lis_vector_duplicate(A,&basis[k]));
+        for(i=0;i<N;i++)basis[k]->value[i]=i/NODES==k?1.0:0.0;
+    }
+    GROUP_CHECK(!lis_solver_create(&solver));
+    GROUP_CHECK(!lis_solver_set_option("-i fgmres -p mfamg -scale none -tol 1e-10 -maxiter 100 -restart 30",solver));
+    GROUP_CHECK(!lis_solver_set_amg_coarse_basis(solver,2,basis));
+    GROUP_CHECK(!lis_solver_set_matrix(A,solver));
+    groups[0]=-1;
+    GROUP_CHECK(lis_precon_create_mfamg_grouped(solver,NODES,groups,2,&pc)==LIS_ERR_ILL_ARG && !pc);
+    groups[0]=0;
+    GROUP_CHECK(lis_precon_create_mfamg_grouped(solver,NODES,groups,1,&pc)==LIS_ERR_ILL_ARG && !pc);
+    GROUP_CHECK(!lis_precon_create_mfamg_grouped(solver,NODES,groups,2,&pc));
+    GROUP_CHECK(!lis_precon_mfamg_get_hierarchy_info(pc,TEST_LEVEL_CAP,&nlevels,&coarse_n,levels,owned));
+    GROUP_CHECK(nlevels>=4 && levels[0]==N && levels[1]==N/2);
+    GROUP_CHECK(!lis_precon_mfamg_get_grouped_info(pc,NODES,groups,&checked,&violations));
+    GROUP_CHECK(checked==nlevels-1 && violations==0);
+    for(k=1;k<nlevels;k++)GROUP_CHECK(levels[k]<levels[k-1]);
+    GROUP_CHECK(!lis_vector_duplicate(A,&b) && !lis_vector_duplicate(A,&x) &&
+                !lis_vector_duplicate(A,&truth) && !lis_vector_duplicate(A,&r));
+    for(i=0;i<N;i++)truth->value[i]=1.0+0.2*sin(0.13*i);
+    GROUP_CHECK(!lis_matvec(A,truth,b) && !lis_vector_set_all(0,x));
+    solver->precon=pc;
+    GROUP_CHECK(!lis_solve_kernel(A,b,x,solver,pc));
+    GROUP_CHECK(!lis_solver_get_status(solver,&status) && status==LIS_SUCCESS);
+    GROUP_CHECK(!lis_matvec(A,x,r) && !lis_vector_axpy(-1,b,r) &&
+                !lis_vector_nrm2(r,&rn) && !lis_vector_nrm2(b,&bn) && rn/bn<=1e-10);
+    printf("VECTOR_MFAMG_GROUPED levels=%d first_coarse=%d checked=%d violations=%d residual=%.9e PASS\n",
+           (int)nlevels,(int)levels[1],(int)checked,(int)violations,(double)(rn/bn));
+    fail=0;
+done:
+    if(solver){solver->precon=NULL;lis_solver_destroy(solver);}
+    if(pc)lis_precon_destroy(pc);
+    if(r)lis_vector_destroy(r);
+    if(truth)lis_vector_destroy(truth);
+    if(x)lis_vector_destroy(x);
+    if(b)lis_vector_destroy(b);
+    for(k=0;k<2;k++)if(basis[k])lis_vector_destroy(basis[k]);
+    if(A)lis_matrix_destroy(A);
+    return fail;
+#undef GROUP_CHECK
+}
+#else
+static int run_grouped_case(void){return 0;}
+#endif
+
 static int run_test(void)
 {
     LIS_MATRIX A=NULL;
@@ -376,6 +452,7 @@ int main(int argc,char **argv)
     }
 #endif
     failed=run_test();
+    failed|=run_grouped_case();
     lis_finalize();
     return failed;
 }
