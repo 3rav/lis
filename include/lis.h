@@ -1596,6 +1596,18 @@ extern LIS_INT lis_vector_export_real64_tolerant(
      * reset any solver sequence that retains it. Matrix generations are
      * object-local, not lifetime identifiers. See ilutp-symbolic.md. */
 	extern LIS_INT lis_matrix_csr_union_step(LIS_MATRIX old,LIS_MATRIX current,LIS_INT limit,LIS_MATRIX *replacement,LIS_INT *added);
+    /* Opt-in Ruiz equilibration and physical solve certification.
+     * Original A and b are unchanged. x is published only on success.
+     * Real double, int32, non-MPI, sorted assembled CSR.
+     * See ruiz-scaling.md for the solver and storage restrictions. */
+    typedef struct LIS_RUIZ_REPORT_STRUCT {
+        LIS_INT sweeps, solver_status, iterations;
+        LIS_REAL norm_ratio, physical_residual, backward_error;
+    } LIS_RUIZ_REPORT;
+    extern LIS_INT lis_solve_ruiz(LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR x,
+        LIS_INT symmetric,LIS_INT max_sweeps,LIS_REAL equil_tol,
+        LIS_REAL physical_tol,char *solver_options,LIS_RUIZ_REPORT *report);
+
     /*
      * Attach application-owned CSR storage.
      * LIS borrows ptr, index, and value and never frees those arrays.

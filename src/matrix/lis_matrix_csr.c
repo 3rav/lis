@@ -2311,3 +2311,185 @@ done:
     return err;
 #endif
 }
+
+/* Ruiz infinity-norm equilibration on a private native CSR copy. */
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+/* Evaluate a*b*c without avoidable intermediate overflow/underflow. */
+static int ruiz_product(double a,double b,double c,double *out)
+{
+    int ea,eb,ec;
+    double ma,mb,mc,v;
+    if(a==0 || b==0 || c==0){*out=0;return 1;}
+    ma=frexp(a,&ea);mb=frexp(b,&eb);mc=frexp(c,&ec);
+    v=scalbn(ma*mb*mc,ea+eb+ec);
+    if(!isfinite(v) || v==0)return 0;
+    *out=v;
+    return 1;
+}
+
+static double ruiz_norms(LIS_MATRIX A,double *row,double *col)
+{
+    LIS_INT i,k,j;
+    double ratio=1,v;
+    memset(row,0,(size_t)A->n*sizeof(*row));
+    memset(col,0,(size_t)A->n*sizeof(*col));
+    for(i=0;i<A->n;i++)for(k=A->ptr[i];k<A->ptr[i+1];k++)
+    {
+        j=A->index[k];v=fabs((double)A->value[k]);
+        if(v>row[i])row[i]=v;
+        if(v>col[j])col[j]=v;
+    }
+    for(i=0;i<A->n;i++)
+    {
+        if(row[i]>0)ratio=fmax(ratio,fmax(row[i],1.0/row[i]));
+        if(col[i]>0)ratio=fmax(ratio,fmax(col[i],1.0/col[i]));
+    }
+    return ratio;
+}
+
+/* Independently evaluate original equations, with extended-range
+ * accumulation where supported. Normwise and componentwise diagnostics. */
+static LIS_INT ruiz_certify(LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR x,
+    double tol,LIS_RUIZ_REPORT *r)
+{
+    LIS_INT i,k;
+    long double rn=0,bn=0,be=0,ax,den,t,res,q;
+    for(i=0;i<A->n;i++)
+    {
+        if(!isfinite((double)x->value[i]))return LIS_BREAKDOWN;
+        ax=0;den=fabsl((long double)b->value[i]);
+        for(k=A->ptr[i];k<A->ptr[i+1];k++)
+        {
+            t=(long double)A->value[k]*(long double)x->value[A->index[k]];
+            ax+=t;den+=fabsl(t);
+        }
+        res=fabsl((long double)b->value[i]-ax);
+        if(!isfinite(res)||!isfinite(den))return LIS_BREAKDOWN;
+        rn=hypotl(rn,res);bn=hypotl(bn,(long double)b->value[i]);
+        q=den>0?res/den:res;
+        if(q>be)be=q;
+    }
+    if(!isfinite(rn)||!isfinite(bn))return LIS_BREAKDOWN;
+    q=bn>0?rn/bn:rn;
+    r->physical_residual=(LIS_REAL)q;
+    r->backward_error=(LIS_REAL)be;
+    if(!isfinite(q))return LIS_BREAKDOWN;
+    return q<=tol?LIS_SUCCESS:LIS_MAXITER;
+}
+#endif
+
+#undef __FUNC__
+#define __FUNC__ "lis_solve_ruiz"
+LIS_INT lis_solve_ruiz(LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR x,
+    LIS_INT symmetric,LIS_INT max_sweeps,LIS_REAL equil_tol,
+    LIS_REAL physical_tol,char *solver_options,LIS_RUIZ_REPORT *report)
+{
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX)
+    (void)A;(void)b;(void)x;(void)symmetric;(void)max_sweeps;
+    (void)equil_tol;(void)physical_tol;(void)solver_options;(void)report;
+    return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_MATRIX S=NULL;
+    LIS_VECTOR rhs=NULL,y=NULL;
+    LIS_SOLVER solver=NULL;
+    LIS_RUIZ_REPORT r;
+    double *row=NULL,*col=NULL,*dr=NULL,*dc=NULL,v;
+    LIS_INT i,k,step,added,err,method,precon;
+    size_t bytes;
+    uintptr_t bx,xx,av;
+    if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8)return LIS_ERR_NOT_IMPLEMENTED;
+    memset(&r,0,sizeof(r));r.solver_status=LIS_ERR_ILL_ARG;
+    r.norm_ratio=r.physical_residual=r.backward_error=HUGE_VAL;
+    if(!report)return LIS_ERR_ILL_ARG;
+    *report=r;
+    if(!lis_union_valid_csr(A)||!b||!x||b==x||!b->value||!x->value||
+       b->n!=A->n||x->n!=A->n||b->gn!=A->n||x->gn!=A->n||
+       b->precision!=LIS_PRECISION_DEFAULT||x->precision!=LIS_PRECISION_DEFAULT||
+       (symmetric!=0&&symmetric!=1)||max_sweeps<1||max_sweeps>100||
+       !isfinite((double)equil_tol)||equil_tol<=0||equil_tol>1||
+       !isfinite((double)physical_tol)||physical_tol<=0)
+        return LIS_ERR_ILL_ARG;
+    bytes=(size_t)A->n*sizeof(double);
+    bx=(uintptr_t)b->value;xx=(uintptr_t)x->value;av=(uintptr_t)A->value;
+    if((bx<=xx?xx-bx<bytes:bx-xx<bytes)||
+       (xx<=av?av-xx<bytes:xx-av<(size_t)A->nnz*sizeof(*A->value)))
+        return LIS_ERR_ILL_ARG;
+    for(i=0;i<A->n;i++)if(!isfinite((double)b->value[i]))return LIS_ERR_ILL_ARG;
+    err=lis_solver_create(&solver);if(err)goto done;
+    err=lis_solver_set_option("-i fgmres -p jacobi -scale none",solver);
+    if(!err&&solver_options)err=lis_solver_set_option(solver_options,solver);
+    if(err)goto done;
+    method=solver->options[LIS_OPTIONS_SOLVER];
+    precon=solver->options[LIS_OPTIONS_PRECON];
+    if((method!=LIS_SOLVER_FGMRES&&method!=LIS_SOLVER_GMRES&&
+        method!=LIS_SOLVER_BICGSTAB&&!(symmetric&&method==LIS_SOLVER_CG))||
+       (precon!=LIS_PRECON_TYPE_NONE&&precon!=LIS_PRECON_TYPE_JACOBI&&
+        precon!=LIS_PRECON_TYPE_ILUT)||
+       (method==LIS_SOLVER_CG&&precon==LIS_PRECON_TYPE_ILUT)||
+       solver->options[LIS_OPTIONS_SCALE]!=LIS_SCALE_NONE||
+       solver->options[LIS_OPTIONS_PRECISION]!=LIS_PRECISION_DOUBLE||
+       solver->options[LIS_OPTIONS_ADDS]||
+       !isfinite((double)solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN])||
+       solver->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN]<=0)
+    {err=LIS_ERR_NOT_IMPLEMENTED;goto done;}
+    solver->options[LIS_OPTIONS_INITGUESS_ZEROS]=LIS_TRUE;
+    err=lis_matrix_csr_union_step(NULL,A,A->nnz,&S,&added);if(err)goto done;
+    row=lis_malloc(bytes,"Ruiz row norms");if(!row){err=LIS_OUT_OF_MEMORY;goto done;}
+    col=lis_malloc(bytes,"Ruiz column norms");if(!col){err=LIS_OUT_OF_MEMORY;goto done;}
+    dr=lis_malloc(bytes,"Ruiz row scaling");if(!dr){err=LIS_OUT_OF_MEMORY;goto done;}
+    dc=lis_malloc(bytes,"Ruiz column scaling");if(!dc){err=LIS_OUT_OF_MEMORY;goto done;}
+    for(i=0;i<A->n;i++)dr[i]=dc[i]=1;
+    for(step=0;step<max_sweeps;step++)
+    {
+        r.norm_ratio=ruiz_norms(S,row,col);
+        if(r.norm_ratio<=1+equil_tol)break;
+        for(i=0;i<A->n;i++)
+        {
+            if(symmetric)row[i]=col[i]=fmax(row[i],col[i]);
+            row[i]=row[i]>0?1/sqrt(row[i]):1;
+            col[i]=col[i]>0?1/sqrt(col[i]):1;
+            if(!ruiz_product(dr[i],row[i],1,&dr[i])||
+               !ruiz_product(dc[i],col[i],1,&dc[i]))
+            {err=LIS_BREAKDOWN;goto done;}
+        }
+        for(i=0;i<A->n;i++)for(k=S->ptr[i];k<S->ptr[i+1];k++)
+        {
+            if(!ruiz_product((double)S->value[k],row[i],col[S->index[k]],&v))
+            {err=LIS_BREAKDOWN;goto done;}
+            S->value[k]=v;
+        }
+        r.sweeps++;
+    }
+    r.norm_ratio=ruiz_norms(S,row,col);
+    err=lis_vector_duplicate(S,&rhs);if(err)goto done;
+    err=lis_vector_duplicate(S,&y);if(err)goto done;
+    for(i=0;i<A->n;i++)
+    {
+        if(!ruiz_product((double)b->value[i],dr[i],1,&v))
+        {err=LIS_BREAKDOWN;goto done;}
+        rhs->value[i]=v;y->value[i]=0;
+    }
+    err=lis_solve(S,rhs,y,solver);
+    r.solver_status=solver->retcode;r.iterations=solver->iter;
+    if(err)goto done;
+    if(r.solver_status!=LIS_SUCCESS&&r.solver_status!=LIS_MAXITER&&
+       r.solver_status!=LIS_BREAKDOWN){err=r.solver_status;goto done;}
+    for(i=0;i<A->n;i++)
+    {
+        if(!isfinite((double)y->value[i])||
+           !ruiz_product((double)y->value[i],dc[i],1,&v))
+        {err=LIS_BREAKDOWN;goto done;}
+        y->value[i]=v;
+    }
+    err=ruiz_certify(A,b,y,(double)physical_tol,&r);
+    if(!err)memcpy(x->value,y->value,bytes);
+done:
+    if(solver)lis_solver_destroy(solver);
+    if(y)lis_vector_destroy(y);
+    if(rhs)lis_vector_destroy(rhs);
+    if(S)lis_matrix_destroy(S);
+    lis_free(row);lis_free(col);lis_free(dr);lis_free(dc);
+    *report=r;
+    return err;
+#endif
+}
