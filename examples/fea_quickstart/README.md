@@ -12,7 +12,7 @@ From the repository root, after configuring and building LIS:
 ```sh
 cc -std=c99 -O2 -Wall -Wextra -Werror examples/fea_quickstart/test_rbm.c -lm -o /tmp/test_rbm
 /tmp/test_rbm
-./libtool --mode=link gcc -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra \
+./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra \
   examples/fea_quickstart/fea_bench.c src/liblis.la -lm -o examples/fea_quickstart/fea_bench
 ```
 
@@ -25,6 +25,7 @@ See the adjacent reference driver for configuration and sanitizer flags.
 | spd | CG / Jacobi | SPD, positive diagonal |
 | general | FGMRES / Jacobi | Nonsingular, usable diagonal |
 | ilutp | FGMRES / column-pivoted ILUT | Real serial CSR; limited fill |
+| ilutp-light / ilutp-strong / ilutp-max | FGMRES / ILUTP | Explicit alternative fill/drop tiers |
 | elasticity | FGMRES / MFAMG | Geometry map; suitable AMG problem |
 | balanced | CG / balanced Jacobi near-nullspace | SPD and positive coarse energies |
 | sequence | FGMRES / adaptive MFAMG | Geometry; first solve only in this benchmark |
@@ -33,8 +34,9 @@ See the adjacent reference driver for configuration and sanitizer flags.
 Profiles are starting points, not automatic classification or a guarantee
 of convergence. The benchmark never assumes SPD just from Matrix Market
 symmetry metadata. The user must choose the appropriate profile. There is
-no automatic fallback; all API failures and failed certificates produce
-a nonzero exit code. The sequence profile configures the native policy
+no automatic fallback within fea_bench; all API failures and failed
+certificates produce a nonzero exit code. The optional fea_auto.py launcher
+implements bounded fallback separately. The sequence profile configures the native policy
 but exercises only cold setup here; use the existing FEA iterative
 reference and native sequence regression for changing operators.
 
@@ -101,3 +103,47 @@ or ill-conditioned problems. No real-matrix timings are claimed here.
 Next steps: real Newton matrix sequences with the same sparsity
 pattern, measured setup reuse, separate physical residual and
 application-side equilibrium checks, then MPI/Fortran coverage.
+
+## Bounded numerical fallback (Linux)
+
+```sh
+python3 examples/fea_quickstart/fea_auto.py /path/to/ldoor.mtx \
+  --memory-mib 4096 --timeout 120 --max-attempts 5 > result.csv
+```
+
+With a genuine geometry map, pass --geometry geometry.txt. The launcher
+tries elasticity then contact-penalty instead of general. Without a
+map, it never invents geometry or assumes SPD. Subsequent tiers:
+
+| Tier | ILUT drop | ILUT rate |
+|---|---:|---:|
+| ilutp-light | 0.05 | 1 |
+| ilutp | 0.02 | 2 |
+| ilutp-strong | 0.001 | 4 |
+| ilutp-max | 0.0001 | 8 |
+
+These are heuristic settings, not measured optimums or guaranteed
+monotonic improvements. No full-fill LU is attempted. Each attempt starts
+a fresh process (cold factors, zero initial iterate, one OpenMP thread),
+which also avoids sharing corrupted state or holding multiple factors
+at once. It stops at the first independently certified result. Only
+numerical breakdown, iteration exhaustion or failed residual
+certification (fea_bench exit 10) trigger escalation. API, input,
+allocation and unsupported-configuration errors, signals and timeout
+stop the policy rather than retrying. No attempt is counted as a speedup
+until its complete elapsed time is included.
+
+--memory-mib is a Linux RLIMIT_AS ceiling per child, covering its
+virtual address space, including matrix and factors; it is not a
+guaranteed RSS or total system memory bound. Allocation may fail earlier,
+and externally imposed limits are never increased. --timeout covers
+all attempts cumulatively (process startup/cleanup may add overhead).
+Each attempt and its return code are reported on stderr; only the
+successful child's output is sent to stdout. Exit 0 = success,
+10 = numerical attempts exhausted, 11 = time budget, 12 = fatal/launch
+failure, 2 = invalid launcher arguments. The launcher uses Python's
+standard library and does not change installed LIS dependencies.
+
+Policy tests: `python3 examples/fea_quickstart/test_auto.py`.
+This is a cold-solve adaptive tier selector, not persistent tuning of
+ILUTP parameters across Newton steps, and not a production solver policy.
