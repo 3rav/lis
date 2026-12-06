@@ -12,6 +12,8 @@ on:
       - 'src/precon/lis_ilutp_refactor.inc'
       - 'doc/ilutp-symbolic.md'
       - 'test/testcondense_lis.c'
+      - 'test/Makefile.am'
+      - 'test/Makefile.in'
       - 'doc/kkt-schur.md'
       - 'include/lis.h'
       - 'doc/block-cg.md'
@@ -26,6 +28,8 @@ on:
       - 'src/precon/lis_ilutp_refactor.inc'
       - 'doc/ilutp-symbolic.md'
       - 'test/testcondense_lis.c'
+      - 'test/Makefile.am'
+      - 'test/Makefile.in'
       - 'doc/kkt-schur.md'
       - 'include/lis.h'
       - 'doc/block-cg.md'
@@ -46,7 +50,7 @@ jobs:
     env:
       OMP_NUM_THREADS: 1
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Standalone rigid mode regression
         run: |
           cc -std=c99 -O2 -Wall -Wextra -Werror examples/fea_quickstart/test_rbm.c -lm -o /tmp/test_rbm
@@ -59,15 +63,10 @@ jobs:
         run: |
           ./configure --enable-test --disable-mpi --disable-fortran --disable-f90 --disable-saamg CFLAGS="-O2 -g"
           make -j2
-      - name: Native Block CG and diagonal PCG regression
+      - name: Native focused make check regressions
         run: |
-          ./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra examples/fea_quickstart/test_block_pcg.c src/liblis.la -lm -o examples/fea_quickstart/test_block_pcg
-          examples/fea_quickstart/test_block_pcg
+          make -C test check-local
           test/testmatvecblock
-      - name: Native KKT SGS and dense Schur regression
-        run: |
-          ./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra examples/fea_quickstart/test_kkt_dense.c src/liblis.la -lm -o examples/fea_quickstart/test_kkt_dense
-          examples/fea_quickstart/test_kkt_dense
           test/testcondense_lis
       - name: Build and smoke-test FEA profiles
         run: |
@@ -108,12 +107,11 @@ jobs:
       OMP_NUM_THREADS: 4
       OMP_DYNAMIC: 'FALSE'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Build OpenMP LIS
         run: |
           ./configure --enable-omp --disable-mpi --disable-fortran --disable-f90 --disable-saamg CFLAGS="-O2 -g"
           make -j2
       - name: Compare triangular level and serial applications
         run: |
-          ./libtool --tag=CC --mode=link cc -fopenmp -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra examples/fea_quickstart/test_ilutp_tri_levels.c src/liblis.la -lm -o examples/fea_quickstart/test_ilutp_tri_levels
-          examples/fea_quickstart/test_ilutp_tri_levels
+          make -C test check-fea-ilutp
