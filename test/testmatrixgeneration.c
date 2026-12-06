@@ -798,6 +798,7 @@ cleanup:
 
 	failed |= check_csr_union();
 	failed |= check_ruiz();
+	failed |= check_ruiz_edges();
 	failed |= check_native_fallback();
 	lis_finalize();
 
