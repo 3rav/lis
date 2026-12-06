@@ -5,7 +5,7 @@ exact minimum-degree ordering, direct permuted CSR assembly and numerical
 refresh. It does not import the historical benchmark archive or GLI patches.
 
 Configuration (all options shown below default to 0; `-ilutp_symbolic`
-accepts 0/1, `-ilutp_md` accepts 0/1/2 and `-ilutp_reuse` accepts 0/1/2/3):
+accepts 0/1, `-ilutp_md` accepts 0/1/2 and `-ilutp_reuse` accepts 0/1/2/3/4):
 
     -i fgmres -p ilut -ilutp 1 -ilutp_full 1 -ilutp_threshold 0
     -ilutp_symbolic 1 -ilutp_md 1 -ilutp_reuse 1
@@ -554,3 +554,37 @@ threads. Correctness is not a speed guarantee: dense barriers, narrow
 levels, poor row load balance and memory bandwidth can limit speedup.
 Measure setup, refresh, apply, total solve and peak RSS on representative
 large FE problems before changing production defaults.
+
+## Guarded work-based triangular scheduling (mode 4)
+
+The first public structural matrix benchmark (run 47688849667)
+completed all 108 runs successfully. Median warm apply times in ms for
+mode 3 were:
+
+| Matrix | 1 thread | 2 threads | 4 threads | 8 threads |
+|---|---:|---:|---:|---:|
+| bcsstk14 | 0.182 | 0.280 | 0.258 | 0.851 |
+| bcsstk24 | 0.528 | 0.588 | 0.597 | 3.692 |
+| bcsstk25 | 4.768 | 5.176 | 5.356 | 13.167 |
+
+This is a negative performance result, not evidence for enabling mode 3
+by default. See https://github.com/3rav/lis/actions/runs/47688849667.
+The maximum sequence residual was 6.89e-15 and maximum relative forward
+error 1.21e-11. Hosted runners may be oversubscribed at eight threads.
+
+Mode 4 preserves mode 2's refresh behavior but chooses separate
+forward L and U apply teams from 1, 2, 4, 8, 16, 32, 64, bounded by
+the configured team, OpenMP processor count and thread limit.
+The work model counts rows plus strict triangular coefficients, assumes
+the longest row and average per-worker work bound the parallel group
+cost, charges 8192 coefficient-equivalents per barrier group and 32768
+per team startup, and requires predicted savings above 20% of serial
+work. These are conservative uncalibrated heuristics, not measured
+latencies or a speed guarantee. Narrow consecutive groups are charged
+as one barrier. The decision is cached for the last effective thread
+cap and survives same-pattern numerical refresh. If both factors
+choose one thread, the ordinary serial substitution is used and no
+subsequent schedule scan is required at that cap. The first call still
+includes schedule construction and policy cost. Adjoint stays serial;
+modes 0–3 are unchanged. Thread affinity and CPU quota can differ from
+OpenMP processor count. The mode remains opt-in.
