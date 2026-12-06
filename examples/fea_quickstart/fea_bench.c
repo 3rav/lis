@@ -17,6 +17,7 @@
 #define TRY(expr) do { rc=(expr); if(rc!=LIS_SUCCESS) { \
     fprintf(stderr,"%s: LIS error %lld\n",#expr,(long long)rc); goto done; } } while(0)
 
+enum { COLD, MFAMG_ADAPTIVE, SEQUENCE_SAFE, SEQUENCE_JACOBI, SEQUENCE_LU, SEQUENCE_LU_ADAPTIVE };
 struct profile { const char *name, *options; int basis, balanced, sequence; };
 static const struct profile profiles[]={
     {"spd", "-i cg -p jacobi", 0,0,0},
@@ -28,7 +29,20 @@ static const struct profile profiles[]={
     {"elasticity", "-i fgmres -p mfamg", 1,0,0},
     {"balanced", "-i cg -p jacobi", 1,1,0},
     {"sequence", "-i fgmres -p mfamg", 1,0,1},
-    {"contact-penalty", "-i fgmres -p mfamg_ilutp", 1,0,0}
+    {"contact-penalty", "-i fgmres -p mfamg_ilutp", 1,0,0},
+    {"spd-ssor", "-i cg -p ssor", 0,0,COLD},
+    {"spd-amg", "-i fgmres -p mfamg", 0,0,COLD},
+    {"symmetric-indefinite", "-i minres -p none", 0,0,COLD},
+    {"indefinite-robust", "-i fgmres -p ilut -ilutp 1 -ilutp_threshold 0.5 -ilut_drop 0.001 -ilut_rate 4", 0,0,COLD},
+    {"general-low-memory", "-i bicgstab -p jacobi", 0,0,COLD},
+    {"general-fp32", "-i fgmres -p ilut -ilutp 2 -ilutp_threshold 0.5 -ilut_drop 0.02 -ilut_rate 2", 0,0,COLD},
+    {"sequence-jacobi", "-i fgmres -p jacobi", 0,0,SEQUENCE_JACOBI},
+    {"sequence-recycle", "-i fgcrodr -p ilut -ilutp 1 -ilutp_threshold 0.5 -ilut_drop 0.02 -ilut_rate 2 -restart 30", 0,0,SEQUENCE_SAFE},
+    {"sequence-amg", "-i fgmres -p mfamg", 0,0,MFAMG_ADAPTIVE},
+    {"sequence-symbolic", "-i fgmres -p ilut -ilutp 1 -ilutp_full 1 -ilutp_threshold 0 -ilutp_symbolic 1 -ilutp_md 2 -ilutp_reuse 1 -ilutp_full_limit 10000000", 0,0,SEQUENCE_LU},
+    {"sequence-symbolic-adaptive", "-i fgmres -p ilut -ilutp 1 -ilutp_full 1 -ilutp_threshold 0 -ilutp_symbolic 1 -ilutp_md 2 -ilutp_reuse 1 -ilutp_full_limit 10000000", 0,0,SEQUENCE_LU_ADAPTIVE},
+    {"saddle-point", "-i fgmres -p kkt -kkt_triangular 1", 0,0,COLD},
+    {"saddle-point-small", "-i fgmres -p kkt -kkt_triangular 2", 0,0,COLD}
 };
 
 /* Geometry file: dimension node_count, then dim coordinates followed by
@@ -75,13 +89,21 @@ static int benchmark(const char *path,const struct profile *p,const char *geo){
     LIS_INT n=0,local=0,nnz=0,i,rc=LIS_SUCCESS,status=-1,it=-1;
     LIS_REAL bn=0,rn=0,tn=0,en=0;
     double *q=NULL, start,wall=0,total=0,itime=0,ptime=0,setup=0,apply=0;
-    size_t rank=0,k; int success=0, exit_code=1; char options[256];
+    size_t rank=0,k; int success=0, exit_code=1, split_profile=!strncmp(p->name,"saddle-point",12); char options[512];
+    int64_t split=0;
     if(sizeof(LIS_SCALAR)!=sizeof(double)){
         fprintf(stderr,"real-double build required\n");return 2;
     }
     if(p->basis && !geo){
         fprintf(stderr,"profile %s requires a geometry map\n",p->name);return 2;
     }
+    if(split_profile){
+        char *end;intmax_t v;
+        if(!geo){fprintf(stderr,"KKT profile requires primal equation count\n");return 2;}
+        errno=0;v=strtoimax(geo,&end,10);
+        if(errno||end==geo||*end||v<=0||v>INT64_MAX)return 2;
+        split=(int64_t)v;
+    }else if(!p->basis && geo){fprintf(stderr,"unexpected profile argument\n");return 2;}
     TRY(lis_matrix_create(LIS_COMM_WORLD,&A));
     TRY(lis_input_matrix(A,(char*)path));
     TRY(lis_matrix_get_size(A,&local,&n));
@@ -89,6 +111,7 @@ static int benchmark(const char *path,const struct profile *p,const char *geo){
     if(n<=0||local!=n||(uintmax_t)n>SIZE_MAX){
         fprintf(stderr,"nonempty serial matrix required\n");goto done;
     }
+    if(split_profile && split>=n){exit_code=2;goto done;}
     TRY(lis_vector_duplicate(A,&b));TRY(lis_vector_duplicate(A,&x));
     TRY(lis_vector_duplicate(A,&truth));TRY(lis_vector_duplicate(A,&res));
     /* Nonconstant deterministic manufactured solution. */
@@ -102,6 +125,7 @@ static int benchmark(const char *path,const struct profile *p,const char *geo){
     TRY(lis_vector_set_all(0,x));
     TRY(lis_solver_create(&solver));
     snprintf(options,sizeof(options),"%s -scale none -tol 1e-8 -maxiter 1000",p->options);
+    if(split_profile){size_t len=strlen(options);snprintf(options+len,sizeof(options)-len," -kkt_primal %" PRId64,split);}
     TRY(lis_solver_set_option(options,solver));
     if(p->basis){
         if(read_basis(geo,(size_t)n,&q,&rank)||!rank){
@@ -122,7 +146,16 @@ static int benchmark(const char *path,const struct profile *p,const char *geo){
     }
     if(p->sequence){
         TRY(lis_solver_set_sequence_policy(solver,LIS_SEQUENCE_POLICY_AUTO));
-        TRY(lis_solver_set_sequence_mfamg_adaptive(solver,2,40));
+        if(p->sequence==MFAMG_ADAPTIVE)
+            TRY(lis_solver_set_sequence_mfamg_adaptive(solver,2,40));
+        else if(p->sequence==SEQUENCE_JACOBI)
+            TRY(lis_solver_set_sequence_precon_refresh_policy(solver,LIS_SEQUENCE_PRECON_REFRESH_JACOBI_NUMERIC));
+        else if(p->sequence==SEQUENCE_LU)
+            TRY(lis_solver_set_sequence_precon_refresh_policy(solver,LIS_SEQUENCE_PRECON_REFRESH_FROZEN_PATTERN));
+        else if(p->sequence==SEQUENCE_LU_ADAPTIVE){
+            TRY(lis_solver_set_sequence_precon_refresh_policy(solver,LIS_SEQUENCE_PRECON_REFRESH_ADAPTIVE_ILUTP));
+            TRY(lis_solver_set_sequence_precon_max_age(solver,3));
+        }
     }
     start=lis_wtime();
     rc=p->sequence?lis_solve_sequence(A,b,x,solver):lis_solve(A,b,x,solver);
@@ -166,8 +199,13 @@ done:
 int main(int argc,char **argv){
     size_t j; int rc,lisargc=1;
     char *args[]={argv[0],NULL},**lisargv=args;
+    if(argc==2 && !strcmp(argv[1],"--list")){
+        for(j=0;j<sizeof(profiles)/sizeof(profiles[0]);j++)
+            printf("%s\t%s%s\n",profiles[j].name,profiles[j].options,profiles[j].basis?" [geometry]":!strncmp(profiles[j].name,"saddle-point",12)?" [primal_count]":"");
+        return 0;
+    }
     if(argc<3||argc>4){
-        fprintf(stderr,"usage: %s matrix.mtx profile [geometry.txt]\nprofiles:",argv[0]);
+        fprintf(stderr,"usage: %s matrix.mtx profile [geometry.txt|primal_count]\nprofiles:",argv[0]);
         for(j=0;j<sizeof(profiles)/sizeof(profiles[0]);j++)
             fprintf(stderr," %s",profiles[j].name);
         fputc('\n',stderr);return 2;
