@@ -173,3 +173,56 @@ exercises multiple block iterations on a coupled SPD operator. It
 also verifies physical residuals, solution errors, repeated RHS,
 zero budget, exact warm start, and invalid inverse diagonal rejection.
 These synthetic fixtures do not establish large-mesh performance.
+
+## Real structural matrix ILUTP level benchmark
+
+The optional OpenMP driver bench_ilutp_levels.c separates cold factor
+setup, first apply (including lazy level scheduling), average warm
+apply, numeric refresh and total time of three FGMRES sequence solves.
+The sequence changes only existing diagonal coefficients, by small
+nonuniform positive factors. It uses a manufactured known solution on
+the actual downloaded stiffness matrix, not an actual nonlinear FE load
+history. The physical residual is independently certified (<=1e-8);
+forward error is separately recorded and is not assumed to be small
+on ill-conditioned systems. Complete-fill symbolic LU has no dynamic
+pivoting; failures are retained, not repaired by silently changing A.
+
+After configuring with --enable-omp and building LIS:
+
+```sh
+./libtool --tag=CC --mode=link cc -fopenmp -DHAVE_CONFIG_H -I. -Iinclude -O3 -g -Wall -Wextra \
+  examples/fea_quickstart/bench_ilutp_levels.c src/liblis.la -lm -o examples/fea_quickstart/bench_ilutp_levels
+python3 examples/fea_quickstart/bench_ilutp_matrix.py /path/to/bcsstk14.mtx \
+  --bench examples/fea_quickstart/bench_ilutp_levels --out benchmark-results \
+  --threads 1 2 4 8 --md 2 --reps 3 --applies 50 \
+  --fill-limit 10000000 --memory-mib 4096 --timeout 40
+```
+
+All configurations use the same ordering (MD=1 or ND=2) and factor
+entry limit. Modes 1, 2 and 3 differ in refresh and apply scheduling
+only. Mode 3 first apply includes schedule construction; its warm
+apply metric excludes it, whereas complete sequence includes setup and
+reuse costs. A single benchmark process also includes a separate
+microbenchmark factorization, so process wall time and peak RSS are
+not interchangeable with sequence solve time. Peak RSS is measured
+using GNU time. The launcher imposes RLIMIT_AS and per-process-group
+timeout; neither is an exact physical memory limit. A result exceeding
+the fill cap, timing out, failing allocation or failing certification
+is logged as a failure. No median is produced for incomplete groups.
+
+The launcher randomizes configuration order with a fixed seed, records
+SHA256 of each input, exact git SHA, CPU information, compiler, affinity
+and parameters, and stores raw CSV, median/min/max summary and all logs.
+The GitHub workflow fea-ilutp-benchmark.yml runs the original public
+NIST Matrix Market stiffness matrices bcsstk14, bcsstk24 and bcsstk25
+on independent hosted runners, one runner per matrix. Compare modes
+only within a matrix; do not aggregate different runners into a single
+speedup. Check affinity and CPU count before interpreting 8-thread
+measurements (oversubscription may occur). ND may fall back to MD;
+the requested ordering is recorded, not proof of actual separator
+selection. No performance threshold or speedup claim is built into CI.
+
+Source metadata:
+- https://math.nist.gov/MatrixMarket/data/Harwell-Boeing/bcsstruc2/bcsstk14.html
+- https://math.nist.gov/MatrixMarket/data/Harwell-Boeing/bcsstruc3/bcsstk24.html
+- https://math.nist.gov/MatrixMarket/data/Harwell-Boeing/bcsstruc3/bcsstk25.html
