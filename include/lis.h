@@ -1596,6 +1596,27 @@ extern LIS_INT lis_vector_export_real64_tolerant(
      * reset any solver sequence that retains it. Matrix generations are
      * object-local, not lifetime identifiers. See ilutp-symbolic.md. */
 	extern LIS_INT lis_matrix_csr_union_step(LIS_MATRIX old,LIS_MATRIX current,LIS_INT limit,LIS_MATRIX *replacement,LIS_INT *added);
+    /* Opt-in bounded native fallback. Each stage has its own solver options
+     * and private copy of A and b. x is published only on certification.
+     * Supported: real double, int32, non-MPI, sorted assembled CSR.
+     * Iteration budget is reserved per attempt, not a time or memory limit. */
+    #define LIS_FALLBACK_MAX_STAGES 8
+    typedef struct LIS_FALLBACK_STAGE_STRUCT {
+        char *options;
+        LIS_INT maxiter;
+    } LIS_FALLBACK_STAGE;
+    typedef struct LIS_FALLBACK_ATTEMPT_STRUCT {
+        LIS_INT budget, iterations, api_status, solver_status;
+        LIS_REAL physical_residual;
+    } LIS_FALLBACK_ATTEMPT;
+    typedef struct LIS_FALLBACK_REPORT_STRUCT {
+        LIS_INT attempts, reserved_iterations, accepted_stage;
+        LIS_FALLBACK_ATTEMPT attempt[LIS_FALLBACK_MAX_STAGES];
+    } LIS_FALLBACK_REPORT;
+    extern LIS_INT lis_solve_fallback(LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR x,
+        LIS_INT count,const LIS_FALLBACK_STAGE stages[],LIS_INT iteration_budget,
+        LIS_REAL physical_tol,LIS_FALLBACK_REPORT *report);
+
     /*
      * Attach application-owned CSR storage.
      * LIS borrows ptr, index, and value and never frees those arrays.

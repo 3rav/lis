@@ -428,6 +428,73 @@ static int check_csr_union(void)
 }
 #endif
 
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+static int check_native_fallback(void)
+{
+    LIS_MATRIX A=NULL;
+    LIS_VECTOR b=NULL,x=NULL,truth=NULL,r=NULL;
+    LIS_FALLBACK_REPORT report;
+    LIS_FALLBACK_STAGE stages[3]={
+        {"-i fgmres -p none -tol 1e-13 -restart 10",1},
+        {"-i fgmres -p ilut -ilutp 1 -ilutp_full 1 -ilutp_threshold 0 -tol 1e-13 -restart 10",12},
+        {"-i fgmres -p jacobi -tol 1e-13 -restart 10",20}
+    };
+    LIS_UNSIGNED_INT sg,vg,sg1,vg1;
+    LIS_SCALAR saved[6],rhs[4];
+    LIS_INT i;
+    LIS_REAL rn,bn;
+    int fail=1;
+    if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8)return 0;
+#define FB_CHECK(e) do{if(!(e)){fprintf(stderr,"native fallback line %d: %s\n",__LINE__,#e);goto done;}}while(0)
+    FB_CHECK(!make_union_matrix(0,&A));
+    FB_CHECK(!lis_vector_duplicate(A,&b) && !lis_vector_duplicate(A,&x) &&
+             !lis_vector_duplicate(A,&truth) && !lis_vector_duplicate(A,&r));
+    for(i=0;i<4;i++)truth->value[i]=i+1.0;
+    FB_CHECK(!lis_matvec(A,truth,b));
+    for(i=0;i<6;i++)saved[i]=A->value[i];
+    for(i=0;i<4;i++)rhs[i]=b->value[i];
+    FB_CHECK(!lis_matrix_get_generation(A,&sg,&vg));
+    FB_CHECK(!lis_vector_set_all(99,x));
+    FB_CHECK(!lis_solve_fallback(A,b,x,3,stages,13,1e-10,&report));
+    FB_CHECK(report.attempts==2 && report.accepted_stage==1 && report.reserved_iterations==13);
+    FB_CHECK(report.attempt[0].budget==1 && report.attempt[0].physical_residual>1e-10);
+    FB_CHECK(report.attempt[1].budget==12 && report.attempt[1].physical_residual<=1e-10);
+    FB_CHECK(!lis_matvec(A,x,r) && !lis_vector_axpy(-1,b,r) &&
+             !lis_vector_nrm2(r,&rn) && !lis_vector_nrm2(b,&bn) && rn/bn<=1e-10);
+    FB_CHECK(!lis_vector_set_all(99,x));
+    FB_CHECK(lis_solve_fallback(A,b,x,3,stages,1,1e-10,&report)!=LIS_SUCCESS);
+    FB_CHECK(report.attempts==1 && report.accepted_stage==-1 && report.reserved_iterations==1);
+    for(i=0;i<4;i++)FB_CHECK(x->value[i]==99);
+    /* Invalid later stage is rejected before any expensive attempt. */
+    stages[2].options="-i fgmres -p jacobi -scale jacobi";
+    FB_CHECK(lis_solve_fallback(A,b,x,3,stages,33,1e-10,&report)==LIS_ERR_NOT_IMPLEMENTED);
+    FB_CHECK(report.attempts==0 && report.accepted_stage==-1);
+    for(i=0;i<4;i++)FB_CHECK(x->value[i]==99);
+    stages[2].options="-i fgmres -p jacobi -tol 1e-13";
+    /* Test successful first stage and no unnecessary subsequent solve. */
+    FB_CHECK(!lis_solve_fallback(A,b,x,2,stages+1,32,1e-10,&report));
+    FB_CHECK(report.attempts==1 && report.accepted_stage==0 && report.reserved_iterations==12);
+    FB_CHECK(!lis_matrix_get_generation(A,&sg1,&vg1) && sg==sg1 && vg==vg1);
+    for(i=0;i<6;i++)FB_CHECK(A->value[i]==saved[i]);
+    for(i=0;i<4;i++)FB_CHECK(b->value[i]==rhs[i]);
+    puts("NATIVE_FALLBACK numerical retry, budget, early stop and physical certificate: PASS");
+    fail=0;
+done:
+    if(r)lis_vector_destroy(r);
+    if(truth)lis_vector_destroy(truth);
+    if(x)lis_vector_destroy(x);
+    if(b)lis_vector_destroy(b);
+    if(A)lis_matrix_destroy(A);
+    return fail;
+#undef FB_CHECK
+}
+#else
+static int check_native_fallback(void)
+{
+    return lis_solve_fallback(NULL,NULL,NULL,0,NULL,1,1e-8,NULL)!=LIS_ERR_NOT_IMPLEMENTED;
+}
+#endif
+
 int main(int argc, char **argv)
 {
 	LIS_MATRIX A = NULL;
@@ -563,6 +630,7 @@ cleanup:
 	    check_incremental_add_assembly();
 
 	failed |= check_csr_union();
+	failed |= check_native_fallback();
 	lis_finalize();
 
 	return failed ? 1 : 0;

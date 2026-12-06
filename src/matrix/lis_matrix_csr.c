@@ -2311,3 +2311,138 @@ done:
     return err;
 #endif
 }
+
+/* Bounded portfolio of native solves, with no modification of caller A,b
+ * or x until the original equations have passed an independent certificate. */
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+static int fallback_overlap(const void *a,size_t na,const void *b,size_t nb)
+{
+    uintptr_t x=(uintptr_t)a,y=(uintptr_t)b;
+    return x<=y ? y-x<na : x-y<nb;
+}
+static LIS_INT fallback_certify(LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR y,
+    double tol,LIS_REAL *relative)
+{
+    LIS_INT i,k;
+    long double rn=0,bn=0,ax,q;
+    *relative=HUGE_VAL;
+    for(i=0;i<A->n;i++)if(!isfinite((double)y->value[i]))return LIS_BREAKDOWN;
+    for(i=0;i<A->n;i++)
+    {
+        ax=0;
+        for(k=A->ptr[i];k<A->ptr[i+1];k++)
+            ax+=(long double)A->value[k]*(long double)y->value[A->index[k]];
+        rn=hypotl(rn,(long double)b->value[i]-ax);
+        bn=hypotl(bn,(long double)b->value[i]);
+    }
+    if(!isfinite(rn)||!isfinite(bn))return LIS_BREAKDOWN;
+    q=bn>0?rn/bn:rn;
+    if(!isfinite(q))return LIS_BREAKDOWN;
+    *relative=(LIS_REAL)q;
+    return q<=tol?LIS_SUCCESS:LIS_MAXITER;
+}
+static int fallback_options_supported(LIS_SOLVER s)
+{
+    LIS_INT method=s->options[LIS_OPTIONS_SOLVER];
+    LIS_INT pc=s->options[LIS_OPTIONS_PRECON];
+    return (method==LIS_SOLVER_FGMRES || method==LIS_SOLVER_GMRES ||
+            method==LIS_SOLVER_BICGSTAB) &&
+           (pc==LIS_PRECON_TYPE_NONE || pc==LIS_PRECON_TYPE_JACOBI ||
+            pc==LIS_PRECON_TYPE_ILUT) &&
+           s->options[LIS_OPTIONS_SCALE]==LIS_SCALE_NONE &&
+           s->options[LIS_OPTIONS_PRECISION]==LIS_PRECISION_DOUBLE &&
+           !s->options[LIS_OPTIONS_ADDS] &&
+           s->precon_half_mode==LIS_PRECON_HALF_OFF &&
+           !s->nullspace_dim && !s->near_nullspace_dim &&
+           !s->setup && !s->monitor && !s->convergence &&
+           isfinite((double)s->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN]) &&
+           s->params[LIS_PARAMS_RESID-LIS_OPTIONS_LEN]>0 &&
+           ((method==LIS_SOLVER_BICGSTAB) || s->options[LIS_OPTIONS_RESTART]>0);
+}
+#endif
+
+#undef __FUNC__
+#define __FUNC__ "lis_solve_fallback"
+LIS_INT lis_solve_fallback(LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR x,
+    LIS_INT count,const LIS_FALLBACK_STAGE stages[],LIS_INT iteration_budget,
+    LIS_REAL physical_tol,LIS_FALLBACK_REPORT *report)
+{
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX)
+    (void)A;(void)b;(void)x;(void)count;(void)stages;(void)iteration_budget;
+    (void)physical_tol;(void)report;return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_SOLVER solver[LIS_FALLBACK_MAX_STAGES]={NULL};
+    LIS_MATRIX S=NULL;
+    LIS_VECTOR rhs=NULL,y=NULL;
+    LIS_INT i,k,err=LIS_MAXITER,added,cap,remaining,cert;
+    size_t bytes;
+    LIS_FALLBACK_ATTEMPT *a;
+    if(sizeof(LIS_INT)!=4 || sizeof(LIS_SCALAR)!=8)return LIS_ERR_NOT_IMPLEMENTED;
+    if(!report)return LIS_ERR_ILL_ARG;
+    memset(report,0,sizeof(*report));report->accepted_stage=-1;
+    if(!lis_union_valid_csr(A)||!b||!x||!b->value||!x->value||
+       b->n!=A->n||x->n!=A->n||b->gn!=A->n||x->gn!=A->n||
+       b->precision!=LIS_PRECISION_DEFAULT||x->precision!=LIS_PRECISION_DEFAULT||
+       count<1||count>LIS_FALLBACK_MAX_STAGES||!stages||iteration_budget<=0||
+       !isfinite((double)physical_tol)||physical_tol<=0)
+        return LIS_ERR_ILL_ARG;
+    bytes=(size_t)A->n*sizeof(LIS_SCALAR);
+    if(fallback_overlap(b->value,bytes,x->value,bytes) ||
+       fallback_overlap(x->value,bytes,A->value,(size_t)A->nnz*sizeof(*A->value)) ||
+       fallback_overlap(x->value,bytes,A->ptr,((size_t)A->n+1)*sizeof(*A->ptr)) ||
+       fallback_overlap(x->value,bytes,A->index,(size_t)A->nnz*sizeof(*A->index)))
+        return LIS_ERR_ILL_ARG;
+    for(i=0;i<A->n;i++)if(!isfinite((double)b->value[i]))return LIS_ERR_ILL_ARG;
+    /* Validate every configuration before executing any stage. */
+    for(k=0;k<count;k++)
+    {
+        if(stages[k].maxiter<=0){err=LIS_ERR_ILL_ARG;goto done;}
+        err=lis_solver_create(&solver[k]);if(err)goto done;
+        err=lis_solver_set_option("-i fgmres -p jacobi -scale none",solver[k]);
+        if(!err&&stages[k].options)err=lis_solver_set_option(stages[k].options,solver[k]);
+        if(err)goto done;
+        if(!fallback_options_supported(solver[k])){err=LIS_ERR_NOT_IMPLEMENTED;goto done;}
+    }
+    err=lis_vector_duplicate(A,&rhs);if(err)goto done;
+    err=lis_vector_duplicate(A,&y);if(err)goto done;
+    remaining=iteration_budget;
+    err=LIS_MAXITER;
+    for(k=0;k<count && remaining>0;k++)
+    {
+        cap=stages[k].maxiter<remaining?stages[k].maxiter:remaining;
+        a=&report->attempt[k];
+        /* Reserve the entire limit even if the solver stops early. */
+        report->attempts++;report->reserved_iterations+=cap;remaining-=cap;
+        a->budget=cap;a->physical_residual=HUGE_VAL;
+        solver[k]->options[LIS_OPTIONS_MAXITER]=cap;
+        solver[k]->options[LIS_OPTIONS_INITGUESS_ZEROS]=LIS_TRUE;
+        err=lis_matrix_csr_union_step(NULL,A,A->nnz,&S,&added);
+        if(err){a->api_status=err;a->solver_status=err;goto done;}
+        memcpy(rhs->value,b->value,bytes);
+        err=lis_vector_set_all(0,y);
+        if(err){a->api_status=err;a->solver_status=err;goto done;}
+        err=lis_solve(S,rhs,y,solver[k]);
+        a->api_status=err;a->solver_status=solver[k]->retcode;
+        a->iterations=solver[k]->iter;
+        /* Non-numerical API or solver errors must not be hidden. */
+        if(err!=LIS_SUCCESS&&err!=LIS_MAXITER&&err!=LIS_BREAKDOWN)goto done;
+        if(a->solver_status!=LIS_SUCCESS&&a->solver_status!=LIS_MAXITER&&
+           a->solver_status!=LIS_BREAKDOWN){err=a->solver_status;goto done;}
+        cert=fallback_certify(A,b,y,(double)physical_tol,&a->physical_residual);
+        if(cert==LIS_SUCCESS)
+        {
+            memcpy(x->value,y->value,bytes);
+            report->accepted_stage=k;err=LIS_SUCCESS;goto done;
+        }
+        err=cert;
+        lis_solver_destroy(solver[k]);solver[k]=NULL;
+        lis_matrix_destroy(S);S=NULL;
+    }
+done:
+    for(k=0;k<count;k++)if(solver[k])lis_solver_destroy(solver[k]);
+    if(y)lis_vector_destroy(y);
+    if(rhs)lis_vector_destroy(rhs);
+    if(S)lis_matrix_destroy(S);
+    return err;
+#endif
+}
