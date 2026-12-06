@@ -156,23 +156,7 @@ jobs:
             test "$(grep -c "^$p,.*1$" /tmp/sequence.csv)" -eq 3
           done
           "$B" /tmp/chain.mtx sequence /tmp/chain_geo.txt >/tmp/sequence.csv
-          test "$(grep -c '^sequence,.*1
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      OMP_NUM_THREADS: 4
-      OMP_DYNAMIC: 'FALSE'
-    steps:
-      - uses: actions/checkout@v4
-      - name: Build OpenMP LIS
-        run: |
-          ./configure --enable-omp --disable-mpi --disable-fortran --disable-f90 --disable-saamg CFLAGS="-O2 -g"
-          make -j2
-      - name: Compare triangular level and serial applications
-        run: |
-          ./libtool --tag=CC --mode=link cc -fopenmp -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra examples/fea_quickstart/test_ilutp_tri_levels.c src/liblis.la -lm -o examples/fea_quickstart/test_ilutp_tri_levels
-          examples/fea_quickstart/test_ilutp_tri_levels
- /tmp/sequence.csv)" -eq 3
+          test "$(grep -c '^sequence,.*1$' /tmp/sequence.csv)" -eq 3
           if "$B" /tmp/kkt.mtx saddle-point; then exit 1; fi
           if "$B" /tmp/kkt.mtx saddle-point 4; then exit 1; fi
           "$T" multi-rhs-spd /tmp/chain.mtx 2
