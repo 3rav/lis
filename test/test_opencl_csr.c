@@ -977,6 +977,12 @@ int main(int argc, char **argv)
     CHECK(!lis_opencl_csr_spmv_cached(&s, 0, 0, ptr, idx, val, x, y));
     CHECK(y[0] == 99);
     /* Version policy regressions run even without a GPU. */
+    {
+        cl_bool little;
+        uint32_t v=1;
+        CHECK(lis_opencl_host_layout(&little));
+        CHECK(little==(*(const unsigned char *)&v==1?CL_TRUE:CL_FALSE));
+    }
     CHECK(lis_opencl_language_bit(3, 1) == LIS_CL_C31);
     CHECK(lis_opencl_language_bit(3, 0) == LIS_CL_C30);
     CHECK(lis_opencl_language_bit(2, 0) == LIS_CL_C20);
