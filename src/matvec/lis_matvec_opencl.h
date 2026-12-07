@@ -162,14 +162,18 @@ static const char lis_opencl_csr_source[] =
     "    if(i>=(size_t)nc) return;\n"
     "    double sum=0;\n"
     "    for(int j=ptr[i];j<ptr[i+1];++j) {\n"
-    "        int row=rows[j]; sum+=p[row]*(b[row]-ax[row]);\n"
+    "        int row=rows[j]; sum+=p[j]*(b[row]-ax[row]);\n"
     "    }\n"
     "    bc[i]=sum;\n"
     "}\n"
-    "__kernel void lis_amg_prolong(const int n,__global const int *agg,\n"
-    "    __global const double *p,__global const double *xc,__global double *x) {\n"
+    "__kernel void lis_amg_prolong(const int n,__global const int *ptr,\n"
+    "    __global const int *cols,__global const double *p,\n"
+    "    __global const double *xc,__global double *x) {\n"
     "    size_t i=get_global_id(0);\n"
-    "    if(i<(size_t)n) x[i]+=p[i]*xc[agg[i]];\n"
+    "    if(i>=(size_t)n) return;\n"
+    "    double value=x[i];\n"
+    "    for(int j=ptr[i];j<ptr[i+1];++j) value+=p[j]*xc[cols[j]];\n"
+    "    x[i]=value;\n"
     "}\n";
 
 /* Language versions are not inferred from the runtime's version string.
@@ -419,7 +423,8 @@ typedef struct {
 typedef struct {
     int n,nc;
     double omega;
-    cl_mem ptr,idx,val,diag,agg,prolong,restrict_ptr,restrict_rows;
+    cl_mem ptr,idx,val,diag,prolong_ptr,prolong_cols,prolong;
+    cl_mem restrict_ptr,restrict_rows,restrict_val;
     cl_mem rhs,x,ax;
 } lis_opencl_amg_level;
 typedef struct {
@@ -491,8 +496,8 @@ static void lis_opencl_amg_destroy(lis_opencl_state *s)
     int i,j;
     for(i=0;i<p->nlevels;++i) {
         lis_opencl_amg_level *l=&p->level[i];
-        cl_mem mem[]={l->ptr,l->idx,l->val,l->diag,l->agg,l->prolong,
-            l->restrict_ptr,l->restrict_rows,l->rhs,l->x,l->ax};
+        cl_mem mem[]={l->ptr,l->idx,l->val,l->diag,l->prolong_ptr,l->prolong_cols,
+            l->prolong,l->restrict_ptr,l->restrict_rows,l->restrict_val,l->rhs,l->x,l->ax};
         for(j=0;j<(int)(sizeof(mem)/sizeof(mem[0]));++j)
             if(mem[j]) s->cl.clReleaseMemObject(mem[j]);
     }
