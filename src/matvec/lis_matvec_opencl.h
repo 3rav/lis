@@ -450,6 +450,17 @@ static const char lis_opencl_csr_source[] =
     "    if(initial) x[i]=w*b[i]/diag;\n"
     "    else x[i]+=w*(b[i]-ax[i])/diag;\n"
     "}\n"
+    "/* Out-of-place weighted Jacobi: input remains immutable for all rows. */\n"
+    "__kernel void lis_amg_smooth_spmv(const int n,const double w,\n"
+    "    __global const int *ptr,__global const int *idx,__global const double *val,\n"
+    "    __global const uchar *d,__global const double *b,\n"
+    "    __global const double *x,__global double *y,const int packed) {\n"
+    "    size_t i=get_global_id(0);\n"
+    "    if(i>=(size_t)n) return;\n"
+    "    double sum=0.0;\n"
+    "    for(int j=ptr[i];j<ptr[i+1];++j) sum+=val[j]*x[idx[j]];\n"
+    "    y[i]=x[i]+w*(b[i]-sum)/lis_amg_coeff(d,packed,i);\n"
+    "}\n"
     "/* One independent work-item per native diagonal block. LU factors and\n"
     " * pivot sequence are taken from the CPU setup, never recomputed. */\n"
     "__kernel void lis_amg_block(const int n,const int bs,const int initial,\n"
@@ -964,7 +975,8 @@ typedef struct {
     int ready,nlevels,smooth_steps;
     lis_opencl_amg_level level[LIS_OPENCL_MFAMG_MAX_LEVELS];
     cl_kernel smooth,restrict_kernel,prolong,block,coarse_kernel;
-    cl_kernel restrict_fused;
+    cl_kernel restrict_fused,smooth_fused;
+    size_t smooth_fused_calls;
     size_t restrict_direct_calls,restrict_fused_calls;
     cl_mem coarse_lu,coarse_pivots,coarse_failed;
     size_t coarse_gpu_calls,coarse_cpu_calls;
@@ -1100,6 +1112,7 @@ static void lis_opencl_amg_destroy(lis_opencl_state *s)
             if(mem[j]) s->cl.clReleaseMemObject(mem[j]);
     }
     if(p->smooth) s->cl.clReleaseKernel(p->smooth);
+    if(p->smooth_fused) s->cl.clReleaseKernel(p->smooth_fused);
     if(p->block) s->cl.clReleaseKernel(p->block);
     if(p->restrict_kernel) s->cl.clReleaseKernel(p->restrict_kernel);
     if(p->restrict_fused) s->cl.clReleaseKernel(p->restrict_fused);
@@ -1201,6 +1214,7 @@ static cl_program lis_opencl_try_il(lis_opencl_state *s,const char *path)
         {"lis_ilu_level",10},
         {"lis_ilu_map",6},
         {"lis_amg_smooth",8},
+        {"lis_amg_smooth_spmv",10},
         {"lis_amg_block",13},
         {"lis_amg_coarse_lu",6},
         {"lis_star_leaf",9},

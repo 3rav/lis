@@ -355,6 +355,16 @@ static inline int lis_opencl_amg_setup(lis_opencl_state *s,
     p->coarse=v->coarse; p->context=v->context;
     p->smooth=s->cl.clCreateKernel(s->program,"lis_amg_smooth",&err);
     if(err!=CL_SUCCESS || !p->smooth) goto done;
+    {
+        const char *fusion=getenv("LIS_OPENCL_MFAMG_FUSED_SMOOTH");
+        if(fusion && !strcmp(fusion,"1") && !p->cmd_policy) {
+            p->smooth_fused=s->cl.clCreateKernel(s->program,"lis_amg_smooth_spmv",&err);
+            if(err!=CL_SUCCESS || !p->smooth_fused) {
+                if(p->smooth_fused) s->cl.clReleaseKernel(p->smooth_fused);
+                p->smooth_fused=NULL;
+            }
+        }
+    }
     p->restrict_kernel=s->cl.clCreateKernel(s->program,"lis_amg_restrict",&err);
     if(err!=CL_SUCCESS || !p->restrict_kernel) goto done;
     {
@@ -482,6 +492,53 @@ static inline int lis_opencl_amg_smooth(lis_opencl_state *s,
         lis_opencl_amg_enqueue(s,k,&global,NULL)==CL_SUCCESS;
 }
 
+/* Reuse the existing Ax scratch as the alternate iterate. For an owned
+ * level, publish the new buffer identities only after all dispatches succeed.
+ * For the caller-owned root, use pairs so its output identity never changes.
+ * A command-buffer plan requires stable buffer identities; exclude it entirely. */
+static inline int lis_opencl_amg_smooth_many(lis_opencl_state *s,
+    lis_opencl_amg_level *l,cl_mem b,cl_mem x,int steps,int initial,int movable)
+{
+    lis_opencl_amg *p=&s->amg;
+    cl_kernel k=p->smooth_fused;
+    cl_mem cur=x,tmp=l->ax,swap;
+    cl_int n=l->n,packed=l->diag_packed;
+    cl_double omega=l->omega;
+    size_t global=(size_t)n;
+    int j;
+    if(!k || l->block_size || p->cmd_policy || p->cmd_recording ||
+       !tmp || tmp==x || tmp==b || b==x || (movable && l->x!=x)) {
+        for(j=0;j<steps;++j)
+            if(!lis_opencl_amg_smooth(s,l,b,x,initial && j==0)) return 0;
+        return 1;
+    }
+    if(steps>0 && initial) {
+        if(!lis_opencl_amg_smooth(s,l,b,x,1)) return 0;
+        --steps;
+    }
+    if(!movable && (steps&1)) {
+        if(!lis_opencl_amg_smooth(s,l,b,x,0)) return 0;
+        --steps;
+    }
+    for(j=0;j<steps;++j) {
+        if(s->cl.clSetKernelArg(k,0,sizeof(n),&n)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,1,sizeof(omega),&omega)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,2,sizeof(l->ptr),&l->ptr)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,3,sizeof(l->idx),&l->idx)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,4,sizeof(l->val),&l->val)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,5,sizeof(l->diag),&l->diag)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,6,sizeof(b),&b)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,7,sizeof(cur),&cur)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,8,sizeof(tmp),&tmp)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,9,sizeof(packed),&packed)!=CL_SUCCESS ||
+           lis_opencl_amg_enqueue(s,k,&global,NULL)!=CL_SUCCESS) return 0;
+        ++p->smooth_fused_calls;
+        swap=cur;cur=tmp;tmp=swap;
+    }
+    if(movable) { l->x=cur;l->ax=tmp; }
+    return 1;
+}
+
 /* Keep the command-buffer recording path unchanged. Direct dispatch can
  * fuse rank-one restriction without an intermediate Ax or duplicated rows. */
 static inline int lis_opencl_amg_restrict_apply(lis_opencl_state *s,
@@ -530,14 +587,13 @@ static inline int lis_opencl_amg_apply_direct(lis_opencl_state *s,int n,cl_mem i
     cl_kernel k;
     cl_int rows,packed;
     size_t global;
-    int i,j;
+    int i;
     if(!p->ready || p->level[0].n!=n || !input || !output || input==output) return 0;
     for(i=0;i<p->nlevels-1;++i) {
         l=&p->level[i];next=&p->level[i+1];
         b=i?l->rhs:input;x=i?l->x:output;
-        for(j=0;j<p->smooth_steps;++j)
-            if(!lis_opencl_amg_smooth(s,l,b,x,j==0)) return 0;
-        if(!lis_opencl_amg_restrict_apply(s,l,b,x,next->rhs)) return 0;
+        if(!lis_opencl_amg_smooth_many(s,l,b,x,p->smooth_steps,1,i>0)) return 0;
+        if(!lis_opencl_amg_restrict_apply(s,l,b,i?l->x:x,next->rhs)) return 0;
     }
     l=&p->level[p->nlevels-1];
     if(p->nlevels==1) {
@@ -546,8 +602,7 @@ static inline int lis_opencl_amg_apply_direct(lis_opencl_state *s,int n,cl_mem i
     if(p->star_core) {
         if(!lis_opencl_star_apply(s,l)) return 0;
     } else if(p->sparse_passes) {
-        for(j=0;j<p->sparse_passes;++j)
-            if(!lis_opencl_amg_smooth(s,l,l->rhs,l->x,j==0)) return 0;
+        if(!lis_opencl_amg_smooth_many(s,l,l->rhs,l->x,p->sparse_passes,1,p->nlevels>1)) return 0;
         ++p->sparse_calls;
     } else if(!lis_opencl_amg_coarse_apply(s,l)) return 0;
     for(i=p->nlevels-2;i>=0;--i) {
@@ -563,8 +618,7 @@ static inline int lis_opencl_amg_apply_direct(lis_opencl_state *s,int n,cl_mem i
            s->cl.clSetKernelArg(k,6,sizeof(packed),&packed)!=CL_SUCCESS ||
            lis_opencl_amg_enqueue(s,k,&global,NULL)!=CL_SUCCESS)
             return 0;
-        for(j=0;j<p->smooth_steps;++j)
-            if(!lis_opencl_amg_smooth(s,l,b,x,0)) return 0;
+        if(!lis_opencl_amg_smooth_many(s,l,b,x,p->smooth_steps,0,i>0)) return 0;
     }
     return 1;
 }

@@ -768,6 +768,105 @@ done:
     return ok;
 }
 
+/* CPU reference for a deliberately nonsymmetric three-level cycle. */
+static void test_smooth_cpu(const lis_opencl_mfamg_level_view *l,
+                            const double *b,double *x,int steps,int initial)
+{
+    double next[5],sum;
+    int i,j,k;
+    for(k=0;k<steps;++k) {
+        for(i=0;i<l->n;++i) {
+            double d=l->diagonal_half?lis_opencl_half_value(l->diagonal_half[i]):l->diagonal[i];
+            if(initial && !k) next[i]=l->omega*b[i]/d;
+            else {
+                sum=0;
+                for(j=l->ptr[i];j<l->ptr[i+1];++j) sum+=l->val[j]*x[l->idx[j]];
+                next[i]=x[i]+l->omega*(b[i]-sum)/d;
+            }
+        }
+        memcpy(x,next,(size_t)l->n*sizeof(double));
+    }
+}
+static void test_smooth_cycle_cpu(const lis_opencl_mfamg_view *v,int level,
+                                 const double *b,double *x)
+{
+    const lis_opencl_mfamg_level_view *l=&v->level[level];
+    double bc[5]={0},xc[5]={0},sum;
+    int i,j;
+    if(level==v->nlevels-1) { x[0]=b[0]/v->coarse_lu[0];return; }
+    test_smooth_cpu(l,b,x,v->smooth_steps,1);
+    for(i=0;i<l->n;++i) {
+        sum=0;
+        for(j=l->ptr[i];j<l->ptr[i+1];++j) sum+=l->val[j]*x[l->idx[j]];
+        bc[l->aggregate[i]]+=l->prolong[i]*(b[i]-sum);
+    }
+    test_smooth_cycle_cpu(v,level+1,bc,xc);
+    for(i=0;i<l->n;++i) x[i]+=l->prolong[i]*xc[l->aggregate[i]];
+    test_smooth_cpu(l,b,x,v->smooth_steps,0);
+}
+static int test_amg_fused_smooth(lis_opencl_state *s)
+{
+    const int ptr[]={0,2,4,7,9,11},idx[]={0,2,1,4,0,2,3,1,3,2,4};
+    const int agg[]={2,0,2,0,2},ptr1[]={0,2,4,6},idx1[]={0,1,1,2,0,2},agg1[]={0,0,0};
+    const double val[]={4,-1,3,2,-2,5,1,-1,4,2,3},d[]={4,3,5,4,3},p[]={1,-0.5,2,0.5,-1};
+    const double val1[]={3,-1,4,1,-2,5},d1[]={3,4,5},p1[]={1,0.5,1};
+    const uint16_t dh[]={0x4400,0x4200,0x4500,0x4400,0x4200},dh1[]={0x4200,0x4400,0x4500};
+    double b[]={2,6,-3,1,7},lu=5,ref[5],got[5],direct[5];
+    int pivot=0,steps,packed,mode,rep,ok=0;
+    lis_opencl_mfamg_view v={0};
+    cl_mem db=NULL,dx=NULL,root_ax,mid_x,mid_ax;
+    cl_int err;
+    v.nlevels=3;v.coarse_lu=&lu;v.coarse_pivots=&pivot;v.context=&lu;v.coarse=test_amg_coarse;
+    v.level[0].n=5;v.level[0].nc=3;v.level[0].nnz=11;
+    v.level[0].ptr=ptr;v.level[0].idx=idx;v.level[0].val=val;
+    v.level[0].aggregate=agg;v.level[0].prolong=p;v.level[0].omega=0.6;
+    v.level[1].n=3;v.level[1].nc=1;v.level[1].nnz=6;
+    v.level[1].ptr=ptr1;v.level[1].idx=idx1;v.level[1].val=val1;
+    v.level[1].aggregate=agg1;v.level[1].prolong=p1;v.level[1].omega=0.7;
+    v.level[2].n=1;
+    db=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,sizeof(b),b,&err);
+    if(err!=CL_SUCCESS || !db) goto done;
+    dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(b),NULL,&err);
+    if(err!=CL_SUCCESS || !dx) goto done;
+    for(packed=0;packed<2;++packed) for(steps=1;steps<=3;++steps) {
+        v.smooth_steps=steps;
+        v.level[0].diagonal=packed?NULL:d;v.level[0].diagonal_half=packed?dh:NULL;
+        v.level[1].diagonal=packed?NULL:d1;v.level[1].diagonal_half=packed?dh1:NULL;
+        test_smooth_cycle_cpu(&v,0,b,ref);
+        /* mode 0: baseline; 1: fused; 2: command policy excludes fusion. */
+        for(mode=0;mode<3;++mode) {
+            size_t per=(size_t)(2*steps-1+2*((steps-1)/2+steps/2));
+            if(!lis_opencl_amg_setup(s,&v)) goto done;
+            if(mode && !s->amg.smooth_fused) {
+                s->amg.smooth_fused=s->cl.clCreateKernel(s->program,"lis_amg_smooth_spmv",&err);
+                if(err!=CL_SUCCESS || !s->amg.smooth_fused) goto done;
+            }
+            s->amg.cmd_policy=mode!=1;
+            root_ax=s->amg.level[0].ax;mid_x=s->amg.level[1].x;mid_ax=s->amg.level[1].ax;
+            for(rep=0;rep<2;++rep) {
+                if(!lis_opencl_amg_apply_direct(s,5,db,dx) || !lis_opencl_amg_coarse_ok(s) ||
+                   s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+                   !matches(got,ref,5) || s->amg.level[0].ax!=root_ax || s->amg.level[0].x ||
+                   s->amg.smooth_fused_calls!=(mode==1?per*(size_t)(rep+1):0)) goto done;
+                if(mode==0) memcpy(direct,got,sizeof(got));
+                else if(!matches(got,direct,5)) goto done;
+                if(mode==1 && rep==0) {
+                    if(s->amg.level[1].x!=mid_ax || s->amg.level[1].ax!=mid_x) goto done;
+                } else if(s->amg.level[1].x!=mid_x || s->amg.level[1].ax!=mid_ax) goto done;
+            }
+            lis_opencl_amg_destroy(s);
+        }
+    }
+    puts("PASS: MFAMG fused Jacobi smoothing, 1-3 steps, packed diagonal, repeated cycles and stable root");
+    ok=1;
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    lis_opencl_amg_destroy(s);
+    if(db) s->cl.clReleaseMemObject(db);
+    if(dx) s->cl.clReleaseMemObject(dx);
+    return ok;
+}
+
 /* Exercise off-diagonal CSR rows, noncontiguous aggregates, an empty
  * restriction row and both coefficient formats against a CPU reference. */
 static int test_amg_fused_restrict(lis_opencl_state *s)
@@ -1779,6 +1878,7 @@ int main(int argc, char **argv)
     CHECK(test_ilu_batch_tail(&s));
     CHECK(test_amg_cycle(&s));
     CHECK(test_amg_fused_restrict(&s));
+    CHECK(test_amg_fused_smooth(&s));
     CHECK(test_amg_multivector(&s));
     CHECK(test_amg_block(&s));
     CHECK(test_amg_dense_terminal(&s));
