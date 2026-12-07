@@ -36,6 +36,39 @@ static const char lis_opencl_csr_source[] =
     "  for (int j = ptr[row]; j < ptr[row+1]; ++j)\n"
     "    sum += val[j] * x[idx[j]];\n"
     "  y[row] = sum;\n"
+    "}\n"
+    "/* Native LIS FP64 BLAS primitives. All operands remain on the device. */\n"
+    "__kernel void lis_vec_update(const int n, const int mode, const double a,\n"
+    "                             __global const double *x, __global double *y) {\n"
+    "    size_t i = get_global_id(0);\n"
+    "    if (i >= (size_t)n) return;\n"
+    "    if (mode == 0) y[i] = x[i];\n"
+    "    else if (mode == 1) y[i] = a * y[i];\n"
+    "    else y[i] += a * x[i];\n"
+    "}\n"
+    "/* mode 0: dot products; 1: norm inputs; 2: sum partials; 3: norm partials.\n"
+    " * hypot avoids overflow/underflow from squaring large or tiny values.\n"
+    " */\n"
+    "__kernel void lis_vec_reduce(const int n, const int mode,\n"
+    "                             __global const double *x,\n"
+    "                             __global const double *y,\n"
+    "                             __global double *out, __local double *tmp) {\n"
+    "    size_t lid = get_local_id(0), width = get_local_size(0);\n"
+    "    size_t i = get_group_id(0) * (2 * width) + lid;\n"
+    "    double a = 0.0, b = 0.0;\n"
+    "    if (i < (size_t)n) a = mode == 0 ? x[i]*y[i] : x[i];\n"
+    "    i += width;\n"
+    "    if (i < (size_t)n) b = mode == 0 ? x[i]*y[i] : x[i];\n"
+    "    int norm = (mode & 1);\n"
+    "    tmp[lid] = norm ? hypot(a,b) : a+b;\n"
+    "    barrier(CLK_LOCAL_MEM_FENCE);\n"
+    "    for (size_t step = width/2; step > 0; step /= 2) {\n"
+    "        if (lid < step)\n"
+    "            tmp[lid] = norm ? hypot(tmp[lid],tmp[lid+step])\n"
+    "                            : tmp[lid]+tmp[lid+step];\n"
+    "        barrier(CLK_LOCAL_MEM_FENCE);\n"
+    "    }\n"
+    "    if (lid == 0) out[get_group_id(0)] = tmp[0];\n"
     "}\n";
 
 /* Language versions are not inferred from the runtime's version string.
@@ -238,6 +271,9 @@ typedef struct {
     cl_command_queue queue;
     cl_program program;
     cl_kernel kernel;
+    cl_kernel vec_update, vec_reduce;
+    cl_mem reduction[2];
+    size_t reduction_bytes, reduction_local;
     cl_mem buffers[5];
     size_t sizes[5];
     unsigned char *shadow[3];
@@ -254,6 +290,10 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
     if (s->queue) s->cl.clFinish(s->queue);
     for (i = 0; i < 5; ++i)
         if (s->buffers[i]) s->cl.clReleaseMemObject(s->buffers[i]);
+    for (i = 0; i < 2; ++i)
+        if (s->reduction[i]) s->cl.clReleaseMemObject(s->reduction[i]);
+    if (s->vec_update) s->cl.clReleaseKernel(s->vec_update);
+    if (s->vec_reduce) s->cl.clReleaseKernel(s->vec_reduce);
     if (s->kernel) s->cl.clReleaseKernel(s->kernel);
     if (s->program) s->cl.clReleaseProgram(s->program);
     if (s->queue) s->cl.clReleaseCommandQueue(s->queue);
@@ -430,5 +470,160 @@ fail:
     lis_opencl_state_destroy(s);
     s->disabled = 1;
     return 0;
+}
+/* Internal device-resident BLAS API. A future GPU solver owns vector cl_mem
+ * objects (CL_MEM_READ_WRITE, at least n doubles), releases them before
+ * destroying the state, and abandons its GPU solve on any failed operation.
+ * Host vectors are never modified by these routines.
+ */
+static inline int lis_opencl_vec_update(lis_opencl_state *s, int n, int mode,
+                                        double alpha, cl_mem x, cl_mem y)
+{
+    cl_int err, rows = (cl_int)n, op = (cl_int)mode;
+    cl_double a = alpha;
+    size_t global;
+    if (!s || s->disabled || n < 0 || mode < 0 || mode > 2) return 0;
+    if (!n) return 1;
+    if (!x || !y || !lis_opencl_state_init(s)) return 0;
+    if (!s->vec_update) {
+        s->vec_update = s->cl.clCreateKernel(s->program, "lis_vec_update", &err);
+        if (err != CL_SUCCESS || !s->vec_update) return 0;
+    }
+    global = (size_t)n;
+    return s->cl.clSetKernelArg(s->vec_update, 0, sizeof(rows), &rows) == CL_SUCCESS &&
+        s->cl.clSetKernelArg(s->vec_update, 1, sizeof(op), &op) == CL_SUCCESS &&
+        s->cl.clSetKernelArg(s->vec_update, 2, sizeof(a), &a) == CL_SUCCESS &&
+        s->cl.clSetKernelArg(s->vec_update, 3, sizeof(x), &x) == CL_SUCCESS &&
+        s->cl.clSetKernelArg(s->vec_update, 4, sizeof(y), &y) == CL_SUCCESS &&
+        s->cl.clEnqueueNDRangeKernel(s->queue, s->vec_update, 1, NULL,
+                                      &global, NULL, 0, NULL, NULL) == CL_SUCCESS;
+}
+
+static inline int lis_opencl_vec_copy(lis_opencl_state *s, int n, cl_mem x, cl_mem y)
+{
+    return lis_opencl_vec_update(s, n, 0, 0.0, x, y);
+}
+
+static inline int lis_opencl_vec_scale(lis_opencl_state *s, int n, double a, cl_mem y)
+{
+    return lis_opencl_vec_update(s, n, 1, a, y, y);
+}
+
+static inline int lis_opencl_vec_axpy(lis_opencl_state *s, int n, double a,
+                                      cl_mem x, cl_mem y)
+{
+    return lis_opencl_vec_update(s, n, 2, a, x, y);
+}
+
+static inline int lis_opencl_reduction_init(lis_opencl_state *s)
+{
+    cl_int err;
+    cl_uint dims;
+    size_t maximum, local = 1, *items;
+    if (s->reduction_local) return 1;
+    if (!s->vec_reduce) {
+        s->vec_reduce = s->cl.clCreateKernel(s->program, "lis_vec_reduce", &err);
+        if (err != CL_SUCCESS || !s->vec_reduce) return 0;
+    }
+    if (s->cl.clGetKernelWorkGroupInfo(s->vec_reduce, s->device,
+            CL_KERNEL_WORK_GROUP_SIZE, sizeof(maximum), &maximum, NULL) != CL_SUCCESS ||
+        !maximum ||
+        s->cl.clGetDeviceInfo(s->device, CL_DEVICE_MAX_WORK_ITEM_DIMENSIONS,
+            sizeof(dims), &dims, NULL) != CL_SUCCESS ||
+        !dims || (size_t)dims > (size_t)-1 / sizeof(*items)) return 0;
+    items = malloc((size_t)dims * sizeof(*items));
+    if (!items) return 0;
+    err = s->cl.clGetDeviceInfo(s->device, CL_DEVICE_MAX_WORK_ITEM_SIZES,
+                                (size_t)dims * sizeof(*items), items, NULL);
+    if (err == CL_SUCCESS && items[0] < maximum) maximum = items[0];
+    free(items);
+    if (err != CL_SUCCESS || !maximum) return 0;
+    while (local < 128 && local <= maximum / 2) local *= 2;
+    s->reduction_local = local;
+    return 1;
+}
+
+static inline int lis_opencl_reduction_reserve(lis_opencl_state *s, size_t groups)
+{
+    cl_mem a, b;
+    cl_int err;
+    size_t bytes;
+    if (groups > (size_t)-1 / sizeof(cl_double)) return 0;
+    bytes = groups * sizeof(cl_double);
+    if (s->reduction_bytes >= bytes) return 1;
+    a = s->cl.clCreateBuffer(s->context, CL_MEM_READ_WRITE, bytes, NULL, &err);
+    if (err != CL_SUCCESS || !a) {
+        if (a) s->cl.clReleaseMemObject(a);
+        return 0;
+    }
+    b = s->cl.clCreateBuffer(s->context, CL_MEM_READ_WRITE, bytes, NULL, &err);
+    if (err != CL_SUCCESS || !b) {
+        if (b) s->cl.clReleaseMemObject(b);
+        s->cl.clReleaseMemObject(a);
+        return 0;
+    }
+    if (s->reduction[0]) s->cl.clReleaseMemObject(s->reduction[0]);
+    if (s->reduction[1]) s->cl.clReleaseMemObject(s->reduction[1]);
+    s->reduction[0] = a;
+    s->reduction[1] = b;
+    s->reduction_bytes = bytes;
+    return 1;
+}
+
+/* Every reduction pass is queued on GPU; only one scalar is read to host. */
+static inline int lis_opencl_vec_reduce(lis_opencl_state *s, int n, int norm,
+                                        cl_mem x, cl_mem y, double *result)
+{
+    cl_int count, mode;
+    cl_double scalar;
+    cl_mem inx = x, iny = y, out;
+    size_t local, groups, global, block;
+    int slot = 0;
+    if (!s || s->disabled || n < 0 || !result || (norm != 0 && norm != 1))
+        return 0;
+    if (!n) { *result = 0.0; return 1; }
+    if (!x || !y || !lis_opencl_state_init(s) ||
+        !lis_opencl_reduction_init(s)) return 0;
+    local = s->reduction_local;
+    block = 2 * local;
+    groups = ((size_t)n + block - 1) / block;
+    if (!lis_opencl_reduction_reserve(s, groups)) return 0;
+    count = (cl_int)n;
+    mode = (cl_int)norm;
+    for (;;) {
+        out = s->reduction[slot];
+        global = groups * local;
+        if (s->cl.clSetKernelArg(s->vec_reduce, 0, sizeof(count), &count) != CL_SUCCESS ||
+            s->cl.clSetKernelArg(s->vec_reduce, 1, sizeof(mode), &mode) != CL_SUCCESS ||
+            s->cl.clSetKernelArg(s->vec_reduce, 2, sizeof(inx), &inx) != CL_SUCCESS ||
+            s->cl.clSetKernelArg(s->vec_reduce, 3, sizeof(iny), &iny) != CL_SUCCESS ||
+            s->cl.clSetKernelArg(s->vec_reduce, 4, sizeof(out), &out) != CL_SUCCESS ||
+            s->cl.clSetKernelArg(s->vec_reduce, 5, local * sizeof(cl_double), NULL) != CL_SUCCESS ||
+            s->cl.clEnqueueNDRangeKernel(s->queue, s->vec_reduce, 1, NULL,
+                                        &global, &local, 0, NULL, NULL) != CL_SUCCESS)
+            return 0;
+        if (groups == 1) break;
+        count = (cl_int)groups;
+        groups = (groups + block - 1) / block;
+        inx = iny = out;
+        mode = (cl_int)(norm ? 3 : 2);
+        slot = 1 - slot;
+    }
+    if (s->cl.clEnqueueReadBuffer(s->queue, out, CL_TRUE, 0, sizeof(scalar),
+                                 &scalar, 0, NULL, NULL) != CL_SUCCESS) return 0;
+    *result = scalar;
+    return 1;
+}
+
+static inline int lis_opencl_vec_dot(lis_opencl_state *s, int n, cl_mem x,
+                                     cl_mem y, double *result)
+{
+    return lis_opencl_vec_reduce(s, n, 0, x, y, result);
+}
+
+static inline int lis_opencl_vec_nrm2(lis_opencl_state *s, int n, cl_mem x,
+                                      double *result)
+{
+    return lis_opencl_vec_reduce(s, n, 1, x, x, result);
 }
 #endif
