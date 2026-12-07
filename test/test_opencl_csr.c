@@ -36,6 +36,7 @@ int main(void)
     const int idx2[] = {0, 1};
     const double val2[] = {5, 6}, x2[] = {2, 3}, exp2[] = {10, 18};
     lis_opencl_state s = {0};
+    lis_opencl_device selected;
     cl_context context;
     cl_kernel kernel;
     cl_mem buffers[5];
@@ -43,12 +44,38 @@ int main(void)
 
     CHECK(!lis_opencl_csr_spmv_cached(&s, 0, 0, ptr, idx, val, x, y));
     CHECK(y[0] == 99);
-    if (!lis_opencl_find_gpu()) {
-        puts("SKIP: no available OpenCL GPU with FP64 and compiler");
+    /* Version policy regressions run even without a GPU. */
+    CHECK(lis_opencl_language_bit(3, 1) == LIS_CL_C31);
+    CHECK(lis_opencl_language_bit(3, 0) == LIS_CL_C30);
+    CHECK(lis_opencl_language_bit(2, 0) == LIS_CL_C20);
+    CHECK(lis_opencl_language_bit(1, 2) == LIS_CL_C12);
+    CHECK(lis_opencl_language_bit(2, 2) == 0);
+    CHECK(lis_opencl_choose_language(LIS_CL_C31 | LIS_CL_C30 | LIS_CL_C12, 120) == 310);
+    CHECK(lis_opencl_choose_language(LIS_CL_C30 | LIS_CL_C12, 120) == 300);
+    CHECK(lis_opencl_choose_language(LIS_CL_C20 | LIS_CL_C12, 120) == 200);
+    CHECK(lis_opencl_choose_language(LIS_CL_C12, 120) == 120);
+    CHECK(lis_opencl_choose_language(LIS_CL_C30 | LIS_CL_C12, 310) == 0);
+    CHECK(lis_opencl_choose_language(LIS_CL_C20 | LIS_CL_C12, 300) == 0);
+    CHECK(lis_opencl_choose_language(0, 120) == 0);
+    CHECK(strcmp(lis_opencl_build_option(310), "-cl-std=CL3.1") == 0);
+    CHECK(strcmp(lis_opencl_build_option(300), "-cl-std=CL3.0") == 0);
+    CHECK(strcmp(lis_opencl_build_option(200), "-cl-std=CL2.0") == 0);
+    CHECK(strcmp(lis_opencl_build_option(120), "-cl-std=CL1.2") == 0);
+    CHECK(lis_opencl_build_option(312) == NULL);
+    puts("PASS: OpenCL language selection policy");
+
+    selected = lis_opencl_select_gpu();
+    if (!selected.device) {
+        puts("SKIP: no available OpenCL GPU with FP64, compiler and requested version");
         rc = 77;
         goto done;
     }
     CHECK(lis_opencl_csr_spmv_cached(&s, 4, 5, ptr, idx, val, x, y));
+    CHECK(s.api_version == selected.api_version);
+    CHECK(s.c_version == selected.c_version);
+    printf("OpenCL runtime %d.%d, kernel language %s\n",
+           s.api_version / 100, (s.api_version % 100) / 10,
+           lis_opencl_build_option(s.c_version));
     CHECK(matches(y, first, 4));
     CHECK(s.matrix_uploads == 3);
     context = s.context;
