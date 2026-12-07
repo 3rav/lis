@@ -94,6 +94,8 @@ CG/PCG and BiCGSTAB use fused vector updates:
 - Simultaneous solution/residual update replaces two AXPY launches.
 - BiCGSTAB direction (p=r+beta*(p-omega*q)) replaces three vector launches.
 - GMRES restart residual uses XPAY (r=b-A*x).
+- BiCGSTAB reduces dot(t,r) and dot(t,t) together with double2 partials,
+  one blocking read of two scalars, and local-memory sizing for both values.
 
 Fused arithmetic and cooperative reductions may change rounding order;
 independent residual certification remains mandatory. No speedup is
@@ -130,7 +132,7 @@ Use ordinary LIS options:
 | Jacobi | Exact reciprocal diagonal from native LIS preconditioner |
 | ILU(k)/ILUT | Native FP64 scalar factors built on CPU, GPU dependency-level forward/backward triangular solves |
 | ILUTP | Ordered native FP64 factors, row/column permutations and equilibration on GPU |
-| MFAMG | Scalar aggregate CSR hierarchy, weighted Jacobi, GPU restriction/prolongation and smoothing, native dense coarse solve on CPU (<=64 unknowns) |
+| MFAMG | Scalar/multivector aggregate CSR hierarchy, weighted Jacobi, GPU restriction/prolongation and smoothing, native dense coarse solve on CPU (<=64 unknowns) |
 | MPI | Host-staged ghost exchange and local CSR SpMV on GPU, per-process device selection; not resident distributed Krylov |
 
 The resident paths require unsplit square CSR, real FP64, 32-bit indices,
@@ -140,10 +142,13 @@ CG must be used only with SPD matrices. ILU/ILUT(P) is restricted to
 nonsymmetric Krylov methods and one OpenMP worker to preserve native
 triangular semantics. Packed FP16/FP32 factors, RAS, Schur, unsupported
 symbolic state, non-CSR formats and other modes stay on CPU. MFAMG adapter
-requires an assembled CSR hierarchy, scalar prolongation, uncompressed
-diagonal/prolongation, weighted Jacobi, dense terminal and no star/sparse
-terminal. Block/multivector/contact-specific unsupported variants and
-SA-AMG remain native CPU paths. MFAMG setup and dense coarse solve stay CPU.
+requires an assembled CSR hierarchy, scalar or multivector prolongation,
+weighted Jacobi, dense terminal and no star/sparse terminal. Native packed
+binary16 prolongation/diagonal coefficients are decoded exactly to FP64 on
+upload (no FP16 extension required; no device-memory compression claimed).
+P and P^T are built on CPU in CSR form and remain resident on device.
+Block/contact-specific unsupported variants and SA-AMG remain CPU paths.
+MFAMG setup and dense coarse solve stay CPU.
 
 Ordinary initial and final residual certification remain on CPU for
 explicit resident solver modes. The verbose "resident METHOD certified"
@@ -179,7 +184,8 @@ the no-device fallback contract is checked. Tests cover language selection,
 matrix mutation/reuse/resize, ghost columns, vector BLAS, stable norms,
 cooperative SpMV on irregular/empty rows, fused vector operations and alias rejection,
 transactional resident CG/PCG/BiCGSTAB/GMRES, ILU level solve and ordered
-factor mapping, and a scalar two-level MFAMG cycle against CPU arithmetic.
+factor mapping, paired DOT and scalar/multivector two-level MFAMG cycles
+against CPU arithmetic, including packed inputs and invalid row rank.
 
 ```sh
 OMP_NUM_THREADS=1 LIS_OPENCL=0 ./test/test_opencl_cg
