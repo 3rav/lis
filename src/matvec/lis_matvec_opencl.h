@@ -639,6 +639,13 @@ typedef struct {
     size_t coarse_gpu_calls,coarse_cpu_calls;
     int sparse_passes,star_core,star_leaves;
     size_t sparse_calls,star_calls;
+    lis_cl_command_api cmd_api;
+    lis_cl_command_buffer cmd;
+    lis_cl_sync_point cmd_last;
+    cl_event cmd_event;
+    cl_mem cmd_in,cmd_out;
+    int cmd_policy,cmd_checked,cmd_recording,cmd_has_sync;
+    size_t cmd_records,cmd_replays,cmd_fallbacks,cmd_busy,cmd_kernels;
     cl_kernel star_leaf,star_core_rhs,star_leaf_rhs,star_scatter,star_check;
     cl_mem star_core_rows,star_leaf_rows,star_partner,star_di,star_dc,star_f,star_g;
     cl_mem star_work,star_rhs,star_sol;
@@ -707,10 +714,24 @@ static void lis_opencl_ilu_destroy(lis_opencl_state *s)
     memset(p,0,sizeof(*p));
 }
 
+/* The command buffer holds references to its recorded kernels and memory.
+ * Release it before releasing any hierarchy buffer. */
+static void lis_opencl_amg_cmd_release(lis_opencl_state *s)
+{
+    lis_opencl_amg *p=&s->amg;
+    if(p->cmd_event) s->cl.clReleaseEvent(p->cmd_event);
+    if(p->cmd) p->cmd_api.release(p->cmd);
+    if(p->cmd_in) s->cl.clReleaseMemObject(p->cmd_in);
+    if(p->cmd_out) s->cl.clReleaseMemObject(p->cmd_out);
+    p->cmd_event=NULL;p->cmd=NULL;p->cmd_in=p->cmd_out=NULL;
+    p->cmd_recording=p->cmd_has_sync=0;
+}
+
 static void lis_opencl_amg_destroy(lis_opencl_state *s)
 {
     lis_opencl_amg *p=&s->amg;
     int i,j;
+    lis_opencl_amg_cmd_release(s);
     for(i=0;i<p->nlevels;++i) {
         lis_opencl_amg_level *l=&p->level[i];
         cl_mem mem[]={l->ptr,l->idx,l->val,l->diag,l->prolong_ptr,l->prolong_cols,
