@@ -20,6 +20,62 @@ static int matches(const double *y, const double *expected, int n)
     fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #expr); goto done; \
 } } while (0)
 
+/* Non-power-of-two length forces multiple reduction passes. No vector
+ * transfer between copy, scale, AXPY, DOT and NRM2.
+ */
+static int test_device_blas(lis_opencl_state *s)
+{
+    enum { N = 513 };
+    double x[N], y[N], want = 0.0, result, extreme[2];
+    cl_mem dx = NULL, dy = NULL;
+    cl_int err;
+    int i, ok = 0;
+    for (i = 0; i < N; ++i) {
+        x[i] = (double)(i % 19 - 9);
+        want += x[i] * x[i];
+    }
+    dx = s->cl.clCreateBuffer(s->context, CL_MEM_READ_WRITE | CL_MEM_COPY_HOST_PTR,
+                                sizeof(x), x, &err);
+    if (err != CL_SUCCESS || !dx) goto done;
+    dy = s->cl.clCreateBuffer(s->context, CL_MEM_READ_WRITE, sizeof(y), NULL, &err);
+    if (err != CL_SUCCESS || !dy) goto done;
+
+    if (!lis_opencl_vec_copy(s, N, dx, dy) ||
+        !lis_opencl_vec_scale(s, N, -2.0, dy) ||
+        !lis_opencl_vec_axpy(s, N, 3.0, dx, dy) ||
+        !lis_opencl_vec_dot(s, N, dx, dy, &result) ||
+        !(fabs(result - want) <= 1e-10) ||
+        !lis_opencl_vec_nrm2(s, N, dy, &result) ||
+        !(fabs(result - sqrt(want)) <= 1e-10))
+        goto done;
+    if (s->cl.clEnqueueReadBuffer(s->queue, dy, CL_TRUE, 0, sizeof(y),
+                                y, 0, NULL, NULL) != CL_SUCCESS ||
+        !matches(y, x, N)) goto done;
+
+    /* Scale-safe norm: direct squaring would overflow or underflow. */
+    extreme[0] = 3e200; extreme[1] = -4e200;
+    if (s->cl.clEnqueueWriteBuffer(s->queue, dx, CL_TRUE, 0, sizeof(extreme),
+                                  extreme, 0, NULL, NULL) != CL_SUCCESS ||
+        !lis_opencl_vec_nrm2(s, 2, dx, &result) ||
+        !(fabs(result / 5e200 - 1.0) <= 1e-12)) goto done;
+    extreme[0] = 3e-200; extreme[1] = 4e-200;
+    if (s->cl.clEnqueueWriteBuffer(s->queue, dx, CL_TRUE, 0, sizeof(extreme),
+                                  extreme, 0, NULL, NULL) != CL_SUCCESS ||
+        !lis_opencl_vec_nrm2(s, 2, dx, &result) ||
+        !(fabs(result / 5e-200 - 1.0) <= 1e-12)) goto done;
+    if (!lis_opencl_vec_dot(s, 0, NULL, NULL, &result) || result != 0.0 ||
+        !lis_opencl_vec_nrm2(s, 0, NULL, &result) || result != 0.0 ||
+        !lis_opencl_vec_scale(s, 0, 1.0, NULL) ||
+        lis_opencl_vec_axpy(s, -1, 1.0, dx, dy)) goto done;
+    ok = 1;
+done:
+    if (s->queue) s->cl.clFinish(s->queue);
+    if (dy) s->cl.clReleaseMemObject(dy);
+    if (dx) s->cl.clReleaseMemObject(dx);
+    if (!ok) fprintf(stderr, "FAIL: native FP64 device BLAS\n");
+    return ok;
+}
+
 int main(void)
 {
     int ptr[] = {0, 2, 2, 4, 5};
@@ -121,8 +177,9 @@ int main(void)
     CHECK(!lis_opencl_csr_spmv_cached(&s, 2, 2, NULL, idx2, val2, x2, y));
     CHECK(matches(y, exp2, 2));
     CHECK(s.matrix_uploads == 9);
+    CHECK(test_device_blas(&s));
     rc = 0;
-    puts("PASS: OpenCL CSR SpMV and matrix transfer reuse");
+    puts("PASS: OpenCL CSR SpMV, matrix transfer reuse and native FP64 BLAS");
 done:
     lis_opencl_state_destroy(&s);
     return rc;
