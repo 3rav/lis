@@ -205,24 +205,46 @@ static int test_resident_krylov(lis_opencl_state *s)
     const double bad_diag[] = {0.25, -0.25, 1.0/3.0};
     double x[3], residual, bnrm;
     int iter, method, pc;
+    const char *fusion=getenv("LIS_OPENCL_BICGSTAB_FUSED_RHO");
+    const int fused=fusion && !strcmp(fusion,"1");
     for (method=0;method<2;++method) {
         const double *a=method?nonsym:spd, *rhs=method?b2:b;
         const double *r=method?r2:r0;
         bnrm=1.0/hypot(hypot(rhs[0],rhs[1]),rhs[2]);
         for (pc=0;pc<2;++pc) {
             const double *d=pc?diag:NULL;
+            size_t before=s->dot_norm_scaled_calls;
             memcpy(x,initial,sizeof(x));
             iter=-1; residual=99;
             if (lis_opencl_krylov_trial(s,method,3,7,ptr,idx,a,rhs,r,d,
                    x,bnrm,1e-12,1,&iter,&residual) ||
                 memcmp(x,initial,sizeof(x)) || iter!=-1 || residual!=99)
                 return 0;
+            if(method && s->dot_norm_scaled_calls!=before) return 0;
             if (!lis_opencl_krylov_trial(s,method,3,7,ptr,idx,a,rhs,r,d,
                    x,bnrm,1e-12,20,&iter,&residual) ||
                 iter<1 || iter>20 || !(residual<=1e-12) ||
                 !matches(x,exact,3)) return 0;
+            if(method && (iter<2 || (fused?
+                   (s->dot_norm_scaled_calls-before!=(size_t)(iter-1) &&
+                    s->dot_norm_scaled_calls-before!=(size_t)iter):
+                   s->dot_norm_scaled_calls!=before))) return 0;
         }
     }
+    /* Early alpha-step convergence must not enter the omega step or the
+     * fused reduction, even when the optional BiCGSTAB path is enabled. */
+    {
+        const int ip[]={0,1,2,3}, ii[]={0,1,2};
+        const double ia[]={1,1,1}, ib[]={1,2,3};
+        size_t before=s->dot_norm_scaled_calls;
+        memset(x,0,sizeof(x)); iter=-1; residual=99;
+        if(!lis_opencl_krylov_trial(s,1,3,3,ip,ii,ia,ib,ib,NULL,x,
+                1.0/hypot(hypot(1,2),3),1e-12,20,&iter,&residual) ||
+           iter!=1 || residual!=0 || !matches(x,ib,3) ||
+           s->dot_norm_scaled_calls!=before) return 0;
+    }
+    printf("PASS: BiCGSTAB RHO/NRM2 fusion %s, early convergence and rollback\n",
+           fused?"ON":"OFF");
     /* Restarted GMRES: force one incomplete cycle and then converge. */
     for (pc=0;pc<2;++pc) {
         const double *d=pc?diag:NULL;

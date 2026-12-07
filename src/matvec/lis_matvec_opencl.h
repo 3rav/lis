@@ -1922,7 +1922,7 @@ done:
     return ok;
 }
 
-/* Opt-in scaled reduction for the fused CG DOT/NRM2 path only. */
+/* Opt-in scaled reduction for fused DOT/NRM2 paths. */
 static inline int lis_opencl_vec_dot_norm_scaled(lis_opencl_state *s,int n,
     cl_mem x,cl_mem y,double *dot,double *norm)
 {
@@ -2296,6 +2296,9 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
     const char *spmv_fusion=getenv("LIS_OPENCL_CG_FUSED_SPMV");
     const char *fast_nrm2=getenv("LIS_OPENCL_CG_FAST_NRM2");
     const char *spmv_tune=getenv("LIS_OPENCL_CG_SPMV_TUNE");
+    const char *bicg_fusion=getenv("LIS_OPENCL_BICGSTAB_FUSED_RHO");
+    int bicg_fused=0;
+    size_t bicg_fused_reads=0;
     int tune=0,tuned_mode=-1,previous_policy=-1;
     int fused=0,fused_jacobi=0,fused_spmv=0,scaled_nrm2=0;
     size_t scaled_start=0;
@@ -2346,6 +2349,7 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
     fused_jacobi=fused && d && jacobi_fusion && !strcmp(jacobi_fusion,"1");
     scaled_nrm2=fused && fast_nrm2 && !strcmp(fast_nrm2,"1");
     scaled_start=s->dot_norm_scaled_calls;
+    bicg_fused=bicgstab && bicg_fusion && !strcmp(bicg_fusion,"1");
     fused_spmv=!bicgstab && !lis_opencl_spmv_wants_group(s,n) &&
                spmv_fusion && !strcmp(spmv_fusion,"1");
     tune=!bicgstab && s->spmv_policy==2 && maxiter>=32 &&
@@ -2382,8 +2386,9 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
                 ++fused_jacobi_calls;
             } else if (!lis_opencl_vec_pair(s,n,alpha,v[P],v[Q],v[X],v[R])) goto done;
         } else {
-            if (!lis_opencl_vec_dot(s,n,v[SHADOW],v[R],&rho) ||
-                !isfinite(rho) || rho==0) goto done;
+            if ((!bicg_fused || iter==1) &&
+                !lis_opencl_vec_dot(s,n,v[SHADOW],v[R],&rho)) goto done;
+            if (!isfinite(rho) || rho==0) goto done;
             if (iter==1) {
                 if (!lis_opencl_vec_copy(s,n,v[R],v[P])) goto done;
             } else {
@@ -2405,6 +2410,18 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
                 !isfinite(ts) || !isfinite(tt) || ts==0 || tt<=0) goto done;
             omega=ts/tt;
             if (omega==0 || !lis_opencl_vec_pair(s,n,omega,v[H],v[T],v[X],v[R])) goto done;
+        }
+        if (bicg_fused && iter<maxiter) {
+            /* Preserve this iteration's rho for beta; compute the next rho
+             * together with the norm of the updated residual. Convergence
+             * must be checked before interpreting the next rho as a breakdown.
+             * The intermediate (alpha-step) convergence test stays unchanged. */
+            old=rho;
+            if (!lis_opencl_vec_dot_norm_scaled(s,n,v[R],v[SHADOW],&rho,&norm) ||
+                !isfinite(norm) || !isfinite(norm*bnrm)) goto done;
+            ++bicg_fused_reads;
+            if (norm*bnrm<=tol) goto certify;
+            continue;
         }
         if (fused && iter<maxiter) {
             /* Compute rho for the next iteration alongside the current
@@ -2443,6 +2460,8 @@ certify:
     memcpy(x,candidate,bytes);
     *iterations=iter;
     *residual=certified;
+    if(bicg_fused && lis_opencl_verbose())
+        fprintf(stderr,"LIS OpenCL: BiCGSTAB fused RHO/NRM2 reads=%zu\n",bicg_fused_reads);
     if(fused && lis_opencl_verbose())
         fprintf(stderr,"LIS OpenCL: CG fused DOT/NRM2 reads=%zu\n",fused_reads);
     if(scaled_nrm2 && lis_opencl_verbose())
