@@ -74,19 +74,37 @@ typedef struct lis_opencl_scope {
 } lis_opencl_scope;
 
 static _Thread_local lis_opencl_scope *lis_opencl_current_scope;
+/* A failed nested allocation must never borrow the parent's resources.
+ * Suspension tokens require no heap allocation and nest in LIFO order. */
+static _Thread_local size_t lis_opencl_suspended;
+static _Thread_local char lis_opencl_suspended_token;
 
 static int lis_opencl_requested(void)
 {
     const char *enabled = getenv("LIS_OPENCL");
-    return enabled && strcmp(enabled, "1") == 0;
+    return !lis_opencl_suspended && enabled && strcmp(enabled, "1") == 0;
 }
 
 void *lis_opencl_solve_begin(void)
 {
     lis_opencl_scope *scope;
-    if (!lis_opencl_requested()) return NULL;
-    scope = calloc(1, sizeof(*scope));
-    if (!scope) return NULL;
+    if (!lis_opencl_requested()) {
+        if (!lis_opencl_current_scope && !lis_opencl_suspended) return NULL;
+        ++lis_opencl_suspended;
+        return &lis_opencl_suspended_token;
+    }
+#ifdef LIS_OPENCL_TEST_CPU_DEVICE
+    {
+        const char *fail=getenv("LIS_OPENCL_TEST_SCOPE_FAIL");
+        scope=fail && !strcmp(fail,"1")?NULL:calloc(1,sizeof(*scope));
+    }
+#else
+    scope=calloc(1,sizeof(*scope));
+#endif
+    if (!scope) {
+        ++lis_opencl_suspended;
+        return &lis_opencl_suspended_token;
+    }
     scope->previous = lis_opencl_current_scope;
     lis_opencl_current_scope = scope;
     return scope;
@@ -124,8 +142,13 @@ static void lis_opencl_report_spmv(const lis_opencl_state *state)
 
 void lis_opencl_solve_end(void *token)
 {
-    lis_opencl_scope *scope = token;
-    if (!scope || scope != lis_opencl_current_scope) return;
+    lis_opencl_scope *scope;
+    if(token==&lis_opencl_suspended_token) {
+        if(lis_opencl_suspended) --lis_opencl_suspended;
+        return;
+    }
+    scope=token;
+    if (lis_opencl_suspended || !scope || scope != lis_opencl_current_scope) return;
     lis_opencl_current_scope = scope->previous;
     lis_opencl_report_spmv(&scope->state);
     lis_opencl_state_destroy(&scope->state);
@@ -317,7 +340,8 @@ static int lis_opencl_try_mpi_krylov(LIS_SOLVER solver,LIS_VECTOR r,int method)
     votes[2]=method;votes[3]=-method;
     votes[4]=ok?precon:0;votes[5]=ok?-precon:0;
     if(MPI_Allreduce(votes,all,6,MPI_INT,MPI_MIN,A->comm)!=MPI_SUCCESS) return 0;
-    if(!all[1] && lis_opencl_current_scope) lis_opencl_current_scope->cpu_only_spmv=1;
+    if(!all[1] && !lis_opencl_suspended && lis_opencl_current_scope)
+        lis_opencl_current_scope->cpu_only_spmv=1;
     if(!all[0] || all[2]!=-all[3] || all[4]!=-all[5]) return 0;
     if(!(method>=2?lis_opencl_mpi_gmres_trial(state,solver,r,method,diagonal,&iter,&resid):
         lis_opencl_mpi_krylov_trial(state,solver,r,method,diagonal,&iter,&resid))) {
