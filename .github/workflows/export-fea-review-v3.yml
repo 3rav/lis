@@ -1,0 +1,47 @@
+name: Export final FEA review V3
+on:
+  push:
+    branches: [review/fea-diffs-v3]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+      - name: Export pinned git diffs and verify applicability
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/lis-review-v3"
+          mkdir -p "$out/changes-since-v2"
+          cp review-packet-v3/README.md "$out/"
+          git worktree add --detach "$RUNNER_TEMP/base" 0da7cf121af02ea2b1cab86db7e1a9d62499bb39
+          git diff --binary --full-index 0da7cf121af02ea2b1cab86db7e1a9d62499bb39 241a4de4d3d00c2cadbf11dbe9273a235b1cd9af > "$out/01-csr-operators.diff"
+          git -C "$RUNNER_TEMP/base" apply --check "$out/01-csr-operators.diff"
+          git diff --binary --full-index 4f968533d4abd4ddd464eeb13cdf1dedc66c6066 241a4de4d3d00c2cadbf11dbe9273a235b1cd9af -- test/testmatrixgeneration.c > "$out/changes-since-v2/01-csr-operators.diff"
+          git worktree add --detach "$RUNNER_TEMP/01-csr-operators" 4f968533d4abd4ddd464eeb13cdf1dedc66c6066
+          git -C "$RUNNER_TEMP/01-csr-operators" apply --check "$out/changes-since-v2/01-csr-operators.diff"
+          git diff --binary --full-index 0da7cf121af02ea2b1cab86db7e1a9d62499bb39 e3276d53f7d2a9b5925ceac5e7a0b697431a3db3 > "$out/02-solver-robustness.diff"
+          git -C "$RUNNER_TEMP/base" apply --check "$out/02-solver-robustness.diff"
+          git diff --binary --full-index 5ba75cf77f0e3a5441a2ec19ea98df7b06208af3 e3276d53f7d2a9b5925ceac5e7a0b697431a3db3 -- test/testmatrixgeneration.c test/testsequence.c .github/workflows/fea-solver-robustness.yml > "$out/changes-since-v2/02-solver-robustness.diff"
+          git worktree add --detach "$RUNNER_TEMP/02-solver-robustness" 5ba75cf77f0e3a5441a2ec19ea98df7b06208af3
+          git -C "$RUNNER_TEMP/02-solver-robustness" apply --check "$out/changes-since-v2/02-solver-robustness.diff"
+          git diff --binary --full-index 0da7cf121af02ea2b1cab86db7e1a9d62499bb39 2f12d4761ce2eb66eb6b74e9283cf3a7c72c977f > "$out/03-vector-mfamg.diff"
+          git -C "$RUNNER_TEMP/base" apply --check "$out/03-vector-mfamg.diff"
+          git diff --binary --full-index 6b8ae2ca61519b866ee20f7ddd7cf54e18e1587c 2f12d4761ce2eb66eb6b74e9283cf3a7c72c977f -- test/testmfamgfineagg.c .github/workflows/vector-mfamg.yml > "$out/changes-since-v2/03-vector-mfamg.diff"
+          git worktree add --detach "$RUNNER_TEMP/03-vector-mfamg" 6b8ae2ca61519b866ee20f7ddd7cf54e18e1587c
+          git -C "$RUNNER_TEMP/03-vector-mfamg" apply --check "$out/changes-since-v2/03-vector-mfamg.diff"
+          git diff --binary --full-index 0da7cf121af02ea2b1cab86db7e1a9d62499bb39 2f12d4761ce2eb66eb6b74e9283cf3a7c72c977f -- .github/workflows/fea-quickstart.yml examples/fea_quickstart/README.md > "$out/changes-since-v2/quickstart-strict-after-core.diff"
+          git -C "$RUNNER_TEMP/base" apply --check "$out/changes-since-v2/quickstart-strict-after-core.diff"
+          cd "$out"
+          sha256sum *.diff changes-since-v2/*.diff README.md > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lis-fea-review-v3
+          path: ${{ runner.temp }}/lis-review-v3/
+          if-no-files-found: error
+          retention-days: 30
