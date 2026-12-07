@@ -770,6 +770,39 @@ static cl_int CL_API_CALL test_cmd_wait_event(cl_uint count,const cl_event *ev)
     ++test_cmd_waits;test_cmd_status=CL_COMPLETE;return CL_SUCCESS;
 }
 
+static int test_ilu_arg_calls;
+static cl_int CL_API_CALL test_ilu_set_arg(cl_kernel k,cl_uint index,size_t bytes,const void *arg)
+{
+    if(!k || index>9 || !bytes || !arg) return CL_INVALID_VALUE;
+    ++test_ilu_arg_calls;
+    return CL_SUCCESS;
+}
+
+/* Fake two lower and two upper levels of eight work-items.
+ * No runtime calls except the mock recording and argument functions.
+ * In-place staging must not enqueue a separate initial copy. */
+static int test_ilu_record_policy(void)
+{
+    lis_opencl_state s={0};
+    int offsets[]={0,8,16},i;
+    cl_mem m=(cl_mem)(uintptr_t)1;
+    test_cmd_records=test_ilu_arg_calls=0;
+    s.ilu.ready=1;s.ilu.n=16;
+    s.ilu.level=(cl_kernel)(uintptr_t)1;s.ilu.diag=m;
+    for(i=0;i<2;++i) {
+        s.ilu.tri[i].levels=2;s.ilu.tri[i].offset=offsets;
+        s.ilu.tri[i].ptr=s.ilu.tri[i].idx=s.ilu.tri[i].val=m;
+        s.ilu.tri[i].order=s.ilu.tri[i].scale=m;
+    }
+    s.ilu.cmd=(lis_cl_command_buffer)(uintptr_t)1;
+    s.ilu.cmd_recording=1;s.ilu.cmd_api.ndrange=test_record_ndrange;
+    s.cl.clSetKernelArg=test_ilu_set_arg;
+    if(!lis_opencl_ilu_apply_direct(&s,16,m,m) ||
+       test_cmd_records!=4 || s.ilu.cmd_kernels!=4 ||
+       s.ilu.cmd_last!=4 || test_ilu_arg_calls!=22) return 0;
+    return 1;
+}
+
 static int test_command_policy(void)
 {
     lis_opencl_state s={0};
@@ -913,6 +946,7 @@ int main(int argc, char **argv)
     CHECK(isinf(lis_opencl_half_value(0x7c00)));
     CHECK(isnan(lis_opencl_half_value(0x7e00)));
     CHECK(test_command_policy());
+    CHECK(test_ilu_record_policy());
     puts("PASS: OpenCL language selection policy and binary16 decoding");
     puts("PASS: command-buffer sync chain and event policy (mock)");
     if (argc == 2 && !strcmp(argv[1], "--policy-only")) { rc = 0; goto done; }
