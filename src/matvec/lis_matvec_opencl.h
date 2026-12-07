@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include "lis_opencl_loader.h"
 
 static const char lis_opencl_csr_source[] =
     "#ifdef cl_khr_fp64\n"
@@ -97,17 +98,17 @@ static const char *lis_opencl_build_option(int version)
     }
 }
 
-static int lis_opencl_version_string(cl_device_id device, cl_device_info key)
+static int lis_opencl_version_string(const lis_cl_api *cl, cl_device_id device, cl_device_info key)
 {
     size_t bytes = 0;
     char *value;
     unsigned major, minor;
     int result = 0;
-    if (clGetDeviceInfo(device, key, 0, NULL, &bytes) != CL_SUCCESS || !bytes)
+    if (cl->clGetDeviceInfo(device, key, 0, NULL, &bytes) != CL_SUCCESS || !bytes)
         return 0;
     value = malloc(bytes);
     if (!value) return 0;
-    if (clGetDeviceInfo(device, key, bytes, value, NULL) == CL_SUCCESS &&
+    if (cl->clGetDeviceInfo(device, key, bytes, value, NULL) == CL_SUCCESS &&
         value[bytes-1] == '\0' &&
         sscanf(value, key == CL_DEVICE_VERSION ? "OpenCL %u.%u" :
                "OpenCL C %u.%u", &major, &minor) == 2 &&
@@ -117,30 +118,30 @@ static int lis_opencl_version_string(cl_device_id device, cl_device_info key)
     return result;
 }
 
-static int lis_opencl_api_version(cl_device_id device)
+static int lis_opencl_api_version(const lis_cl_api *cl, cl_device_id device)
 {
     cl_version version = 0;
-    if (clGetDeviceInfo(device, CL_DEVICE_NUMERIC_VERSION, sizeof(version),
+    if (cl->clGetDeviceInfo(device, CL_DEVICE_NUMERIC_VERSION, sizeof(version),
                         &version, NULL) == CL_SUCCESS)
         return (int)(100 * CL_VERSION_MAJOR(version) +
                      10 * CL_VERSION_MINOR(version));
-    return lis_opencl_version_string(device, CL_DEVICE_VERSION);
+    return lis_opencl_version_string(cl, device, CL_DEVICE_VERSION);
 }
 
-static unsigned lis_opencl_languages(cl_device_id device, int api)
+static unsigned lis_opencl_languages(const lis_cl_api *cl, cl_device_id device, int api)
 {
     unsigned mask = 0;
     size_t bytes = 0, i;
     cl_name_version *versions;
     int legacy;
     if (api >= 300) {
-        if (clGetDeviceInfo(device, CL_DEVICE_OPENCL_C_ALL_VERSIONS,
+        if (cl->clGetDeviceInfo(device, CL_DEVICE_OPENCL_C_ALL_VERSIONS,
                             0, NULL, &bytes) != CL_SUCCESS || !bytes ||
             bytes % sizeof(*versions) != 0)
             return 0;
         versions = malloc(bytes);
         if (!versions) return 0;
-        if (clGetDeviceInfo(device, CL_DEVICE_OPENCL_C_ALL_VERSIONS,
+        if (cl->clGetDeviceInfo(device, CL_DEVICE_OPENCL_C_ALL_VERSIONS,
                             bytes, versions, NULL) == CL_SUCCESS) {
             for (i = 0; i < bytes / sizeof(*versions); ++i) {
                 if (strncmp(versions[i].name, "OpenCL C",
@@ -153,13 +154,13 @@ static unsigned lis_opencl_languages(cl_device_id device, int api)
         free(versions);
         return mask;
     }
-    legacy = lis_opencl_version_string(device, CL_DEVICE_OPENCL_C_VERSION);
+    legacy = lis_opencl_version_string(cl, device, CL_DEVICE_OPENCL_C_VERSION);
     if (legacy >= 120) mask |= LIS_CL_C12;
     if (legacy >= 200) mask |= LIS_CL_C20;
     return mask;
 }
 
-static lis_opencl_device lis_opencl_select_gpu(void)
+static lis_opencl_device lis_opencl_select_gpu(const lis_cl_api *cl)
 {
     cl_uint np = 0, nd = 0, i, j;
     cl_platform_id *platforms = NULL;
@@ -168,23 +169,24 @@ static lis_opencl_device lis_opencl_select_gpu(void)
     cl_device_fp_config fp64;
     cl_bool available, compiler;
     int minimum = lis_opencl_minimum(), api, language;
+    if (!cl->handle) return selected;
     if (!minimum) {
         if (lis_opencl_verbose())
             fprintf(stderr, "LIS OpenCL: invalid LIS_OPENCL_MIN_VERSION\n");
         return selected;
     }
-    if (clGetPlatformIDs(0, NULL, &np) != CL_SUCCESS || !np)
+    if (cl->clGetPlatformIDs(0, NULL, &np) != CL_SUCCESS || !np)
         return selected;
     if ((size_t)np > (size_t)-1 / sizeof(*platforms))
         return selected;
     platforms = malloc((size_t)np * sizeof(*platforms));
     if (!platforms)
         return selected;
-    if (clGetPlatformIDs(np, platforms, NULL) != CL_SUCCESS)
+    if (cl->clGetPlatformIDs(np, platforms, NULL) != CL_SUCCESS)
         goto done;
 
     for (i = 0; i < np; ++i) {
-        if (clGetDeviceIDs(platforms[i], CL_DEVICE_TYPE_GPU, 0,
+        if (cl->clGetDeviceIDs(platforms[i], CL_DEVICE_TYPE_GPU, 0,
                            NULL, &nd) != CL_SUCCESS || !nd)
             continue;
         if ((size_t)nd > (size_t)-1 / sizeof(*devices))
@@ -192,22 +194,22 @@ static lis_opencl_device lis_opencl_select_gpu(void)
         devices = malloc((size_t)nd * sizeof(*devices));
         if (!devices)
             break;
-        if (clGetDeviceIDs(platforms[i], CL_DEVICE_TYPE_GPU,
+        if (cl->clGetDeviceIDs(platforms[i], CL_DEVICE_TYPE_GPU,
                            nd, devices, NULL) == CL_SUCCESS) {
             for (j = 0; j < nd; ++j) {
-                if (clGetDeviceInfo(devices[j], CL_DEVICE_AVAILABLE,
+                if (cl->clGetDeviceInfo(devices[j], CL_DEVICE_AVAILABLE,
                                     sizeof(available), &available, NULL) != CL_SUCCESS ||
                     !available ||
-                    clGetDeviceInfo(devices[j], CL_DEVICE_COMPILER_AVAILABLE,
+                    cl->clGetDeviceInfo(devices[j], CL_DEVICE_COMPILER_AVAILABLE,
                                     sizeof(compiler), &compiler, NULL) != CL_SUCCESS ||
                     !compiler ||
-                    clGetDeviceInfo(devices[j], CL_DEVICE_DOUBLE_FP_CONFIG,
+                    cl->clGetDeviceInfo(devices[j], CL_DEVICE_DOUBLE_FP_CONFIG,
                                     sizeof(fp64), &fp64, NULL) != CL_SUCCESS || !fp64)
                     continue;
-                api = lis_opencl_api_version(devices[j]);
+                api = lis_opencl_api_version(cl, devices[j]);
                 if (api < minimum) continue;
                 language = lis_opencl_choose_language(
-                    lis_opencl_languages(devices[j], api), minimum);
+                    lis_opencl_languages(cl, devices[j], api), minimum);
                 if (!language) continue;
                 if (language > selected.c_version ||
                     (language == selected.c_version && api > selected.api_version)) {
@@ -230,6 +232,8 @@ done:
  * retained: byte-for-byte snapshots allow safe reuse even with mutable CSR.
  */
 typedef struct {
+    lis_cl_api cl;
+    cl_device_id device;
     cl_context context;
     cl_command_queue queue;
     cl_program program;
@@ -247,15 +251,16 @@ typedef struct {
 static void lis_opencl_state_destroy(lis_opencl_state *s)
 {
     int i;
-    if (s->queue) clFinish(s->queue);
+    if (s->queue) s->cl.clFinish(s->queue);
     for (i = 0; i < 5; ++i)
-        if (s->buffers[i]) clReleaseMemObject(s->buffers[i]);
-    if (s->kernel) clReleaseKernel(s->kernel);
-    if (s->program) clReleaseProgram(s->program);
-    if (s->queue) clReleaseCommandQueue(s->queue);
-    if (s->context) clReleaseContext(s->context);
+        if (s->buffers[i]) s->cl.clReleaseMemObject(s->buffers[i]);
+    if (s->kernel) s->cl.clReleaseKernel(s->kernel);
+    if (s->program) s->cl.clReleaseProgram(s->program);
+    if (s->queue) s->cl.clReleaseCommandQueue(s->queue);
+    if (s->context) s->cl.clReleaseContext(s->context);
     for (i = 0; i < 3; ++i) free(s->shadow[i]);
     free(s->result);
+    lis_cl_unload(&s->cl);
     memset(s, 0, sizeof(*s));
 }
 
@@ -268,9 +273,14 @@ static int lis_opencl_state_init(lis_opencl_state *s)
     const char *option;
     if (s->disabled) return 0;
     if (s->context) return 1;
-    selected = lis_opencl_select_gpu();
+    if (!lis_cl_load(&s->cl)) {
+        if (lis_opencl_verbose()) fprintf(stderr, "LIS OpenCL: runtime unavailable\n");
+        return 0;
+    }
+    selected = lis_opencl_select_gpu(&s->cl);
     device = selected.device;
     if (!device) return 0;
+    s->device = device;
     s->api_version = selected.api_version;
     s->c_version = selected.c_version;
     option = lis_opencl_build_option(s->c_version);
@@ -278,27 +288,29 @@ static int lis_opencl_state_init(lis_opencl_state *s)
     if (lis_opencl_verbose())
         fprintf(stderr, "LIS OpenCL: API %d.%d, compiler %s, FP64\n",
                 s->api_version / 100, (s->api_version % 100) / 10, option);
-    s->context = clCreateContext(NULL, 1, &device, NULL, NULL, &err);
+    s->context = s->cl.clCreateContext(NULL, 1, &device, NULL, NULL, &err);
     if (err != CL_SUCCESS || !s->context) return 0;
-    if (s->api_version >= 200)
-        s->queue = clCreateCommandQueueWithProperties(s->context, device,
+    if (s->api_version >= 200) {
+        if (!s->cl.clCreateCommandQueueWithProperties) return 0;
+        s->queue = s->cl.clCreateCommandQueueWithProperties(s->context, device,
                                                        NULL, &err);
+    }
     else
-        s->queue = clCreateCommandQueue(s->context, device, 0, &err);
+        s->queue = s->cl.clCreateCommandQueue(s->context, device, 0, &err);
     if (err != CL_SUCCESS || !s->queue) return 0;
-    s->program = clCreateProgramWithSource(s->context, 1, &source, NULL, &err);
+    s->program = s->cl.clCreateProgramWithSource(s->context, 1, &source, NULL, &err);
     if (err != CL_SUCCESS || !s->program) return 0;
-    err = clBuildProgram(s->program, 1, &device, option, NULL, NULL);
+    err = s->cl.clBuildProgram(s->program, 1, &device, option, NULL, NULL);
     if (err != CL_SUCCESS) {
         if (lis_opencl_verbose()) {
             size_t bytes = 0;
             fprintf(stderr, "LIS OpenCL: build failed (%d), %s\n", err, option);
-            if (clGetProgramBuildInfo(s->program, device, CL_PROGRAM_BUILD_LOG,
+            if (s->cl.clGetProgramBuildInfo(s->program, device, CL_PROGRAM_BUILD_LOG,
                                       0, NULL, &bytes) == CL_SUCCESS &&
                 bytes && bytes <= 65536) {
                 char *log = malloc(bytes);
                 if (log) {
-                    if (clGetProgramBuildInfo(s->program, device, CL_PROGRAM_BUILD_LOG,
+                    if (s->cl.clGetProgramBuildInfo(s->program, device, CL_PROGRAM_BUILD_LOG,
                                               bytes, log, NULL) == CL_SUCCESS) {
                         log[bytes-1] = '\0';
                         fprintf(stderr, "%s\n", log);
@@ -309,7 +321,7 @@ static int lis_opencl_state_init(lis_opencl_state *s)
         }
         return 0;
     }
-    s->kernel = clCreateKernel(s->program, "csr_spmv", &err);
+    s->kernel = s->cl.clCreateKernel(s->program, "csr_spmv", &err);
     return err == CL_SUCCESS && s->kernel != NULL;
 }
 
@@ -323,15 +335,15 @@ static int lis_opencl_reserve(lis_opencl_state *s, int slot, size_t bytes)
         host = malloc(bytes);
         if (!host) return 0;
     }
-    buffer = clCreateBuffer(s->context,
+    buffer = s->cl.clCreateBuffer(s->context,
         slot == 4 ? CL_MEM_WRITE_ONLY : CL_MEM_READ_ONLY,
         bytes, NULL, &err);
     if (err != CL_SUCCESS || !buffer) {
-        if (buffer) clReleaseMemObject(buffer);
+        if (buffer) s->cl.clReleaseMemObject(buffer);
         free(host);
         return 0;
     }
-    if (s->buffers[slot]) clReleaseMemObject(s->buffers[slot]);
+    if (s->buffers[slot]) s->cl.clReleaseMemObject(s->buffers[slot]);
     s->buffers[slot] = buffer;
     s->sizes[slot] = bytes;
     if (slot < 3) {
@@ -351,7 +363,7 @@ static int lis_opencl_upload_matrix(lis_opencl_state *s, int slot,
     size_t bytes = s->sizes[slot];
     if (s->valid[slot] && memcmp(s->shadow[slot], host, bytes) == 0)
         return 1;
-    if (clEnqueueWriteBuffer(s->queue, s->buffers[slot], CL_TRUE,
+    if (s->cl.clEnqueueWriteBuffer(s->queue, s->buffers[slot], CL_TRUE,
                             0, bytes, host, 0, NULL, NULL) != CL_SUCCESS)
         return 0;
     memcpy(s->shadow[slot], host, bytes);
@@ -394,21 +406,21 @@ static int lis_opencl_csr_spmv_cached(lis_opencl_state *s, int n, int nnz,
         !lis_opencl_upload_matrix(s, 1, idx) ||
         !lis_opencl_upload_matrix(s, 2, val))
         goto fail;
-    if (clEnqueueWriteBuffer(s->queue, s->buffers[3], CL_TRUE,
+    if (s->cl.clEnqueueWriteBuffer(s->queue, s->buffers[3], CL_TRUE,
                             0, sizes[3], x, 0, NULL, NULL) != CL_SUCCESS)
         goto fail;
     rows = (cl_int)n;
-    if (clSetKernelArg(s->kernel, 0, sizeof(rows), &rows) != CL_SUCCESS)
+    if (s->cl.clSetKernelArg(s->kernel, 0, sizeof(rows), &rows) != CL_SUCCESS)
         goto fail;
     for (i = 0; i < 5; ++i)
-        if (clSetKernelArg(s->kernel, (cl_uint)i + 1, sizeof(cl_mem),
+        if (s->cl.clSetKernelArg(s->kernel, (cl_uint)i + 1, sizeof(cl_mem),
                            &s->buffers[i]) != CL_SUCCESS)
             goto fail;
     global = (size_t)n;
-    if (clEnqueueNDRangeKernel(s->queue, s->kernel, 1, NULL, &global,
+    if (s->cl.clEnqueueNDRangeKernel(s->queue, s->kernel, 1, NULL, &global,
                                NULL, 0, NULL, NULL) != CL_SUCCESS)
         goto fail;
-    if (clEnqueueReadBuffer(s->queue, s->buffers[4], CL_TRUE, 0, sizes[4],
+    if (s->cl.clEnqueueReadBuffer(s->queue, s->buffers[4], CL_TRUE, 0, sizes[4],
                             s->result, 0, NULL, NULL) != CL_SUCCESS)
         goto fail;
     memcpy(y, s->result, sizes[4]);
