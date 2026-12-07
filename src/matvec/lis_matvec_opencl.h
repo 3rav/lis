@@ -24,6 +24,7 @@
 #include <float.h>
 #include <errno.h>
 #include <stdint.h>
+#include <time.h>
 #include "lis_opencl_loader.h"
 #include "lis_opencl_mfamg_view.h"
 
@@ -1826,6 +1827,101 @@ static inline int lis_opencl_cg_spmv_dot(lis_opencl_state *s,int n,
     return 1;
 }
 
+/* Optional CG-only, solve-local tuning of the complete p^T A p path.
+ * No vendor IDs, profiling queue, persistent cache or extra vector allocation.
+ * Every probe reads the same p, overwrites only q and reduction scratch,
+ * and completes via the usual blocking scalar read. */
+static inline double lis_opencl_spmv_tune_now(void)
+{
+#ifdef _WIN32
+    LARGE_INTEGER counter,frequency;
+    if(!QueryPerformanceFrequency(&frequency) || frequency.QuadPart<=0 ||
+       !QueryPerformanceCounter(&counter)) return -1;
+    return (double)counter.QuadPart/(double)frequency.QuadPart;
+#else
+    struct timespec ts;
+#ifdef CLOCK_MONOTONIC
+    if(clock_gettime(CLOCK_MONOTONIC,&ts)!=0) return -1;
+#else
+    if(timespec_get(&ts,TIME_UTC)!=TIME_UTC) return -1;
+#endif
+    return (double)ts.tv_sec+1e-9*(double)ts.tv_nsec;
+#endif
+}
+
+/* Modes: 0 scalar+DOT, 1 group+DOT, 2 fused scalar+DOT.
+ * Keep the heuristic unless a measured candidate is at least 5% faster.
+ * Invalid measurements cannot win. */
+static inline int lis_opencl_spmv_tune_choice(const double t[3],int baseline)
+{
+    int i,best=baseline;
+    if(baseline<0 || baseline>2) return 0;
+    if(!(t[baseline]>0) || !isfinite(t[baseline])) return baseline;
+    for(i=0;i<3;++i)
+        if(t[i]>0 && isfinite(t[i]) && t[i]<t[best]) best=i;
+    return t[best]<0.95*t[baseline]?best:baseline;
+}
+
+static inline double lis_opencl_spmv_tune_median(double a,double b,double c)
+{
+    if(!(a>0) || !(b>0) || !(c>0) ||
+       !isfinite(a) || !isfinite(b) || !isfinite(c)) return -1;
+    if(a>b) { double t=a;a=b;b=t; }
+    if(b>c) { double t=b;b=c;c=t; }
+    return a>b?a:b;
+}
+
+static inline int lis_opencl_spmv_tune_probe(lis_opencl_state *s,int n,
+    cl_mem p,cl_mem q,int mode,double *pq)
+{
+    s->spmv_policy=mode==1?1:0;
+    if(mode==2) return lis_opencl_cg_spmv_dot(s,n,p,q,pq);
+    return lis_opencl_spmv_device(s,n,p,q) && lis_opencl_vec_dot(s,n,p,q,pq);
+}
+
+static inline int lis_opencl_cg_spmv_tune(lis_opencl_state *s,int n,
+    cl_mem p,cl_mem q,int allow_fused,int *chosen)
+{
+    int previous=s->spmv_policy,baseline,mode,round,j,ok=0,probes=0;
+    int available[3]={1,0,allow_fused};
+    double samples[3][3]={{-1,-1,-1},{-1,-1,-1},{-1,-1,-1}};
+    double med[3],pq,start,end,total_start,total_end;
+    size_t scalar=s->spmv_scalar_calls,group=s->spmv_group_calls;
+    size_t subgroup=s->subgroup_dot_calls;
+    total_start=lis_opencl_spmv_tune_now();
+    available[1]=lis_opencl_spmv_group_init(s) && (size_t)n<=(size_t)-1/s->spmv_local;
+    baseline=available[1] && lis_opencl_spmv_wants_group(s,n)?1:(allow_fused?2:0);
+    *chosen=baseline;
+    if(total_start<0) { ok=1;goto done; }
+    /* Warm each available path once; rotate the order for three samples. */
+    for(round=-1;round<3;++round) {
+        for(j=0;j<3;++j) {
+            mode=(j+(round<0?0:round))%3;
+            if(!available[mode]) continue;
+            start=lis_opencl_spmv_tune_now();
+            if(!lis_opencl_spmv_tune_probe(s,n,p,q,mode,&pq)) goto done;
+            end=lis_opencl_spmv_tune_now();
+            ++probes;
+            if(!isfinite(pq) || pq<=0) goto done;
+            if(round>=0 && start>=0 && end>start) samples[mode][round]=end-start;
+        }
+    }
+    for(mode=0;mode<3;++mode)
+        med[mode]=lis_opencl_spmv_tune_median(samples[mode][0],samples[mode][1],samples[mode][2]);
+    *chosen=lis_opencl_spmv_tune_choice(med,baseline);
+    total_end=lis_opencl_spmv_tune_now();
+    if(lis_opencl_verbose())
+        fprintf(stderr,"LIS OpenCL: CG SpMV tune baseline=%d selected=%d probes=%d scalar_s=%.9g group_s=%.9g fused_s=%.9g overhead_s=%.9g\n",
+            baseline,*chosen,probes,med[0],med[1],med[2],total_end>=total_start?total_end-total_start:-1.0);
+    ok=1;
+done:
+    /* Solver counters count real iterations, not the tuning probes. */
+    s->spmv_policy=previous;
+    s->spmv_scalar_calls=scalar;s->spmv_group_calls=group;
+    s->subgroup_dot_calls=subgroup;
+    return ok;
+}
+
 /* Opt-in scaled reduction for the fused CG DOT/NRM2 path only. */
 static inline int lis_opencl_vec_dot_norm_scaled(lis_opencl_state *s,int n,
     cl_mem x,cl_mem y,double *dot,double *norm)
@@ -2199,6 +2295,8 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
     const char *jacobi_fusion=getenv("LIS_OPENCL_CG_FUSED_JACOBI");
     const char *spmv_fusion=getenv("LIS_OPENCL_CG_FUSED_SPMV");
     const char *fast_nrm2=getenv("LIS_OPENCL_CG_FAST_NRM2");
+    const char *spmv_tune=getenv("LIS_OPENCL_CG_SPMV_TUNE");
+    int tune=0,tuned_mode=-1,previous_policy=-1;
     int fused=0,fused_jacobi=0,fused_spmv=0,scaled_nrm2=0;
     size_t scaled_start=0;
     size_t fused_reads=0,fused_jacobi_calls=0,fused_spmv_calls=0;
@@ -2250,6 +2348,8 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
     scaled_start=s->dot_norm_scaled_calls;
     fused_spmv=!bicgstab && !lis_opencl_spmv_wants_group(s,n) &&
                spmv_fusion && !strcmp(spmv_fusion,"1");
+    tune=!bicgstab && s->spmv_policy==2 && maxiter>=32 &&
+         spmv_tune && !strcmp(spmv_tune,"1");
 
     for (iter=1;iter<=maxiter;++iter) {
         if (!bicgstab) {
@@ -2262,6 +2362,13 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
             } else {
                 beta=rho/old;
                 if (!lis_opencl_vec_xpay(s,n,beta,v[Z],v[P])) goto done;
+            }
+            if(tune && iter==1) {
+                previous_policy=s->spmv_policy;
+                if(!lis_opencl_cg_spmv_tune(s,n,v[P],v[Q],
+                        spmv_fusion && !strcmp(spmv_fusion,"1"),&tuned_mode)) goto done;
+                s->spmv_policy=tuned_mode==1?1:0;
+                fused_spmv=tuned_mode==2;
             }
             if (fused_spmv) {
                 if (!lis_opencl_cg_spmv_dot(s,n,v[P],v[Q],&pq)) goto done;
@@ -2346,6 +2453,7 @@ certify:
         fprintf(stderr,"LIS OpenCL: CG fused SpMV/DOT launches=%zu\n",fused_spmv_calls);
     ok=1;
 done:
+    if(previous_policy>=0) s->spmv_policy=previous_policy;
     if (s->queue) s->cl.clFinish(s->queue);
     if (d) s->cl.clReleaseMemObject(d);
     for (i=0;i<NV;++i) if (v[i]) s->cl.clReleaseMemObject(v[i]);

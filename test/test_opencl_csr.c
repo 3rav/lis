@@ -78,6 +78,18 @@ static int test_device_blas(lis_opencl_state *s)
     }
     s->spmv_policy=previous;
     puts("PASS: scalar and auto short-row fused SpMV/DOT; group excluded");
+    {
+        int chosen=-1;
+        size_t scalar=s->spmv_scalar_calls,group=s->spmv_group_calls;
+        s->spmv_policy=2;
+        if(!lis_opencl_cg_spmv_tune(s,2,dx,dy,1,&chosen) ||
+           chosen<0 || chosen>2 || s->spmv_policy!=2 ||
+           s->spmv_scalar_calls!=scalar || s->spmv_group_calls!=group ||
+           !lis_opencl_spmv_tune_probe(s,2,dx,dy,chosen,&result) ||
+           !(fabs(result-74.0)<=1e-12)) goto done;
+        s->spmv_policy=previous;
+        puts("PASS: measured SpMV tuning probes and counter isolation");
+    }
 
     /* Scale-safe norm: direct squaring would overflow or underflow. */
     extreme[0] = 3e200; extreme[1] = -4e200;
@@ -1085,6 +1097,20 @@ int main(int argc, char **argv)
         CHECK(!lis_opencl_spmv_wants_group(&policy,0));
         CHECK(!lis_opencl_spmv_wants_group(NULL,2));
         puts("PASS: adaptive SpMV policy boundaries");
+        {
+            double t[3]={1.0,0.5,0.8};
+            CHECK(lis_opencl_spmv_tune_choice(t,2)==1);
+            t[1]=0.79;
+            CHECK(lis_opencl_spmv_tune_choice(t,2)==2);
+            t[1]=NAN;t[0]=0.2;
+            CHECK(lis_opencl_spmv_tune_choice(t,2)==0);
+            t[2]=-1;
+            CHECK(lis_opencl_spmv_tune_choice(t,2)==2);
+            CHECK(lis_opencl_spmv_tune_median(3,1,2)==2);
+            CHECK(lis_opencl_spmv_tune_median(3,2,1)==2);
+            CHECK(lis_opencl_spmv_tune_median(0,2,1)<0);
+            puts("PASS: measured SpMV tuning selection");
+        }
     }
     /* Version policy regressions run even without a GPU. */
     {
