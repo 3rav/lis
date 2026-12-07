@@ -607,6 +607,8 @@ static int test_ilu_levels(lis_opencl_state *s)
            s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,sizeof(got),
                                        got,0,NULL,NULL)!=CL_SUCCESS ||
            !matches(got,ref,3)) goto done;
+        if(s->ilu.cmd_replays ? (s->ilu.direct_applies || s->ilu.direct_level_launches) :
+           (s->ilu.direct_applies!=1 || s->ilu.direct_level_launches!=6)) goto done;
         if(cmdmode) {
             if(!lis_opencl_ilu_apply(s,3,db2,dx2) ||
                lis_cl_command_event(&s->cl,&s->ilu.cmd_event,1)!=1 ||
@@ -1232,6 +1234,17 @@ static cl_int CL_API_CALL test_ilu_set_arg(cl_kernel k,cl_uint index,size_t byte
     return CL_SUCCESS;
 }
 
+static int test_ilu_direct_calls;
+static cl_int CL_API_CALL test_ilu_direct_enqueue(cl_command_queue q,cl_kernel k,
+    cl_uint dim,const size_t *offset,const size_t *global,const size_t *local,
+    cl_uint count,const cl_event *wait,cl_event *event)
+{
+    if(!q || !k || dim!=1 || offset || !global || *global!=8 || local ||
+       count || wait || event) return CL_INVALID_VALUE;
+    ++test_ilu_direct_calls;
+    return CL_SUCCESS;
+}
+
 /* Fake two lower and two upper levels of eight work-items.
  * No runtime calls except the mock recording and argument functions.
  * In-place staging must not enqueue a separate initial copy. */
@@ -1253,7 +1266,16 @@ static int test_ilu_record_policy(void)
     s.cl.clSetKernelArg=test_ilu_set_arg;
     if(!lis_opencl_ilu_apply_direct(&s,16,m,m) ||
        test_cmd_records!=4 || s.ilu.cmd_kernels!=4 ||
-       s.ilu.cmd_last!=4 || test_ilu_arg_calls!=22) return 0;
+       s.ilu.cmd_last!=4 || test_ilu_arg_calls!=22 ||
+       s.ilu.direct_applies || s.ilu.direct_level_launches) return 0;
+    s.ilu.cmd_recording=0;
+    s.queue=(cl_command_queue)(uintptr_t)1;
+    s.cl.clEnqueueNDRangeKernel=test_ilu_direct_enqueue;
+    test_ilu_direct_calls=0;
+    if(!lis_opencl_ilu_apply_direct(&s,16,m,m) ||
+       !lis_opencl_ilu_apply_direct(&s,16,m,m) ||
+       test_ilu_direct_calls!=8 || s.ilu.direct_applies!=2 ||
+       s.ilu.direct_level_launches!=8 || s.ilu.cmd_kernels!=4) return 0;
     return 1;
 }
 

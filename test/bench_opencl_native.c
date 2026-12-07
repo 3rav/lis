@@ -15,7 +15,7 @@
 int main(int argc,char **argv)
 {
     LIS_MATRIX A=NULL,csr=NULL;
-    LIS_VECTOR b=NULL,x=NULL;
+    LIS_VECTOR b=NULL,x=NULL,basis=NULL;
     LIS_SOLVER solver=NULL;
     LIS_REAL residual=0;
     LIS_INT i,j,iter=0,status=LIS_SUCCESS,call_status;
@@ -82,6 +82,19 @@ int main(int argc,char **argv)
         "-maxiter_noimp 0 -maxiter 10000 -restart 40 -tol %.17g",
         argv[3],argv[4],tol)>=(int)sizeof(options)) goto done;
     if(lis_solver_set_option(options,solver)) goto done;
+    if(!strcmp(argv[4],"mfamg")) {
+        const char *basis_mode=getenv("LIS_OPENCL_BENCH_MFAMG_BASIS");
+        /* Explicit scalar-Poisson test basis; do not assume this is suitable
+         * for arbitrary matrices (e.g. elasticity). AMG owns a copy. */
+        if(!basis_mode || strcmp(basis_mode,"constant")) {
+            fprintf(stderr,"MFAMG benchmark requires LIS_OPENCL_BENCH_MFAMG_BASIS=constant for scalar Poisson tests\n");
+            goto done;
+        }
+        if(lis_vector_duplicate(A,&basis) || lis_vector_set_all(1.0,basis) ||
+           lis_solver_set_amg_coarse_basis(solver,1,&basis)) goto done;
+        lis_vector_destroy(basis);basis=NULL;
+        fprintf(stderr,"LIS benchmark: MFAMG interpolation basis=constant\n");
+    }
     begin=lis_wtime();
     call_status=lis_solve(A,b,x,solver);
     elapsed=lis_wtime()-begin;
@@ -107,6 +120,7 @@ int main(int argc,char **argv)
         !isfinite(actual) || actual>tol);
 done:
     free(ptr);free(idx);free(val);free(rhs);
+    if(basis) lis_vector_destroy(basis);
     if(solver) lis_solver_destroy(solver);
     if(x) lis_vector_destroy(x);
     if(b) lis_vector_destroy(b);

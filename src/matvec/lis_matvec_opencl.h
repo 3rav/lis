@@ -903,6 +903,7 @@ typedef struct {
     cl_mem diag, in_map, out_map, in_scale, out_scale, work;
     cl_kernel level, map;
     int n, ready;
+    size_t direct_applies,direct_level_launches;
     lis_cl_command_api cmd_api;
     lis_cl_command_buffer cmd;
     lis_cl_sync_point cmd_last;
@@ -2440,9 +2441,12 @@ static inline int lis_opencl_ilu_apply_direct(lis_opencl_state *s,int n,cl_mem r
             if(s->cl.clSetKernelArg(k,0,sizeof(first),&first)!=CL_SUCCESS ||
                lis_opencl_ilu_enqueue(s,k,&global)!=CL_SUCCESS)
                 return 0;
+            if(!p->cmd_recording) ++p->direct_level_launches;
         }
     }
-    return !p->work || lis_opencl_ilu_map(s,n,1,p->out_map,p->out_scale,x,z);
+    if(p->work && !lis_opencl_ilu_map(s,n,1,p->out_map,p->out_scale,x,z)) return 0;
+    if(!p->cmd_recording) ++p->direct_applies;
+    return 1;
 }
 
 /* Fixed input/output staging avoids mutable dispatch. Unordered ILU

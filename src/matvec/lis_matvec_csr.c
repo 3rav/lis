@@ -133,6 +133,17 @@ static void lis_opencl_report_spmv(const lis_opencl_state *state)
             state->subgroup_dot_calls,state->subgroup_pair_calls,state->subgroup_fallbacks);
     if(lis_opencl_verbose() && state->ilu.ready) {
         const char *fmt=state->ilu.tri[0].mode==2?"fp16":state->ilu.tri[0].mode==1?"fp32":"fp64";
+        int k,l,max_width[2]={0,0};
+        for(k=0;k<2;++k) {
+            const lis_opencl_tri *t=&state->ilu.tri[k];
+            for(l=0;l<t->levels;++l) {
+                int width=t->offset[l+1]-t->offset[l];
+                if(width>max_width[k]) max_width[k]=width;
+            }
+        }
+        fprintf(stderr,"LIS OpenCL: ILU schedule levels_L=%d levels_U=%d max_width_L=%d max_width_U=%d direct_applies=%zu direct_level_launches=%zu\n",
+            state->ilu.tri[0].levels,state->ilu.tri[1].levels,max_width[0],max_width[1],
+            state->ilu.direct_applies,state->ilu.direct_level_launches);
         fprintf(stderr,"LIS OpenCL: ILU storage %s L=%zu U=%zu bytes (values only)\n",fmt,
             state->ilu.tri[0].coeff_bytes,state->ilu.tri[1].coeff_bytes);
     }
