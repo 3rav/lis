@@ -86,6 +86,16 @@ jobs:
           /tmp/opencl-cg > /tmp/opencl-scope-fail.log 2>&1 || { cat /tmp/opencl-scope-fail.log; exit 1; }
           cat /tmp/opencl-scope-fail.log
           if grep -Eq 'resident .* certified|OpenCL: API' /tmp/opencl-scope-fail.log; then exit 1; fi
+      - name: Bound speculative GPU iterations and retain full CPU fallback
+        run: |
+          export OMP_NUM_THREADS=1 LIS_OPENCL=1 LIS_OPENCL_CG=1 LIS_OPENCL_BICGSTAB=1 LIS_OPENCL_GMRES=1 LIS_OPENCL_VERBOSE=1
+          LIS_OPENCL_TRIAL_MAXITER=1 /tmp/opencl-cg > /tmp/opencl-budget.log 2>&1 || { cat /tmp/opencl-budget.log; exit 1; }
+          cat /tmp/opencl-budget.log
+          grep -q 'CG trial rejected; retrying on CPU (GPU budget=1)' /tmp/opencl-budget.log
+          if grep -Eq 'resident .* certified in ([2-9]|[1-9][0-9]+) iterations' /tmp/opencl-budget.log; then exit 1; fi
+          LIS_OPENCL_TRIAL_MAXITER=invalid /tmp/opencl-cg > /tmp/opencl-invalid-budget.log 2>&1 || { cat /tmp/opencl-invalid-budget.log; exit 1; }
+          grep -q 'invalid trial budget' /tmp/opencl-invalid-budget.log
+          if grep -Eq 'resident .* certified|OpenCL: API' /tmp/opencl-invalid-budget.log; then exit 1; fi
       - name: Require cooperative SpMV in native solver integration
         env:
           LIS_OPENCL: "1"
@@ -213,6 +223,13 @@ jobs:
           cat /tmp/opencl-mpi-iter.log
           test "$(grep -c 'MPI resident CG rejected; collective CPU fallback' /tmp/opencl-mpi-iter.log)" = 4
           if grep -q 'MPI resident CG certified' /tmp/opencl-mpi-iter.log; then exit 1; fi
+      - name: Agree minimum trial budget across MPI ranks
+        run: |
+          export LIS_OPENCL=1 LIS_OPENCL_MPI_CG=1 LIS_OPENCL_DEVICE=0 LIS_OPENCL_VERBOSE=1 POCL_MAX_PTHREAD_COUNT=2
+          timeout 90s mpirun -n 1 env LIS_OPENCL_TRIAL_MAXITER=1 /tmp/opencl-mpi --cg : -n 1 env LIS_OPENCL_TRIAL_MAXITER=0 /tmp/opencl-mpi --cg > /tmp/opencl-mpi-budget.log 2>&1 || { cat /tmp/opencl-mpi-budget.log; exit 1; }
+          cat /tmp/opencl-mpi-budget.log
+          test "$(grep -c 'collective CPU fallback.*GPU budget=1' /tmp/opencl-mpi-budget.log)" = 4
+          if grep -q 'MPI resident CG certified' /tmp/opencl-mpi-budget.log; then exit 1; fi
       - name: Reject mismatched rank opt-in
         run: |
           export LIS_OPENCL=1 LIS_OPENCL_DEVICE=0 LIS_OPENCL_VERBOSE=1 POCL_MAX_PTHREAD_COUNT=2
