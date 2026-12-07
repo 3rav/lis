@@ -98,14 +98,24 @@ jobs:
           test "$(grep -c 'resident .* certified' /tmp/opencl-subgroup.log)" = 23
           grep -E 'subgroup reductions dot=[0-9]+ pair=[0-9]+ fallback=[0-9]+' /tmp/opencl-subgroup.log
 
-      - name: Exercise optional MFAMG command buffer and portable fallback
+      - name: Exercise optional MFAMG and ILU command buffers and portable fallback
         env:
           LIS_OPENCL_COMMAND_BUFFER: "1"
+          LIS_OPENCL: "1"
+          LIS_OPENCL_CG: "1"
+          LIS_OPENCL_BICGSTAB: "1"
+          LIS_OPENCL_GMRES: "1"
+          OMP_NUM_THREADS: "1"
           LIS_OPENCL_VERBOSE: "1"
         run: |
           /tmp/opencl-csr > /tmp/opencl-command.log 2>&1 || { cat /tmp/opencl-command.log; exit 1; }
           cat /tmp/opencl-command.log
           grep -E 'PASS: actual MFAMG command-buffer replay|SKIP: command-buffer 1.0 unavailable' /tmp/opencl-command.log
+          grep -E 'PASS: actual ILU command-buffer replay|SKIP: ILU command-buffer 1.0 unavailable' /tmp/opencl-command.log
+          /tmp/opencl-cg > /tmp/opencl-ilu-command.log 2>&1 || { cat /tmp/opencl-ilu-command.log; exit 1; }
+          cat /tmp/opencl-ilu-command.log
+          test "$(grep -c 'resident .* certified' /tmp/opencl-ilu-command.log)" = 23
+          grep -E 'ILU command buffer records=[0-9]+ replays=[0-9]+ kernels=[0-9]+ fallback=[0-9]+ busy=[0-9]+' /tmp/opencl-ilu-command.log
 
   cpu-only:
     runs-on: ubuntu-latest
