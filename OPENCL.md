@@ -197,7 +197,9 @@ Command buffers and staging buffers are released before the hierarchy.
 The regression uses two distinct input/output buffer pairs, compares
 against CPU arithmetic, checks one recording/two replays, and injects
 an enqueue failure to test direct retry on capable runtimes. Otherwise
-it verifies fallback and reports a skip for actual recording. CI
+it verifies fallback and reports a skip for actual recording. A policy-only
+mock test checks three chained sync points and pending/error/completed
+event handling without an OpenCL runtime. CI
 requests this path explicitly; an older software-runtime draft
 extension does not establish support for the final 1.0 ABI.
 
