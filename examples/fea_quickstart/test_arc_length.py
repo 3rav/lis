@@ -1,0 +1,62 @@
+"""Arc-length path, exact fold, cutback and failure contracts."""
+import csv
+import io
+import math
+import os
+import pathlib
+import subprocess
+import re
+root=pathlib.Path(__file__).parent
+exe=root/"fea_arc_length"
+
+def run(*args, expected=0):
+    p=subprocess.run([str(exe),"arc-length",*args],capture_output=True,text=True,timeout=120,env=os.environ.copy())
+    assert p.returncode==expected,(args,p.returncode,p.stdout,p.stderr)
+    return list(csv.DictReader(io.StringIO(p.stdout))),p.stderr
+
+def certify(rows, plane=False):
+    for i,r in enumerate(rows):
+        assert int(r["step"])==i,r
+        for key in ("equilibrium","constraint_error","branch_error","max_linear_residual"):
+            assert math.isfinite(float(r[key])) and 0<=float(r[key])<=1e-8,r
+        u=float(r["displacement"]);lam=float(r["load_factor"])
+        assert abs(lam-u+u**3)<=1e-8,r
+        assert float(r["orientation"])>0,r
+        if not plane:
+            assert abs(float(r["arc_norm"])/float(r["ds"])-1)<1e-8,r
+
+assert subprocess.check_output([str(exe),"--list"],text=True).splitlines()==["arc-length"]
+for method in ("spherical","plane"):
+    rows,log=run("--constraint",method,"--steps","18","--size","32")
+    assert len(rows)==18,rows
+    certify(rows,method=="plane")
+    u=[float(r["displacement"]) for r in rows]
+    lam=[float(r["load_factor"]) for r in rows]
+    peak=max(range(len(lam)),key=lam.__getitem__)
+    assert 0<peak<len(lam)-1 and u[0]<1/math.sqrt(3)<u[-1],rows
+    assert all(b>a for a,b in zip(u,u[1:])),rows
+    assert lam[-1]<max(lam)-0.1 and abs(max(lam)-2/(3*math.sqrt(3)))<0.03,rows
+    assert float(rows[0]["tangent_load"])>0 and any(float(r["tangent_load"])<0 for r in rows),rows
+    print(f"ARC_LENGTH {method} limit point PASS")
+    atfold,_=run("--constraint",method,"--start-fold","--steps","4","--size","16")
+    certify(atfold,method=="plane")
+    assert abs(float(atfold[0]["tangent_load"]))<1e-8,atfold
+    assert float(atfold[0]["displacement"])>1/math.sqrt(3),atfold
+    print(f"ARC_LENGTH {method} exact singular tangent PASS")
+
+rows,log=run("--steps","4","--ds","0.5","--max-ds","0.5","--corrector-max","2")
+certify(rows)
+assert len(rows)==4 and sum(int(r["cutbacks"]) for r in rows)>0 and "ARC_REJECT" in log,(rows,log)
+for step,ds,u,lam in re.findall(r"ARC_REJECT step=(\d+) ds=([^ ]+) accepted_u=([^ ]+) accepted_lambda=([^\n]+)",log):
+    i=int(step)
+    previous=(0.,0.) if i==0 else (float(rows[i-1]["displacement"]),float(rows[i-1]["load_factor"]))
+    assert abs(float(u)-previous[0])<1e-10 and abs(float(lam)-previous[1])<1e-10,log
+print("ARC_LENGTH adaptive cutback rollback PASS")
+rows,log=run("--maxiter","1",expected=10)
+assert not rows and "ARC_FAILED" in log
+rows,log=run("--steps","1","--ds","0.5","--min-ds","0.5","--max-ds","0.5","--corrector-max","1",expected=10)
+assert not rows and "ARC_REJECT" in log
+run("--ds","nan",expected=2)
+run("--min-ds","0.2",expected=2)
+run("--constraint","unknown",expected=2)
+print("ARC_LENGTH failure and input contracts PASS")
