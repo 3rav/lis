@@ -45,7 +45,8 @@ int main(int argc,char **argv)
         if(lis_vector_set_value(LIS_INS_VALUE,i,(double)(i+1),x)) fail=1;
     MPI_Allreduce(&fail,&allfail,1,MPI_INT,MPI_MAX,MPI_COMM_WORLD);
     if(allfail) goto done;
-    if(A->np<=A->n || lis_matvec(A,x,y)) fail=1;
+    if(A->np<=A->n) fail=1;
+    if(lis_matvec(A,x,y)) fail=1;
     for(i=is;i<ie;++i)
         if(!(fabs(y->value[i-is]-(2.0*(i+1)-((i+2)%4+1)))<=1e-12)) fail=1;
     MPI_Allreduce(&fail,&allfail,1,MPI_INT,MPI_MAX,MPI_COMM_WORLD);
