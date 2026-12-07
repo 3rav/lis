@@ -15653,13 +15653,15 @@ int lis_opencl_mfamg_export(LIS_SOLVER solver,lis_opencl_mfamg_view *v)
         if(l->A->matrix_type!=LIS_MATRIX_CSR || l->A->is_splited ||
            l->A->n!=l->n || l->A->np!=l->n ||
            l->smoother_type!=LIS_MFAMG_SMOOTHER_WEIGHTED_JACOBI ||
-           l->prolong_row_ptr || l->prolong_half || l->diagonal_half ||
-           !l->aggregate || !l->prolong || !l->diagonal ||
-           l->diagonal->n!=l->n || !l->diagonal->value) return 0;
+           !l->aggregate || (!l->prolong && !l->prolong_half) ||
+           (!l->diagonal_half && (!l->diagonal || l->diagonal->n!=l->n || !l->diagonal->value))) return 0;
         a->nc=l->nc;a->nnz=l->A->nnz;a->ptr=l->A->ptr;
         a->idx=l->A->index;a->val=l->A->value;
         a->aggregate=l->aggregate;a->prolong=l->prolong;
-        a->diagonal=l->diagonal->value;a->omega=l->omega;
+        a->diagonal=l->diagonal?l->diagonal->value:NULL;a->omega=l->omega;
+        a->aggregate_count=l->aggregate_count;a->aggregate_rank=l->aggregate_rank;
+        a->aggregate_offset=l->aggregate_offset;a->prolong_row_ptr=l->prolong_row_ptr;
+        a->prolong_half=l->prolong_half;a->diagonal_half=l->diagonal_half;
     }
     return 0;
 }
