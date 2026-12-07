@@ -95,6 +95,11 @@ static void lis_opencl_report_spmv(const lis_opencl_state *state)
     if(lis_opencl_verbose() && (state->amg.coarse_gpu_calls || state->amg.coarse_cpu_calls))
         fprintf(stderr,"LIS OpenCL: MFAMG coarse launches gpu=%zu cpu=%zu\n",
             state->amg.coarse_gpu_calls,state->amg.coarse_cpu_calls);
+    if(lis_opencl_verbose() && state->ilu.ready) {
+        const char *fmt=state->ilu.tri[0].mode==2?"fp16":state->ilu.tri[0].mode==1?"fp32":"fp64";
+        fprintf(stderr,"LIS OpenCL: ILU storage %s L=%zu U=%zu bytes (values only)\n",fmt,
+            state->ilu.tri[0].coeff_bytes,state->ilu.tri[1].coeff_bytes);
+    }
     if(lis_opencl_verbose() && (state->amg.star_calls || state->amg.sparse_calls))
         fprintf(stderr,"LIS OpenCL: MFAMG terminal star=%zu sparse=%zu\n",
             state->amg.star_calls,state->amg.sparse_calls);
