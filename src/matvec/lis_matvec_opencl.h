@@ -27,6 +27,30 @@
 #include "lis_opencl_loader.h"
 #include "lis_opencl_mfamg_view.h"
 
+/* A trial is speculative: bound additional Krylov iterations, without
+ * modifying the native solver's maxiter or its original initial guess.
+ * NULL uses a conservative default; "0" explicitly permits the full
+ * native budget. Invalid settings disable the trial (fail closed). */
+static inline int lis_opencl_trial_budget(int native_max,const char *policy)
+{
+    int cap=256;
+    const unsigned char *p;
+    if(native_max<=0 || native_max==INT_MAX) return 0;
+    if(policy) {
+        cap=0;
+        p=(const unsigned char *)policy;
+        if(!*p) return 0;
+        for(;*p;++p) {
+            int digit;
+            if(*p<'0' || *p>'9') return 0;
+            digit=*p-'0';
+            if(cap>(INT_MAX-digit)/10) return 0;
+            cap=10*cap+digit;
+        }
+    }
+    return cap && cap<native_max?cap:native_max;
+}
+
 static const char lis_opencl_csr_source[] =
     "#ifdef cl_khr_fp64\n"
     "#pragma OPENCL EXTENSION cl_khr_fp64 : enable\n"
