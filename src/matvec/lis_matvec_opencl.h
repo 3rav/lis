@@ -786,7 +786,7 @@ static int lis_opencl_state_init(lis_opencl_state *s)
         s->subgroup_policy=0;
         if(reduce && (!strcmp(reduce,"subgroup") || !strcmp(reduce,"auto"))) s->subgroup_policy=1;
         else if(reduce && strcmp(reduce,"portable")) {
-            if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: invalid reduction policy; using portable\\n");
+            if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: invalid reduction policy; using portable\n");
         }
         /* Scalar remains the default until real hardware tuning is available. */
         s->spmv_policy=0;
@@ -1185,11 +1185,11 @@ static inline int lis_opencl_subgroup_init(lis_opencl_state *s)
     s->subgroup_dot_local=lis_opencl_local_width(s,s->subgroup_dot,128,sizeof(cl_double));
     s->subgroup_pair_local=lis_opencl_local_width(s,s->subgroup_pair,128,2*sizeof(cl_double));
     if(!s->subgroup_dot_local || !s->subgroup_pair_local) goto fail;
-    if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: optional subgroup reductions enabled\\n");
+    if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: optional subgroup reductions enabled\n");
     return 1;
 fail:
     lis_opencl_subgroup_disable(s);
-    if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: subgroup reductions unavailable; using portable\\n");
+    if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: subgroup reductions unavailable; using portable\n");
     return 0;
 }
 
