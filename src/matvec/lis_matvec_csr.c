@@ -279,7 +279,7 @@ int lis_opencl_try_cg(LIS_SOLVER solver,LIS_VECTOR r)
     LIS_MATRIX A=solver->A;
     lis_opencl_state *state=lis_opencl_current_scope?&lis_opencl_current_scope->state:NULL;
     const double *diagonal=NULL;
-    int precon=solver->options[LIS_OPTIONS_PRECON],iter,ok;
+    int precon=solver->options[LIS_OPTIONS_PRECON],iter,ok,votes[2],all[2];
     double resid;
     /* All ranks enter the eligibility vote even when their environment
      * differs or a local scope allocation failed. */
@@ -302,11 +302,10 @@ int lis_opencl_try_cg(LIS_SOLVER solver,LIS_VECTOR r)
         ok=solver->precon->D && solver->precon->D->n==A->n && solver->precon->D->value;
         if(ok) diagonal=solver->precon->D->value;
     }
-    if(!lis_opencl_mpi_vote(A->comm,ok)) {
-        if(lis_opencl_current_scope && lis_opencl_mpi_requested())
-            lis_opencl_current_scope->cpu_only_spmv=1;
-        return 0;
-    }
+    votes[0]=!!ok;votes[1]=!lis_opencl_mpi_requested();
+    if(MPI_Allreduce(votes,all,2,MPI_INT,MPI_MIN,A->comm)!=MPI_SUCCESS) return 0;
+    if(!all[1] && lis_opencl_current_scope) lis_opencl_current_scope->cpu_only_spmv=1;
+    if(!all[0]) return 0;
     if(!lis_opencl_mpi_cg_trial(state,solver,r,diagonal,&iter,&resid)) {
         lis_opencl_state_destroy(state);state->disabled=1;
         if(lis_opencl_verbose())
@@ -327,6 +326,10 @@ static int lis_opencl_dispatch_csr(LIS_MATRIX A, const LIS_SCALAR *x,
     if (!lis_opencl_requested() || A->is_splited || A->np < A->n ||
         (lis_opencl_current_scope && lis_opencl_current_scope->cpu_only_spmv))
         return 0;
+#ifdef USE_MPI
+    /* A failed scope allocation must not start a new device during a CG trial. */
+    if (!lis_opencl_current_scope && lis_opencl_mpi_requested()) return 0;
+#endif
     state = lis_opencl_current_scope ? &lis_opencl_current_scope->state : &temporary;
     ok = lis_opencl_csr_spmv_local(state, A->n, A->np, A->nnz, A->ptr,
                                      A->index, A->value, x, y);
