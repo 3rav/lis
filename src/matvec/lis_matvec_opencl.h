@@ -1,5 +1,5 @@
 /* Experimental, opt-in OpenCL 1.2 CSR SpMV backend.
- * No LIS state or device buffers survive a call in this first implementation.
+ * A solve-scoped state reuses device resources; host CSR bytes remain authoritative.
  * Return 1 only after a complete result has been copied to y; otherwise 0.
  */
 #ifndef LIS_MATVEC_OPENCL_H
@@ -85,27 +85,121 @@ done:
     return selected;
 }
 
-/* Requires a valid, unsplit, square CSR matrix (zero-based indices).
- * The host int and double representations must match OpenCL int/double.
+/* Zero-initialize before first use; destroy once at end of the scope.
+ * Each state belongs to one calling thread. No borrowed host pointers are
+ * retained: byte-for-byte snapshots allow safe reuse even with mutable CSR.
  */
-static int lis_opencl_csr_spmv(int n, int nnz, const int *ptr,
-                              const int *idx, const double *val,
-                              const double *x, double *y)
+typedef struct {
+    cl_context context;
+    cl_command_queue queue;
+    cl_program program;
+    cl_kernel kernel;
+    cl_mem buffers[5];
+    size_t sizes[5];
+    unsigned char *shadow[3];
+    int valid[3];
+    double *result;
+    int disabled;
+    size_t matrix_uploads;
+} lis_opencl_state;
+
+static void lis_opencl_state_destroy(lis_opencl_state *s)
+{
+    int i;
+    if (s->queue) clFinish(s->queue);
+    for (i = 0; i < 5; ++i)
+        if (s->buffers[i]) clReleaseMemObject(s->buffers[i]);
+    if (s->kernel) clReleaseKernel(s->kernel);
+    if (s->program) clReleaseProgram(s->program);
+    if (s->queue) clReleaseCommandQueue(s->queue);
+    if (s->context) clReleaseContext(s->context);
+    for (i = 0; i < 3; ++i) free(s->shadow[i]);
+    free(s->result);
+    memset(s, 0, sizeof(*s));
+}
+
+static int lis_opencl_state_init(lis_opencl_state *s)
 {
     cl_device_id device;
-    cl_context context = NULL;
-    cl_command_queue queue = NULL;
-    cl_program program = NULL;
-    cl_kernel kernel = NULL;
-    cl_mem buffers[5] = {NULL, NULL, NULL, NULL, NULL};
-    cl_int err, rows;
+    cl_int err;
     const char *source = lis_opencl_csr_source;
-    size_t sizes[5], global;
-    void *host[4];
-    double *result = NULL;
-    int i, ok = 0;
+    if (s->disabled) return 0;
+    if (s->context) return 1;
+    device = lis_opencl_find_gpu();
+    if (!device) return 0;
+    s->context = clCreateContext(NULL, 1, &device, NULL, NULL, &err);
+    if (err != CL_SUCCESS || !s->context) return 0;
+    s->queue = clCreateCommandQueue(s->context, device, 0, &err);
+    if (err != CL_SUCCESS || !s->queue) return 0;
+    s->program = clCreateProgramWithSource(s->context, 1, &source, NULL, &err);
+    if (err != CL_SUCCESS || !s->program) return 0;
+    err = clBuildProgram(s->program, 1, &device, "-cl-std=CL1.2", NULL, NULL);
+    if (err != CL_SUCCESS) return 0;
+    s->kernel = clCreateKernel(s->program, "csr_spmv", &err);
+    return err == CL_SUCCESS && s->kernel != NULL;
+}
 
-    if (n <= 0 || nnz <= 0 || !ptr || !idx || !val || !x || !y ||
+static int lis_opencl_reserve(lis_opencl_state *s, int slot, size_t bytes)
+{
+    cl_int err;
+    cl_mem buffer;
+    void *host = NULL;
+    if (s->buffers[slot] && s->sizes[slot] == bytes) return 1;
+    if (slot < 3 || slot == 4) {
+        host = malloc(bytes);
+        if (!host) return 0;
+    }
+    buffer = clCreateBuffer(s->context,
+        slot == 4 ? CL_MEM_WRITE_ONLY : CL_MEM_READ_ONLY,
+        bytes, NULL, &err);
+    if (err != CL_SUCCESS || !buffer) {
+        if (buffer) clReleaseMemObject(buffer);
+        free(host);
+        return 0;
+    }
+    if (s->buffers[slot]) clReleaseMemObject(s->buffers[slot]);
+    s->buffers[slot] = buffer;
+    s->sizes[slot] = bytes;
+    if (slot < 3) {
+        free(s->shadow[slot]);
+        s->shadow[slot] = host;
+        s->valid[slot] = 0;
+    } else if (slot == 4) {
+        free(s->result);
+        s->result = host;
+    }
+    return 1;
+}
+
+static int lis_opencl_upload_matrix(lis_opencl_state *s, int slot,
+                                    const void *host)
+{
+    size_t bytes = s->sizes[slot];
+    if (s->valid[slot] && memcmp(s->shadow[slot], host, bytes) == 0)
+        return 1;
+    if (clEnqueueWriteBuffer(s->queue, s->buffers[slot], CL_TRUE,
+                            0, bytes, host, 0, NULL, NULL) != CL_SUCCESS)
+        return 0;
+    memcpy(s->shadow[slot], host, bytes);
+    s->valid[slot] = 1;
+    ++s->matrix_uploads;
+    return 1;
+}
+
+/* Requires valid, unsplit, square CSR (zero-based indices).
+ * The host int and double representations must match OpenCL int/double.
+ * An OpenCL failure disables this state until destroyed, leaving y intact.
+ */
+static int lis_opencl_csr_spmv_cached(lis_opencl_state *s, int n, int nnz,
+                                     const int *ptr, const int *idx,
+                                     const double *val, const double *x,
+                                     double *y)
+{
+    cl_int rows;
+    size_t sizes[5], global;
+    int i;
+    if (s->disabled || n <= 0 || nnz <= 0 ||
+        !ptr || !idx || !val || !x || !y ||
         sizeof(int) != sizeof(cl_int) || sizeof(double) != sizeof(cl_double))
         return 0;
     if ((size_t)n >= (size_t)-1 / sizeof(cl_int) ||
@@ -114,65 +208,41 @@ static int lis_opencl_csr_spmv(int n, int nnz, const int *ptr,
         (size_t)nnz > (size_t)-1 / sizeof(cl_double))
         return 0;
 
-    device = lis_opencl_find_gpu();
-    if (!device)
-        return 0;
+    if (!lis_opencl_state_init(s)) goto fail;
     sizes[0] = ((size_t)n + 1) * sizeof(cl_int);
     sizes[1] = (size_t)nnz * sizeof(cl_int);
     sizes[2] = (size_t)nnz * sizeof(cl_double);
     sizes[3] = sizes[4] = (size_t)n * sizeof(cl_double);
-    host[0] = (void *)ptr;
-    host[1] = (void *)idx;
-    host[2] = (void *)val;
-    host[3] = (void *)x;
-    result = malloc(sizes[4]);
-    if (!result)
-        return 0;
 
-    context = clCreateContext(NULL, 1, &device, NULL, NULL, &err);
-    if (err != CL_SUCCESS) goto done;
-    queue = clCreateCommandQueue(context, device, 0, &err);
-    if (err != CL_SUCCESS) goto done;
-    program = clCreateProgramWithSource(context, 1, &source, NULL, &err);
-    if (err != CL_SUCCESS) goto done;
-    err = clBuildProgram(program, 1, &device, "-cl-std=CL1.2", NULL, NULL);
-    if (err != CL_SUCCESS) goto done;
-    kernel = clCreateKernel(program, "csr_spmv", &err);
-    if (err != CL_SUCCESS) goto done;
-
-    for (i = 0; i < 4; ++i) {
-        buffers[i] = clCreateBuffer(context,
-            CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, sizes[i], host[i], &err);
-        if (err != CL_SUCCESS) goto done;
-    }
-    buffers[4] = clCreateBuffer(context, CL_MEM_WRITE_ONLY, sizes[4], NULL, &err);
-    if (err != CL_SUCCESS) goto done;
+    for (i = 0; i < 5; ++i)
+        if (!lis_opencl_reserve(s, i, sizes[i])) goto fail;
+    if (!lis_opencl_upload_matrix(s, 0, ptr) ||
+        !lis_opencl_upload_matrix(s, 1, idx) ||
+        !lis_opencl_upload_matrix(s, 2, val))
+        goto fail;
+    if (clEnqueueWriteBuffer(s->queue, s->buffers[3], CL_TRUE,
+                            0, sizes[3], x, 0, NULL, NULL) != CL_SUCCESS)
+        goto fail;
     rows = (cl_int)n;
-    if (clSetKernelArg(kernel, 0, sizeof(rows), &rows) != CL_SUCCESS)
-        goto done;
+    if (clSetKernelArg(s->kernel, 0, sizeof(rows), &rows) != CL_SUCCESS)
+        goto fail;
     for (i = 0; i < 5; ++i)
-        if (clSetKernelArg(kernel, (cl_uint)i + 1, sizeof(cl_mem),
-                           &buffers[i]) != CL_SUCCESS)
-            goto done;
+        if (clSetKernelArg(s->kernel, (cl_uint)i + 1, sizeof(cl_mem),
+                           &s->buffers[i]) != CL_SUCCESS)
+            goto fail;
     global = (size_t)n;
-    if (clEnqueueNDRangeKernel(queue, kernel, 1, NULL, &global,
+    if (clEnqueueNDRangeKernel(s->queue, s->kernel, 1, NULL, &global,
                                NULL, 0, NULL, NULL) != CL_SUCCESS)
-        goto done;
-    if (clEnqueueReadBuffer(queue, buffers[4], CL_TRUE, 0, sizes[4],
-                            result, 0, NULL, NULL) != CL_SUCCESS)
-        goto done;
-    memcpy(y, result, sizes[4]);
-    ok = 1;
+        goto fail;
+    if (clEnqueueReadBuffer(s->queue, s->buffers[4], CL_TRUE, 0, sizes[4],
+                            s->result, 0, NULL, NULL) != CL_SUCCESS)
+        goto fail;
+    memcpy(y, s->result, sizes[4]);
+    return 1;
 
-done:
-    if (queue) clFinish(queue);
-    for (i = 0; i < 5; ++i)
-        if (buffers[i]) clReleaseMemObject(buffers[i]);
-    if (kernel) clReleaseKernel(kernel);
-    if (program) clReleaseProgram(program);
-    if (queue) clReleaseCommandQueue(queue);
-    if (context) clReleaseContext(context);
-    free(result);
-    return ok;
+fail:
+    lis_opencl_state_destroy(s);
+    s->disabled = 1;
+    return 0;
 }
 #endif
