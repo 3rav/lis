@@ -69,7 +69,8 @@ int main(int argc,char **argv)
     unsigned int certified=0;
     if(argc>1 && !strcmp(argv[1],"--require-resident")) {
         strict=1;
-        --argc; ++argv; /* LIS sees the remaining solver arguments. */
+        memmove(argv+1,argv+2,(size_t)(argc-1)*sizeof(*argv));
+        --argc; /* Preserve argv[0] and the terminating NULL. */
     }
 #ifndef LIS_TEST_RESIDENT_AVAILABLE
     if(strict) {
