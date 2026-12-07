@@ -600,6 +600,7 @@ static int test_amg_star_terminal(lis_opencl_state *s)
     const double di[]={0.3,0.4,0.2},dc[]={-0.1,-0.2,0},f[]={1,2,-1},g[]={2,-1,3},lu[]={8.5};
     double b[]={11,17,9,26},expected[]={1,2,3,4},got[4];
     lis_opencl_mfamg_view v={0};
+    cl_mem db=NULL,dx=NULL;
     lis_opencl_amg_level *a=&s->amg.level[0];
     cl_int err;
     int ok=0;
@@ -608,25 +609,26 @@ static int test_amg_star_terminal(lis_opencl_state *s)
     v.star_core=1;v.star_leaves=3;v.star_core_rows=cr;v.star_leaf_rows=lr;
     v.star_partner=partner;v.star_d_inv=di;v.star_d_cross=dc;v.star_f=f;v.star_g=g;
     v.coarse_lu=lu;v.coarse_pivots=piv;
-    s->amg.nlevels=1;a->n=4;
-    a->ptr=lis_opencl_const_buffer(s,sizeof(ptr),ptr);
-    a->idx=lis_opencl_const_buffer(s,sizeof(idx),idx);
-    a->val=lis_opencl_const_buffer(s,sizeof(val),val);
-    a->rhs=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,sizeof(b),b,&err);
-    if(err!=CL_SUCCESS || !a->rhs) goto done;
-    a->x=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(b),NULL,&err);
-    if(err!=CL_SUCCESS || !a->x || !a->ptr || !a->idx || !a->val ||
-       !lis_opencl_star_setup(s,&v,4) || !lis_opencl_star_apply(s,a) ||
+    v.nlevels=1;v.smooth_steps=1;
+    v.level[0].n=4;v.level[0].nnz=12;v.level[0].ptr=ptr;
+    v.level[0].idx=idx;v.level[0].val=val;
+    db=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,sizeof(b),b,&err);
+    if(err!=CL_SUCCESS || !db) goto done;
+    dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(b),NULL,&err);
+    if(err!=CL_SUCCESS || !dx ||
+       !lis_opencl_amg_setup(s,&v) || !lis_opencl_amg_apply(s,4,db,dx) ||
        !lis_opencl_amg_coarse_ok(s) || s->amg.star_calls!=1 ||
-       s->cl.clEnqueueReadBuffer(s->queue,a->x,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+       s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
        !matches(got,expected,4)) goto done;
     val[0]=40;
     if(s->cl.clEnqueueWriteBuffer(s->queue,a->val,CL_TRUE,0,sizeof(val),val,0,NULL,NULL)!=CL_SUCCESS ||
-       !lis_opencl_star_apply(s,a) || lis_opencl_amg_coarse_ok(s)) goto done;
+       !lis_opencl_amg_apply(s,4,db,dx) || lis_opencl_amg_coarse_ok(s)) goto done;
     ok=1;
 done:
     if(s->queue) s->cl.clFinish(s->queue);
     lis_opencl_amg_destroy(s);
+    if(db) s->cl.clReleaseMemObject(db);
+    if(dx) s->cl.clReleaseMemObject(dx);
     return ok;
 }
 
