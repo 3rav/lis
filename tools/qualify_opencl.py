@@ -83,7 +83,8 @@ def main():
                 errors.append(f"{name}: exit {proc.returncode} (77 means unsupported/skip)")
             if expect_gpu and not gpu_only(log):
                 errors.append(f"{name}: real GPU device diagnostics missing or CPU test device")
-            if expect_gpu and args.spirv and "trusted offline SPIR-V module selected" not in log:
+            if expect_gpu and args.spirv and ("trusted offline SPIR-V module selected" not in log or
+                                               "SPIR-V unavailable or rejected" in log):
                 errors.append(f"{name}: requested SPIR-V not selected")
         except (OSError, subprocess.TimeoutExpired) as exc:
             log = ""
