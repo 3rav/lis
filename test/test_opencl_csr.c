@@ -368,6 +368,58 @@ done:
     return ok;
 }
 
+/* Compare portable and optional subgroup paths on a multi-pass,
+ * non-multiple-of-width input. Unsupported compiler is not a GPU error. */
+static int test_subgroup_reductions(lis_opencl_state *s)
+{
+    enum { N=1027 };
+    double x[N],y[N],z[N],a=0,b=0,c=0,d,e,f,g,h;
+    cl_mem v[3]={0};
+    double *host[]={x,y,z};
+    cl_int err;
+    int i,mode,ok=0,previous=s->subgroup_policy,available;
+    size_t dots,pairs,fallbacks;
+    for(i=0;i<N;++i) {
+        x[i]=i%13-6;y[i]=i%7-3;z[i]=i%11-5;
+        a+=x[i]*y[i];b+=x[i]*z[i];c+=x[i]*x[i];
+    }
+    for(i=0;i<3;++i) {
+        v[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,
+                                  sizeof(x),host[i],&err);
+        if(err!=CL_SUCCESS || !v[i]) goto done;
+    }
+    for(mode=0;mode<2;++mode) {
+        s->subgroup_policy=mode;
+        dots=s->subgroup_dot_calls;pairs=s->subgroup_pair_calls;
+        available=mode && lis_opencl_subgroup_init(s);
+        if(!lis_opencl_vec_dot(s,N,v[0],v[1],&d) || d!=a ||
+           !lis_opencl_vec_dot_pair(s,N,v[0],v[1],v[2],&e,&f) || e!=a || f!=b ||
+           !lis_opencl_vec_nrm2(s,N,v[0],&g) || fabs(g-sqrt(c))>1e-10 ||
+           !lis_opencl_vec_dot(s,1,v[0],v[1],&h) || h!=x[0]*y[0]) goto done;
+        if(available) {
+            if(s->subgroup_dot_calls!=dots+2 || s->subgroup_pair_calls!=pairs+1) goto done;
+            puts("PASS: actual subgroup DOT and paired DOT");
+        } else if(s->subgroup_dot_calls!=dots || s->subgroup_pair_calls!=pairs) goto done;
+    }
+    /* Force a recoverable optional-kernel failure after initialization:
+     * missing kernel is rejected before touching scratch or user output. */
+    if(available) {
+        cl_kernel saved=s->subgroup_dot;
+        s->subgroup_dot=NULL;
+        s->cl.clReleaseKernel(saved);
+        fallbacks=s->subgroup_fallbacks;
+        if(!lis_opencl_vec_dot(s,N,v[0],v[1],&d) || d!=a ||
+           s->subgroup_fallbacks!=fallbacks+1 || s->subgroup_dot_local) goto done;
+        puts("PASS: subgroup failure retried using portable reduction");
+    } else puts("SKIP: optional subgroup compiler unavailable; portable DOT verified");
+    ok=1;
+done:
+    s->subgroup_policy=previous;
+    if(s->queue) s->cl.clFinish(s->queue);
+    for(i=0;i<3;++i) if(v[i]) s->cl.clReleaseMemObject(v[i]);
+    return ok;
+}
+
 static int test_amg_multicoarse(void *ctx,const double *b,double *x)
 {
     const double *a=ctx;
@@ -769,6 +821,7 @@ int main(int argc, char **argv)
     CHECK(test_amg_sparse_terminal(&s));
     CHECK(test_amg_star_terminal(&s));
     CHECK(test_paired_dot(&s));
+    CHECK(test_subgroup_reductions(&s));
     CHECK(test_spmv_group(&s));
     CHECK(test_fused_updates(&s));
     /* Local row count differs from ghost-extended input length. */
