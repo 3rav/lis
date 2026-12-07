@@ -64,6 +64,21 @@ jobs:
           test "$(grep -c 'resident BiCGSTAB certified' /tmp/opencl-cg.log)" = 5
           test "$(grep -c 'resident GMRES certified' /tmp/opencl-cg.log)" = 5
           test "$(grep -c 'resident FGMRES certified' /tmp/opencl-cg.log)" = 5
+      - name: Require cooperative SpMV in native solver integration
+        env:
+          LIS_OPENCL: "1"
+          LIS_OPENCL_CG: "1"
+          LIS_OPENCL_BICGSTAB: "1"
+          LIS_OPENCL_GMRES: "1"
+          LIS_OPENCL_SPMV: group
+          LIS_OPENCL_VERBOSE: "1"
+          OMP_NUM_THREADS: "1"
+        run: |
+          /tmp/opencl-cg > /tmp/opencl-group.log 2>&1 || { cat /tmp/opencl-group.log; exit 1; }
+          cat /tmp/opencl-group.log
+          test "$(grep -c 'resident .* certified' /tmp/opencl-group.log)" = 17
+          test "$(grep -Ec 'SpMV launches scalar=0 group=[1-9][0-9]*' /tmp/opencl-group.log)" = 17
+
   cpu-only:
     runs-on: ubuntu-latest
     steps:
