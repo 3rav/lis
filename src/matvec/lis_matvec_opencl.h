@@ -21,6 +21,7 @@
 #include <stdio.h>
 #include <math.h>
 #include <limits.h>
+#include <float.h>
 #include <errno.h>
 #include "lis_opencl_loader.h"
 #include "lis_opencl_mfamg_view.h"
@@ -129,14 +130,30 @@ static const char lis_opencl_csr_source[] =
     "    size_t i = get_global_id(0);\n"
     "    if (i < (size_t)n) z[i] = d[i] * r[i];\n"
     "}\n"
+    "/* Integer decoding preserves binary32 subnormals even on devices\n"
+    " * that flush single-precision arithmetic. All substitutions use FP64. */\n"
+    "static inline double lis_ilu_coeff(__global const uchar *v,int mode,int j,int scale) {\n"
+    "    if(mode==0) return ((__global const double *)v)[j];\n"
+    "    if(mode==1) {\n"
+    "        uint h=((__global const uint *)v)[j],e=(h>>23)&255u,m=h&0x7fffffu;\n"
+    "        double a=e==255u?(m?NAN:INFINITY):(e?ldexp((double)(0x800000u+m),(int)e-150):ldexp((double)m,-149));\n"
+    "        return (h&0x80000000u)?-a:a;\n"
+    "    }\n"
+    "    ushort h=((__global const ushort *)v)[j];\n"
+    "    uint e=(h>>10)&31u,m=h&1023u;\n"
+    "    double a=e==31u?(m?NAN:INFINITY):(e?ldexp((double)(1024u+m),(int)e-25+scale):ldexp((double)m,-24+scale));\n"
+    "    return (h&0x8000u)?-a:a;\n"
+    "}\n"
     "/* One kernel launch per independent triangular dependency level. */\n"
     "__kernel void lis_ilu_level(const int first, const int upper,\n"
     "   __global const int *order, __global const int *ptr,\n"
-    "   __global const int *idx, __global const double *val,\n"
-    "   __global const double *d, __global double *x) {\n"
+    "   __global const int *idx, __global const uchar *val,\n"
+    "   __global const double *d, __global double *x, const int mode,\n"
+    "   __global const short *scale) {\n"
     "    int i=order[(size_t)first+get_global_id(0)];\n"
     "    double t=x[i];\n"
-    "    for(int j=ptr[i];j<ptr[i+1];++j) t-=val[j]*x[idx[j]];\n"
+    "    int e=mode==2?(int)scale[i]:0;\n"
+    "    for(int j=ptr[i];j<ptr[i+1];++j) t-=lis_ilu_coeff(val,mode,j,e)*x[idx[j]];\n"
     "    x[i]=upper?d[i]*t:t;\n"
     "}\n"
     "__kernel void lis_ilu_map(const int n,const int scatter,\n"
@@ -539,9 +556,10 @@ done:
 }
 
 typedef struct {
-    cl_mem ptr,idx,val,order;
+    cl_mem ptr,idx,val,order,scale;
     int *offset;
-    int levels;
+    int levels,mode;
+    size_t coeff_bytes;
 } lis_opencl_tri;
 typedef struct {
     lis_opencl_tri tri[2];
@@ -616,6 +634,7 @@ static void lis_opencl_ilu_destroy(lis_opencl_state *s)
         if(t->idx) s->cl.clReleaseMemObject(t->idx);
         if(t->val) s->cl.clReleaseMemObject(t->val);
         if(t->order) s->cl.clReleaseMemObject(t->order);
+        if(t->scale) s->cl.clReleaseMemObject(t->scale);
         free(t->offset);
     }
     if(p->diag) s->cl.clReleaseMemObject(p->diag);
@@ -1221,14 +1240,21 @@ static inline cl_mem lis_opencl_const_buffer(lis_opencl_state *s,
 /* Flatten a native triangular factor and construct an exact level schedule.
  * A row reads only already completed levels. No atomics or spin-wait.
  */
+static inline double lis_opencl_half_value(uint16_t h);
+
 static inline int lis_opencl_tri_setup(lis_opencl_state *s,lis_opencl_tri *t,
-    int n,const int *count,int *const *index,double *const *value,int upper)
+    int n,const int *count,int *const *index,double *const *value,int upper,
+    const float *fp32,uint16_t *const *half,const int16_t *scale)
 {
     int *ptr=NULL,*idx=NULL,*order=NULL,*level=NULL,*next=NULL;
-    double *val=NULL;
+    void *val=NULL;
     int i,j,k,col,nnz=0,maxlevel=0,ok=0;
-    size_t ni=(size_t)n*sizeof(int);
-    if(!count || !index || !value) return 0;
+    int mode=half?2:fp32?1:0;
+    int16_t zero=0;
+    size_t ni=(size_t)n*sizeof(int),sz=mode==2?sizeof(uint16_t):mode==1?sizeof(float):sizeof(double);
+    if(!count || !index || (half && (fp32 || !scale)) ||
+       (!half && scale) || (!mode && !value) ||
+       (mode==1 && (sizeof(float)!=4 || FLT_RADIX!=2 || FLT_MANT_DIG!=24 || FLT_MAX_EXP!=128))) return 0;
     ptr=malloc(ni+sizeof(int));
     level=malloc(ni);
     order=malloc(ni);
@@ -1237,24 +1263,29 @@ static inline int lis_opencl_tri_setup(lis_opencl_state *s,lis_opencl_tri *t,
     ptr[0]=0;
     for(i=0;i<n;++i) {
         if(count[i]<0 || count[i]>INT_MAX-nnz ||
-           (count[i] && (!index[i] || !value[i]))) goto done;
+           (count[i] && (!index[i] || (!mode && !value[i]) || (mode==2 && !half[i])))) goto done;
         nnz+=count[i]; ptr[i+1]=nnz;
     }
     if((size_t)nnz>(size_t)-1/sizeof(double) ||
        (size_t)nnz>(size_t)-1/sizeof(int)) goto done;
     idx=malloc((size_t)(nnz?nnz:1)*sizeof(int));
-    val=malloc((size_t)(nnz?nnz:1)*sizeof(double));
+    val=malloc((size_t)(nnz?nnz:1)*sz);
     if(!idx || !val) goto done;
-    if(!nnz) { idx[0]=0; val[0]=0; }
+    if(!nnz) { idx[0]=0; memset(val,0,sz); }
     for(k=0;k<n;++k) {
         i=upper?n-1-k:k;
         level[i]=0;
         for(j=0;j<count[i];++j) {
             col=index[i][j];
-            if(col<0 || col>=n || (upper?col<=i:col>=i) ||
-               !isfinite(value[i][j])) goto done;
+            int pos=ptr[i]+j;
+            double v=mode==2?ldexp(lis_opencl_half_value(half[i][j]),scale[i]):
+                     mode==1?(double)fp32[pos]:value[i][j];
+            if(col<0 || col>=n || (upper?col<=i:col>=i) || !isfinite(v)) goto done;
             if(level[i]<=level[col]) level[i]=level[col]+1;
-            idx[ptr[i]+j]=col; val[ptr[i]+j]=value[i][j];
+            idx[pos]=col;
+            if(mode==2) ((uint16_t *)val)[pos]=half[i][j];
+            else if(mode==1) memcpy((float *)val+pos,fp32+pos,sizeof(float));
+            else ((double *)val)[pos]=v;
         }
         if(maxlevel<level[i]) maxlevel=level[i];
         ++next[level[i]];
@@ -1270,9 +1301,11 @@ static inline int lis_opencl_tri_setup(lis_opencl_state *s,lis_opencl_tri *t,
     for(i=0;i<n;++i) order[next[level[i]]++]=i;
     t->ptr=lis_opencl_const_buffer(s,ni+sizeof(int),ptr);
     t->idx=lis_opencl_const_buffer(s,(size_t)(nnz?nnz:1)*sizeof(int),idx);
-    t->val=lis_opencl_const_buffer(s,(size_t)(nnz?nnz:1)*sizeof(double),val);
+    t->mode=mode;t->coeff_bytes=(size_t)(nnz?nnz:1)*sz;
+    t->val=lis_opencl_const_buffer(s,t->coeff_bytes,val);
+    t->scale=lis_opencl_const_buffer(s,mode==2?(size_t)n*sizeof(int16_t):sizeof(zero),mode==2?scale:&zero);
     t->order=lis_opencl_const_buffer(s,ni,order);
-    ok=t->ptr && t->idx && t->val && t->order;
+    ok=t->ptr && t->idx && t->val && t->order && t->scale;
 done:
     free(ptr);free(idx);free(val);free(order);free(level);free(next);
     return ok;
@@ -1281,10 +1314,12 @@ done:
 /* Optional ordered FP64 ILUT(P): gather R P b, solve LU, scatter P^T C Q.
  * The caller must pass the native factor arrays, not reconstruct factors.
  */
-static inline int lis_opencl_ilu_setup(lis_opencl_state *s,int n,
+static inline int lis_opencl_ilu_setup_packed(lis_opencl_state *s,int n,
     const int *lc,int *const *li,double *const *lv,
     const int *uc,int *const *ui,double *const *uv,const double *diagonal,
-    const int *perm,const int *colperm,const double *row_scale,const double *col_scale)
+    const int *perm,const int *colperm,const double *row_scale,const double *col_scale,
+    const float *fl,const float *fu,uint16_t *const *hl,uint16_t *const *hu,
+    const int16_t *sl,const int16_t *su)
 {
     lis_opencl_ilu *p=&s->ilu;
     int i,j,ok=0;
@@ -1293,6 +1328,7 @@ static inline int lis_opencl_ilu_setup(lis_opencl_state *s,int n,
     cl_int err;
     size_t ni,nd;
     if(n<=0 || n==INT_MAX || !diagonal || p->ready ||
+       (!!fl!=!!fu) || (!!hl!=!!hu) || (fl && hl) ||
        (size_t)n >= (size_t)-1/sizeof(int) ||
        (size_t)n > (size_t)-1/sizeof(double) ||
        (!perm && (colperm || row_scale || col_scale)) ||
@@ -1301,8 +1337,8 @@ static inline int lis_opencl_ilu_setup(lis_opencl_state *s,int n,
     for(i=0;i<n;++i)
         if(!isfinite(diagonal[i]) || diagonal[i]==0) return 0;
     if(!lis_opencl_state_init(s)) return 0;
-    if(!lis_opencl_tri_setup(s,&p->tri[0],n,lc,li,lv,0) ||
-       !lis_opencl_tri_setup(s,&p->tri[1],n,uc,ui,uv,1)) goto done;
+    if(!lis_opencl_tri_setup(s,&p->tri[0],n,lc,li,lv,0,fl,hl,sl) ||
+       !lis_opencl_tri_setup(s,&p->tri[1],n,uc,ui,uv,1,fu,hu,su)) goto done;
     p->diag=lis_opencl_const_buffer(s,nd,diagonal);
     p->level=s->cl.clCreateKernel(s->program,"lis_ilu_level",&err);
     if(!p->diag || err!=CL_SUCCESS || !p->level) goto done;
@@ -1339,6 +1375,15 @@ done:
     return ok;
 }
 
+static inline int lis_opencl_ilu_setup(lis_opencl_state *s,int n,
+    const int *lc,int *const *li,double *const *lv,
+    const int *uc,int *const *ui,double *const *uv,const double *diagonal,
+    const int *perm,const int *colperm,const double *row_scale,const double *col_scale)
+{
+    return lis_opencl_ilu_setup_packed(s,n,lc,li,lv,uc,ui,uv,diagonal,perm,colperm,
+                                      row_scale,col_scale,NULL,NULL,NULL,NULL,NULL,NULL);
+}
+
 static inline int lis_opencl_ilu_map(lis_opencl_state *s,int n,int scatter,
     cl_mem map,cl_mem scale,cl_mem x,cl_mem y)
 {
@@ -1368,13 +1413,16 @@ static inline int lis_opencl_ilu_apply(lis_opencl_state *s,int n,cl_mem r,cl_mem
     } else if(!lis_opencl_vec_copy(s,n,r,x)) return 0;
     for(upper=0;upper<2;++upper) {
         lis_opencl_tri *t=&p->tri[upper];
+        cl_int mode=t->mode;
         if(s->cl.clSetKernelArg(k,1,sizeof(upper),&upper)!=CL_SUCCESS ||
            s->cl.clSetKernelArg(k,2,sizeof(t->order),&t->order)!=CL_SUCCESS ||
            s->cl.clSetKernelArg(k,3,sizeof(t->ptr),&t->ptr)!=CL_SUCCESS ||
            s->cl.clSetKernelArg(k,4,sizeof(t->idx),&t->idx)!=CL_SUCCESS ||
            s->cl.clSetKernelArg(k,5,sizeof(t->val),&t->val)!=CL_SUCCESS ||
            s->cl.clSetKernelArg(k,6,sizeof(p->diag),&p->diag)!=CL_SUCCESS ||
-           s->cl.clSetKernelArg(k,7,sizeof(x),&x)!=CL_SUCCESS) return 0;
+           s->cl.clSetKernelArg(k,7,sizeof(x),&x)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,8,sizeof(mode),&mode)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,9,sizeof(t->scale),&t->scale)!=CL_SUCCESS) return 0;
         for(l=0;l<t->levels;++l) {
             first=t->offset[l];
             global=(size_t)(t->offset[l+1]-t->offset[l]);
