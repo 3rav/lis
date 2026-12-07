@@ -28,7 +28,7 @@ LTCOMPILE = $(LIBTOOL) --mode=compile --tag=CC $(CC) $(AMDEFS) $(DEFS) \
 	$(AM_CFLAGS) $(CFLAGS)
 
 noinst_HEADERS = lis_matvec_opencl.h lis_opencl_loader.h \
-                 lis_opencl_mfamg_view.h lis_opencl_mfamg.h
+                 lis_opencl_mfamg_view.h lis_opencl_mfamg.h lis_opencl_mpi.h
 if ENABLE_OPENCL
 AM_CPPFLAGS = -I$(srcdir)/opencl_headers
 endif
