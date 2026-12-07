@@ -447,3 +447,11 @@ grouped/adaptive elasticity, block and recycled loads, and explicit
 memory/iteration policies. The 11 C workflows and one Python policy
 require the integrated native extensions (#295–297) and are tested
 separately from the existing 26 + 7 quickstart catalogue.
+
+## Multiphysics and nonlinear continuation (experimental)
+
+See [MULTIPHYSICS.md](MULTIPHYSICS.md) for eight explicit field-split,
+Schur, harmonic, spectral and sensitivity procedures. See [ARC_LENGTH.md](ARC_LENGTH.md)
+for spherical and plane pseudo-arclength continuation with an augmented
+Newton system, limit-point regression and adaptive cutback. Both drivers
+are application-side examples requiring the integrated native APIs.
