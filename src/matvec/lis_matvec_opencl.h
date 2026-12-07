@@ -41,6 +41,22 @@ static const char lis_opencl_csr_source[] =
     "    sum += val[j] * x[idx[j]];\n"
     "  y[row] = sum;\n"
     "}\n"
+    "/* One work-group per row, cooperative reduction for long rows. */\n"
+    "__kernel void csr_spmv_group(const int n, __global const int *ptr,\n"
+    "  __global const int *idx, __global const double *val,\n"
+    "  __global const double *x, __global double *y, __local double *tmp) {\n"
+    "  size_t row=get_group_id(0), lane=get_local_id(0), width=get_local_size(0);\n"
+    "  if(row >= (size_t)n) return;\n"
+    "  size_t start=(size_t)ptr[row], end=(size_t)ptr[row+1];\n"
+    "  double sum=0.0;\n"
+    "  for(size_t j=start+lane;j<end;j+=width) sum+=val[j]*x[idx[j]];\n"
+    "  tmp[lane]=sum; barrier(CLK_LOCAL_MEM_FENCE);\n"
+    "  for(size_t step=width/2;step>0;step/=2) {\n"
+    "    if(lane<step) tmp[lane]+=tmp[lane+step];\n"
+    "    barrier(CLK_LOCAL_MEM_FENCE);\n"
+    "  }\n"
+    "  if(lane==0) y[row]=tmp[0];\n"
+    "}\n"
     "/* Native LIS FP64 BLAS primitives. All operands remain on the device. */\n"
     "__kernel void lis_vec_update(const int n, const int mode, const double a,\n"
     "                             __global const double *x, __global double *y) {\n"
@@ -393,7 +409,10 @@ typedef struct {
     cl_context context;
     cl_command_queue queue;
     cl_program program;
-    cl_kernel kernel;
+    cl_kernel kernel, spmv_group;
+    size_t spmv_local;
+    int spmv_policy, spmv_group_checked;
+    size_t spmv_scalar_calls, spmv_group_calls;
     cl_kernel vec_update, vec_reduce, jacobi;
     cl_mem reduction[2];
     size_t reduction_bytes, reduction_local;
@@ -461,6 +480,7 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
     if (s->jacobi) s->cl.clReleaseKernel(s->jacobi);
     if (s->vec_update) s->cl.clReleaseKernel(s->vec_update);
     if (s->vec_reduce) s->cl.clReleaseKernel(s->vec_reduce);
+    if (s->spmv_group) s->cl.clReleaseKernel(s->spmv_group);
     if (s->kernel) s->cl.clReleaseKernel(s->kernel);
     if (s->program) s->cl.clReleaseProgram(s->program);
     if (s->queue) s->cl.clReleaseCommandQueue(s->queue);
@@ -479,7 +499,18 @@ static int lis_opencl_state_init(lis_opencl_state *s)
     const char *source = lis_opencl_csr_source;
     const char *option;
     if (s->disabled) return 0;
-    if (s->context) return 1;
+    if (s->context) return s->queue && s->program && s->kernel;
+    {
+        const char *policy=getenv("LIS_OPENCL_SPMV");
+        /* Scalar remains the default until real hardware tuning is available. */
+        s->spmv_policy=0;
+        if(policy && !strcmp(policy,"group")) s->spmv_policy=1;
+        else if(policy && !strcmp(policy,"auto")) s->spmv_policy=2;
+        else if(policy && strcmp(policy,"scalar")) {
+            if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: invalid SpMV policy\n");
+            return 0;
+        }
+    }
     if (!lis_cl_load(&s->cl)) {
         if (lis_opencl_verbose()) fprintf(stderr, "LIS OpenCL: runtime unavailable\n");
         return 0;
@@ -583,12 +614,55 @@ static int lis_opencl_upload_matrix(lis_opencl_state *s, int slot,
  * uploaded a valid CSR matrix into slots 0..2. Vectors are distinct buffers
  * in this context, each containing at least n doubles. No host transfer.
  */
+/* Pick a power-of-two local size within the kernel, dimension and
+ * local-memory limits. No vendor-specific subgroup assumption. */
+static inline size_t lis_opencl_local_width(lis_opencl_state *s,cl_kernel kernel,size_t cap)
+{
+    size_t maximum,local=1,*items=NULL;
+    cl_uint dims;
+    cl_ulong memory,used;
+    cl_int err;
+    if(s->cl.clGetKernelWorkGroupInfo(kernel,s->device,CL_KERNEL_WORK_GROUP_SIZE,
+          sizeof(maximum),&maximum,NULL)!=CL_SUCCESS || !maximum ||
+       s->cl.clGetDeviceInfo(s->device,CL_DEVICE_MAX_WORK_ITEM_DIMENSIONS,
+          sizeof(dims),&dims,NULL)!=CL_SUCCESS || !dims ||
+       (size_t)dims>(size_t)-1/sizeof(*items) ||
+       s->cl.clGetDeviceInfo(s->device,CL_DEVICE_LOCAL_MEM_SIZE,
+          sizeof(memory),&memory,NULL)!=CL_SUCCESS ||
+       s->cl.clGetKernelWorkGroupInfo(kernel,s->device,CL_KERNEL_LOCAL_MEM_SIZE,
+          sizeof(used),&used,NULL)!=CL_SUCCESS || used>=memory)
+        return 0;
+    items=malloc((size_t)dims*sizeof(*items));
+    if(!items) return 0;
+    err=s->cl.clGetDeviceInfo(s->device,CL_DEVICE_MAX_WORK_ITEM_SIZES,
+                                (size_t)dims*sizeof(*items),items,NULL);
+    if(err==CL_SUCCESS && items[0]<maximum) maximum=items[0];
+    free(items);
+    if(err!=CL_SUCCESS || !maximum || memory-used<sizeof(cl_double)) return 0;
+    if((memory-used)/sizeof(cl_double)<maximum)
+        maximum=(size_t)((memory-used)/sizeof(cl_double));
+    while(local<=cap/2 && local<=maximum/2) local*=2;
+    return local;
+}
+
+static inline int lis_opencl_spmv_group_init(lis_opencl_state *s)
+{
+    cl_int err;
+    if(s->spmv_group_checked) return s->spmv_local>=2;
+    s->spmv_group_checked=1;
+    s->spmv_group=s->cl.clCreateKernel(s->program,"csr_spmv_group",&err);
+    if(err!=CL_SUCCESS || !s->spmv_group) return 0;
+    s->spmv_local=lis_opencl_local_width(s,s->spmv_group,128);
+    return s->spmv_local>=2;
+}
+
 static inline int lis_opencl_spmv_device(lis_opencl_state *s, int n,
                                          cl_mem x, cl_mem y)
 {
     cl_int rows = (cl_int)n;
-    size_t global;
-    int i;
+    size_t global, local=0;
+    cl_kernel kernel;
+    int i, group=0;
     if (!s || s->disabled || n <= 0 || !x || !y || x == y ||
         !s->kernel || !s->queue ||
         (size_t)n >= (size_t)-1 / sizeof(cl_int) ||
@@ -596,18 +670,31 @@ static inline int lis_opencl_spmv_device(lis_opencl_state *s, int n,
         return 0;
     for (i = 0; i < 3; ++i)
         if (!s->buffers[i] || !s->valid[i]) return 0;
-    if (s->cl.clSetKernelArg(s->kernel, 0, sizeof(rows), &rows) != CL_SUCCESS)
+    /* In auto mode use a conservative mean-row-length threshold; no speedup is assumed. */
+    if(s->spmv_policy==1 || (s->spmv_policy==2 &&
+       s->sizes[1]/sizeof(cl_int)/(size_t)n>=64)) {
+        if(lis_opencl_spmv_group_init(s) && (size_t)n<=(size_t)-1/s->spmv_local) {
+            group=1; local=s->spmv_local;
+        } else if(s->spmv_policy==1) return 0;
+    }
+    kernel=group?s->spmv_group:s->kernel;
+    if (s->cl.clSetKernelArg(kernel, 0, sizeof(rows), &rows) != CL_SUCCESS)
         return 0;
     for (i = 0; i < 3; ++i)
-        if (s->cl.clSetKernelArg(s->kernel, (cl_uint)i + 1,
+        if (s->cl.clSetKernelArg(kernel, (cl_uint)i + 1,
                                  sizeof(cl_mem), &s->buffers[i]) != CL_SUCCESS)
             return 0;
-    if (s->cl.clSetKernelArg(s->kernel, 4, sizeof(x), &x) != CL_SUCCESS ||
-        s->cl.clSetKernelArg(s->kernel, 5, sizeof(y), &y) != CL_SUCCESS)
+    if (s->cl.clSetKernelArg(kernel, 4, sizeof(x), &x) != CL_SUCCESS ||
+        s->cl.clSetKernelArg(kernel, 5, sizeof(y), &y) != CL_SUCCESS)
         return 0;
-    global = (size_t)n;
-    return s->cl.clEnqueueNDRangeKernel(s->queue, s->kernel, 1, NULL, &global,
-                                        NULL, 0, NULL, NULL) == CL_SUCCESS;
+    global=(size_t)n*(group?local:1);
+    if(group && s->cl.clSetKernelArg(kernel,6,local*sizeof(cl_double),NULL)!=CL_SUCCESS)
+        return 0;
+    if(s->cl.clEnqueueNDRangeKernel(s->queue,kernel,1,NULL,&global,
+                      group?&local:NULL,0,NULL,NULL)!=CL_SUCCESS) return 0;
+    if(group) ++s->spmv_group_calls;
+    else ++s->spmv_scalar_calls;
+    return 1;
 }
 
 /* Requires valid unsplit local CSR (zero-based indices, n rows, np columns).
@@ -716,29 +803,13 @@ static inline int lis_opencl_vec_axpy(lis_opencl_state *s, int n, double a,
 static inline int lis_opencl_reduction_init(lis_opencl_state *s)
 {
     cl_int err;
-    cl_uint dims;
-    size_t maximum, local = 1, *items;
-    if (s->reduction_local) return 1;
-    if (!s->vec_reduce) {
-        s->vec_reduce = s->cl.clCreateKernel(s->program, "lis_vec_reduce", &err);
-        if (err != CL_SUCCESS || !s->vec_reduce) return 0;
+    if(s->reduction_local) return 1;
+    if(!s->vec_reduce) {
+        s->vec_reduce=s->cl.clCreateKernel(s->program,"lis_vec_reduce",&err);
+        if(err!=CL_SUCCESS || !s->vec_reduce) return 0;
     }
-    if (s->cl.clGetKernelWorkGroupInfo(s->vec_reduce, s->device,
-            CL_KERNEL_WORK_GROUP_SIZE, sizeof(maximum), &maximum, NULL) != CL_SUCCESS ||
-        !maximum ||
-        s->cl.clGetDeviceInfo(s->device, CL_DEVICE_MAX_WORK_ITEM_DIMENSIONS,
-            sizeof(dims), &dims, NULL) != CL_SUCCESS ||
-        !dims || (size_t)dims > (size_t)-1 / sizeof(*items)) return 0;
-    items = malloc((size_t)dims * sizeof(*items));
-    if (!items) return 0;
-    err = s->cl.clGetDeviceInfo(s->device, CL_DEVICE_MAX_WORK_ITEM_SIZES,
-                                (size_t)dims * sizeof(*items), items, NULL);
-    if (err == CL_SUCCESS && items[0] < maximum) maximum = items[0];
-    free(items);
-    if (err != CL_SUCCESS || !maximum) return 0;
-    while (local < 128 && local <= maximum / 2) local *= 2;
-    s->reduction_local = local;
-    return 1;
+    s->reduction_local=lis_opencl_local_width(s,s->vec_reduce,128);
+    return s->reduction_local!=0;
 }
 
 static inline int lis_opencl_reduction_reserve(lis_opencl_state *s, size_t groups)
