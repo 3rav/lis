@@ -541,7 +541,7 @@ static int lis_opencl_device_ordinal(long *ordinal)
     return !errno && !*end && *ordinal>=0;
 }
 
-static lis_opencl_device lis_opencl_select_gpu(const lis_cl_api *cl)
+static lis_opencl_device lis_opencl_select_gpu_ordinal(const lis_cl_api *cl,long requested)
 {
     cl_uint np = 0, nd = 0, i, j;
     cl_platform_id *platforms = NULL;
@@ -559,7 +559,8 @@ static lis_opencl_device lis_opencl_select_gpu(const lis_cl_api *cl)
     int minimum = lis_opencl_minimum(), api, language;
     long ordinal, seen=0;
     if (!cl->handle) return selected;
-    if (!lis_opencl_device_ordinal(&ordinal)) {
+    ordinal=requested;
+    if (requested==-2 && !lis_opencl_device_ordinal(&ordinal)) {
         if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: invalid device selection\n");
         return selected;
     }
@@ -630,6 +631,11 @@ static lis_opencl_device lis_opencl_select_gpu(const lis_cl_api *cl)
 done:
     free(platforms);
     return selected;
+}
+
+static lis_opencl_device lis_opencl_select_gpu(const lis_cl_api *cl)
+{
+    return lis_opencl_select_gpu_ordinal(cl,-2);
 }
 
 typedef struct {
@@ -834,7 +840,7 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
     memset(s, 0, sizeof(*s));
 }
 
-static int lis_opencl_state_init(lis_opencl_state *s)
+static int lis_opencl_state_init_ordinal(lis_opencl_state *s,long requested)
 {
     lis_opencl_device selected;
     cl_device_id device;
@@ -864,7 +870,7 @@ static int lis_opencl_state_init(lis_opencl_state *s)
         if (lis_opencl_verbose()) fprintf(stderr, "LIS OpenCL: runtime unavailable\n");
         return 0;
     }
-    selected = lis_opencl_select_gpu(&s->cl);
+    selected = lis_opencl_select_gpu_ordinal(&s->cl,requested);
     device = selected.device;
     if (!device) return 0;
     s->device = device;
@@ -910,6 +916,11 @@ static int lis_opencl_state_init(lis_opencl_state *s)
     }
     s->kernel = s->cl.clCreateKernel(s->program, "csr_spmv", &err);
     return err == CL_SUCCESS && s->kernel != NULL;
+}
+
+static int lis_opencl_state_init(lis_opencl_state *s)
+{
+    return lis_opencl_state_init_ordinal(s,-2);
 }
 
 static int lis_opencl_reserve(lis_opencl_state *s, int slot, size_t bytes)
