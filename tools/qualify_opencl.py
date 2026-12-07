@@ -109,7 +109,7 @@ def main():
     count = 7 if args.half else 6
     expected = {"CG": 2, "BiCGSTAB": count, "GMRES": count, "FGMRES": count}
     for mode in ("scalar", "group"):
-        log = run("native-" + mode, native, settings={"LIS_OPENCL_SPMV": mode}, expect_gpu=True)
+        log = run("native-" + mode, native, more=("--require-resident",), settings={"LIS_OPENCL_SPMV": mode}, expect_gpu=True)
         for method, cases in expected.items():
             found = len(re.findall(r"^LIS OpenCL: resident " + method + r" certified in \d+ iterations", log, re.M))
             if found != cases:
