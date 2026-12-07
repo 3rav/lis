@@ -1,6 +1,6 @@
 /* Private implementation, included after OpenCL state and BLAS helpers.
  * Supported native hierarchy: scalar/multivector aggregates, FP64 weighted/block Jacobi,
- * assembled CSR levels and the existing small CPU dense coarse solve.
+ * assembled CSR levels and native small dense coarse LU on device.
  */
 #ifndef LIS_OPENCL_MFAMG_H
 #define LIS_OPENCL_MFAMG_H
@@ -125,6 +125,83 @@ static inline int lis_opencl_amg_block_setup(lis_opencl_state *s,
     return l->block_lu && l->block_pivots && l->block_valid;
 }
 
+/* Prefer device LU when native factors are valid and nonsingular.
+ * A zero U diagonal is the native trigger for rank-revealing CPU solve;
+ * never reinterpret it as an ordinary triangular solve. */
+static inline int lis_opencl_amg_coarse_setup(lis_opencl_state *s,
+    const lis_opencl_mfamg_view *v,int n)
+{
+    lis_opencl_amg *p=&s->amg;
+    const char *policy=getenv("LIS_OPENCL_MFAMG_COARSE");
+    int i,j,nonsingular=1;
+    cl_int err,zero=0;
+    if(n<=0 || n>64) return 0;
+    if(policy && strcmp(policy,"auto") && strcmp(policy,"cpu") && strcmp(policy,"gpu"))
+        return 0;
+    if(!v->coarse_lu || !v->coarse_pivots) nonsingular=0;
+    else for(i=0;i<n;++i) {
+        if(v->coarse_pivots[i]<0 || v->coarse_pivots[i]>=n) return 0;
+        for(j=0;j<n;++j) {
+            double a=v->coarse_lu[i*n+j];
+            if(!isfinite(a)) return 0;
+            if(i==j && a==0) nonsingular=0;
+        }
+    }
+    if(nonsingular && (!policy || strcmp(policy,"cpu"))) {
+        p->coarse_lu=lis_opencl_const_buffer(s,(size_t)n*n*sizeof(double),v->coarse_lu);
+        p->coarse_pivots=lis_opencl_const_buffer(s,(size_t)n*sizeof(int),v->coarse_pivots);
+        p->coarse_failed=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,
+                                             sizeof(zero),&zero,&err);
+        if(err!=CL_SUCCESS || !p->coarse_failed || !p->coarse_lu || !p->coarse_pivots) return 0;
+        p->coarse_kernel=s->cl.clCreateKernel(s->program,"lis_amg_coarse_lu",&err);
+        return err==CL_SUCCESS && p->coarse_kernel;
+    }
+    if(policy && !strcmp(policy,"gpu")) return 0;
+    if(!p->coarse || !p->context) return 0;
+    p->coarse_rhs=malloc((size_t)n*sizeof(double));
+    p->coarse_x=malloc((size_t)n*sizeof(double));
+    return p->coarse_rhs && p->coarse_x;
+}
+
+/* Called only at final Krylov certification, not per V-cycle. */
+static inline int lis_opencl_amg_coarse_ok(lis_opencl_state *s)
+{
+    cl_int failed=0;
+    if(!s->amg.coarse_kernel) return 1;
+    return s->cl.clEnqueueReadBuffer(s->queue,s->amg.coarse_failed,CL_TRUE,0,
+                                    sizeof(failed),&failed,0,NULL,NULL)==CL_SUCCESS && !failed;
+}
+
+static inline int lis_opencl_amg_coarse_apply(lis_opencl_state *s,lis_opencl_amg_level *l)
+{
+    lis_opencl_amg *p=&s->amg;
+    cl_int n=l->n;
+    size_t one=1,bytes=(size_t)n*sizeof(double);
+    int j;
+    if(p->coarse_kernel) {
+        cl_kernel k=p->coarse_kernel;
+        if(s->cl.clSetKernelArg(k,0,sizeof(n),&n)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,1,sizeof(p->coarse_lu),&p->coarse_lu)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,2,sizeof(p->coarse_pivots),&p->coarse_pivots)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,3,sizeof(l->rhs),&l->rhs)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,4,sizeof(l->x),&l->x)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,5,sizeof(p->coarse_failed),&p->coarse_failed)!=CL_SUCCESS ||
+           s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&one,&one,0,NULL,NULL)!=CL_SUCCESS)
+            return 0;
+        ++p->coarse_gpu_calls;
+        return 1;
+    }
+    if(!p->coarse || !p->coarse_rhs || !p->coarse_x ||
+       s->cl.clEnqueueReadBuffer(s->queue,l->rhs,CL_TRUE,0,bytes,p->coarse_rhs,
+                                 0,NULL,NULL)!=CL_SUCCESS ||
+       !p->coarse(p->context,p->coarse_rhs,p->coarse_x)) return 0;
+    for(j=0;j<n;++j) if(!isfinite(p->coarse_x[j])) return 0;
+    if(s->cl.clEnqueueWriteBuffer(s->queue,l->x,CL_TRUE,0,bytes,p->coarse_x,
+                                  0,NULL,NULL)!=CL_SUCCESS) return 0;
+    ++p->coarse_cpu_calls;
+    return 1;
+}
+
 static inline int lis_opencl_amg_setup(lis_opencl_state *s,
                                       const lis_opencl_mfamg_view *v)
 {
@@ -133,8 +210,8 @@ static inline int lis_opencl_amg_setup(lis_opencl_state *s,
     int i,k,ok=0;
     size_t bytes;
     if(!v || v->nlevels<2 || v->nlevels>LIS_OPENCL_MFAMG_MAX_LEVELS ||
-       v->smooth_steps<1 || v->smooth_steps>3 || !v->coarse ||
-       !v->context || p->ready || !lis_opencl_state_init(s)) return 0;
+       v->smooth_steps<1 || v->smooth_steps>3 || p->ready ||
+       !lis_opencl_state_init(s)) return 0;
     p->nlevels=v->nlevels; p->smooth_steps=v->smooth_steps;
     p->coarse=v->coarse; p->context=v->context;
     p->smooth=s->cl.clCreateKernel(s->program,"lis_amg_smooth",&err);
@@ -157,8 +234,7 @@ static inline int lis_opencl_amg_setup(lis_opencl_state *s,
             if(err!=CL_SUCCESS || !l->x) goto done;
         }
         if(k==v->nlevels-1) {
-            p->coarse_rhs=malloc(bytes);p->coarse_x=malloc(bytes);
-            if(!p->coarse_rhs || !p->coarse_x) goto done;
+            if(!lis_opencl_amg_coarse_setup(s,v,a->n)) goto done;
             break;
         }
         if(a->nc<=0 || a->nc>=a->n || a->nc!=v->level[k+1].n ||
@@ -249,7 +325,7 @@ static inline int lis_opencl_amg_apply(lis_opencl_state *s,int n,cl_mem input,cl
     cl_mem b,x;
     cl_kernel k;
     cl_int rows,packed;
-    size_t global,bytes;
+    size_t global;
     int i,j;
     if(!p->ready || p->level[0].n!=n || !input || !output || input==output) return 0;
     for(i=0;i<p->nlevels-1;++i) {
@@ -270,13 +346,7 @@ static inline int lis_opencl_amg_apply(lis_opencl_state *s,int n,cl_mem input,cl
            s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&global,NULL,0,NULL,NULL)!=CL_SUCCESS)
             return 0;
     }
-    l=&p->level[p->nlevels-1];bytes=(size_t)l->n*sizeof(double);
-    if(s->cl.clEnqueueReadBuffer(s->queue,l->rhs,CL_TRUE,0,bytes,p->coarse_rhs,
-                                 0,NULL,NULL)!=CL_SUCCESS ||
-       !p->coarse(p->context,p->coarse_rhs,p->coarse_x)) return 0;
-    for(j=0;j<l->n;++j) if(!isfinite(p->coarse_x[j])) return 0;
-    if(s->cl.clEnqueueWriteBuffer(s->queue,l->x,CL_TRUE,0,bytes,p->coarse_x,
-                                  0,NULL,NULL)!=CL_SUCCESS) return 0;
+    if(!lis_opencl_amg_coarse_apply(s,&p->level[p->nlevels-1])) return 0;
     for(i=p->nlevels-2;i>=0;--i) {
         l=&p->level[i];next=&p->level[i+1];
         b=i?l->rhs:input;x=i?l->x:output;
