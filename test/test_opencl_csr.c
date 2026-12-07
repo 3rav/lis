@@ -1,5 +1,6 @@
 /* GPU correctness and transfer-reuse regression. Exit 77 = no FP64 GPU. */
 #include "../src/matvec/lis_matvec_opencl.h"
+#include "../src/matvec/lis_opencl_multigpu.h"
 #include <stdio.h>
 #include <math.h>
 
@@ -897,6 +898,26 @@ done:
     return ok;
 }
 
+static int test_multi_policy(void)
+{
+    long ord[LIS_OPENCL_MULTI_LIMIT];
+    int n,c,k,lo,hi;
+    if(lis_opencl_multi_parse("0,2,1",ord)!=3 || ord[0]!=0 || ord[1]!=2 || ord[2]!=1 ||
+       lis_opencl_multi_parse("0,0",ord) || lis_opencl_multi_parse("0,",ord) ||
+       lis_opencl_multi_parse("-1,2",ord) || lis_opencl_multi_parse("0",ord)) return 0;
+    for(n=2;n<128;++n) for(c=2;c<=n && c<=16;++c) {
+        lo=0;
+        for(k=0;k<c;++k) {
+            hi=lis_opencl_multi_boundary(n,c,k+1);
+            if(lis_opencl_multi_boundary(n,c,k)!=lo || hi<=lo ||
+               hi-lo<n/c || hi-lo>n/c+1) return 0;
+            lo=hi;
+        }
+        if(lo!=n) return 0;
+    }
+    return lis_opencl_multi_boundary(INT_MAX,16,16)==INT_MAX;
+}
+
 int main(int argc, char **argv)
 {
     int ptr[] = {0, 2, 2, 4, 5};
@@ -946,6 +967,7 @@ int main(int argc, char **argv)
     CHECK(isinf(lis_opencl_half_value(0x7c00)));
     CHECK(isnan(lis_opencl_half_value(0x7e00)));
     CHECK(test_command_policy());
+    CHECK(test_multi_policy());
     CHECK(test_ilu_record_policy());
     puts("PASS: OpenCL language selection policy and binary16 decoding");
     puts("PASS: command-buffer sync chain and event policy (mock)");
