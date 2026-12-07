@@ -103,6 +103,10 @@ static void lis_opencl_report_spmv(const lis_opencl_state *state)
         fprintf(stderr,"LIS OpenCL: ILU storage %s L=%zu U=%zu bytes (values only)\n",fmt,
             state->ilu.tri[0].coeff_bytes,state->ilu.tri[1].coeff_bytes);
     }
+    if(lis_opencl_verbose() && state->ilu.cmd_policy)
+        fprintf(stderr,"LIS OpenCL: ILU command buffer records=%zu replays=%zu kernels=%zu fallback=%zu busy=%zu\n",
+            state->ilu.cmd_records,state->ilu.cmd_replays,state->ilu.cmd_kernels,
+            state->ilu.cmd_fallbacks,state->ilu.cmd_busy);
     if(lis_opencl_verbose() && state->amg.cmd_policy)
         fprintf(stderr,"LIS OpenCL: MFAMG command buffer records=%zu replays=%zu kernels=%zu fallback=%zu busy=%zu\n",
             state->amg.cmd_records,state->amg.cmd_replays,state->amg.cmd_kernels,
