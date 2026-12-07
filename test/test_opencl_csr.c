@@ -86,25 +86,42 @@ done:
 }
 
 /* A failed GPU trial is transactional, including its reported metadata. */
-static int test_resident_cg(lis_opencl_state *s)
+static int test_resident_krylov(lis_opencl_state *s)
 {
     const int ptr[] = {0, 2, 5, 7};
     const int idx[] = {0, 1, 0, 1, 2, 1, 2};
-    const double val[] = {4, -1, -1, 4, -1, -1, 3};
-    const double b[] = {2, 4, 7}, exact[] = {1, 2, 3};
+    const double spd[] = {4, -1, -1, 4, -1, -1, 3};
+    const double nonsym[] = {4, -2, 1, 4, -1, -1, 3};
+    const double b[] = {2, 4, 7}, b2[] = {0, 6, 7}, exact[] = {1, 2, 3};
     const double initial[] = {0.5, 0.5, 0.5};
-    const double r0[] = {0.5, 3, 6};
-    double x[3], residual = 99.0, bnrm = 1.0 / sqrt(69.0);
-    int iter = -1;
-    memcpy(x, initial, sizeof(x));
-    if (lis_opencl_cg_trial(s, 3, 7, ptr, idx, val, b, r0,
-            x, bnrm, 1e-12, 1, &iter, &residual) ||
-        memcmp(x, initial, sizeof(x)) || iter != -1 || residual != 99.0)
-        return 0;
-    if (!lis_opencl_cg_trial(s, 3, 7, ptr, idx, val, b, r0,
-            x, bnrm, 1e-12, 20, &iter, &residual) ||
-        iter < 1 || iter > 20 || !(residual <= 1e-12) ||
-        !matches(x, exact, 3))
+    const double r0[] = {0.5, 3, 6}, r2[] = {-1, 4, 6};
+    const double diag[] = {0.25, 0.25, 1.0/3.0};
+    const double bad_diag[] = {0.25, -0.25, 1.0/3.0};
+    double x[3], residual, bnrm;
+    int iter, method, pc;
+    for (method=0;method<2;++method) {
+        const double *a=method?nonsym:spd, *rhs=method?b2:b;
+        const double *r=method?r2:r0;
+        bnrm=1.0/hypot(hypot(rhs[0],rhs[1]),rhs[2]);
+        for (pc=0;pc<2;++pc) {
+            const double *d=pc?diag:NULL;
+            memcpy(x,initial,sizeof(x));
+            iter=-1; residual=99;
+            if (lis_opencl_krylov_trial(s,method,3,7,ptr,idx,a,rhs,r,d,
+                   x,bnrm,1e-12,1,&iter,&residual) ||
+                memcmp(x,initial,sizeof(x)) || iter!=-1 || residual!=99)
+                return 0;
+            if (!lis_opencl_krylov_trial(s,method,3,7,ptr,idx,a,rhs,r,d,
+                   x,bnrm,1e-12,20,&iter,&residual) ||
+                iter<1 || iter>20 || !(residual<=1e-12) ||
+                !matches(x,exact,3)) return 0;
+        }
+    }
+    memcpy(x,initial,sizeof(x));
+    iter=-1; residual=99;
+    if (lis_opencl_krylov_trial(s,0,3,7,ptr,idx,spd,b,r0,bad_diag,
+            x,1,1e-12,20,&iter,&residual) ||
+        memcmp(x,initial,sizeof(x)) || iter!=-1 || residual!=99)
         return 0;
     return 1;
 }
@@ -216,7 +233,7 @@ int main(int argc, char **argv)
     CHECK(matches(y, exp2, 2));
     CHECK(s.matrix_uploads == 9);
     CHECK(test_device_blas(&s));
-    CHECK(test_resident_cg(&s));
+    CHECK(test_resident_krylov(&s));
     rc = 0;
     puts("PASS: OpenCL CSR SpMV, matrix transfer reuse and native FP64 BLAS");
 done:
