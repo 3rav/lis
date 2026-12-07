@@ -206,6 +206,13 @@ static lis_opencl_device lis_opencl_select_gpu(const lis_cl_api *cl)
     cl_platform_id *platforms = NULL;
     cl_device_id *devices = NULL;
     lis_opencl_device selected = {0};
+    /* CI-only build flag: use a CPU OpenCL device to exercise actual kernels
+     * on hosted runners. Production builds always select a GPU. */
+#ifdef LIS_OPENCL_TEST_CPU_DEVICE
+    const cl_device_type device_type = CL_DEVICE_TYPE_CPU;
+#else
+    const cl_device_type device_type = CL_DEVICE_TYPE_GPU;
+#endif
     cl_device_fp_config fp64;
     cl_bool available, compiler;
     int minimum = lis_opencl_minimum(), api, language;
@@ -226,7 +233,7 @@ static lis_opencl_device lis_opencl_select_gpu(const lis_cl_api *cl)
         goto done;
 
     for (i = 0; i < np; ++i) {
-        if (cl->clGetDeviceIDs(platforms[i], CL_DEVICE_TYPE_GPU, 0,
+        if (cl->clGetDeviceIDs(platforms[i], device_type, 0,
                            NULL, &nd) != CL_SUCCESS || !nd)
             continue;
         if ((size_t)nd > (size_t)-1 / sizeof(*devices))
@@ -234,7 +241,7 @@ static lis_opencl_device lis_opencl_select_gpu(const lis_cl_api *cl)
         devices = malloc((size_t)nd * sizeof(*devices));
         if (!devices)
             break;
-        if (cl->clGetDeviceIDs(platforms[i], CL_DEVICE_TYPE_GPU,
+        if (cl->clGetDeviceIDs(platforms[i], device_type,
                            nd, devices, NULL) == CL_SUCCESS) {
             for (j = 0; j < nd; ++j) {
                 if (cl->clGetDeviceInfo(devices[j], CL_DEVICE_AVAILABLE,
