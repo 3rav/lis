@@ -13,6 +13,10 @@ typedef struct {
     int aggregate_count;
     const int *aggregate_rank, *aggregate_offset, *prolong_row_ptr;
     const uint16_t *diagonal_half, *prolong_half;
+    int block_size, block_count;
+    const double *block_lu;
+    const uint16_t *block_lu_half;
+    const int *block_pivots, *block_valid;
     double omega;
 } lis_opencl_mfamg_level_view;
 typedef int (*lis_opencl_mfamg_coarse_fn)(void *,const double *,double *);
