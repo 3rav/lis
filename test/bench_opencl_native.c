@@ -39,6 +39,7 @@ int main(int argc,char **argv)
            lis_matrix_convert(A,csr)) goto done;
         lis_matrix_destroy(A); A=csr; csr=NULL;
     }
+    if(A->is_splited || A->n!=A->np || !A->ptr) goto done;
     lis_vector_destroy(b);b=NULL;
     lis_vector_destroy(x);x=NULL;
     if(lis_vector_duplicate(A,&x)) goto done;
