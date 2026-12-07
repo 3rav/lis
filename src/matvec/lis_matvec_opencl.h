@@ -23,6 +23,7 @@
 #include <limits.h>
 #include <errno.h>
 #include "lis_opencl_loader.h"
+#include "lis_opencl_mfamg_view.h"
 
 static const char lis_opencl_csr_source[] =
     "#ifdef cl_khr_fp64\n"
@@ -95,6 +96,30 @@ static const char lis_opencl_csr_source[] =
     "    if(i>=(size_t)n) return;\n"
     "    if(scatter) y[map[i]]=scale[i]*x[i];\n"
     "    else y[i]=scale[i]*x[map[i]];\n"
+    "}\n"
+    "__kernel void lis_amg_smooth(const int n,const int initial,const double w,\n"
+    "    __global const double *d,__global const double *b,\n"
+    "    __global const double *ax,__global double *x) {\n"
+    "    size_t i=get_global_id(0);\n"
+    "    if(i>=(size_t)n) return;\n"
+    "    if(initial) x[i]=w*b[i]/d[i];\n"
+    "    else x[i]+=w*(b[i]-ax[i])/d[i];\n"
+    "}\n"
+    "__kernel void lis_amg_restrict(const int nc,__global const int *ptr,\n"
+    "    __global const int *rows,__global const double *p,\n"
+    "    __global const double *b,__global const double *ax,__global double *bc) {\n"
+    "    size_t i=get_global_id(0);\n"
+    "    if(i>=(size_t)nc) return;\n"
+    "    double sum=0;\n"
+    "    for(int j=ptr[i];j<ptr[i+1];++j) {\n"
+    "        int row=rows[j]; sum+=p[row]*(b[row]-ax[row]);\n"
+    "    }\n"
+    "    bc[i]=sum;\n"
+    "}\n"
+    "__kernel void lis_amg_prolong(const int n,__global const int *agg,\n"
+    "    __global const double *p,__global const double *xc,__global double *x) {\n"
+    "    size_t i=get_global_id(0);\n"
+    "    if(i<(size_t)n) x[i]+=p[i]*xc[agg[i]];\n"
     "}\n";
 
 /* Language versions are not inferred from the runtime's version string.
@@ -341,6 +366,21 @@ typedef struct {
     int n, ready;
 } lis_opencl_ilu;
 
+typedef struct {
+    int n,nc;
+    double omega;
+    cl_mem ptr,idx,val,diag,agg,prolong,restrict_ptr,restrict_rows;
+    cl_mem rhs,x,ax;
+} lis_opencl_amg_level;
+typedef struct {
+    int ready,nlevels,smooth_steps;
+    lis_opencl_amg_level level[LIS_OPENCL_MFAMG_MAX_LEVELS];
+    cl_kernel smooth,restrict_kernel,prolong;
+    double *coarse_rhs,*coarse_x;
+    void *context;
+    lis_opencl_mfamg_coarse_fn coarse;
+} lis_opencl_amg;
+
 /* Zero-initialize before first use; destroy once at end of the scope.
  * Each state belongs to one calling thread. No borrowed host pointers are
  * retained: byte-for-byte snapshots allow safe reuse even with mutable CSR.
@@ -348,6 +388,7 @@ typedef struct {
 typedef struct {
     lis_cl_api cl;
     lis_opencl_ilu ilu;
+    lis_opencl_amg amg;
     cl_device_id device;
     cl_context context;
     cl_command_queue queue;
@@ -389,11 +430,30 @@ static void lis_opencl_ilu_destroy(lis_opencl_state *s)
     memset(p,0,sizeof(*p));
 }
 
+static void lis_opencl_amg_destroy(lis_opencl_state *s)
+{
+    lis_opencl_amg *p=&s->amg;
+    int i,j;
+    for(i=0;i<p->nlevels;++i) {
+        lis_opencl_amg_level *l=&p->level[i];
+        cl_mem mem[]={l->ptr,l->idx,l->val,l->diag,l->agg,l->prolong,
+            l->restrict_ptr,l->restrict_rows,l->rhs,l->x,l->ax};
+        for(j=0;j<(int)(sizeof(mem)/sizeof(mem[0]));++j)
+            if(mem[j]) s->cl.clReleaseMemObject(mem[j]);
+    }
+    if(p->smooth) s->cl.clReleaseKernel(p->smooth);
+    if(p->restrict_kernel) s->cl.clReleaseKernel(p->restrict_kernel);
+    if(p->prolong) s->cl.clReleaseKernel(p->prolong);
+    free(p->coarse_rhs);free(p->coarse_x);
+    memset(p,0,sizeof(*p));
+}
+
 static void lis_opencl_state_destroy(lis_opencl_state *s)
 {
     int i;
     if (s->queue) s->cl.clFinish(s->queue);
     lis_opencl_ilu_destroy(s);
+    lis_opencl_amg_destroy(s);
     for (i = 0; i < 5; ++i)
         if (s->buffers[i]) s->cl.clReleaseMemObject(s->buffers[i]);
     for (i = 0; i < 2; ++i)
@@ -944,6 +1004,8 @@ static inline int lis_opencl_ilu_apply(lis_opencl_state *s,int n,cl_mem r,cl_mem
     return !p->work || lis_opencl_ilu_map(s,n,1,p->out_map,p->out_scale,x,z);
 }
 
+#include "lis_opencl_mfamg.h"
+
 /* A NULL diagonal denotes identity; otherwise use the exact reciprocal
  * diagonal already owned by LIS, including a deliberately reused precon.
  */
@@ -952,6 +1014,7 @@ static inline int lis_opencl_apply_diag(lis_opencl_state *s, int n,
 {
     cl_int rows = n, err;
     size_t global = (size_t)n;
+    if (s->amg.ready) return lis_opencl_amg_apply(s,n,r,z);
     if (s->ilu.ready) return lis_opencl_ilu_apply(s,n,r,z);
     if (!d) return lis_opencl_vec_copy(s,n,r,z);
     if (!s->jacobi) {
