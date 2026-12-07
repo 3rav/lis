@@ -15637,7 +15637,7 @@ int lis_opencl_mfamg_export(LIS_SOLVER solver,lis_opencl_mfamg_view *v)
     int k;
     if(!solver || !v || !solver->precon || !solver->precon->mfamg) return 0;
     s=solver->precon->mfamg;
-    if(!s->levels || s->nlevels<2 || s->nlevels>LIS_OPENCL_MFAMG_MAX_LEVELS ||
+    if(!s->levels || s->nlevels<1 || s->nlevels>LIS_OPENCL_MFAMG_MAX_LEVELS ||
        (!s->star && !s->sparse_terminal &&
         (!s->coarse || !s->lu || !s->pivots || s->coarse_n<=0 || s->coarse_n>64)) ||
        s->vcycle_smooth_steps<1 || s->vcycle_smooth_steps>3) return 0;
