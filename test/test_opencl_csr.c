@@ -64,7 +64,12 @@ int main(void)
     CHECK(lis_opencl_build_option(312) == NULL);
     puts("PASS: OpenCL language selection policy");
 
-    selected = lis_opencl_select_gpu();
+    if (!lis_cl_load(&s.cl)) {
+        puts("SKIP: OpenCL runtime unavailable");
+        rc = 77;
+        goto done;
+    }
+    selected = lis_opencl_select_gpu(&s.cl);
     if (!selected.device) {
         puts("SKIP: no available OpenCL GPU with FP64, compiler and requested version");
         rc = 77;
