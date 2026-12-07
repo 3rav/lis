@@ -52,6 +52,13 @@
 #endif
 #include "lislib.h"
 
+#if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI) && \
+    !defined(_COMPLEX) && !defined(USE_COMPLEX) && \
+    !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
+#define LIS_OPENCL_CSR_ENABLED
+#include "lis_matvec_opencl.h"
+#endif
+
 void lis_matvec_csr(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
 {
 	LIS_INT	i,j;
@@ -63,6 +70,16 @@ void lis_matvec_csr(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
 	LIS_SCALAR t0;
 
 	n     = A->n;
+#ifdef LIS_OPENCL_CSR_ENABLED
+	/* Opt-in only. A failed offload leaves y untouched for the CPU path. */
+	{
+		const char *enabled = getenv("LIS_OPENCL");
+		if( enabled && strcmp(enabled,"1")==0 && !A->is_splited &&
+		    A->np==n && lis_opencl_csr_spmv(n,A->nnz,A->ptr,
+		                                 A->index,A->value,x,y) )
+			return;
+	}
+#endif
 	if( A->is_splited )
 	{
 		#ifdef _OPENMP
