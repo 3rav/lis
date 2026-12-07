@@ -281,17 +281,17 @@ static int lis_opencl_mpi_krylov_trial(lis_opencl_state *s,LIS_SOLVER solver,LIS
 #endif
         if(!lis_opencl_mpi_vote(h.comm,ok)) goto done;
         if(!method) {
-        ok=lis_opencl_apply_diag(s,n,d,v[R],v[Z]);
-        if(!lis_opencl_mpi_vote(h.comm,ok) ||
-           !lis_opencl_mpi_dot(s,h.comm,n,v[R],v[Z],&rho) || rho<=0) goto done;
-        beta=rho/old;
-        ok=iter==1?lis_opencl_vec_copy(s,n,v[Z],v[P]):
-                   lis_opencl_vec_xpay(s,n,beta,v[Z],v[P]);
-        if(!lis_opencl_mpi_vote(h.comm,ok) ||
-           !lis_opencl_mpi_spmv(s,&h,v[P],v[Q]) ||
-           !lis_opencl_mpi_dot(s,h.comm,n,v[P],v[Q],&pq) || pq<=0) goto done;
-        alpha=rho/pq;
-        ok=lis_opencl_vec_pair(s,n,alpha,v[P],v[Q],v[X],v[R]);
+            ok=lis_opencl_apply_diag(s,n,d,v[R],v[Z]);
+            if(!lis_opencl_mpi_vote(h.comm,ok) ||
+               !lis_opencl_mpi_dot(s,h.comm,n,v[R],v[Z],&rho) || rho<=0) goto done;
+            beta=rho/old;
+            ok=iter==1?lis_opencl_vec_copy(s,n,v[Z],v[P]):
+                       lis_opencl_vec_xpay(s,n,beta,v[Z],v[P]);
+            if(!lis_opencl_mpi_vote(h.comm,ok) ||
+               !lis_opencl_mpi_spmv(s,&h,v[P],v[Q]) ||
+               !lis_opencl_mpi_dot(s,h.comm,n,v[P],v[Q],&pq) || pq<=0) goto done;
+            alpha=rho/pq;
+            ok=lis_opencl_vec_pair(s,n,alpha,v[P],v[Q],v[X],v[R]);
         } else {
             if(!lis_opencl_mpi_dot(s,h.comm,n,v[SHADOW],v[R],&rho) || rho==0) goto done;
             beta=(rho/old)*(alpha/omega);
@@ -397,7 +397,7 @@ static int lis_opencl_mpi_gmres_trial(lis_opencl_state *s,LIS_SOLVER solver,LIS_
     for(i=0;ok && i<n;++i)
         if(A->ptr[i]<0 || A->ptr[i]>A->ptr[i+1] || A->ptr[i+1]>nnz ||
            !isfinite(solver->x->value[i]) || !isfinite(solver->b->value[i]) ||
-           !isfinite(r->value[i]) || (diagonal && (!isfinite(diagonal[i]) || diagonal[i]==0 || 0))) ok=0;
+           !isfinite(r->value[i]) || (diagonal && (!isfinite(diagonal[i]) || diagonal[i]==0))) ok=0;
     for(j=0;ok && j<nnz;++j)
         if(A->index[j]<0 || A->index[j]>=np || !isfinite(A->value[j])) ok=0;
     if(!lis_opencl_mpi_vote(h.comm,ok)) return 0;
