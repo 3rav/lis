@@ -25,5 +25,7 @@ typedef struct {
     lis_opencl_mfamg_level_view level[LIS_OPENCL_MFAMG_MAX_LEVELS];
     void *context;
     lis_opencl_mfamg_coarse_fn coarse;
+    const double *coarse_lu;
+    const int *coarse_pivots;
 } lis_opencl_mfamg_view;
 #endif
