@@ -68,6 +68,7 @@ static const char lis_opencl_csr_source[] =
     "    sum += val[j] * x[idx[j]];\n"
     "  y[row] = sum;\n"
     "}\n"
+    "#ifdef LIS_OPENCL_OPTIONAL_KERNELS\n"
     "/* Scalar CSR and p^T Ap in one pass; keep q for the CG update. */\n"
     "static inline double lis_cg_row_dot(size_t row,__global const int *ptr,\n"
     "    __global const int *idx,__global const double *val,\n"
@@ -123,6 +124,7 @@ static const char lis_opencl_csr_source[] =
     "    }\n"
     "    if(lid==0) out[get_group_id(0)]=tmp[0];\n"
     "}\n"
+    "#endif\n"
     "/* One work-group per row, cooperative reduction for long rows. */\n"
     "__kernel void csr_spmv_group(const int n, __global const int *ptr,\n"
     "  __global const int *idx, __global const double *val,\n"
@@ -182,6 +184,7 @@ static const char lis_opencl_csr_source[] =
     "  size_t i=get_global_id(0);\n"
     "  if(i<(size_t)n) { x[i]+=alpha*p[i]; r[i]-=alpha*q[i]; }\n"
     "}\n"
+    "#ifdef LIS_OPENCL_OPTIONAL_KERNELS\n"
     "__kernel void lis_cg_pair_jacobi(const int n,const double alpha,\n"
     "    __global const double *p,__global const double *q,\n"
     "    __global double *x,__global double *r,\n"
@@ -194,11 +197,13 @@ static const char lis_opencl_csr_source[] =
     "        z[i]=d[i]*ri;\n"
     "    }\n"
     "}\n"
+    "#endif\n"
     "__kernel void lis_bicg_direction(const int n,const double beta,const double omega,\n"
     "  __global const double *r,__global const double *q,__global double *p) {\n"
     "  size_t i=get_global_id(0);\n"
     "  if(i<(size_t)n) p[i]=r[i]+beta*(p[i]-omega*q[i]);\n"
     "}\n"
+    "#ifdef LIS_OPENCL_OPTIONAL_KERNELS\n"
     "__kernel void lis_bicg_direction_jacobi(const int n,const int first,\n"
     "  const double beta,const double omega,__global const double *r,\n"
     "  __global const double *q,__global double *p,\n"
@@ -210,6 +215,7 @@ static const char lis_opencl_csr_source[] =
     "    p[i]=pi; z[i]=d[i]*pi;\n"
     "  }\n"
     "}\n"
+    "#endif\n"
     "/* mode 0: dot products; 1: norm inputs; 2: sum partials; 3: norm partials.\n"
     " * hypot avoids overflow/underflow from squaring large or tiny values.\n"
     " */\n"
@@ -234,6 +240,7 @@ static const char lis_opencl_csr_source[] =
     "    }\n"
     "    if (lid == 0) out[get_group_id(0)] = tmp[0];\n"
     "}\n"
+    "#ifdef LIS_OPENCL_OPTIONAL_KERNELS\n"
     "/* Last MGS projection and the stable first norm pass. */\n"
     "__kernel void lis_axpy_norm(const int n,const double alpha,\n"
     "    __global const double *x,__global double *y,\n"
@@ -303,6 +310,7 @@ static const char lis_opencl_csr_source[] =
     "        w[i]=x;\n"
     "    }\n"
     "}\n"
+    "#endif\n"
     "__kernel void lis_dot_pair(const int n,const int partial,\n"
     "    __global const double *x,__global const double *y,\n"
     "    __global const double *z,__global const double2 *in,\n"
@@ -321,6 +329,7 @@ static const char lis_opencl_csr_source[] =
     "    }\n"
     "    if(lid==0) out[get_group_id(0)]=tmp[0];\n"
     "}\n"
+    "#ifdef LIS_OPENCL_OPTIONAL_KERNELS\n"
     "__kernel void lis_dot_norm(const int n,const int partial,\n"
     "    __global const double *x,__global const double *y,\n"
     "    __global const double *z,__global const double2 *in,\n"
@@ -376,6 +385,7 @@ static const char lis_opencl_csr_source[] =
     "    }\n"
     "    if(lid==0) out[get_group_id(0)]=tmp[0];\n"
     "}\n"
+    "#endif\n"
     "__kernel void lis_jacobi(const int n, __global const double *d,\n"
     "                         __global const double *r, __global double *z) {\n"
     "    size_t i = get_global_id(0);\n"
@@ -407,6 +417,7 @@ static const char lis_opencl_csr_source[] =
     "    for(int j=ptr[i];j<ptr[i+1];++j) t-=lis_ilu_coeff(val,mode,j,e)*x[idx[j]];\n"
     "    x[i]=upper?d[i]*t:t;\n"
     "}\n"
+    "#ifdef LIS_OPENCL_OPTIONAL_KERNELS\n"
     "/* A single work-group processes consecutive independent levels. */\n"
     "__kernel void lis_ilu_batch(const int first,const int upper,\n"
     "    __global const int *order,__global const int *ptr,\n"
@@ -425,6 +436,7 @@ static const char lis_opencl_csr_source[] =
     "        barrier(CLK_GLOBAL_MEM_FENCE);\n"
     "    }\n"
     "}\n"
+    "#endif\n"
     "__kernel void lis_ilu_map(const int n,const int scatter,\n"
     "    __global const int *map,__global const double *scale,\n"
     "    __global const double *x,__global double *y) {\n"
@@ -450,6 +462,7 @@ static const char lis_opencl_csr_source[] =
     "    if(initial) x[i]=w*b[i]/diag;\n"
     "    else x[i]+=w*(b[i]-ax[i])/diag;\n"
     "}\n"
+    "#ifdef LIS_OPENCL_OPTIONAL_KERNELS\n"
     "/* Out-of-place weighted Jacobi: input remains immutable for all rows. */\n"
     "__kernel void lis_amg_smooth_spmv(const int n,const double w,\n"
     "    __global const int *ptr,__global const int *idx,__global const double *val,\n"
@@ -461,6 +474,7 @@ static const char lis_opencl_csr_source[] =
     "    for(int j=ptr[i];j<ptr[i+1];++j) sum+=val[j]*x[idx[j]];\n"
     "    y[i]=x[i]+w*(b[i]-sum)/lis_amg_coeff(d,packed,i);\n"
     "}\n"
+    "#endif\n"
     "/* One independent work-item per native diagonal block. LU factors and\n"
     " * pivot sequence are taken from the CPU setup, never recomputed. */\n"
     "__kernel void lis_amg_block(const int n,const int bs,const int initial,\n"
@@ -593,6 +607,7 @@ static const char lis_opencl_csr_source[] =
     "    }\n"
     "    bc[i]=sum;\n"
     "}\n"
+    "#ifdef LIS_OPENCL_OPTIONAL_KERNELS\n"
     "/* Rank-one interpolation: each fine row belongs to one restriction row. */\n"
     "__kernel void lis_amg_restrict_spmv(const int nc,__global const int *rp,\n"
     "    __global const int *rows,__global const uchar *p,\n"
@@ -609,6 +624,7 @@ static const char lis_opencl_csr_source[] =
     "    }\n"
     "    bc[i]=sum;\n"
     "}\n"
+    "#endif\n"
     "__kernel void lis_amg_prolong(const int n,__global const int *ptr,\n"
     "    __global const int *cols,__global const uchar *p,\n"
     "    __global const double *xc,__global double *x,const int packed) {\n"
@@ -1008,7 +1024,8 @@ typedef struct {
     cl_device_id device;
     cl_context context;
     cl_command_queue queue;
-    cl_program program;
+    cl_program program, optional_program;
+    int optional_checked;
     cl_kernel kernel, spmv_group;
     size_t spmv_local;
     int spmv_policy, spmv_group_checked;
@@ -1166,6 +1183,7 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
     if (s->vec_reduce) s->cl.clReleaseKernel(s->vec_reduce);
     if (s->spmv_group) s->cl.clReleaseKernel(s->spmv_group);
     if (s->kernel) s->cl.clReleaseKernel(s->kernel);
+    if (s->optional_program) s->cl.clReleaseProgram(s->optional_program);
     if (s->program) s->cl.clReleaseProgram(s->program);
     if (s->queue) s->cl.clReleaseCommandQueue(s->queue);
     if (s->context) s->cl.clReleaseContext(s->context);
@@ -1190,8 +1208,6 @@ static cl_program lis_opencl_try_il(lis_opencl_state *s,const char *path)
 {
     static const struct { const char *name;cl_uint args; } required[]={
         {"csr_spmv",6},
-        {"lis_cg_spmv_dot",10},
-        {"lis_bicg_spmv_dots",12},
         {"csr_spmv_group",7},
         {"lis_vec_update",5},
         {"lis_halo_spmv",8},
@@ -1199,22 +1215,13 @@ static cl_program lis_opencl_try_il(lis_opencl_state *s,const char *path)
         {"lis_halo_scatter",4},
         {"lis_vec_xpay",4},
         {"lis_vec_pair",6},
-        {"lis_cg_pair_jacobi",8},
         {"lis_bicg_direction",6},
-        {"lis_bicg_direction_jacobi",9},
         {"lis_vec_reduce",6},
-        {"lis_axpy_norm",6},
-        {"lis_cgs4_dot",10},
-        {"lis_cgs4_finish",4},
-        {"lis_cgs4_update",11},
         {"lis_dot_pair",8},
-        {"lis_dot_norm",8},
-        {"lis_dot_norm_scaled",8},
         {"lis_jacobi",4},
         {"lis_ilu_level",10},
         {"lis_ilu_map",6},
         {"lis_amg_smooth",8},
-        {"lis_amg_smooth_spmv",10},
         {"lis_amg_block",13},
         {"lis_amg_coarse_lu",6},
         {"lis_star_leaf",9},
@@ -1223,7 +1230,6 @@ static cl_program lis_opencl_try_il(lis_opencl_state *s,const char *path)
         {"lis_star_scatter",4},
         {"lis_star_check",7},
         {"lis_amg_restrict",8},
-        {"lis_amg_restrict_spmv",11},
         {"lis_amg_prolong",7}
     };
     FILE *f=NULL;
@@ -1402,6 +1408,42 @@ static int lis_opencl_state_init_ordinal(lis_opencl_state *s,long requested)
 static int lis_opencl_state_init(lis_opencl_state *s)
 {
     return lis_opencl_state_init_ordinal(s,-2);
+}
+
+/* Compile experimental kernels only on demand. A compiler failure is cached
+ * for this solve-scoped context and must not invalidate the baseline program.
+ * The offline module is baseline-only; optional kernels use embedded source. */
+static inline int lis_opencl_optional_init(lis_opencl_state *s)
+{
+    const char *source=lis_opencl_csr_source;
+    const char *standard;
+    char options[96];
+    cl_program p;
+    cl_int err;
+    if(s->optional_checked) return s->optional_program!=NULL;
+    s->optional_checked=1;
+    standard=lis_opencl_build_option(s->c_version);
+    if(!s->context || !standard || !s->cl.clCreateProgramWithSource ||
+       !s->cl.clBuildProgram || !s->cl.clReleaseProgram) return 0;
+    if(snprintf(options,sizeof(options),"%s -DLIS_OPENCL_OPTIONAL_KERNELS=1",standard)>=(int)sizeof(options)) return 0;
+    p=s->cl.clCreateProgramWithSource(s->context,1,&source,NULL,&err);
+    if(err==CL_SUCCESS && p &&
+       s->cl.clBuildProgram(p,1,&s->device,options,NULL,NULL)==CL_SUCCESS) {
+        s->optional_program=p;
+        return 1;
+    }
+    if(p) s->cl.clReleaseProgram(p);
+    if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: optional program unavailable; using baseline kernels\n");
+    return 0;
+}
+
+static inline cl_kernel lis_opencl_optional_kernel(lis_opencl_state *s,const char *name,cl_int *err)
+{
+    cl_kernel k;
+    if(!lis_opencl_optional_init(s)) { *err=CL_INVALID_PROGRAM; return NULL; }
+    k=s->cl.clCreateKernel(s->optional_program,name,err);
+    if(*err!=CL_SUCCESS) { if(k) s->cl.clReleaseKernel(k); return NULL; }
+    return k;
 }
 
 static int lis_opencl_reserve(lis_opencl_state *s, int slot, size_t bytes)
@@ -1710,7 +1752,7 @@ static inline int lis_opencl_cg_pair_jacobi(lis_opencl_state *s,int n,double alp
     }
     if(!lis_opencl_state_init(s)) return 0;
     if(!s->cg_pair_jacobi) {
-        s->cg_pair_jacobi=s->cl.clCreateKernel(s->program,"lis_cg_pair_jacobi",&err);
+        s->cg_pair_jacobi=lis_opencl_optional_kernel(s,"lis_cg_pair_jacobi",&err);
         if(err!=CL_SUCCESS || !s->cg_pair_jacobi) return 0;
     }
     if(s->cl.clSetKernelArg(s->cg_pair_jacobi,0,sizeof(rows),&rows)!=CL_SUCCESS ||
@@ -1762,7 +1804,7 @@ static inline int lis_opencl_bicg_direction_jacobi(lis_opencl_state *s,int n,
     }
     if(!lis_opencl_state_init(s)) return 0;
     if(!s->bicg_direction_jacobi) {
-        s->bicg_direction_jacobi=s->cl.clCreateKernel(s->program,"lis_bicg_direction_jacobi",&err);
+        s->bicg_direction_jacobi=lis_opencl_optional_kernel(s,"lis_bicg_direction_jacobi",&err);
         if(err!=CL_SUCCESS || !s->bicg_direction_jacobi) return 0;
     }
     if(s->cl.clSetKernelArg(s->bicg_direction_jacobi,0,sizeof(rows),&rows)!=CL_SUCCESS ||
@@ -1857,6 +1899,23 @@ static inline int lis_opencl_reduction_reserve(lis_opencl_state *s, size_t group
     return 1;
 }
 
+/* No enqueue here: failures can safely disable an optimization before a
+ * trial changes its recurrence. Reserve scratch before the first iteration. */
+static inline int lis_opencl_optional_prepare(lis_opencl_state *s,cl_kernel *kernel,
+    const char *name,size_t *local,size_t cap,size_t components,int n,size_t batches)
+{
+    cl_int err;
+    size_t groups;
+    if(!*kernel) *kernel=lis_opencl_optional_kernel(s,name,&err);
+    if(!*kernel) return 0;
+    if(!local) return 1;
+    if(!*local) *local=lis_opencl_local_width(s,*kernel,cap,components*sizeof(cl_double));
+    if(!*local || n<=0 || !components || !batches) return 0;
+    groups=((size_t)n+2*(*local)-1)/(2*(*local));
+    if(groups>(size_t)-1/components || groups*components>(size_t)-1/batches) return 0;
+    return lis_opencl_reduction_reserve(s,groups*components*batches);
+}
+
 /* Every reduction pass is queued on GPU; only one scalar is read to host. */
 static inline int lis_opencl_vec_reduce_impl(lis_opencl_state *s,int n,int norm,
     cl_mem x,cl_mem y,double *result,cl_kernel kernel,size_t local)
@@ -1943,7 +2002,7 @@ static inline int lis_opencl_vec_axpy_norm(lis_opencl_state *s,int n,double alph
     if(!x || !y || x==y || !lis_opencl_state_init(s) ||
        !lis_opencl_reduction_init(s)) return 0;
     if(!s->axpy_norm) {
-        s->axpy_norm=s->cl.clCreateKernel(s->program,"lis_axpy_norm",&err);
+        s->axpy_norm=lis_opencl_optional_kernel(s,"lis_axpy_norm",&err);
         if(err!=CL_SUCCESS || !s->axpy_norm) return 0;
     }
     if(!s->axpy_norm_local)
@@ -2055,7 +2114,7 @@ static inline int lis_opencl_cg_spmv_dot(lis_opencl_state *s,int n,
        s->sizes[0]!=((size_t)n+1)*sizeof(cl_int)) return 0;
     for(i=0;i<3;++i) if(!s->buffers[i] || !s->valid[i]) return 0;
     if(!s->cg_spmv_dot) {
-        s->cg_spmv_dot=s->cl.clCreateKernel(s->program,"lis_cg_spmv_dot",&err);
+        s->cg_spmv_dot=lis_opencl_optional_kernel(s,"lis_cg_spmv_dot",&err);
         if(err!=CL_SUCCESS || !s->cg_spmv_dot) return 0;
     }
     if(!s->cg_spmv_dot_local)
@@ -2107,7 +2166,7 @@ static inline int lis_opencl_bicg_spmv_dots(lis_opencl_state *s,int n,int omega_
        s->sizes[0]!=((size_t)n+1)*sizeof(cl_int)) return 0;
     for(i=0;i<3;++i) if(!s->buffers[i] || !s->valid[i]) return 0;
     if(!s->bicg_spmv_dots) {
-        s->bicg_spmv_dots=s->cl.clCreateKernel(s->program,"lis_bicg_spmv_dots",&err);
+        s->bicg_spmv_dots=lis_opencl_optional_kernel(s,"lis_bicg_spmv_dots",&err);
         if(err!=CL_SUCCESS || !s->bicg_spmv_dots) return 0;
     }
     if(!s->bicg_spmv_dots_local)
@@ -2203,6 +2262,8 @@ static inline int lis_opencl_cg_spmv_tune(lis_opencl_state *s,int n,
     size_t scalar=s->spmv_scalar_calls,group=s->spmv_group_calls;
     size_t subgroup=s->subgroup_dot_calls;
     total_start=lis_opencl_spmv_tune_now();
+    if(allow_fused && !lis_opencl_optional_prepare(s,&s->cg_spmv_dot,"lis_cg_spmv_dot",
+            &s->cg_spmv_dot_local,128,1,n,1)) available[2]=allow_fused=0;
     available[1]=lis_opencl_spmv_group_init(s) && (size_t)n<=(size_t)-1/s->spmv_local;
     baseline=available[1] && lis_opencl_spmv_wants_group(s,n)?1:(allow_fused?2:0);
     *chosen=baseline;
@@ -2246,7 +2307,7 @@ static inline int lis_opencl_vec_dot_norm_scaled(lis_opencl_state *s,int n,
     if(!n) { *dot=*norm=0; return 1; }
     if(!x || !y || !lis_opencl_state_init(s)) return 0;
     if(!s->dot_norm_scaled) {
-        s->dot_norm_scaled=s->cl.clCreateKernel(s->program,"lis_dot_norm_scaled",&err);
+        s->dot_norm_scaled=lis_opencl_optional_kernel(s,"lis_dot_norm_scaled",&err);
         if(err!=CL_SUCCESS || !s->dot_norm_scaled) return 0;
     }
     if(!s->dot_norm_scaled_local)
@@ -2268,7 +2329,7 @@ static inline int lis_opencl_vec_dot_norm(lis_opencl_state *s,int n,
     if(!n) { *dot=*norm=0; return 1; }
     if(!x || !y || !lis_opencl_state_init(s)) return 0;
     if(!s->dot_norm) {
-        s->dot_norm=s->cl.clCreateKernel(s->program,"lis_dot_norm",&err);
+        s->dot_norm=lis_opencl_optional_kernel(s,"lis_dot_norm",&err);
         if(err!=CL_SUCCESS || !s->dot_norm) return 0;
     }
     if(!s->dot_norm_local)
@@ -2366,7 +2427,7 @@ done:
  * vendor-specific size) and retain the original arithmetic/order per row.
  * Allocation or capability failure during setup leaves the direct path intact.
  */
-#define LIS_OPENCL_ILU_BATCH_LEVELS 64
+#define LIS_OPENCL_ILU_BATCH_CHUNK 64
 static inline size_t lis_opencl_ilu_batch_width(lis_opencl_state *s,cl_kernel k,
                                                const lis_opencl_tri *t)
 {
@@ -2391,7 +2452,7 @@ static inline void lis_opencl_ilu_batch_prepare(lis_opencl_state *s)
     cl_int err;
     int k;
     if(!p->batch) {
-        p->batch=s->cl.clCreateKernel(s->program,"lis_ilu_batch",&err);
+        p->batch=lis_opencl_optional_kernel(s,"lis_ilu_batch",&err);
         if(err!=CL_SUCCESS || !p->batch) {
             if(p->batch) s->cl.clReleaseKernel(p->batch);
             p->batch=NULL;
@@ -2475,6 +2536,22 @@ static inline int lis_opencl_ilu_setup_packed(lis_opencl_state *s,int n,
         if(batch && !strcmp(batch,"1") && !p->cmd_policy) lis_opencl_ilu_batch_prepare(s);
     }
     p->n=n; p->ready=1; ok=1;
+    /* Report the schedule before the first solve, including runs that time out.
+     * End-of-solve counters remain separate and keep their existing format. */
+    if(lis_opencl_verbose()) {
+        int k,l,max_width[2]={0,0};
+        for(k=0;k<2;++k) {
+            const lis_opencl_tri *t=&p->tri[k];
+            for(l=0;l<t->levels;++l) {
+                int width=t->offset[l+1]-t->offset[l];
+                if(width>max_width[k]) max_width[k]=width;
+            }
+        }
+        fprintf(stderr,"LIS OpenCL: ILU setup schedule n=%d levels_L=%d levels_U=%d max_width_L=%d max_width_U=%d batch_local_L=%zu batch_local_U=%zu\n",
+            n,p->tri[0].levels,p->tri[1].levels,max_width[0],max_width[1],
+            p->tri[0].batch_local,p->tri[1].batch_local);
+        fflush(stderr);
+    }
 done:
     free(map);free(seen);free(scale);
     if(!ok) lis_opencl_ilu_destroy(s);
@@ -2551,8 +2628,8 @@ static inline int lis_opencl_ilu_apply_direct(lis_opencl_state *s,int n,cl_mem r
             size_t local=t->batch_local;
             if(s->cl.clSetKernelArg(k,11,sizeof(t->batch_offset),&t->batch_offset)!=CL_SUCCESS) return 0;
             for(l=0;l<t->levels;) {
-                cl_int end=l+(t->levels-l>LIS_OPENCL_ILU_BATCH_LEVELS?
-                    LIS_OPENCL_ILU_BATCH_LEVELS:t->levels-l);
+                cl_int end=l+(t->levels-l>LIS_OPENCL_ILU_BATCH_CHUNK?
+                    LIS_OPENCL_ILU_BATCH_CHUNK:t->levels-l);
                 first=l;
                 if(s->cl.clSetKernelArg(k,0,sizeof(first),&first)!=CL_SUCCESS ||
                    s->cl.clSetKernelArg(k,10,sizeof(end),&end)!=CL_SUCCESS ||
@@ -2754,6 +2831,25 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
     tune=!bicgstab && s->spmv_policy==2 && maxiter>=32 &&
          spmv_tune && !strcmp(spmv_tune,"1");
 
+    /* Resolve optional capabilities and scratch before the recurrence. A
+     * failed preparation is not a failed GPU solve. After an enqueue, the
+     * transactional failure path still discards the entire candidate. */
+    if(scaled_nrm2 && !lis_opencl_optional_prepare(s,&s->dot_norm_scaled,"lis_dot_norm_scaled",
+            &s->dot_norm_scaled_local,128,4,n,1)) scaled_nrm2=0;
+    if(fused && !scaled_nrm2 && !lis_opencl_optional_prepare(s,&s->dot_norm,"lis_dot_norm",
+            &s->dot_norm_local,128,2,n,1)) fused=fused_jacobi=0;
+    if(bicg_fused && !lis_opencl_optional_prepare(s,&s->dot_norm_scaled,"lis_dot_norm_scaled",
+            &s->dot_norm_scaled_local,128,4,n,1)) bicg_fused=0;
+    if((fused_jacobi || bicg_jacobi_fused) &&
+       !lis_opencl_optional_prepare(s,&s->cg_pair_jacobi,"lis_cg_pair_jacobi",NULL,0,0,n,0))
+        fused_jacobi=bicg_jacobi_fused=0;
+    if(bicg_jacobi_fused && !lis_opencl_optional_prepare(s,&s->bicg_direction_jacobi,
+            "lis_bicg_direction_jacobi",NULL,0,0,n,0)) bicg_jacobi_fused=0;
+    if(fused_spmv && !lis_opencl_optional_prepare(s,&s->cg_spmv_dot,"lis_cg_spmv_dot",
+            &s->cg_spmv_dot_local,128,1,n,1)) fused_spmv=0;
+    if(bicg_spmv_fused && !lis_opencl_optional_prepare(s,&s->bicg_spmv_dots,"lis_bicg_spmv_dots",
+            &s->bicg_spmv_dots_local,128,2,n,1)) bicg_spmv_fused=0;
+
     for (iter=1;iter<=maxiter;++iter) {
         if (!bicgstab) {
             if ((!fused || iter==1) &&
@@ -2909,29 +3005,31 @@ static inline int lis_opencl_cg_trial(lis_opencl_state *s,int n,int nnz,
 /* Two CGS passes. All projections in a pass see the same w; the
  * Hessenberg coefficients accumulate both passes. Separate basis buffers
  * avoid a packed-basis allocation. Only two blocking coefficient reads. */
+enum { LIS_OPENCL_GMRES_LIMIT=128 };
+
 static inline int lis_opencl_cgs2(lis_opencl_state *s,int n,int count,
     const cl_mem *v,cl_mem w,double *h,double *norm)
 {
     cl_int err,rows=n,groups32;
     size_t groups,global,local,finish_local,batches;
-    double coeff[128],total[128]={0};
+    double coeff[LIS_OPENCL_GMRES_LIMIT],total[LIS_OPENCL_GMRES_LIMIT]={0};
     int pass,i,j;
-    if(!s || s->disabled || n<=0 || count<=0 || count>128 || !v || !w || !h || !norm) return 0;
+    if(!s || s->disabled || n<=0 || count<=0 || count>LIS_OPENCL_GMRES_LIMIT || !v || !w || !h || !norm) return 0;
     for(i=0;i<count;++i) {
         if(!v[i] || v[i]==w) return 0;
         for(j=0;j<i;++j) if(v[i]==v[j]) return 0;
     }
     if(!lis_opencl_state_init(s)) return 0;
     if(!s->cgs4_dot) {
-        s->cgs4_dot=s->cl.clCreateKernel(s->program,"lis_cgs4_dot",&err);
+        s->cgs4_dot=lis_opencl_optional_kernel(s,"lis_cgs4_dot",&err);
         if(err!=CL_SUCCESS || !s->cgs4_dot) return 0;
     }
     if(!s->cgs4_finish) {
-        s->cgs4_finish=s->cl.clCreateKernel(s->program,"lis_cgs4_finish",&err);
+        s->cgs4_finish=lis_opencl_optional_kernel(s,"lis_cgs4_finish",&err);
         if(err!=CL_SUCCESS || !s->cgs4_finish) return 0;
     }
     if(!s->cgs4_update) {
-        s->cgs4_update=s->cl.clCreateKernel(s->program,"lis_cgs4_update",&err);
+        s->cgs4_update=lis_opencl_optional_kernel(s,"lis_cgs4_update",&err);
         if(err!=CL_SUCCESS || !s->cgs4_update) return 0;
     }
     if(!s->cgs4_dot_local) s->cgs4_dot_local=lis_opencl_local_width(s,s->cgs4_dot,128,4*sizeof(cl_double));
@@ -3000,12 +3098,12 @@ static inline int lis_opencl_gmres_update(lis_opencl_state *s,int n,int count,
     cl_int err,rows=n;
     size_t global=(size_t)n;
     int i,j;
-    if(!s || s->disabled || n<=0 || count<=0 || count>128 || !z || !a || !x) return 0;
+    if(!s || s->disabled || n<=0 || count<=0 || count>LIS_OPENCL_GMRES_LIMIT || !z || !a || !x) return 0;
     for(i=0;i<count;++i)
         if(!z[i] || z[i]==x || !isfinite(a[i])) return 0;
     if(!lis_opencl_state_init(s)) return 0;
     if(!s->cgs4_update) {
-        s->cgs4_update=s->cl.clCreateKernel(s->program,"lis_cgs4_update",&err);
+        s->cgs4_update=lis_opencl_optional_kernel(s,"lis_cgs4_update",&err);
         if(err!=CL_SUCCESS || !s->cgs4_update) return 0;
     }
     for(i=0;i<count;i+=4) {
@@ -3036,7 +3134,7 @@ static inline int lis_opencl_gmres_trial(lis_opencl_state *s,int n,int nnz,
     const double *r0,const double *diagonal,double *x,double bnrm,double tol,
     int maxiter,int restart,int *iterations,double *residual)
 {
-    enum { LIMIT=128 };
+    enum { LIMIT=LIS_OPENCL_GMRES_LIMIT };
     cl_mem v[LIMIT+1]={0}, z[LIMIT]={0}, dx=NULL, db=NULL, d=NULL;
     double *h=NULL,*g=NULL,*c=NULL,*sn=NULL,*candidate=NULL;
     size_t sizes[3],bytes,ld;
@@ -3106,6 +3204,15 @@ static inline int lis_opencl_gmres_trial(lis_opencl_state *s,int n,int nnz,
     }
     if (s->cl.clEnqueueWriteBuffer(s->queue,v[0],CL_TRUE,0,bytes,r0,0,NULL,NULL)!=CL_SUCCESS)
         goto done;
+    if(fused && (!lis_opencl_reduction_init(s) ||
+       !lis_opencl_optional_prepare(s,&s->axpy_norm,"lis_axpy_norm",&s->axpy_norm_local,
+            s->reduction_local,1,n,1))) fused=0;
+    if((cgs2 || batched) && !lis_opencl_optional_prepare(s,&s->cgs4_update,
+            "lis_cgs4_update",NULL,0,0,n,0)) cgs2=batched=0;
+    if(cgs2 && (!lis_opencl_optional_prepare(s,&s->cgs4_dot,"lis_cgs4_dot",&s->cgs4_dot_local,
+            128,4,n,((size_t)m+3)/4) ||
+       !lis_opencl_optional_prepare(s,&s->cgs4_finish,"lis_cgs4_finish",&s->cgs4_finish_local,
+            128,4,1,1))) cgs2=0;
     cgs2_start=s->cgs2_reads;
     update_start=s->gmres_update_launches;
     while (iter<maxiter) {

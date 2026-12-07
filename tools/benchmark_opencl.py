@@ -85,19 +85,24 @@ def main():
                     rhs_sha256=None if args.rhs == "known" else digest(args.rhs),
                     binary_sha256=digest(args.binary),
                     settings={k: v for k, v in env.items()
-                              if k.startswith("LIS_OPENCL") or k == "OMP_NUM_THREADS"},
-                    repeats=args.repeats)
+                              if k.startswith(("LIS_OPENCL", "LIS_MFAMG")) or k == "OMP_NUM_THREADS"},
+                    repeats=args.repeats, timeout_s=args.timeout)
     rows, errors = [], []
     for repeat in range(args.repeats):
         # Alternate order to reduce systematic first-run bias.
         for mode in (("cpu", "opencl") if repeat % 2 == 0 else ("opencl", "cpu")):
             prefix = args.out / f"{repeat+1:03d}-{mode}"
             try:
-                run = subprocess.run(cmd, env=dict(env, LIS_OPENCL="1" if mode == "opencl" else "0"),
-                                     text=True, capture_output=True, timeout=args.timeout)
-                prefix.with_suffix(".csv").write_text(run.stdout)
-                prefix.with_suffix(".log").write_text(run.stderr)
-                row = read_result(run.stdout, run.stderr, mode, args.solver, args.tol, run.returncode)
+                # Stream directly to files: keep partial diagnostics even if
+                # the child is killed on timeout (including on Windows).
+                stdout_path = prefix.with_suffix(".csv")
+                stderr_path = prefix.with_suffix(".log")
+                with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
+                    run = subprocess.run(cmd, env=dict(env, LIS_OPENCL="1" if mode == "opencl" else "0"),
+                                         stdout=stdout, stderr=stderr, timeout=args.timeout)
+                row = read_result(stdout_path.read_text(errors="replace"),
+                                  stderr_path.read_text(errors="replace"),
+                                  mode, args.solver, args.tol, run.returncode)
                 if row["precon"] != args.precon:
                     raise ValueError("unexpected preconditioner")
                 row["repeat"] = repeat + 1

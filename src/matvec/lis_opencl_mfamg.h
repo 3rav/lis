@@ -358,7 +358,7 @@ static inline int lis_opencl_amg_setup(lis_opencl_state *s,
     {
         const char *fusion=getenv("LIS_OPENCL_MFAMG_FUSED_SMOOTH");
         if(fusion && !strcmp(fusion,"1") && !p->cmd_policy) {
-            p->smooth_fused=s->cl.clCreateKernel(s->program,"lis_amg_smooth_spmv",&err);
+            p->smooth_fused=lis_opencl_optional_kernel(s,"lis_amg_smooth_spmv",&err);
             if(err!=CL_SUCCESS || !p->smooth_fused) {
                 if(p->smooth_fused) s->cl.clReleaseKernel(p->smooth_fused);
                 p->smooth_fused=NULL;
@@ -370,7 +370,7 @@ static inline int lis_opencl_amg_setup(lis_opencl_state *s,
     {
         const char *fusion=getenv("LIS_OPENCL_MFAMG_FUSED_RESTRICT");
         if(fusion && !strcmp(fusion,"1")) {
-            p->restrict_fused=s->cl.clCreateKernel(s->program,"lis_amg_restrict_spmv",&err);
+            p->restrict_fused=lis_opencl_optional_kernel(s,"lis_amg_restrict_spmv",&err);
             if(err!=CL_SUCCESS || !p->restrict_fused) {
                 if(p->restrict_fused) s->cl.clReleaseKernel(p->restrict_fused);
                 p->restrict_fused=NULL; /* keep the original two kernels */

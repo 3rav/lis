@@ -838,7 +838,7 @@ static int test_amg_fused_smooth(lis_opencl_state *s)
             size_t per=(size_t)(2*steps-1+2*((steps-1)/2+steps/2));
             if(!lis_opencl_amg_setup(s,&v)) goto done;
             if(mode && !s->amg.smooth_fused) {
-                s->amg.smooth_fused=s->cl.clCreateKernel(s->program,"lis_amg_smooth_spmv",&err);
+                s->amg.smooth_fused=lis_opencl_optional_kernel(s,"lis_amg_smooth_spmv",&err);
                 if(err!=CL_SUCCESS || !s->amg.smooth_fused) goto done;
             }
             s->amg.cmd_policy=mode!=1;
@@ -905,7 +905,7 @@ static int test_amg_fused_restrict(lis_opencl_state *s)
         if(!lis_opencl_amg_setup(s,&v) || !s->amg.level[0].restrict_rank_one) goto done;
         /* Force both implementations regardless of the user option. */
         if(!s->amg.restrict_fused) {
-            s->amg.restrict_fused=s->cl.clCreateKernel(s->program,"lis_amg_restrict_spmv",&err);
+            s->amg.restrict_fused=lis_opencl_optional_kernel(s,"lis_amg_restrict_spmv",&err);
             if(err!=CL_SUCCESS || !s->amg.restrict_fused) goto done;
         }
         if(!lis_opencl_amg_restrict_apply(s,&s->amg.level[0],db,dx,s->amg.level[1].rhs) ||
@@ -1470,6 +1470,47 @@ static cl_int CL_API_CALL test_ilu_direct_enqueue(cl_command_queue q,cl_kernel k
 /* Fake two lower and two upper levels of eight work-items.
  * No runtime calls except the mock recording and argument functions.
  * In-place staging must not enqueue a separate initial copy. */
+static int optional_builds,optional_releases;
+static cl_program CL_API_CALL test_optional_source(cl_context ctx,cl_uint n,
+    const char **src,const size_t *len,cl_int *err)
+{
+    (void)len;
+    if(!ctx || n!=1 || !src || !strstr(src[0],"#ifdef LIS_OPENCL_OPTIONAL_KERNELS")) {
+        *err=CL_INVALID_VALUE;return NULL;
+    }
+    *err=CL_SUCCESS;return (cl_program)(uintptr_t)2;
+}
+static cl_int CL_API_CALL test_optional_build(cl_program p,cl_uint n,const cl_device_id *d,
+    const char *options,void (CL_CALLBACK *cb)(cl_program,void *),void *data)
+{
+    (void)p;(void)n;(void)d;(void)cb;(void)data;
+    ++optional_builds;
+    return options && strstr(options,"-DLIS_OPENCL_OPTIONAL_KERNELS=1")?
+        CL_BUILD_PROGRAM_FAILURE:CL_INVALID_BUILD_OPTIONS;
+}
+static cl_int CL_API_CALL test_optional_release(cl_program p)
+{
+    if(p!=(cl_program)(uintptr_t)2) return CL_INVALID_PROGRAM;
+    ++optional_releases;return CL_SUCCESS;
+}
+static int test_optional_failure(void)
+{
+    lis_opencl_state s={0};
+    cl_kernel k=NULL;
+    size_t local=0;
+    s.context=(cl_context)(uintptr_t)1;s.device=(cl_device_id)(uintptr_t)1;
+    s.program=(cl_program)(uintptr_t)1;s.c_version=120;
+    s.cl.clCreateProgramWithSource=test_optional_source;
+    s.cl.clBuildProgram=test_optional_build;
+    s.cl.clReleaseProgram=test_optional_release;
+    optional_builds=optional_releases=0;
+    if(lis_opencl_optional_prepare(&s,&k,"lis_cg_spmv_dot",&local,128,1,10,1) ||
+       lis_opencl_optional_prepare(&s,&k,"lis_cg_spmv_dot",&local,128,1,10,1)) return 0;
+    return !k && !local && !s.optional_program && s.optional_checked &&
+        !s.disabled && s.program==(cl_program)(uintptr_t)1 &&
+        optional_builds==1 && optional_releases==1;
+}
+
 static int test_ilu_record_policy(void)
 {
     lis_opencl_state s={0};
@@ -1802,6 +1843,8 @@ int main(int argc, char **argv)
     CHECK(!lis_opencl_trial_budget(INT_MAX,NULL));
     CHECK(test_command_policy());
     CHECK(test_multi_policy());
+    CHECK(test_optional_failure());
+    puts("PASS: optional program build failure isolated (mock)");
     CHECK(test_ilu_record_policy());
     CHECK(test_ilu_batch_dispatch());
     puts("PASS: ILU batch dispatch and command-buffer priority (mock)");
