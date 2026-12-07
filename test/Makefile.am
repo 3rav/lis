@@ -574,4 +574,8 @@ if ENABLE_OPENCL
   test_PROGRAMS += test_opencl_cg
   test_opencl_cg_SOURCES = test_opencl_cg.c
   TESTS += test_opencl_cg$(EXEEXT)
+if ENABLE_MPI
+  test_PROGRAMS += test_opencl_mpi
+  test_opencl_mpi_SOURCES = test_opencl_mpi.c
+endif
 endif
