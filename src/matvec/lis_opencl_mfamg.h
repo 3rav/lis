@@ -164,9 +164,44 @@ static inline int lis_opencl_amg_coarse_setup(lis_opencl_state *s,
 }
 
 /* Called only at final Krylov certification, not per V-cycle. */
+/* Every recorded kernel depends on the previous sync point. For direct
+ * submissions the existing in-order queue provides the same ordering. */
+static inline cl_int lis_opencl_amg_enqueue(lis_opencl_state *s,cl_kernel k,
+                                           const size_t *global,const size_t *local)
+{
+    lis_opencl_amg *p=&s->amg;
+    lis_cl_sync_point next;
+    cl_int err;
+    if(!p->cmd_recording)
+        return s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,global,local,0,NULL,NULL);
+    err=p->cmd_api.ndrange(p->cmd,NULL,NULL,k,1,NULL,global,local,
+                           p->cmd_has_sync?1:0,p->cmd_has_sync?&p->cmd_last:NULL,&next,NULL);
+    if(err==CL_SUCCESS) {
+        p->cmd_last=next;p->cmd_has_sync=1;++p->cmd_kernels;
+    }
+    return err;
+}
+
+/* Return 1 when no replay is pending, 2 when pending, 0 on event error.
+ * Never submit the same non-simultaneous command buffer while pending. */
+static inline int lis_opencl_amg_event(lis_opencl_state *s,int wait)
+{
+    lis_opencl_amg *p=&s->amg;
+    cl_int status;
+    if(!p->cmd_event) return 1;
+    if(wait && s->cl.clWaitForEvents(1,&p->cmd_event)!=CL_SUCCESS) return 0;
+    if(s->cl.clGetEventInfo(p->cmd_event,CL_EVENT_COMMAND_EXECUTION_STATUS,
+                           sizeof(status),&status,NULL)!=CL_SUCCESS || status<0) return 0;
+    if(status!=CL_COMPLETE) return wait?0:2;
+    if(s->cl.clReleaseEvent(p->cmd_event)!=CL_SUCCESS) return 0;
+    p->cmd_event=NULL;
+    return 1;
+}
+
 static inline int lis_opencl_amg_coarse_ok(lis_opencl_state *s)
 {
     cl_int failed=0;
+    if(lis_opencl_amg_event(s,1)!=1) return 0;
     if(!s->amg.coarse_kernel) return 1;
     return s->cl.clEnqueueReadBuffer(s->queue,s->amg.coarse_failed,CL_TRUE,0,
                                     sizeof(failed),&failed,0,NULL,NULL)==CL_SUCCESS && !failed;
@@ -186,7 +221,7 @@ static inline int lis_opencl_amg_coarse_apply(lis_opencl_state *s,lis_opencl_amg
            s->cl.clSetKernelArg(k,3,sizeof(l->rhs),&l->rhs)!=CL_SUCCESS ||
            s->cl.clSetKernelArg(k,4,sizeof(l->x),&l->x)!=CL_SUCCESS ||
            s->cl.clSetKernelArg(k,5,sizeof(p->coarse_failed),&p->coarse_failed)!=CL_SUCCESS ||
-           s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&one,&one,0,NULL,NULL)!=CL_SUCCESS)
+           lis_opencl_amg_enqueue(s,k,&one,&one)!=CL_SUCCESS)
             return 0;
         ++p->coarse_gpu_calls;
         return 1;
@@ -279,7 +314,7 @@ static inline int lis_opencl_star_apply(lis_opencl_state *s,lis_opencl_amg_level
     cl_mem dummy=p->star_rhs,out=p->star_work;
     lis_opencl_amg_level core={0};
 #define ARG(i,v) (s->cl.clSetKernelArg(k,i,sizeof(v),&(v))==CL_SUCCESS)
-#define RUN(count) (global=(size_t)(count),s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&global,NULL,0,NULL,NULL)==CL_SUCCESS)
+#define RUN(count) (global=(size_t)(count),lis_opencl_amg_enqueue(s,k,&global,NULL)==CL_SUCCESS)
     k=p->star_leaf;
     if(!ARG(0,l)||!ARG(1,inv)||!ARG(2,p->star_leaf_rows)||!ARG(3,p->star_partner)||
        !ARG(4,p->star_di)||!ARG(5,p->star_dc)||!ARG(6,a->rhs)||!ARG(7,dummy)||
@@ -320,6 +355,10 @@ static inline int lis_opencl_amg_setup(lis_opencl_state *s,
        ((v->sparse_passes || v->star_core) && policy && !strcmp(policy,"cpu")) ||
        !lis_opencl_state_init(s)) return 0;
     p->nlevels=v->nlevels; p->smooth_steps=v->smooth_steps;p->sparse_passes=v->sparse_passes;
+    {
+        const char *cmd=getenv("LIS_OPENCL_COMMAND_BUFFER");
+        p->cmd_policy=cmd && (!strcmp(cmd,"1") || !strcmp(cmd,"auto"));
+    }
     p->coarse=v->coarse; p->context=v->context;
     p->smooth=s->cl.clCreateKernel(s->program,"lis_amg_smooth",&err);
     if(err!=CL_SUCCESS || !p->smooth) goto done;
@@ -401,7 +440,7 @@ static inline int lis_opencl_amg_spmv(lis_opencl_state *s,
         s->cl.clSetKernelArg(k,3,sizeof(l->val),&l->val)==CL_SUCCESS &&
         s->cl.clSetKernelArg(k,4,sizeof(x),&x)==CL_SUCCESS &&
         s->cl.clSetKernelArg(k,5,sizeof(l->ax),&l->ax)==CL_SUCCESS &&
-        s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&global,NULL,0,NULL,NULL)==CL_SUCCESS;
+        lis_opencl_amg_enqueue(s,k,&global,NULL)==CL_SUCCESS;
 }
 
 static inline int lis_opencl_amg_smooth(lis_opencl_state *s,
@@ -427,7 +466,7 @@ static inline int lis_opencl_amg_smooth(lis_opencl_state *s,
             s->cl.clSetKernelArg(k,10,sizeof(l->block_valid),&l->block_valid)==CL_SUCCESS &&
             s->cl.clSetKernelArg(k,11,sizeof(dp),&dp)==CL_SUCCESS &&
             s->cl.clSetKernelArg(k,12,sizeof(lp),&lp)==CL_SUCCESS &&
-            s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&global,NULL,0,NULL,NULL)==CL_SUCCESS;
+            lis_opencl_amg_enqueue(s,k,&global,NULL)==CL_SUCCESS;
     }
     return s->cl.clSetKernelArg(k,0,sizeof(n),&n)==CL_SUCCESS &&
         s->cl.clSetKernelArg(k,1,sizeof(zero),&zero)==CL_SUCCESS &&
@@ -437,10 +476,10 @@ static inline int lis_opencl_amg_smooth(lis_opencl_state *s,
         s->cl.clSetKernelArg(k,5,sizeof(l->ax),&l->ax)==CL_SUCCESS &&
         s->cl.clSetKernelArg(k,6,sizeof(x),&x)==CL_SUCCESS &&
         s->cl.clSetKernelArg(k,7,sizeof(dp),&dp)==CL_SUCCESS &&
-        s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&global,NULL,0,NULL,NULL)==CL_SUCCESS;
+        lis_opencl_amg_enqueue(s,k,&global,NULL)==CL_SUCCESS;
 }
 
-static inline int lis_opencl_amg_apply(lis_opencl_state *s,int n,cl_mem input,cl_mem output)
+static inline int lis_opencl_amg_apply_direct(lis_opencl_state *s,int n,cl_mem input,cl_mem output)
 {
     lis_opencl_amg *p=&s->amg;
     lis_opencl_amg_level *l,*next,terminal;
@@ -465,7 +504,7 @@ static inline int lis_opencl_amg_apply(lis_opencl_state *s,int n,cl_mem input,cl
            s->cl.clSetKernelArg(k,5,sizeof(l->ax),&l->ax)!=CL_SUCCESS ||
            s->cl.clSetKernelArg(k,6,sizeof(next->rhs),&next->rhs)!=CL_SUCCESS ||
            s->cl.clSetKernelArg(k,7,sizeof(packed),&packed)!=CL_SUCCESS ||
-           s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&global,NULL,0,NULL,NULL)!=CL_SUCCESS)
+           lis_opencl_amg_enqueue(s,k,&global,NULL)!=CL_SUCCESS)
             return 0;
     }
     l=&p->level[p->nlevels-1];
@@ -490,11 +529,76 @@ static inline int lis_opencl_amg_apply(lis_opencl_state *s,int n,cl_mem input,cl
            s->cl.clSetKernelArg(k,4,sizeof(next->x),&next->x)!=CL_SUCCESS ||
            s->cl.clSetKernelArg(k,5,sizeof(x),&x)!=CL_SUCCESS ||
            s->cl.clSetKernelArg(k,6,sizeof(packed),&packed)!=CL_SUCCESS ||
-           s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&global,NULL,0,NULL,NULL)!=CL_SUCCESS)
+           lis_opencl_amg_enqueue(s,k,&global,NULL)!=CL_SUCCESS)
             return 0;
         for(j=0;j<p->smooth_steps;++j)
             if(!lis_opencl_amg_smooth(s,l,b,x,0)) return 0;
     }
     return 1;
+}
+/* Record one complete device-only cycle with fixed root staging buffers.
+ * A recording failure has not executed any kernel, so direct retry is safe.
+ * No CPU terminal, mutable dispatch, or simultaneous-use extension needed. */
+static inline int lis_opencl_amg_cmd_prepare(lis_opencl_state *s,int n)
+{
+    lis_opencl_amg *p=&s->amg;
+    cl_int err;
+    size_t bytes=(size_t)n*sizeof(double);
+    size_t cg=p->coarse_gpu_calls,cc=p->coarse_cpu_calls,
+           sp=p->sparse_calls,st=p->star_calls;
+    int ok;
+    if(p->cmd_checked) return p->cmd!=NULL;
+    p->cmd_checked=1;
+    if(!p->cmd_policy) return 0;
+    if(!p->coarse_kernel && !p->sparse_passes) goto fail;
+    if(s->api_version<300 || !lis_cl_command_load(&s->cl,s->device,&p->cmd_api)) goto fail;
+    p->cmd_in=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
+    if(err!=CL_SUCCESS || !p->cmd_in) goto fail;
+    p->cmd_out=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
+    if(err!=CL_SUCCESS || !p->cmd_out) goto fail;
+    p->cmd=p->cmd_api.create(1,&s->queue,NULL,&err);
+    if(err!=CL_SUCCESS || !p->cmd) goto fail;
+    p->cmd_recording=1;p->cmd_has_sync=0;p->cmd_kernels=0;
+    ok=lis_opencl_amg_apply_direct(s,n,p->cmd_in,p->cmd_out);
+    p->cmd_recording=0;
+    /* Recording is not execution. */
+    p->coarse_gpu_calls=cg;p->coarse_cpu_calls=cc;
+    p->sparse_calls=sp;p->star_calls=st;
+    if(!ok || !p->cmd_kernels || p->cmd_api.finalize(p->cmd)!=CL_SUCCESS) goto fail;
+    ++p->cmd_records;
+    return 1;
+fail:
+    lis_opencl_amg_cmd_release(s);
+    ++p->cmd_fallbacks;
+    return 0;
+}
+
+static inline int lis_opencl_amg_apply(lis_opencl_state *s,int n,cl_mem input,cl_mem output)
+{
+    lis_opencl_amg *p=&s->amg;
+    int event;
+    if(!p->ready || p->level[0].n!=n || !input || !output || input==output) return 0;
+    if(!lis_opencl_amg_cmd_prepare(s,n))
+        return lis_opencl_amg_apply_direct(s,n,input,output);
+    event=lis_opencl_amg_event(s,0);
+    if(!event) return 0;
+    if(event==2) {
+        ++p->cmd_busy;
+        return lis_opencl_amg_apply_direct(s,n,input,output);
+    }
+    if(!lis_opencl_vec_copy(s,n,input,p->cmd_in)) return 0;
+    if(p->cmd_api.enqueue(0,NULL,p->cmd,0,NULL,&p->cmd_event)!=CL_SUCCESS) {
+        /* No recorded command was submitted. The in-order input copy is
+         * harmless; release the plan and use the original vectors. */
+        lis_opencl_amg_cmd_release(s);
+        ++p->cmd_fallbacks;
+        return lis_opencl_amg_apply_direct(s,n,input,output);
+    }
+    if(!p->cmd_event) return 0;
+    ++p->cmd_replays;
+    if(p->star_core) { ++p->star_calls;++p->coarse_gpu_calls; }
+    else if(p->sparse_passes) ++p->sparse_calls;
+    else ++p->coarse_gpu_calls;
+    return lis_opencl_vec_copy(s,n,p->cmd_out,output);
 }
 #endif
