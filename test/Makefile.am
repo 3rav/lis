@@ -571,4 +571,7 @@ if ENABLE_OPENCL
   test_opencl_csr_CPPFLAGS = $(AM_CPPFLAGS) -I$(top_srcdir)/src/matvec/opencl_headers
   test_opencl_csr_LDADD =
   TESTS += test_opencl_csr$(EXEEXT)
+  test_PROGRAMS += test_opencl_cg
+  test_opencl_cg_SOURCES = test_opencl_cg.c
+  TESTS += test_opencl_cg$(EXEEXT)
 endif
