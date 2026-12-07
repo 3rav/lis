@@ -72,6 +72,36 @@ back to CPU. These settings are per process, not per thread.
   A failed or exhausted trial restarts the CPU method from the original
   state, potentially repeating the full iteration budget.
 
+## SpMV and fused vector tuning
+
+`LIS_OPENCL_SPMV=scalar` (default) assigns one work-item to each CSR row.
+`LIS_OPENCL_SPMV=group` assigns a complete work-group to a row, with
+strided nonzero traversal and a local-memory reduction. It requires at
+least two work-items. `LIS_OPENCL_SPMV=auto` chooses the group kernel for
+mean row length >=64 when supported, otherwise the scalar kernel.
+These policies apply to the resident CSR matrix and the generic local
+CSR path; MFAMG level SpMV retains its scalar kernel. The auto threshold
+is provisional and not tuned on physical hardware.
+
+Both SpMV and vector reductions query device work-item limits, kernel
+work-group limits and available local memory before selecting a
+power-of-two work-group size (up to 128). There are no mandatory
+subgroup or vendor-specific extensions. A failed offload retains
+the existing CPU fallback and certified-residual contract.
+
+CG/PCG and BiCGSTAB use fused vector updates:
+- XPAY (p=z+beta*p) replaces SCALE + AXPY.
+- Simultaneous solution/residual update replaces two AXPY launches.
+- BiCGSTAB direction (p=r+beta*(p-omega*q)) replaces three vector launches.
+- GMRES restart residual uses XPAY (r=b-A*x).
+
+Fused arithmetic and cooperative reductions may change rounding order;
+independent residual certification remains mandatory. No speedup is
+assumed without measurements. LIS_OPENCL_VERBOSE=1 reports successful
+CSR scalar/group enqueue counts, local width and CSR upload count at
+scope teardown. A rejected trial discards its counters along with its
+device state. These counts are not device execution times.
+
 ## Solver and preconditioner coverage
 
 ```sh
@@ -146,7 +176,8 @@ cc -std=c11 -O2 -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o t
 
 Omit -ldl where not needed. Exit 77 means no suitable device/runtime;
 the no-device fallback contract is checked. Tests cover language selection,
-matrix mutation/reuse/resize, ghost columns, vector BLAS and stable norms,
+matrix mutation/reuse/resize, ghost columns, vector BLAS, stable norms,
+cooperative SpMV on irregular/empty rows, fused vector operations and alias rejection,
 transactional resident CG/PCG/BiCGSTAB/GMRES, ILU level solve and ordered
 factor mapping, and a scalar two-level MFAMG cycle against CPU arithmetic.
 
@@ -193,6 +224,7 @@ benchmark results are not supplied by this draft.
   mixed precision, block formats and non-CSR paths).
 - Complete MFAMG/AMG variants and packed or parallel ILUTP, distributed
   resident Krylov and single-process multi-GPU scheduling.
+- Benchmark and tune the provisional SpMV strategy on representative matrices.
 - Optional subgroup reductions, SPIR-V and command buffers only when
   runtime support and measured benefit justify them; no additional
   mandatory toolchain or library.
