@@ -14,21 +14,35 @@ def run(*args, expected=0):
     assert p.returncode==expected,(args,p.returncode,p.stdout,p.stderr)
     return list(csv.DictReader(io.StringIO(p.stdout))),p.stderr
 
-def certify(rows, plane=False, truss=False):
+def certify(rows, plane=False, truss=False, alpha=1., start_fold=False):
+    def curve(u):
+        if truss:
+            y=0.5-u
+            return 20*y*(1/math.hypot(1,y)-1/math.hypot(1,0.5))
+        return u-u**3
+    previous_u=(0.5-math.sqrt(math.hypot(1,0.5)**(2/3)-1) if truss else 1/math.sqrt(3)) if start_fold else 0.
+    previous_lambda=curve(previous_u)
     for i,r in enumerate(rows):
         assert int(r["step"])==i,r
         for key in ("equilibrium","constraint_error","branch_error","max_linear_residual"):
             assert math.isfinite(float(r[key])) and 0<=float(r[key])<=1e-8,r
         u=float(r["displacement"]);lam=float(r["load_factor"])
-        if truss:
-            y=0.5-u
-            expected=20*y*(1/math.hypot(1,y)-1/math.hypot(1,0.5))
+        assert abs(lam-curve(u))<=1e-8,r
+        du=u-previous_u;dl=lam-previous_lambda;ds=float(r["ds"])
+        # Independent metric and predictor direction on the known branch.
+        slope=(20*(1/math.hypot(1,0.5)-1/math.hypot(1,0.5-previous_u)**3)
+               if truss else 1-3*previous_u**2)
+        tu=1/math.sqrt(1+alpha**2*slope**2);tl=slope*tu
+        metric=math.hypot(du,alpha*dl)
+        projection=tu*du+alpha**2*tl*dl
+        assert abs(float(r["tangent_load"])-tl)<1e-7,r
+        assert abs(float(r["arc_norm"])-metric)<1e-8,r
+        assert abs(float(r["orientation"])-projection)<1e-8 and projection>0,r
+        if plane:
+            assert abs(projection-ds)<1e-8,r
         else:
-            expected=u-u**3
-        assert abs(lam-expected)<=1e-8,r
-        assert float(r["orientation"])>0,r
-        if not plane:
-            assert abs(float(r["arc_norm"])/float(r["ds"])-1)<1e-8,r
+            assert abs(metric/ds-1)<1e-8,r
+        previous_u,previous_lambda=u,lam
 
 assert subprocess.check_output([str(exe),"--list"],text=True).splitlines()==["arc-length"]
 for method in ("spherical","plane"):
@@ -44,7 +58,7 @@ for method in ("spherical","plane"):
     assert float(rows[0]["tangent_load"])>0 and any(float(r["tangent_load"])<0 for r in rows),rows
     print(f"ARC_LENGTH {method} limit point PASS")
     atfold,_=run("--constraint",method,"--start-fold","--steps","4","--size","16")
-    certify(atfold,method=="plane")
+    certify(atfold,method=="plane",start_fold=True)
     assert abs(float(atfold[0]["tangent_load"]))<1e-8,atfold
     assert float(atfold[0]["displacement"])>1/math.sqrt(3),atfold
     print(f"ARC_LENGTH {method} exact singular tangent PASS")
@@ -64,9 +78,14 @@ for method in ("spherical","plane"):
     first_negative=next(i for i,s in enumerate(slopes) if s<-1e-8)
     assert any(s>1e-8 for s in slopes[first_negative+1:]),rows
     atfold,_=run("--model","shallow-truss","--constraint",method,"--start-fold","--steps","4","--ds","0.04","--max-ds","0.06")
-    certify(atfold,method=="plane",True)
+    certify(atfold,method=="plane",True,start_fold=True)
     assert abs(float(atfold[0]["tangent_load"]))<1e-8 and float(atfold[0]["displacement"])>fold,atfold
     print(f"ARC_LENGTH {method} shallow two-bar truss snap-through PASS")
+
+for method in ("spherical","plane"):
+    rows,_=run("--constraint",method,"--alpha","2.5","--steps","8","--size","128")
+    certify(rows,method=="plane",alpha=2.5)
+print("ARC_LENGTH independent weighted metric and tangent PASS")
 
 rows,log=run("--steps","4","--ds","0.5","--max-ds","0.5","--corrector-max","2")
 certify(rows)
