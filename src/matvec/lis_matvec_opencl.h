@@ -323,6 +323,60 @@ static const char lis_opencl_csr_source[] =
     "    x[i]=value;\n"
     "}\n";
 
+/* Separate optional program: a subgroup compiler error cannot break CSR. */
+static const char lis_opencl_subgroup_source[] =
+    "#ifdef cl_khr_fp64\n"
+    "#pragma OPENCL EXTENSION cl_khr_fp64 : enable\n"
+    "#elif defined(cl_amd_fp64)\n"
+    "#pragma OPENCL EXTENSION cl_amd_fp64 : enable\n"
+    "#endif\n"
+    "#if defined(cl_khr_subgroups)\n"
+    "#pragma OPENCL EXTENSION cl_khr_subgroups : enable\n"
+    "#elif !defined(__opencl_c_subgroups) && __OPENCL_C_VERSION__ < 310\n"
+    "#error Subgroups unavailable\n"
+    "#endif\n"
+    "/* Every lane participates, even when its input index is outside n.\n"
+    " * The leader sums subgroup partials in local memory without assuming\n"
+    " * a subgroup size, subgroup count or vendor-specific warp layout. */\n"
+    "__kernel void lis_dot_subgroup(const int n,const int mode,\n"
+    "    __global const double *x,__global const double *y,\n"
+    "    __global double *out,__local double *tmp) {\n"
+    "    size_t lid=get_local_id(0),width=get_local_size(0);\n"
+    "    size_t i=get_group_id(0)*(2*width)+lid;\n"
+    "    double a=0,b=0;\n"
+    "    if(i<(size_t)n) a=mode==0?x[i]*y[i]:x[i];\n"
+    "    i+=width;\n"
+    "    if(i<(size_t)n) b=mode==0?x[i]*y[i]:x[i];\n"
+    "    double v=sub_group_reduce_add(a+b);\n"
+    "    if(get_sub_group_local_id()==0) tmp[get_sub_group_id()]=v;\n"
+    "    barrier(CLK_LOCAL_MEM_FENCE);\n"
+    "    if(lid==0) {\n"
+    "        double sum=0;\n"
+    "        for(uint j=0;j<get_num_sub_groups();++j) sum+=tmp[j];\n"
+    "        out[get_group_id(0)]=sum;\n"
+    "    }\n"
+    "}\n"
+    "__kernel void lis_pair_subgroup(const int n,const int partial,\n"
+    "    __global const double *x,__global const double *y,\n"
+    "    __global const double *z,__global const double2 *in,\n"
+    "    __global double2 *out,__local double2 *tmp) {\n"
+    "    size_t lid=get_local_id(0),width=get_local_size(0);\n"
+    "    size_t i=get_group_id(0)*(2*width)+lid;\n"
+    "    double2 a=(double2)(0.0),b=(double2)(0.0);\n"
+    "    if(i<(size_t)n) a=partial?in[i]:(double2)(x[i]*y[i],x[i]*z[i]);\n"
+    "    i+=width;\n"
+    "    if(i<(size_t)n) b=partial?in[i]:(double2)(x[i]*y[i],x[i]*z[i]);\n"
+    "    double u=sub_group_reduce_add(a.x+b.x);\n"
+    "    double v=sub_group_reduce_add(a.y+b.y);\n"
+    "    if(get_sub_group_local_id()==0) tmp[get_sub_group_id()]=(double2)(u,v);\n"
+    "    barrier(CLK_LOCAL_MEM_FENCE);\n"
+    "    if(lid==0) {\n"
+    "        double2 sum=(double2)(0.0);\n"
+    "        for(uint j=0;j<get_num_sub_groups();++j) sum+=tmp[j];\n"
+    "        out[get_group_id(0)]=sum;\n"
+    "    }\n"
+    "}\n";
+
 /* Language versions are not inferred from the runtime's version string.
  * OpenCL 3.x reports a list; 1.2/2.x use the legacy compiler version query.
  * The patch revision of the specification is not a -cl-std argument.
@@ -614,6 +668,11 @@ typedef struct {
     size_t reduction_bytes, reduction_local;
     cl_kernel dot_pair;
     size_t dot_pair_local, dot_pair_calls;
+    int subgroup_policy, subgroup_checked;
+    cl_program subgroup_program;
+    cl_kernel subgroup_dot, subgroup_pair;
+    size_t subgroup_dot_local, subgroup_pair_local;
+    size_t subgroup_dot_calls, subgroup_pair_calls, subgroup_fallbacks;
     cl_mem buffers[5];
     size_t sizes[5];
     unsigned char *shadow[3];
@@ -696,6 +755,9 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
     if (s->vec_pair) s->cl.clReleaseKernel(s->vec_pair);
     if (s->bicg_direction) s->cl.clReleaseKernel(s->bicg_direction);
     if (s->vec_update) s->cl.clReleaseKernel(s->vec_update);
+    if (s->subgroup_dot) s->cl.clReleaseKernel(s->subgroup_dot);
+    if (s->subgroup_pair) s->cl.clReleaseKernel(s->subgroup_pair);
+    if (s->subgroup_program) s->cl.clReleaseProgram(s->subgroup_program);
     if (s->dot_pair) s->cl.clReleaseKernel(s->dot_pair);
     if (s->vec_reduce) s->cl.clReleaseKernel(s->vec_reduce);
     if (s->spmv_group) s->cl.clReleaseKernel(s->spmv_group);
@@ -720,6 +782,12 @@ static int lis_opencl_state_init(lis_opencl_state *s)
     if (s->context) return s->queue && s->program && s->kernel;
     {
         const char *policy=getenv("LIS_OPENCL_SPMV");
+        const char *reduce=getenv("LIS_OPENCL_REDUCE");
+        s->subgroup_policy=0;
+        if(reduce && (!strcmp(reduce,"subgroup") || !strcmp(reduce,"auto"))) s->subgroup_policy=1;
+        else if(reduce && strcmp(reduce,"portable")) {
+            if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: invalid reduction policy; using portable\\n");
+        }
         /* Scalar remains the default until real hardware tuning is available. */
         s->spmv_policy=0;
         if(policy && !strcmp(policy,"group")) s->spmv_policy=1;
@@ -1084,6 +1152,47 @@ static inline int lis_opencl_bicg_direction(lis_opencl_state *s,int n,
         s->cl.clEnqueueNDRangeKernel(s->queue,s->bicg_direction,1,NULL,&global,NULL,0,NULL,NULL)==CL_SUCCESS;
 }
 
+/* Probe the optional compiler in an isolated program once per solve.
+ * Restrict this first implementation to selected OpenCL C 3.x.
+ * Portable DOT and stable hypot NRM2 never depend on this program. */
+static inline void lis_opencl_subgroup_disable(lis_opencl_state *s)
+{
+    if(s->subgroup_dot) s->cl.clReleaseKernel(s->subgroup_dot);
+    if(s->subgroup_pair) s->cl.clReleaseKernel(s->subgroup_pair);
+    if(s->subgroup_program) s->cl.clReleaseProgram(s->subgroup_program);
+    s->subgroup_dot=NULL;s->subgroup_pair=NULL;s->subgroup_program=NULL;
+    s->subgroup_dot_local=s->subgroup_pair_local=0;
+    s->subgroup_checked=1;
+    ++s->subgroup_fallbacks;
+}
+
+static inline int lis_opencl_subgroup_init(lis_opencl_state *s)
+{
+    const char *source=lis_opencl_subgroup_source;
+    cl_int err;
+    if(!s->subgroup_policy) return 0;
+    if(s->subgroup_checked) return s->subgroup_dot_local && s->subgroup_pair_local;
+    s->subgroup_checked=1;
+    if(s->c_version<300) goto fail;
+    s->subgroup_program=s->cl.clCreateProgramWithSource(s->context,1,&source,NULL,&err);
+    if(err!=CL_SUCCESS || !s->subgroup_program) goto fail;
+    if(s->cl.clBuildProgram(s->subgroup_program,1,&s->device,
+                           lis_opencl_build_option(s->c_version),NULL,NULL)!=CL_SUCCESS) goto fail;
+    s->subgroup_dot=s->cl.clCreateKernel(s->subgroup_program,"lis_dot_subgroup",&err);
+    if(err!=CL_SUCCESS || !s->subgroup_dot) goto fail;
+    s->subgroup_pair=s->cl.clCreateKernel(s->subgroup_program,"lis_pair_subgroup",&err);
+    if(err!=CL_SUCCESS || !s->subgroup_pair) goto fail;
+    s->subgroup_dot_local=lis_opencl_local_width(s,s->subgroup_dot,128,sizeof(cl_double));
+    s->subgroup_pair_local=lis_opencl_local_width(s,s->subgroup_pair,128,2*sizeof(cl_double));
+    if(!s->subgroup_dot_local || !s->subgroup_pair_local) goto fail;
+    if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: optional subgroup reductions enabled\\n");
+    return 1;
+fail:
+    lis_opencl_subgroup_disable(s);
+    if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: subgroup reductions unavailable; using portable\\n");
+    return 0;
+}
+
 static inline int lis_opencl_reduction_init(lis_opencl_state *s)
 {
     cl_int err;
@@ -1124,20 +1233,18 @@ static inline int lis_opencl_reduction_reserve(lis_opencl_state *s, size_t group
 }
 
 /* Every reduction pass is queued on GPU; only one scalar is read to host. */
-static inline int lis_opencl_vec_reduce(lis_opencl_state *s, int n, int norm,
-                                        cl_mem x, cl_mem y, double *result)
+static inline int lis_opencl_vec_reduce_impl(lis_opencl_state *s,int n,int norm,
+    cl_mem x,cl_mem y,double *result,cl_kernel kernel,size_t local)
 {
     cl_int count, mode;
     cl_double scalar;
     cl_mem inx = x, iny = y, out;
-    size_t local, groups, global, block;
+    size_t groups, global, block;
     int slot = 0;
     if (!s || s->disabled || n < 0 || !result || (norm != 0 && norm != 1))
         return 0;
     if (!n) { *result = 0.0; return 1; }
-    if (!x || !y || !lis_opencl_state_init(s) ||
-        !lis_opencl_reduction_init(s)) return 0;
-    local = s->reduction_local;
+    if (!x || !y || !kernel || !local) return 0;
     block = 2 * local;
     groups = ((size_t)n + block - 1) / block;
     if (!lis_opencl_reduction_reserve(s, groups)) return 0;
@@ -1146,13 +1253,13 @@ static inline int lis_opencl_vec_reduce(lis_opencl_state *s, int n, int norm,
     for (;;) {
         out = s->reduction[slot];
         global = groups * local;
-        if (s->cl.clSetKernelArg(s->vec_reduce, 0, sizeof(count), &count) != CL_SUCCESS ||
-            s->cl.clSetKernelArg(s->vec_reduce, 1, sizeof(mode), &mode) != CL_SUCCESS ||
-            s->cl.clSetKernelArg(s->vec_reduce, 2, sizeof(inx), &inx) != CL_SUCCESS ||
-            s->cl.clSetKernelArg(s->vec_reduce, 3, sizeof(iny), &iny) != CL_SUCCESS ||
-            s->cl.clSetKernelArg(s->vec_reduce, 4, sizeof(out), &out) != CL_SUCCESS ||
-            s->cl.clSetKernelArg(s->vec_reduce, 5, local * sizeof(cl_double), NULL) != CL_SUCCESS ||
-            s->cl.clEnqueueNDRangeKernel(s->queue, s->vec_reduce, 1, NULL,
+        if (s->cl.clSetKernelArg(kernel, 0, sizeof(count), &count) != CL_SUCCESS ||
+            s->cl.clSetKernelArg(kernel, 1, sizeof(mode), &mode) != CL_SUCCESS ||
+            s->cl.clSetKernelArg(kernel, 2, sizeof(inx), &inx) != CL_SUCCESS ||
+            s->cl.clSetKernelArg(kernel, 3, sizeof(iny), &iny) != CL_SUCCESS ||
+            s->cl.clSetKernelArg(kernel, 4, sizeof(out), &out) != CL_SUCCESS ||
+            s->cl.clSetKernelArg(kernel, 5, local * sizeof(cl_double), NULL) != CL_SUCCESS ||
+            s->cl.clEnqueueNDRangeKernel(s->queue, kernel, 1, NULL,
                                         &global, &local, 0, NULL, NULL) != CL_SUCCESS)
             return 0;
         if (groups == 1) break;
@@ -1168,6 +1275,24 @@ static inline int lis_opencl_vec_reduce(lis_opencl_state *s, int n, int norm,
     return 1;
 }
 
+static inline int lis_opencl_vec_reduce(lis_opencl_state *s,int n,int norm,
+    cl_mem x,cl_mem y,double *result)
+{
+    if(!s || s->disabled || n<0 || !result || (norm!=0 && norm!=1)) return 0;
+    if(!n) { *result=0; return 1; }
+    if(!x || !y || !lis_opencl_state_init(s)) return 0;
+    /* NRM2 stays on the overflow-safe hypot tree. */
+    if(!norm && lis_opencl_subgroup_init(s)) {
+        if(lis_opencl_vec_reduce_impl(s,n,norm,x,y,result,s->subgroup_dot,s->subgroup_dot_local)) {
+            ++s->subgroup_dot_calls;return 1;
+        }
+        /* Only scratch has been written; restart with original input. */
+        lis_opencl_subgroup_disable(s);
+    }
+    return lis_opencl_reduction_init(s) &&
+        lis_opencl_vec_reduce_impl(s,n,norm,x,y,result,s->vec_reduce,s->reduction_local);
+}
+
 static inline int lis_opencl_vec_dot(lis_opencl_state *s, int n, cl_mem x,
                                      cl_mem y, double *result)
 {
@@ -1180,25 +1305,17 @@ static inline int lis_opencl_vec_nrm2(lis_opencl_state *s, int n, cl_mem x,
     return lis_opencl_vec_reduce(s, n, 1, x, x, result);
 }
 /* Two dot products, one device traversal and one blocking read. */
-static inline int lis_opencl_vec_dot_pair(lis_opencl_state *s,int n,
-    cl_mem x,cl_mem y,cl_mem z,double *first,double *second)
+static inline int lis_opencl_vec_dot_pair_impl(lis_opencl_state *s,int n,
+    cl_mem x,cl_mem y,cl_mem z,double *first,double *second,cl_kernel kernel,size_t local)
 {
-    cl_int err,count,partial=0;
+    cl_int count,partial=0;
     cl_mem in,out;
     cl_double scalar[2];
-    size_t local,block,groups,global;
+    size_t block,groups,global;
     int slot=0;
     if(!s || s->disabled || n<0 || !first || !second || first==second) return 0;
     if(!n) { *first=*second=0; return 1; }
-    if(!x || !y || !z || !lis_opencl_state_init(s)) return 0;
-    if(!s->dot_pair) {
-        s->dot_pair=s->cl.clCreateKernel(s->program,"lis_dot_pair",&err);
-        if(err!=CL_SUCCESS || !s->dot_pair) return 0;
-    }
-    if(!s->dot_pair_local)
-        s->dot_pair_local=lis_opencl_local_width(s,s->dot_pair,128,2*sizeof(cl_double));
-    local=s->dot_pair_local;
-    if(!local) return 0;
+    if(!x || !y || !z || !kernel || !local) return 0;
     block=2*local;
     groups=((size_t)n+block-1)/block;
     if(groups>(size_t)-1/2 || !lis_opencl_reduction_reserve(s,2*groups)) return 0;
@@ -1206,15 +1323,15 @@ static inline int lis_opencl_vec_dot_pair(lis_opencl_state *s,int n,
     in=s->reduction[1];
     for(;;) {
         out=s->reduction[slot];global=groups*local;
-        if(s->cl.clSetKernelArg(s->dot_pair,0,sizeof(count),&count)!=CL_SUCCESS ||
-           s->cl.clSetKernelArg(s->dot_pair,1,sizeof(partial),&partial)!=CL_SUCCESS ||
-           s->cl.clSetKernelArg(s->dot_pair,2,sizeof(x),&x)!=CL_SUCCESS ||
-           s->cl.clSetKernelArg(s->dot_pair,3,sizeof(y),&y)!=CL_SUCCESS ||
-           s->cl.clSetKernelArg(s->dot_pair,4,sizeof(z),&z)!=CL_SUCCESS ||
-           s->cl.clSetKernelArg(s->dot_pair,5,sizeof(in),&in)!=CL_SUCCESS ||
-           s->cl.clSetKernelArg(s->dot_pair,6,sizeof(out),&out)!=CL_SUCCESS ||
-           s->cl.clSetKernelArg(s->dot_pair,7,2*local*sizeof(cl_double),NULL)!=CL_SUCCESS ||
-           s->cl.clEnqueueNDRangeKernel(s->queue,s->dot_pair,1,NULL,&global,&local,0,NULL,NULL)!=CL_SUCCESS)
+        if(s->cl.clSetKernelArg(kernel,0,sizeof(count),&count)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(kernel,1,sizeof(partial),&partial)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(kernel,2,sizeof(x),&x)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(kernel,3,sizeof(y),&y)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(kernel,4,sizeof(z),&z)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(kernel,5,sizeof(in),&in)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(kernel,6,sizeof(out),&out)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(kernel,7,2*local*sizeof(cl_double),NULL)!=CL_SUCCESS ||
+           s->cl.clEnqueueNDRangeKernel(s->queue,kernel,1,NULL,&global,&local,0,NULL,NULL)!=CL_SUCCESS)
             return 0;
         if(groups==1) break;
         count=(cl_int)groups;groups=(groups+block-1)/block;
@@ -1222,8 +1339,31 @@ static inline int lis_opencl_vec_dot_pair(lis_opencl_state *s,int n,
     }
     if(s->cl.clEnqueueReadBuffer(s->queue,out,CL_TRUE,0,sizeof(scalar),scalar,0,NULL,NULL)!=CL_SUCCESS)
         return 0;
-    *first=scalar[0];*second=scalar[1];++s->dot_pair_calls;
+    *first=scalar[0];*second=scalar[1];
     return 1;
+}
+
+static inline int lis_opencl_vec_dot_pair(lis_opencl_state *s,int n,
+    cl_mem x,cl_mem y,cl_mem z,double *first,double *second)
+{
+    cl_int err;
+    if(!s || s->disabled || n<0 || !first || !second || first==second) return 0;
+    if(!n) { *first=*second=0; return 1; }
+    if(!x || !y || !z || !lis_opencl_state_init(s)) return 0;
+    if(lis_opencl_subgroup_init(s)) {
+        if(lis_opencl_vec_dot_pair_impl(s,n,x,y,z,first,second,s->subgroup_pair,s->subgroup_pair_local)) {
+            ++s->subgroup_pair_calls;++s->dot_pair_calls;return 1;
+        }
+        lis_opencl_subgroup_disable(s);
+    }
+    if(!s->dot_pair) {
+        s->dot_pair=s->cl.clCreateKernel(s->program,"lis_dot_pair",&err);
+        if(err!=CL_SUCCESS || !s->dot_pair) return 0;
+    }
+    if(!s->dot_pair_local)
+        s->dot_pair_local=lis_opencl_local_width(s,s->dot_pair,128,2*sizeof(cl_double));
+    if(!lis_opencl_vec_dot_pair_impl(s,n,x,y,z,first,second,s->dot_pair,s->dot_pair_local)) return 0;
+    ++s->dot_pair_calls;return 1;
 }
 
 static inline cl_mem lis_opencl_const_buffer(lis_opencl_state *s,
