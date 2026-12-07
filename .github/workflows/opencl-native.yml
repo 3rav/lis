@@ -179,3 +179,26 @@ jobs:
           cat /tmp/opencl-mpi-opt.log
           if grep -q 'MPI resident CG certified' /tmp/opencl-mpi-opt.log; then exit 1; fi
 
+
+      - name: Require MPI nonsymmetric Krylov with blocking and overlapped halos
+        run: |
+          LIS_OPENCL=0 timeout 90s mpirun -n 2 /tmp/opencl-mpi --krylov
+          export LIS_OPENCL=1 LIS_OPENCL_MPI_BICGSTAB=1 LIS_OPENCL_MPI_GMRES=1 LIS_OPENCL_DEVICE=0 LIS_OPENCL_VERBOSE=1 POCL_MAX_PTHREAD_COUNT=2
+          for mode in 0 1; do
+            export LIS_OPENCL_MPI_OVERLAP=$mode
+            timeout 90s mpirun -n 2 /tmp/opencl-mpi --krylov > /tmp/mpi-krylov-$mode.log 2>&1 || { cat /tmp/mpi-krylov-$mode.log; exit 1; }
+            cat /tmp/mpi-krylov-$mode.log
+            for method in BiCGSTAB GMRES FGMRES; do
+              test "$(grep -c "MPI resident $method certified" /tmp/mpi-krylov-$mode.log)" = 4
+            done
+            if test "$mode" = 1; then
+              test "$(grep -Ec 'MPI resident .* certified.*overlap=[1-9][0-9]*' /tmp/mpi-krylov-$mode.log)" = 12
+            fi
+          done
+      - name: Reject rank-local nonsymmetric iteration failure
+        run: |
+          export LIS_OPENCL=1 LIS_OPENCL_MPI_BICGSTAB=1 LIS_OPENCL_MPI_GMRES=1 LIS_OPENCL_MPI_OVERLAP=1 LIS_OPENCL_DEVICE=0 LIS_OPENCL_VERBOSE=1 POCL_MAX_PTHREAD_COUNT=2
+          timeout 90s mpirun -n 1 env LIS_OPENCL_TEST_MPI_FAIL_ITER=0 /tmp/opencl-mpi --krylov : -n 1 env LIS_OPENCL_TEST_MPI_FAIL_ITER=2 /tmp/opencl-mpi --krylov > /tmp/mpi-krylov-fail.log 2>&1 || { cat /tmp/mpi-krylov-fail.log; exit 1; }
+          cat /tmp/mpi-krylov-fail.log
+          test "$(grep -c 'collective CPU fallback' /tmp/mpi-krylov-fail.log)" = 12
+          if grep -q 'MPI resident .* certified' /tmp/mpi-krylov-fail.log; then exit 1; fi
