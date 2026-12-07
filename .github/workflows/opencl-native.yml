@@ -165,6 +165,13 @@ jobs:
           cat /tmp/opencl-mpi-fail.log
           test "$(grep -c 'MPI resident CG rejected; collective CPU fallback' /tmp/opencl-mpi-fail.log)" = 4
           if grep -q 'MPI resident CG certified' /tmp/opencl-mpi-fail.log; then exit 1; fi
+      - name: Reject rank-local iteration failure collectively, without deadlock
+        run: |
+          export LIS_OPENCL=1 LIS_OPENCL_MPI_CG=1 LIS_OPENCL_DEVICE=0 LIS_OPENCL_VERBOSE=1 POCL_MAX_PTHREAD_COUNT=2
+          timeout 90s mpirun -n 1 env LIS_OPENCL_TEST_MPI_FAIL_ITER=0 /tmp/opencl-mpi --cg : -n 1 env LIS_OPENCL_TEST_MPI_FAIL_ITER=2 /tmp/opencl-mpi --cg > /tmp/opencl-mpi-iter.log 2>&1 || { cat /tmp/opencl-mpi-iter.log; exit 1; }
+          cat /tmp/opencl-mpi-iter.log
+          test "$(grep -c 'MPI resident CG rejected; collective CPU fallback' /tmp/opencl-mpi-iter.log)" = 4
+          if grep -q 'MPI resident CG certified' /tmp/opencl-mpi-iter.log; then exit 1; fi
       - name: Reject mismatched rank opt-in
         run: |
           export LIS_OPENCL=1 LIS_OPENCL_DEVICE=0 LIS_OPENCL_VERBOSE=1 POCL_MAX_PTHREAD_COUNT=2
