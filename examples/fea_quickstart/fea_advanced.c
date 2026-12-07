@@ -42,7 +42,7 @@ static double gap(const double *u,LIS_INT n){return u[0]-u[n-1]-0.2;}
  * nonadjacent first and last equations only while active. */
 static LIS_INT matrix(LIS_INT n,int kind,const double *u,int active,LIS_MATRIX *out)
 {
-    LIS_MATRIX A=NULL;LIS_INT i,j,k=0,rc,nnz=(kind==0?3*n-2+2*active:n);
+    LIS_MATRIX A=NULL;LIS_INT i,k=0,rc,nnz=(kind==0?3*n-2+2*active:n);
     LIS_INT *ptr=NULL,*idx=NULL;LIS_SCALAR *v=NULL;
     *out=NULL;
     TRY(lis_matrix_create(LIS_COMM_WORLD,&A));TRY(lis_matrix_set_size(A,0,n));
