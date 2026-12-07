@@ -699,6 +699,72 @@ done:
     return ok;
 }
 
+/* Policy-only host test: fake extension functions validate the sync chain
+ * and event transitions without requiring an installed OpenCL runtime. */
+static int test_cmd_records,test_cmd_releases,test_cmd_waits;
+static cl_int test_cmd_status;
+static cl_int CL_API_CALL test_record_ndrange(lis_cl_command_buffer cmd,
+    cl_command_queue q,const cl_properties *props,cl_kernel k,cl_uint dim,
+    const size_t *offset,const size_t *global,const size_t *local,cl_uint count,
+    const lis_cl_sync_point *wait,lis_cl_sync_point *point,lis_cl_mutable_command *mut)
+{
+    (void)local;
+    if(!cmd || q || props || !k || dim!=1 || offset || !global || *global!=8 ||
+       !point || mut || count!=(test_cmd_records?1u:0u) ||
+       (test_cmd_records?(!wait || *wait!=(lis_cl_sync_point)test_cmd_records):wait!=NULL))
+        return CL_INVALID_VALUE;
+    *point=(lis_cl_sync_point)++test_cmd_records;
+    return CL_SUCCESS;
+}
+
+static cl_int CL_API_CALL test_cmd_get_event(cl_event ev,cl_event_info info,
+    size_t size,void *out,size_t *ret)
+{
+    if(!ev || info!=CL_EVENT_COMMAND_EXECUTION_STATUS || size!=sizeof(cl_int) || !out)
+        return CL_INVALID_VALUE;
+    *(cl_int *)out=test_cmd_status;
+    if(ret) *ret=sizeof(cl_int);
+    return CL_SUCCESS;
+}
+
+static cl_int CL_API_CALL test_cmd_release_event(cl_event ev)
+{
+    if(!ev) return CL_INVALID_EVENT;
+    ++test_cmd_releases;return CL_SUCCESS;
+}
+
+static cl_int CL_API_CALL test_cmd_wait_event(cl_uint count,const cl_event *ev)
+{
+    if(count!=1 || !ev || !*ev) return CL_INVALID_VALUE;
+    ++test_cmd_waits;test_cmd_status=CL_COMPLETE;return CL_SUCCESS;
+}
+
+static int test_command_policy(void)
+{
+    lis_opencl_state s={0};
+    size_t global=8;
+    cl_kernel k=(cl_kernel)(uintptr_t)1;
+    test_cmd_records=test_cmd_releases=test_cmd_waits=0;
+    s.amg.cmd=(lis_cl_command_buffer)(uintptr_t)1;
+    s.amg.cmd_recording=1;s.amg.cmd_api.ndrange=test_record_ndrange;
+    if(lis_opencl_amg_enqueue(&s,k,&global,NULL)!=CL_SUCCESS ||
+       lis_opencl_amg_enqueue(&s,k,&global,NULL)!=CL_SUCCESS ||
+       lis_opencl_amg_enqueue(&s,k,&global,NULL)!=CL_SUCCESS ||
+       test_cmd_records!=3 || s.amg.cmd_kernels!=3 || s.amg.cmd_last!=3) return 0;
+    s.amg.cmd_event=(cl_event)(uintptr_t)1;
+    s.cl.clGetEventInfo=test_cmd_get_event;s.cl.clReleaseEvent=test_cmd_release_event;
+    s.cl.clWaitForEvents=test_cmd_wait_event;
+    test_cmd_status=CL_RUNNING;
+    if(lis_opencl_amg_event(&s,0)!=2 || test_cmd_releases || test_cmd_waits) return 0;
+    test_cmd_status=-1;
+    if(lis_opencl_amg_event(&s,0)!=0 || test_cmd_releases) return 0;
+    test_cmd_status=CL_SUBMITTED;
+    if(lis_opencl_amg_event(&s,1)!=1 || test_cmd_waits!=1 || test_cmd_releases!=1 ||
+       s.amg.cmd_event) return 0;
+    if(lis_opencl_amg_event(&s,0)!=1 || test_cmd_releases!=1) return 0;
+    return 1;
+}
+
 /* Inject a rejected replay without submitting any work. The original
  * device vectors must still be usable by the ordinary queue path. */
 static cl_int CL_API_CALL test_reject_command(cl_uint n,cl_command_queue *q,
@@ -815,7 +881,9 @@ int main(int argc, char **argv)
     CHECK(signbit(lis_opencl_half_value(0x8000)));
     CHECK(isinf(lis_opencl_half_value(0x7c00)));
     CHECK(isnan(lis_opencl_half_value(0x7e00)));
+    CHECK(test_command_policy());
     puts("PASS: OpenCL language selection policy and binary16 decoding");
+    puts("PASS: command-buffer sync chain and event policy (mock)");
     if (argc == 2 && !strcmp(argv[1], "--policy-only")) { rc = 0; goto done; }
 
     if (!lis_cl_load(&s.cl)) {
