@@ -2,7 +2,7 @@
 
 Base: upstream LIS develop (2.1.26), commit 43c4466c175bcff4841440fcb24e3cc0d91c1e38.
 
-Phase 4: a dependency-minimized OpenCL 3.1 (specification revision 3.1.2), solve-scoped, correctness-first CSR sparse matrix-vector multiplication (SpMV)
+Phase 5: a dependency-minimized OpenCL 3.1 (specification revision 3.1.2), solve-scoped, correctness-first CSR sparse matrix-vector multiplication (SpMV)
 backend for real double precision and 32-bit indices in non-MPI builds.
 Existing CPU behavior remains the default. OpenMP CPU fallback is unchanged.
 
@@ -113,12 +113,46 @@ scratch buffers; intermediate partials stay on GPU and only the final scalar
 is read. NRM2 combines values with hypot to avoid the overflow/underflow
 of naive sum-of-squares. Device-to-device SpMV accepts the uploaded CSR
 matrix and distinct device vectors, without intermediate host transfers.
-A future GPU solver must own its device vectors and abandon its GPU attempt
-on error before resuming the CPU solver. These primitives are not yet wired
-into the production CPU Krylov loops.
+The experimental resident CG path owns device vectors and discards a failed
+trial before resuming the CPU solver. Other Krylov loops are unchanged.
 
 Tests cover a non-power-of-two length, chained vector operations, extreme
 norms, resident SpMV/DOT, invalid inputs and the empty reduction.
+
+## Experimental GPU-resident CG
+
+Enable explicitly:
+```sh
+export LIS_OPENCL=1
+export LIS_OPENCL_CG=1
+export LIS_OPENCL_MIN_VERSION=3.1
+export LIS_OPENCL_VERBOSE=1
+# LIS solver options: -i cg -p none -scale none -print none -maxiter_noimp 0
+```
+
+The standard CG path accepts this option for serial, real FP64, unsplit
+square CSR, 32-bit indices, identity preconditioner, NRM2 convergence,
+no scaling, no output/history, no stagnation limit, and no application
+monitor/convergence callbacks or nullspace handling. The matrix must be
+SPD as for ordinary CG; the backend does not prove SPD.
+
+Native LIS initial residual and tolerance handling remain in place. The
+matrix and four working vectors (x,r,p,q) stay on GPU during the trial.
+Only reduction scalars cross to CPU per iteration; scalar alpha/beta and
+iteration control are on CPU. The candidate solution is read once on
+convergence and independently certified with host CSR arithmetic and
+the LIS residual normalization. Only a certified result updates x and
+solver metadata. Ordinary LIS final residual certification still runs.
+A rejected GPU trial (including exhaustion of its iteration budget or
+numerical breakdown) discards GPU resources and restarts the existing
+CPU CG loop from the unchanged initial state. This may repeat up to the
+entire iteration budget. Explicit CG mode keeps native initial/final
+SpMV and ineligible/rejected CG loops on CPU. Other solvers keep the
+previous generic SpMV offload behavior.
+
+The standalone GPU test now covers an SPD warm start, certified solution
+and transactional iteration-limit rejection. The GPU path is experimental
+and not yet qualified on physical GPU hardware.
 
 ## Known limitations and next phases
 
@@ -127,11 +161,12 @@ norms, resident SpMV/DOT, invalid inputs and the empty reduction.
   zero-overhead matrix generation cache. Do not mutate arrays concurrently
   with SpMV.
 - Reuse lasts for one solve kernel invocation, not across independent solves.
-  Existing LIS solver loops remain host-authoritative; private device BLAS
-  primitives are available but not yet used by those loops.
+  Other existing LIS solver loops remain host-authoritative; resident CG is
+  an explicit opt-in path with restricted eligibility.
 - The highest supported compiler version is preferred; ties use the API version
   and then enumeration order. Explicit device selection, SPIR-V, subgroups
   and command-buffer optimizations are not yet implemented.
-- Next: a complete GPU-resident CG path with CPU fallback, BiCGSTAB,
-  Jacobi preconditioning, integration tests and performance benchmarks.
+- Next: GPU Jacobi/PCG, BiCGSTAB, native integration tests and performance
+  benchmarks. Support residual history and additional convergence modes only
+  after their CPU semantics are covered.
 - Do not use this experimental backend for production without validation.
