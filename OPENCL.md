@@ -9,8 +9,7 @@ not a qualified release.
 The default CPU build is unchanged. For GPU support:
 
 ```sh
-sh reconfigure.sh
-./configure --enable-opencl --enable-omp
+sh configure-opencl.sh --enable-omp
 make -j
 ```
 
@@ -25,9 +24,37 @@ Actual GPU execution requires a compatible vendor driver/runtime and FP64
 source compilation. Missing runtime or device falls back to CPU. Windows
 and macOS loading have not been qualified.
 
-Regenerate the Autotools files before configure. GPU-enabled builds
+Git snapshots may contain an older generated configure that merely warns
+about an unknown --enable-opencl option and builds CPU-only. The wrapper
+always runs autoreconf -fi, makes unrecognized options fatal and checks
+LIS_ENABLE_OPENCL in include/lis_config.h. It is an in-tree build helper.
+For manual or out-of-tree builds, regenerate explicitly and use
+--enable-option-checking=fatal; verify the generated configuration.
+GPU-enabled builds
 currently support real FP64 and 32-bit indices. MPI is optional; resident
 CG/PCG, BiCGSTAB, GMRES and FGMRES are also available experimentally for compatible MPI CSR matrices.
+
+## Software OpenCL validation (PoCL, not GPU qualification)
+
+On a Linux machine with PoCL installed, build the test-only CPU device
+variant (use a fresh checkout/build tree):
+
+```sh
+CPPFLAGS=-DLIS_OPENCL_TEST_CPU_DEVICE sh configure-opencl.sh --enable-omp --enable-half --disable-shared
+make -j
+export OMP_NUM_THREADS=1 LIS_OPENCL=1 LIS_OPENCL_CG=1
+export LIS_OPENCL_BICGSTAB=1 LIS_OPENCL_GMRES=1 LIS_OPENCL_VERBOSE=1
+./test/test_opencl_csr
+./test/test_opencl_cg --require-resident
+```
+
+The strict serial integration test fails if the build lacks OpenCL or
+if any case does not increment the private certification counter exactly
+once. It requires 20 cases without half support or 23 with half support.
+A normal invocation checks solver correctness and permits CPU fallback;
+its output reports the actual resident count separately. The test-only
+CPU selector is not a production GPU build option. PoCL verifies software
+execution of supported kernels, not GPU acceleration.
 
 ## Runtime selection
 
