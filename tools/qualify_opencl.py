@@ -43,6 +43,8 @@ def main():
     args = p.parse_args()
     if args.timeout <= 0:
         p.error("timeout must be positive")
+    if args.spirv and not args.spirv.is_file():
+        p.error("missing SPIR-V module")
     args.out.mkdir(parents=True, exist_ok=True)
     if any(args.out.iterdir()):
         p.error("output directory must be empty")
@@ -121,6 +123,7 @@ def main():
     summary = dict(passed=not errors, errors=errors,
                    binary_sha256={str(csr): digest(csr), str(native): digest(native)},
                    settings={k: v for k, v in env.items() if k.startswith("LIS_OPENCL") or k == "OMP_NUM_THREADS"},
+                   spirv_sha256=digest(args.spirv) if args.spirv else None,
                    required=dict(cl31=args.require_cl31, subgroups=args.require_subgroups,
                                  command_buffer=args.require_command_buffer, multigpu=args.require_multigpu,
                                  spirv=bool(args.spirv), half=args.half),
