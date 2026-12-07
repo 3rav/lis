@@ -52,7 +52,7 @@
 #endif
 #include "lislib.h"
 
-#if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI) && \
+#if defined(LIS_ENABLE_OPENCL) && \
     !defined(_COMPLEX) && !defined(USE_COMPLEX) && \
     !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
 #define LIS_OPENCL_CSR_ENABLED
@@ -95,6 +95,7 @@ void lis_opencl_solve_end(void *token)
     free(scope);
 }
 
+#ifndef USE_MPI /* Fully resident Krylov is serial only. */
 static int lis_opencl_krylov_requested(int method)
 {
     const char *enabled = getenv(method == 0 ? "LIS_OPENCL_CG" :
@@ -207,17 +208,19 @@ int lis_opencl_try_bicgstab(LIS_SOLVER solver,LIS_VECTOR r)
 int lis_opencl_try_gmres(LIS_SOLVER solver,LIS_VECTOR r,int flexible)
 { return lis_opencl_try_krylov(solver,r,flexible ? 3 : 2); }
 
+#endif /* !USE_MPI */
+
 static int lis_opencl_dispatch_csr(LIS_MATRIX A, const LIS_SCALAR *x,
                                    LIS_SCALAR *y)
 {
     lis_opencl_state temporary = {0};
     lis_opencl_state *state;
     int ok;
-    if (!lis_opencl_requested() || A->is_splited || A->np != A->n ||
+    if (!lis_opencl_requested() || A->is_splited || A->np < A->n ||
         (lis_opencl_current_scope && lis_opencl_current_scope->cpu_only_spmv))
         return 0;
     state = lis_opencl_current_scope ? &lis_opencl_current_scope->state : &temporary;
-    ok = lis_opencl_csr_spmv_cached(state, A->n, A->nnz, A->ptr,
+    ok = lis_opencl_csr_spmv_local(state, A->n, A->np, A->nnz, A->ptr,
                                      A->index, A->value, x, y);
     if (!lis_opencl_current_scope) lis_opencl_state_destroy(&temporary);
     return ok;
