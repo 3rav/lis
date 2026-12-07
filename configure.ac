@@ -1333,11 +1333,11 @@ AC_TYPE_SIZE_T
 
 # Configurations for Library Functions
 
-# Experimental OpenCL backend (serial, real double, 32-bit indices).
+# Experimental OpenCL backend (real double, 32-bit indices).
 AS_IF([test "x$enable_opencl" = xyes], [
-  AS_IF([test "x$enable_mpi" = xyes || test "x$enable_complex" = xyes ||
+  AS_IF([test "x$enable_complex" = xyes ||
          test "x$enable_longdouble" = xyes || test "x$enable_longlong" = xyes],
-    [AC_MSG_ERROR([OpenCL currently requires a non-MPI, real double, 32-bit index build])])
+    [AC_MSG_ERROR([OpenCL currently requires a real double, 32-bit index build])])
   AC_MSG_CHECKING([for C11 thread-local storage])
   AC_LINK_IFELSE([AC_LANG_PROGRAM([[static _Thread_local int lis_tls;]],
     [[lis_tls = 1; return lis_tls - 1;]])],
