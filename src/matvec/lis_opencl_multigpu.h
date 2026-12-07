@@ -52,7 +52,7 @@ static int lis_opencl_multi_spmv(lis_opencl_multi *p,int n,int nnz,
     int count=lis_opencl_multi_parse(selection,ord),i,j,lo,hi,first,last,k;
     int *row=NULL;
     size_t sizes[5],width;
-    if(p->disabled || count<2 || n<count || nnz<=0 || !ptr || !idx || !val || !x || !y ||
+    if(p->disabled || count<2 || n<count || n==INT_MAX || nnz<=0 || !ptr || !idx || !val || !x || !y ||
        (size_t)n>=SIZE_MAX/sizeof(int) || (size_t)n>SIZE_MAX/sizeof(double) ||
        (size_t)nnz>SIZE_MAX/sizeof(double) || ptr[0]!=0 || ptr[n]!=nnz) return 0;
     for(i=0;i<n;++i) if(ptr[i]<0 || ptr[i]>ptr[i+1] || ptr[i+1]>nnz) return 0;
