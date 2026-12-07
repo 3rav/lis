@@ -233,6 +233,40 @@ static const char lis_opencl_csr_source[] =
     "    }\n"
     "    if(lid==0) out[get_group_id(0)]=tmp[0];\n"
     "}\n"
+    "/* DOT plus a scaled sum of squares. A partial is (dot,scale,ssq,0).\n"
+    " * Keep the scale through every pass; only the host takes a square root.\n"
+    " * Inf dominates NaN as in hypot; zero is the neutral norm element. */\n"
+    "static inline double4 lis_scaled_merge(double4 a,double4 b) {\n"
+    "    double dot=a.x+b.x;\n"
+    "    if(isinf(a.y) || isinf(b.y)) return (double4)(dot,INFINITY,1.0,0.0);\n"
+    "    if(isnan(a.y) || isnan(b.y)) return (double4)(dot,NAN,1.0,0.0);\n"
+    "    if(a.y<b.y) { double4 t=a; a=b; b=t; }\n"
+    "    if(b.y==0.0) return (double4)(dot,a.y,a.z,0.0);\n"
+    "    double ratio=b.y/a.y;\n"
+    "    return (double4)(dot,a.y,a.z+b.z*(ratio*ratio),0.0);\n"
+    "}\n"
+    "static inline double4 lis_scaled_leaf(double x,double y,double z) {\n"
+    "    double scale=fabs(z);\n"
+    "    return (double4)(x*y,scale,scale==0.0?0.0:1.0,0.0);\n"
+    "}\n"
+    "__kernel void lis_dot_norm_scaled(const int n,const int partial,\n"
+    "    __global const double *x,__global const double *y,\n"
+    "    __global const double *z,__global const double4 *in,\n"
+    "    __global double4 *out,__local double4 *tmp) {\n"
+    "    size_t lid=get_local_id(0), width=get_local_size(0);\n"
+    "    size_t i=get_group_id(0)*(2*width)+lid;\n"
+    "    double4 a=(double4)(0.0), b=(double4)(0.0);\n"
+    "    if(i<(size_t)n) a=partial?in[i]:lis_scaled_leaf(x[i],y[i],z[i]);\n"
+    "    i+=width;\n"
+    "    if(i<(size_t)n) b=partial?in[i]:lis_scaled_leaf(x[i],y[i],z[i]);\n"
+    "    tmp[lid]=lis_scaled_merge(a,b);\n"
+    "    barrier(CLK_LOCAL_MEM_FENCE);\n"
+    "    for(size_t step=width/2;step>0;step/=2) {\n"
+    "        if(lid<step) tmp[lid]=lis_scaled_merge(tmp[lid],tmp[lid+step]);\n"
+    "        barrier(CLK_LOCAL_MEM_FENCE);\n"
+    "    }\n"
+    "    if(lid==0) out[get_group_id(0)]=tmp[0];\n"
+    "}\n"
     "__kernel void lis_jacobi(const int n, __global const double *d,\n"
     "                         __global const double *r, __global double *z) {\n"
     "    size_t i = get_global_id(0);\n"
@@ -827,6 +861,8 @@ typedef struct {
     size_t dot_pair_local, dot_pair_calls;
     cl_kernel dot_norm;
     size_t dot_norm_local;
+    cl_kernel dot_norm_scaled;
+    size_t dot_norm_scaled_local, dot_norm_scaled_calls;
     int subgroup_policy, subgroup_checked;
     cl_program subgroup_program;
     cl_kernel subgroup_dot, subgroup_pair;
@@ -947,6 +983,7 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
     if (s->subgroup_program) s->cl.clReleaseProgram(s->subgroup_program);
     if (s->dot_pair) s->cl.clReleaseKernel(s->dot_pair);
     if (s->dot_norm) s->cl.clReleaseKernel(s->dot_norm);
+    if (s->dot_norm_scaled) s->cl.clReleaseKernel(s->dot_norm_scaled);
     if (s->vec_reduce) s->cl.clReleaseKernel(s->vec_reduce);
     if (s->spmv_group) s->cl.clReleaseKernel(s->spmv_group);
     if (s->kernel) s->cl.clReleaseKernel(s->kernel);
@@ -987,6 +1024,7 @@ static cl_program lis_opencl_try_il(lis_opencl_state *s,const char *path)
         {"lis_vec_reduce",6},
         {"lis_dot_pair",8},
         {"lis_dot_norm",8},
+        {"lis_dot_norm_scaled",8},
         {"lis_jacobi",4},
         {"lis_ilu_level",10},
         {"lis_ilu_map",6},
@@ -1663,21 +1701,19 @@ static inline int lis_opencl_vec_nrm2(lis_opencl_state *s, int n, cl_mem x,
 {
     return lis_opencl_vec_reduce(s, n, 1, x, x, result);
 }
-/* Two dot products, one device traversal and one blocking read. */
-static inline int lis_opencl_vec_dot_pair_impl(lis_opencl_state *s,int n,
-    cl_mem x,cl_mem y,cl_mem z,double *first,double *second,cl_kernel kernel,size_t local)
+/* Two or four components, one device traversal and one blocking read. */
+static inline int lis_opencl_vec_pair_reduce_impl(lis_opencl_state *s,int n,
+    cl_mem x,cl_mem y,cl_mem z,cl_double *scalar,cl_kernel kernel,size_t local,size_t components)
 {
     cl_int count,partial=0;
     cl_mem in,out;
-    cl_double scalar[2];
     size_t block,groups,global;
     int slot=0;
-    if(!s || s->disabled || n<0 || !first || !second || first==second) return 0;
-    if(!n) { *first=*second=0; return 1; }
+    if(!s || s->disabled || n<=0 || !scalar || (components!=2 && components!=4)) return 0;
     if(!x || !y || !z || !kernel || !local) return 0;
     block=2*local;
     groups=((size_t)n+block-1)/block;
-    if(groups>(size_t)-1/2 || !lis_opencl_reduction_reserve(s,2*groups)) return 0;
+    if(groups>(size_t)-1/components || !lis_opencl_reduction_reserve(s,components*groups)) return 0;
     count=(cl_int)n;
     in=s->reduction[1];
     for(;;) {
@@ -1689,15 +1725,24 @@ static inline int lis_opencl_vec_dot_pair_impl(lis_opencl_state *s,int n,
            s->cl.clSetKernelArg(kernel,4,sizeof(z),&z)!=CL_SUCCESS ||
            s->cl.clSetKernelArg(kernel,5,sizeof(in),&in)!=CL_SUCCESS ||
            s->cl.clSetKernelArg(kernel,6,sizeof(out),&out)!=CL_SUCCESS ||
-           s->cl.clSetKernelArg(kernel,7,2*local*sizeof(cl_double),NULL)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(kernel,7,components*local*sizeof(cl_double),NULL)!=CL_SUCCESS ||
            s->cl.clEnqueueNDRangeKernel(s->queue,kernel,1,NULL,&global,&local,0,NULL,NULL)!=CL_SUCCESS)
             return 0;
         if(groups==1) break;
         count=(cl_int)groups;groups=(groups+block-1)/block;
         in=out;partial=1;slot=1-slot;
     }
-    if(s->cl.clEnqueueReadBuffer(s->queue,out,CL_TRUE,0,sizeof(scalar),scalar,0,NULL,NULL)!=CL_SUCCESS)
-        return 0;
+    return s->cl.clEnqueueReadBuffer(s->queue,out,CL_TRUE,0,components*sizeof(*scalar),
+                                      scalar,0,NULL,NULL)==CL_SUCCESS;
+}
+
+static inline int lis_opencl_vec_dot_pair_impl(lis_opencl_state *s,int n,
+    cl_mem x,cl_mem y,cl_mem z,double *first,double *second,cl_kernel kernel,size_t local)
+{
+    cl_double scalar[2];
+    if(!s || s->disabled || n<0 || !first || !second || first==second) return 0;
+    if(!n) { *first=*second=0; return 1; }
+    if(!lis_opencl_vec_pair_reduce_impl(s,n,x,y,z,scalar,kernel,local,2)) return 0;
     *first=scalar[0];*second=scalar[1];
     return 1;
 }
@@ -1774,8 +1819,30 @@ static inline int lis_opencl_cg_spmv_dot(lis_opencl_state *s,int n,
     return 1;
 }
 
-/* Reuse the two-component reduction transport, but keep the second
- * component a scale-safe hypot tree rather than a sum of squares. */
+/* Opt-in scaled reduction for the fused CG DOT/NRM2 path only. */
+static inline int lis_opencl_vec_dot_norm_scaled(lis_opencl_state *s,int n,
+    cl_mem x,cl_mem y,double *dot,double *norm)
+{
+    cl_int err;
+    cl_double scalar[4];
+    if(!s || s->disabled || n<0 || !dot || !norm || dot==norm) return 0;
+    if(!n) { *dot=*norm=0; return 1; }
+    if(!x || !y || !lis_opencl_state_init(s)) return 0;
+    if(!s->dot_norm_scaled) {
+        s->dot_norm_scaled=s->cl.clCreateKernel(s->program,"lis_dot_norm_scaled",&err);
+        if(err!=CL_SUCCESS || !s->dot_norm_scaled) return 0;
+    }
+    if(!s->dot_norm_scaled_local)
+        s->dot_norm_scaled_local=lis_opencl_local_width(s,s->dot_norm_scaled,128,4*sizeof(cl_double));
+    if(!lis_opencl_vec_pair_reduce_impl(s,n,x,y,x,scalar,s->dot_norm_scaled,
+                                        s->dot_norm_scaled_local,4)) return 0;
+    *dot=scalar[0];
+    *norm=scalar[1]*sqrt(scalar[2]);
+    ++s->dot_norm_scaled_calls;
+    return 1;
+}
+
+/* The default remains the scale-safe hypot tree. */
 static inline int lis_opencl_vec_dot_norm(lis_opencl_state *s,int n,
     cl_mem x,cl_mem y,double *dot,double *norm)
 {
@@ -2124,7 +2191,9 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
     const char *fusion=getenv("LIS_OPENCL_CG_FUSED");
     const char *jacobi_fusion=getenv("LIS_OPENCL_CG_FUSED_JACOBI");
     const char *spmv_fusion=getenv("LIS_OPENCL_CG_FUSED_SPMV");
-    int fused=0,fused_jacobi=0,fused_spmv=0;
+    const char *fast_nrm2=getenv("LIS_OPENCL_CG_FAST_NRM2");
+    int fused=0,fused_jacobi=0,fused_spmv=0,scaled_nrm2=0;
+    size_t scaled_start=0;
     size_t fused_reads=0,fused_jacobi_calls=0,fused_spmv_calls=0;
     if (!s || s->disabled || n<=0 || nnz<=0 || maxiter<=0 ||
         maxiter==INT_MAX || !ptr || !idx || !val || !b || !r0 || !x ||
@@ -2170,6 +2239,8 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
     if (bicgstab && !lis_opencl_vec_copy(s,n,v[R],v[SHADOW])) goto done;
     fused=!bicgstab && !s->ilu.ready && !s->amg.ready && fusion && !strcmp(fusion,"1");
     fused_jacobi=fused && d && jacobi_fusion && !strcmp(jacobi_fusion,"1");
+    scaled_nrm2=fused && fast_nrm2 && !strcmp(fast_nrm2,"1");
+    scaled_start=s->dot_norm_scaled_calls;
     fused_spmv=!bicgstab && s->spmv_policy==0 && spmv_fusion && !strcmp(spmv_fusion,"1");
 
     for (iter=1;iter<=maxiter;++iter) {
@@ -2226,7 +2297,8 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
              * an exactly zero residual is a valid converged solution. */
             old=rho;
             if ((!fused_jacobi && !lis_opencl_apply_diag(s,n,d,v[R],v[Z])) ||
-                !lis_opencl_vec_dot_norm(s,n,v[R],v[Z],&rho,&norm) ||
+                !(scaled_nrm2?lis_opencl_vec_dot_norm_scaled(s,n,v[R],v[Z],&rho,&norm):
+                              lis_opencl_vec_dot_norm(s,n,v[R],v[Z],&rho,&norm)) ||
                 !isfinite(norm) || !isfinite(norm*bnrm)) goto done;
             ++fused_reads;
             if (norm*bnrm<=tol) goto certify;
@@ -2258,6 +2330,8 @@ certify:
     *residual=certified;
     if(fused && lis_opencl_verbose())
         fprintf(stderr,"LIS OpenCL: CG fused DOT/NRM2 reads=%zu\n",fused_reads);
+    if(scaled_nrm2 && lis_opencl_verbose())
+        fprintf(stderr,"LIS OpenCL: CG scaled NRM2 reads=%zu\n",s->dot_norm_scaled_calls-scaled_start);
     if(fused_jacobi && lis_opencl_verbose())
         fprintf(stderr,"LIS OpenCL: CG fused Jacobi launches=%zu\n",fused_jacobi_calls);
     if(fused_spmv && lis_opencl_verbose())

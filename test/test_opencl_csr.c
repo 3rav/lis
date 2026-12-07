@@ -106,6 +106,70 @@ done:
     return ok;
 }
 
+/* Exercise the scaled kernel directly, regardless of the CG opt-in.
+ * Include multi-pass, tails, overflow, tiny values and hypot special values. */
+static int test_scaled_dot_norm(lis_opencl_state *s)
+{
+    enum { N=513 };
+    const int lengths[]={1,2,127,128,129,255,256,257,N};
+    double x[N],y[N],dot,norm,old_dot,old_norm;
+    cl_mem dx=NULL,dy=NULL;
+    cl_int err;
+    int i,k,j,n,ok=0;
+    size_t before=s->dot_norm_scaled_calls;
+    dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(x),NULL,&err);
+    if(err!=CL_SUCCESS || !dx) goto done;
+    dy=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(y),NULL,&err);
+    if(err!=CL_SUCCESS || !dy) goto done;
+    for(k=0;k<8;++k) {
+        for(i=0;i<N;++i) {
+            y[i]=0.0;
+            switch(k) {
+            case 0: x[i]=0.0; break;
+            case 1: x[i]=(double)(i%19-9); y[i]=x[i]; break;
+            case 2: x[i]=(i%2?-4.0:3.0)*1e300; y[i]=1e-300; break;
+            case 3: x[i]=(i%2?-4.0:3.0)*1e-300; y[i]=1e300; break;
+            case 4: x[i]=i%2?1e300:1e-300; y[i]=1e-300; break;
+            case 5: x[i]=DBL_MAX; break;
+            case 6: x[i]=i==0?NAN:1.0; break;
+            default: x[i]=i==0?NAN:(i==1?INFINITY:1.0); break;
+            }
+        }
+        CHECK(s->cl.clEnqueueWriteBuffer(s->queue,dx,CL_TRUE,0,sizeof(x),x,0,NULL,NULL)==CL_SUCCESS);
+        CHECK(s->cl.clEnqueueWriteBuffer(s->queue,dy,CL_TRUE,0,sizeof(y),y,0,NULL,NULL)==CL_SUCCESS);
+        for(j=0;j<(int)(sizeof(lengths)/sizeof(lengths[0]));++j) {
+            long double ref=0.0L, ref_dot=0.0L;
+            n=lengths[j];
+            for(i=0;i<n;++i) { ref=hypotl(ref,(long double)x[i]); ref_dot+=(long double)x[i]*y[i]; }
+            CHECK(lis_opencl_vec_dot_norm_scaled(s,n,dx,dy,&dot,&norm));
+            CHECK(lis_opencl_vec_dot_norm(s,n,dx,dy,&old_dot,&old_norm));
+            if(isnan(ref)) { CHECK(isnan(norm)); CHECK(isnan(old_norm)); }
+            else if(isinf(ref) || ref>(long double)DBL_MAX) {
+                CHECK(isinf(norm) && norm>0); CHECK(isinf(old_norm) && old_norm>0);
+            } else if(ref==0) { CHECK(norm==0); CHECK(old_norm==0); }
+            else {
+                CHECK(isfinite(norm) && fabsl((long double)norm/ref-1.0L)<=1e-12L);
+                CHECK(isfinite(old_norm) && fabsl((long double)old_norm/ref-1.0L)<=1e-12L);
+            }
+            if(k<6) {
+                CHECK(isfinite(dot) && fabsl((long double)dot-ref_dot)<=1e-12L*(1.0L+fabsl(ref_dot)));
+                CHECK(isfinite(old_dot) && fabsl((long double)old_dot-ref_dot)<=1e-12L*(1.0L+fabsl(ref_dot)));
+            }
+        }
+    }
+    CHECK(s->dot_norm_scaled_calls-before==8*sizeof(lengths)/sizeof(lengths[0]));
+    CHECK(lis_opencl_vec_dot_norm_scaled(s,0,NULL,NULL,&dot,&norm) && dot==0 && norm==0);
+    CHECK(!lis_opencl_vec_dot_norm_scaled(s,-1,dx,dy,&dot,&norm));
+    CHECK(!lis_opencl_vec_dot_norm_scaled(s,1,dx,dy,&dot,&dot));
+    ok=1;
+    printf("PASS: scaled DOT/NRM2 (72 cases, zero length and invalid arguments)\n");
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    if(dy) s->cl.clReleaseMemObject(dy);
+    if(dx) s->cl.clReleaseMemObject(dx);
+    return ok;
+}
+
 /* A failed GPU trial is transactional, including its reported metadata. */
 static int test_resident_krylov(lis_opencl_state *s)
 {
@@ -1109,6 +1173,7 @@ int main(int argc, char **argv)
     CHECK(matches(y, exp2, 2));
     CHECK(s.matrix_uploads == 9);
     CHECK(test_device_blas(&s));
+    CHECK(test_scaled_dot_norm(&s));
     CHECK(test_resident_krylov(&s));
     CHECK(test_ilu_levels(&s));
     CHECK(test_amg_cycle(&s));
