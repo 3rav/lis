@@ -43,13 +43,17 @@ class OfflineTools(unittest.TestCase):
                 self.assertEqual(dst.read_bytes(), original)
 
     def test_benchmark(self):
-        header = "requested,solver,precon,rows,nnz,status,iterations,relative_residual,wall_s\n"
-        data = "opencl,cg,jacobi,3,7,0,3,1e-14,0.2\n"
+        header = "requested,solver,precon,rows,nnz,status,iterations,relative_residual,independent_relative_residual,wall_s\n"
+        data = "opencl,cg,jacobi,3,7,0,3,1e-14,2e-14,0.2\n"
         log = "LIS OpenCL: resident CG certified in 3 iterations\n"
         self.assertTrue(bench.read_result(header + data, log, "opencl", "cg", 1e-12, 0)["valid"])
         self.assertFalse(bench.read_result(header + data, "", "opencl", "cg", 1e-12, 0)["valid"])
         self.assertFalse(bench.read_result(header + data, log, "opencl", "cg", 1e-12, 1)["valid"])
         self.assertFalse(bench.read_result(header + data.replace("1e-14", "1e-3"), log,
+                                           "opencl", "cg", 1e-12, 0)["valid"])
+        self.assertFalse(bench.read_result(header + data.replace("2e-14", "1e-3"), log,
+                                           "opencl", "cg", 1e-12, 0)["valid"])
+        self.assertFalse(bench.read_result(header + data.replace(",0,3,", ",1,3,"), log,
                                            "opencl", "cg", 1e-12, 0)["valid"])
         self.assertTrue(bench.read_result(header + data.replace("opencl", "cpu"), "",
                                           "cpu", "cg", 1e-12, 0)["valid"])
