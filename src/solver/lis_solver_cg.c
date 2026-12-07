@@ -57,6 +57,7 @@
     !defined(_COMPLEX) && !defined(USE_COMPLEX) && \
     !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
 #define LIS_OPENCL_CG_ENABLED
+extern void lis_opencl_cg_prepare(void);
 extern int lis_opencl_try_cg(LIS_SOLVER solver, LIS_VECTOR r);
 #endif
 
@@ -170,6 +171,9 @@ LIS_INT lis_cg(LIS_SOLVER solver)
 	rho_old = (LIS_SCALAR)1.0;
 	beta    = (LIS_SCALAR)0.0;
 
+#ifdef LIS_OPENCL_CG_ENABLED
+	lis_opencl_cg_prepare();
+#endif
 	if( lis_solver_get_initial_residual(solver,NULL,NULL,r,&bnrm2) )
 	{
 		LIS_DEBUG_FUNC_OUT;
