@@ -117,6 +117,18 @@ static int test_resident_krylov(lis_opencl_state *s)
                 !matches(x,exact,3)) return 0;
         }
     }
+    /* Restarted GMRES: force one incomplete cycle and then converge. */
+    for (pc=0;pc<2;++pc) {
+        const double *d=pc?diag:NULL;
+        bnrm=1.0/hypot(b2[1],b2[2]);
+        memcpy(x,initial,sizeof(x)); iter=-1; residual=99;
+        if (lis_opencl_gmres_trial(s,3,7,ptr,idx,nonsym,b2,r2,d,x,
+                bnrm,1e-12,1,2,&iter,&residual) ||
+            memcmp(x,initial,sizeof(x)) || iter!=-1 || residual!=99) return 0;
+        if (!lis_opencl_gmres_trial(s,3,7,ptr,idx,nonsym,b2,r2,d,x,
+                bnrm,1e-12,100,2,&iter,&residual) ||
+            iter<=2 || !(residual<=1e-12) || !matches(x,exact,3)) return 0;
+    }
     memcpy(x,initial,sizeof(x));
     iter=-1; residual=99;
     if (lis_opencl_krylov_trial(s,0,3,7,ptr,idx,spd,b,r0,bad_diag,
