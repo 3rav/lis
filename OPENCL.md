@@ -132,7 +132,7 @@ Use ordinary LIS options:
 | Jacobi | Exact reciprocal diagonal from native LIS preconditioner |
 | ILU(k)/ILUT | Native FP64 scalar factors built on CPU, GPU dependency-level forward/backward triangular solves |
 | ILUTP | Ordered native FP64 factors, row/column permutations and equilibration on GPU |
-| MFAMG | Scalar/multivector aggregate CSR hierarchy, weighted Jacobi, GPU restriction/prolongation and smoothing, native dense coarse solve on CPU (<=64 unknowns) |
+| MFAMG | Scalar/multivector aggregate CSR hierarchy, weighted or block Jacobi, GPU restriction/prolongation and smoothing, native dense coarse solve on CPU (<=64 unknowns) |
 | MPI | Host-staged ghost exchange and local CSR SpMV on GPU, per-process device selection; not resident distributed Krylov |
 
 The resident paths require unsplit square CSR, real FP64, 32-bit indices,
@@ -143,17 +143,32 @@ nonsymmetric Krylov methods and one OpenMP worker to preserve native
 triangular semantics. Packed FP16/FP32 factors, RAS, Schur, unsupported
 symbolic state, non-CSR formats and other modes stay on CPU. MFAMG adapter
 requires an assembled CSR hierarchy, scalar or multivector prolongation,
-weighted Jacobi, dense terminal and no star/sparse terminal. Native packed
-binary16 prolongation/diagonal coefficients are decoded exactly to FP64 on
-upload (no FP16 extension required; no device-memory compression claimed).
+weighted or block Jacobi, dense terminal and no star/sparse terminal.
+Native packed binary16 diagonal, prolongation and block LU coefficients
+remain 16-bit in GPU memory. The kernels decode them exactly to FP64 using
+integer loads and arithmetic (no cl_khr_fp16 required). This is compressed
+storage, not reduced-precision arithmetic; uncompressed inputs stay FP64.
 P and P^T are built on CPU in CSR form and remain resident on device.
-Block/contact-specific unsupported variants and SA-AMG remain CPU paths.
+Block Jacobi uses native pivoted LU (sizes 2..16), one work-item per block,
+including a shortened final block and native scalar fallback for invalid
+blocks. The setup checks valid-factor pivots and finite nonzero U diagonals.
+Other unsupported contact-specific variants and SA-AMG remain CPU paths.
 MFAMG setup and dense coarse solve stay CPU.
 
 Ordinary initial and final residual certification remain on CPU for
 explicit resident solver modes. The verbose "resident METHOD certified"
 message distinguishes actual OpenCL completion from a CPU fallback.
 Passing a native integration test alone does not establish GPU execution.
+
+## MFAMG compressed storage
+
+For an already packed native coefficient array, GPU storage is 2 bytes
+per value rather than 8, a 75% reduction in coefficient bytes. The device
+loads uint16 values and decodes IEEE binary16 exactly in FP64. This applies
+to D, P, P^T and block LU independently. Indices, pivots, CSR matrices,
+Krylov vectors and FP64 scratch buffers are not compressed. This is not a
+claim of 75% reduction in total memory or of faster kernels. Existing LIS
+half-storage policy determines which native inputs are packed.
 
 ## MPI and multiple devices
 
@@ -186,6 +201,9 @@ cooperative SpMV on irregular/empty rows, fused vector operations and alias reje
 transactional resident CG/PCG/BiCGSTAB/GMRES, ILU level solve and ordered
 factor mapping, paired DOT and scalar/multivector two-level MFAMG cycles
 against CPU arithmetic, including packed inputs and invalid row rank.
+Block smoothing tests cover all combinations of packed/unpacked diagonal
+and LU, pivoting, singular-block scalar fallback, shortened final blocks,
+invalid pivot rejection and coefficient-buffer byte accounting.
 
 ```sh
 OMP_NUM_THREADS=1 LIS_OPENCL=0 ./test/test_opencl_cg
@@ -228,7 +246,7 @@ benchmark results are not supplied by this draft.
   independent residual comparisons; no speedup is claimed.
 - Broader LIS semantics (history, custom convergence, scaling, nullspace,
   mixed precision, block formats and non-CSR paths).
-- Complete MFAMG/AMG variants and packed or parallel ILUTP, distributed
+- Complete MFAMG/AMG variants (including star/sparse terminal) and packed or parallel ILUTP, distributed
   resident Krylov and single-process multi-GPU scheduling.
 - Benchmark and tune the provisional SpMV strategy on representative matrices.
 - Optional subgroup reductions, SPIR-V and command buffers only when
