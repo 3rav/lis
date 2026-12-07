@@ -14,13 +14,18 @@ def run(*args, expected=0):
     assert p.returncode==expected,(args,p.returncode,p.stdout,p.stderr)
     return list(csv.DictReader(io.StringIO(p.stdout))),p.stderr
 
-def certify(rows, plane=False):
+def certify(rows, plane=False, truss=False):
     for i,r in enumerate(rows):
         assert int(r["step"])==i,r
         for key in ("equilibrium","constraint_error","branch_error","max_linear_residual"):
             assert math.isfinite(float(r[key])) and 0<=float(r[key])<=1e-8,r
         u=float(r["displacement"]);lam=float(r["load_factor"])
-        assert abs(lam-u+u**3)<=1e-8,r
+        if truss:
+            y=0.5-u
+            expected=20*y*(1/math.hypot(1,y)-1/math.hypot(1,0.5))
+        else:
+            expected=u-u**3
+        assert abs(lam-expected)<=1e-8,r
         assert float(r["orientation"])>0,r
         if not plane:
             assert abs(float(r["arc_norm"])/float(r["ds"])-1)<1e-8,r
@@ -43,6 +48,25 @@ for method in ("spherical","plane"):
     assert abs(float(atfold[0]["tangent_load"]))<1e-8,atfold
     assert float(atfold[0]["displacement"])>1/math.sqrt(3),atfold
     print(f"ARC_LENGTH {method} exact singular tangent PASS")
+
+# The two-bar truss traverses both force extrema and the inverted
+# configuration; check both analytical folds and decreasing/increasing load.
+fold=0.5-math.sqrt(math.hypot(1,0.5)**(2/3)-1)
+for method in ("spherical","plane"):
+    rows,log=run("--model","shallow-truss","--constraint",method,"--steps","24","--ds","0.06","--max-ds","0.08")
+    certify(rows,method=="plane",True)
+    u=[float(r["displacement"]) for r in rows]
+    lam=[float(r["load_factor"]) for r in rows]
+    slopes=[float(r["tangent_load"]) for r in rows]
+    assert len(rows)==24 and u[0]<fold<1-fold<u[-1],rows
+    assert all(b>a for a,b in zip(u,u[1:])),rows
+    assert max(lam)>0.1 and min(lam)<-0.1,rows
+    first_negative=next(i for i,s in enumerate(slopes) if s<-1e-8)
+    assert any(s>1e-8 for s in slopes[first_negative+1:]),rows
+    atfold,_=run("--model","shallow-truss","--constraint",method,"--start-fold","--steps","4","--ds","0.04","--max-ds","0.06")
+    certify(atfold,method=="plane",True)
+    assert abs(float(atfold[0]["tangent_load"]))<1e-8 and float(atfold[0]["displacement"])>fold,atfold
+    print(f"ARC_LENGTH {method} shallow two-bar truss snap-through PASS")
 
 rows,log=run("--steps","4","--ds","0.5","--max-ds","0.5","--corrector-max","2")
 certify(rows)

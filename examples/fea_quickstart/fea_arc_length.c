@@ -12,7 +12,7 @@
 #include <errno.h>
 #if !defined(USE_MPI) && !defined(USE_COMPLEX) && !defined(_COMPLEX)
 #define TRY(e) do{rc=(e);if(rc)goto done;}while(0)
-struct config {int n,steps,maxiter,correctors,plane,start_fold;double ds,min_ds,max_ds,alpha;};
+struct config {int n,steps,maxiter,correctors,plane,start_fold,truss;double ds,min_ds,max_ds,alpha;};
 struct work {LIS_MATRIX A;LIS_VECTOR b,x;LIS_SOLVER s;};
 static double spring(int i){return 2+0.1*(i%3);}
 static double dot(const double *a,const double *b,const struct config *c)
@@ -24,9 +24,32 @@ static double norm(const double *a,int n)
 {
     double z=0;int i;for(i=0;i<n;i++)z=hypot(z,a[i]);return z;
 }
-static void force(const double *z,double *f,int n)
+/* Two pin-jointed bars, half-span a=1, initial rise h=0.5,
+ * axial EA=10, guided apex (vertical displacement u). Lagrangian
+ * axial engineering strain, with current direction cosine. */
+static double load_curve(const struct config *c,double u)
 {
-    int i;f[0]=z[0]-z[0]*z[0]*z[0]-z[n];
+    if(c->truss){
+        double y=0.5-u,L=hypot(1,y),L0=hypot(1,0.5);
+        return 20*y*(1/L-1/L0);
+    }
+    return u-u*u*u;
+}
+static double load_tangent(const struct config *c,double u)
+{
+    if(c->truss){
+        double L=hypot(1,0.5-u),L0=hypot(1,0.5);
+        return 20*(1/L0-1/(L*L*L));
+    }
+    return 1-3*u*u;
+}
+static double first_fold(const struct config *c)
+{
+    return c->truss?0.5-sqrt(pow(hypot(1,0.5),2.0/3)-1):sqrt(1.0/3);
+}
+static void force(const double *z,double *f,const struct config *c)
+{
+    int i,n=c->n;f[0]=load_curve(c,z[0])-z[n];
     for(i=1;i<n;i++){f[i]=spring(i)*(z[i]-z[0]);f[0]-=f[i];}
 }
 static void close_work(struct work *w)
@@ -66,7 +89,7 @@ static LIS_INT bordered(struct work *w,const struct config *c,const double *z,
                        double *delta,long long *iterations,double *worst)
 {
     LIS_MATRIX A=w->A;int n=c->n,i,k=0,j;LIS_INT rc,status,it=0;
-    double d=1-3*z[0]*z[0],rn=0,bn=0;
+    double d=load_tangent(c,z[0]),rn=0,bn=0;
     for(i=1;i<n;i++)d+=spring(i);
     A->value[k++]=d;
     for(i=1;i<n;i++)A->value[k++]=-spring(i);
@@ -112,10 +135,10 @@ static LIS_INT run(const struct config *c)
     old=mem;z=old+n+1;orient=z+n+1;t=orient+n+1;inc=t+n+1;f=inc+n+1;rhs=f+n+1;delta=rhs+n+1;
     TRY(open_work(&w,c));
     if(c->start_fold){
-        for(i=0;i<n;i++){old[i]=sqrt(1.0/3);orient[i]=1;}
-        old[n]=old[0]-old[0]*old[0]*old[0];
+        for(i=0;i<n;i++){old[i]=first_fold(c);orient[i]=1;}
+        old[n]=load_curve(c,old[0]);
     }else orient[n]=1/c->alpha;
-    puts("profile,constraint,step,displacement,load_factor,ds,arc_norm,equilibrium,constraint_error,branch_error,orientation,tangent_load,correctors,cutbacks,linear_iterations,max_linear_residual,wall_s");
+    puts("profile,model,constraint,step,displacement,load_factor,ds,arc_norm,equilibrium,constraint_error,branch_error,orientation,tangent_load,correctors,cutbacks,linear_iterations,max_linear_residual,wall_s");
     for(step=0;step<c->steps;step++){
         cuts=0;iterations=0;worst=0;st=lis_wtime();
         memset(rhs,0,(size_t)(n+1)*sizeof(*rhs));rhs[n]=1;
@@ -132,7 +155,7 @@ static LIS_INT run(const struct config *c)
             used=ds;accepted=0;
             for(i=0;i<=n;i++)z[i]=old[i]+used*t[i];
             for(cor=0;cor<=c->correctors;cor++){
-                force(z,f,n);eq=norm(f,n)/fmax(1,fabs(z[n]));
+                force(z,f,c);eq=norm(f,n)/fmax(1,fabs(z[n]));
                 for(i=0;i<=n;i++)inc[i]=z[i]-old[i];
                 g=constraint(c,inc,t,used);
                 gres=fabs(g)/(c->plane?used:used*used);
@@ -155,12 +178,12 @@ static LIS_INT run(const struct config *c)
         }
         /* The analytical branch is a test oracle only, never used in
          * computing predictor/corrector updates. */
-        oracle=fabs(z[n]-(z[0]-z[0]*z[0]*z[0]));
+        oracle=fabs(z[n]-load_curve(c,z[0]));
         for(i=1;i<n;i++)oracle=fmax(oracle,fabs(z[i]-z[0]));
         arc=sqrt(dot(inc,inc,c));
         if(!isfinite(oracle)||oracle>1e-8||!isfinite(arc)||arc<=0){rc=LIS_MAXITER;goto done;}
-        printf("arc-length,%s,%d,%.17g,%.17g,%.17g,%.17g,%.12g,%.12g,%.12g,%.12g,%.12g,%d,%d,%lld,%.12g,%.9g\n",
-            c->plane?"plane":"spherical",step,z[0],z[n],used,arc,eq,gres,oracle,projection,t[n],cor,cuts,iterations,worst,lis_wtime()-st);
+        printf("arc-length,%s,%s,%d,%.17g,%.17g,%.17g,%.17g,%.12g,%.12g,%.12g,%.12g,%.12g,%d,%d,%lld,%.12g,%.9g\n",
+            c->truss?"shallow-truss":"softening",c->plane?"plane":"spherical",step,z[0],z[n],used,arc,eq,gres,oracle,projection,t[n],cor,cuts,iterations,worst,lis_wtime()-st);
         /* Publish only now; failed attempts leave old and orient unchanged. */
         for(i=0;i<=n;i++){old[i]=z[i];orient[i]=inc[i]/arc;}
         ds=cor<=3?fmin(c->max_ds,used*1.25):cor>=7?fmax(c->min_ds,used*0.7):used;
@@ -180,7 +203,7 @@ static int number(const char *s,double lo,double hi,double *out)
 }
 int main(int argc,char **argv)
 {
-    struct config c={16,18,500,12,0,0,0.10,0.0005,0.15,1.0};
+    struct config c={16,18,500,12,0,0,0,0.10,0.0005,0.15,1.0};
     int i,ac=1;char *av[]={argv[0],NULL},**args=av;LIS_INT rc;
     if(sizeof(LIS_INT)!=4||sizeof(LIS_SCALAR)!=8)return 77;
     if(argc==2&&!strcmp(argv[1],"--list")){puts("arc-length");return 0;}
@@ -196,6 +219,10 @@ int main(int argc,char **argv)
         else if(!strcmp(argv[i],"--min-ds")){if(!number(argv[++i],1e-6,1,&c.min_ds))goto usage;}
         else if(!strcmp(argv[i],"--max-ds")){if(!number(argv[++i],1e-6,1,&c.max_ds))goto usage;}
         else if(!strcmp(argv[i],"--alpha")){if(!number(argv[++i],0.05,10,&c.alpha))goto usage;}
+        else if(!strcmp(argv[i],"--model")){
+            ++i;if(!strcmp(argv[i],"shallow-truss"))c.truss=1;
+            else if(!strcmp(argv[i],"softening"))c.truss=0;else goto usage;
+        }
         else if(!strcmp(argv[i],"--constraint")){
             ++i;if(!strcmp(argv[i],"plane"))c.plane=1;
             else if(!strcmp(argv[i],"spherical"))c.plane=0;else goto usage;
@@ -207,7 +234,7 @@ int main(int argc,char **argv)
     if(rc)fprintf(stderr,"ARC_FAILED code=%d\n",(int)rc);
     return rc==LIS_SUCCESS?0:(rc==LIS_MAXITER||rc==LIS_BREAKDOWN)?10:2;
 usage:
-    fprintf(stderr,"usage: %s arc-length [--constraint spherical|plane] [--size N] [--steps N] [--ds X] [--min-ds X] [--max-ds X] [--alpha X] [--corrector-max N] [--maxiter N] [--start-fold]\n",argv[0]);
+    fprintf(stderr,"usage: %s arc-length [--model softening|shallow-truss] [--constraint spherical|plane] [--size N] [--steps N] [--ds X] [--min-ds X] [--max-ds X] [--alpha X] [--corrector-max N] [--maxiter N] [--start-fold]\n",argv[0]);
     return 2;
 }
 #else

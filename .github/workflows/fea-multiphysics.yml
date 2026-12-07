@@ -85,6 +85,8 @@ jobs:
           examples/fea_quickstart/fea_arc_length arc-length --constraint spherical --steps 18 > p2-results/arc-spherical.csv
           examples/fea_quickstart/fea_arc_length arc-length --constraint plane --steps 18 > p2-results/arc-plane.csv
           examples/fea_quickstart/fea_arc_length arc-length --start-fold --steps 4 > p2-results/arc-exact-fold.csv
+          examples/fea_quickstart/fea_arc_length arc-length --model shallow-truss --constraint spherical --steps 24 --ds 0.06 --max-ds 0.08 > p2-results/arc-truss-spherical.csv
+          examples/fea_quickstart/fea_arc_length arc-length --model shallow-truss --constraint plane --steps 24 --ds 0.06 --max-ds 0.08 > p2-results/arc-truss-plane.csv
           examples/fea_quickstart/fea_arc_length arc-length --steps 4 --ds 0.5 --max-ds 0.5 --corrector-max 2 > p2-results/arc-cutback.csv 2>p2-results/arc-cutback.log
       - uses: actions/upload-artifact@v4
         if: matrix.mode == 'serial' && always()
