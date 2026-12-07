@@ -4,11 +4,15 @@
  */
 #ifndef LIS_OPENCL_MFAMG_VIEW_H
 #define LIS_OPENCL_MFAMG_VIEW_H
+#include <stdint.h>
 #define LIS_OPENCL_MFAMG_MAX_LEVELS 32
 typedef struct {
     int n, nnz, nc;
     const int *ptr, *idx, *aggregate;
     const double *val, *diagonal, *prolong;
+    int aggregate_count;
+    const int *aggregate_rank, *aggregate_offset, *prolong_row_ptr;
+    const uint16_t *diagonal_half, *prolong_half;
     double omega;
 } lis_opencl_mfamg_level_view;
 typedef int (*lis_opencl_mfamg_coarse_fn)(void *,const double *,double *);
