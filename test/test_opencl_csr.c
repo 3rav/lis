@@ -138,6 +138,60 @@ static int test_resident_krylov(lis_opencl_state *s)
     return 1;
 }
 
+/* A level-scheduled LU solve, with and without row/column permutations
+ * and equilibration. Compare against an independent serial reference. */
+static int test_ilu_levels(lis_opencl_state *s)
+{
+    int lc[]={0,1,2}, uc[]={2,1,0};
+    int l1[]={0},l2[]={0,1},u0[]={1,2},u1[]={2};
+    int *li[]={NULL,l1,l2},*ui[]={u0,u1,NULL};
+    double l1v[]={0.5},l2v[]={-0.2,0.3},u0v[]={1,-2},u1v[]={0.5};
+    double *lv[]={NULL,l1v,l2v},*uv[]={u0v,u1v,NULL};
+    double d[]={0.25,0.5,1.0/3.0};
+    int perm[]={2,0,1}, colperm[]={1,2,0};
+    double rs[]={2,3,4}, cs[]={0.5,2,1.5};
+    double b[]={3,-1,2}, ref[3],tmp[3],got[3];
+    cl_mem db=NULL,dx=NULL;
+    cl_int err;
+    int mode,i,j,k,ok=0;
+    db=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,
+                            sizeof(b),b,&err);
+    if(err!=CL_SUCCESS || !db) goto done;
+    dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(b),NULL,&err);
+    if(err!=CL_SUCCESS || !dx) goto done;
+    for(mode=0;mode<2;++mode) {
+        for(i=0;i<3;++i) tmp[i]=mode?rs[i]*b[perm[i]]:b[i];
+        for(i=0;i<3;++i)
+            for(j=0;j<lc[i];++j) tmp[i]-=lv[i][j]*tmp[li[i][j]];
+        for(i=2;i>=0;--i) {
+            for(j=0;j<uc[i];++j) tmp[i]-=uv[i][j]*tmp[ui[i][j]];
+            tmp[i]*=d[i];
+        }
+        for(i=0;i<3;++i) {
+            k=mode?colperm[i]:i;
+            ref[mode?perm[k]:i]=tmp[i]*(mode?cs[k]:1);
+        }
+        if(!lis_opencl_ilu_setup(s,3,lc,li,lv,uc,ui,uv,d,
+                 mode?perm:NULL,mode?colperm:NULL,mode?rs:NULL,mode?cs:NULL) ||
+           !lis_opencl_ilu_apply(s,3,db,dx) ||
+           s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,sizeof(got),
+                                       got,0,NULL,NULL)!=CL_SUCCESS ||
+           !matches(got,ref,3)) goto done;
+        lis_opencl_ilu_destroy(s);
+    }
+    /* Reject an invalid lower dependency before any launch. */
+    l1[0]=1;
+    if(lis_opencl_ilu_setup(s,3,lc,li,lv,uc,ui,uv,d,NULL,NULL,NULL,NULL))
+        goto done;
+    ok=1;
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    lis_opencl_ilu_destroy(s);
+    if(db) s->cl.clReleaseMemObject(db);
+    if(dx) s->cl.clReleaseMemObject(dx);
+    return ok;
+}
+
 int main(int argc, char **argv)
 {
     int ptr[] = {0, 2, 2, 4, 5};
@@ -246,6 +300,7 @@ int main(int argc, char **argv)
     CHECK(s.matrix_uploads == 9);
     CHECK(test_device_blas(&s));
     CHECK(test_resident_krylov(&s));
+    CHECK(test_ilu_levels(&s));
     rc = 0;
     puts("PASS: OpenCL CSR SpMV, matrix transfer reuse and native FP64 BLAS");
 done:
