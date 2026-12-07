@@ -544,6 +544,92 @@ done:
     return ok;
 }
 
+/* Sparse terminal: three native Jacobi passes, no dense terminal factors. */
+static int test_amg_sparse_terminal(lis_opencl_state *s)
+{
+    const int ptr[]={0,1,2,3,4},idx[]={0,1,2,3},agg[]={0,0,1,1};
+    const int cp[]={0,1,2},ci[]={0,1};
+    const double val[]={2,3,4,5},p[]={1,1,1,1},cv[]={5,9};
+    double b[]={2,6,12,20},ref[4],cb[2]={0},cx[2]={0},got[4];
+    lis_opencl_mfamg_view v={0};
+    cl_mem db=NULL,dx=NULL;
+    cl_int err;
+    int i,k,ok=0;
+    const char *policy=getenv("LIS_OPENCL_MFAMG_COARSE");
+    if(policy && !strcmp(policy,"cpu")) return 1;
+    v.nlevels=2;v.smooth_steps=1;v.sparse_passes=3;
+    v.level[0].n=4;v.level[0].nc=2;v.level[0].nnz=4;
+    v.level[0].ptr=ptr;v.level[0].idx=idx;v.level[0].val=val;
+    v.level[0].diagonal=val;v.level[0].aggregate=agg;v.level[0].prolong=p;v.level[0].omega=0.5;
+    v.level[1].n=2;v.level[1].nnz=2;v.level[1].ptr=cp;v.level[1].idx=ci;
+    v.level[1].val=cv;v.level[1].diagonal=cv;v.level[1].omega=0.5;
+    for(i=0;i<4;++i) {
+        ref[i]=0.5*b[i]/val[i];cb[agg[i]]+=b[i]-val[i]*ref[i];
+    }
+    for(k=0;k<3;++k) for(i=0;i<2;++i) cx[i]+=0.5*(cb[i]-cv[i]*cx[i])/cv[i];
+    for(i=0;i<4;++i) {
+        ref[i]+=cx[agg[i]];ref[i]+=0.5*(b[i]-val[i]*ref[i])/val[i];
+    }
+    db=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,sizeof(b),b,&err);
+    if(err!=CL_SUCCESS || !db) goto done;
+    dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(b),NULL,&err);
+    if(err!=CL_SUCCESS || !dx) goto done;
+    if(!lis_opencl_amg_setup(s,&v) || !lis_opencl_amg_apply(s,4,db,dx) ||
+       s->amg.sparse_calls!=1 || s->amg.coarse_gpu_calls || s->amg.coarse_cpu_calls ||
+       s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+       !matches(got,ref,4)) goto done;
+    lis_opencl_amg_destroy(s);
+    v.sparse_passes=33;
+    if(lis_opencl_amg_setup(s,&v)) goto done;
+    ok=1;
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    lis_opencl_amg_destroy(s);
+    if(db) s->cl.clReleaseMemObject(db);
+    if(dx) s->cl.clReleaseMemObject(dx);
+    return ok;
+}
+
+/* Nonsymmetric arrowhead: noncontiguous core, paired and scalar leaves.
+ * Certify against original CSR; then deliberately corrupt that operator. */
+static int test_amg_star_terminal(lis_opencl_state *s)
+{
+    const int ptr[]={0,3,7,10,12},idx[]={0,1,2,0,1,2,3,0,1,2,1,3};
+    double val[]={4,2,1,1,7,2,-1,2,-1,3,3,5};
+    const int cr[]={1},lr[]={0,2,3},partner[]={1,0,-1},piv[]={0};
+    const double di[]={0.3,0.4,0.2},dc[]={-0.1,-0.2,0},f[]={1,2,-1},g[]={2,-1,3},lu[]={8.5};
+    double b[]={11,17,9,26},expected[]={1,2,3,4},got[4];
+    lis_opencl_mfamg_view v={0};
+    lis_opencl_amg_level *a=&s->amg.level[0];
+    cl_int err;
+    int ok=0;
+    const char *policy=getenv("LIS_OPENCL_MFAMG_COARSE");
+    if(policy && !strcmp(policy,"cpu")) return 1;
+    v.star_core=1;v.star_leaves=3;v.star_core_rows=cr;v.star_leaf_rows=lr;
+    v.star_partner=partner;v.star_d_inv=di;v.star_d_cross=dc;v.star_f=f;v.star_g=g;
+    v.coarse_lu=lu;v.coarse_pivots=piv;
+    s->amg.nlevels=1;a->n=4;
+    a->ptr=lis_opencl_const_buffer(s,sizeof(ptr),ptr);
+    a->idx=lis_opencl_const_buffer(s,sizeof(idx),idx);
+    a->val=lis_opencl_const_buffer(s,sizeof(val),val);
+    a->rhs=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,sizeof(b),b,&err);
+    if(err!=CL_SUCCESS || !a->rhs) goto done;
+    a->x=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(b),NULL,&err);
+    if(err!=CL_SUCCESS || !a->x || !a->ptr || !a->idx || !a->val ||
+       !lis_opencl_star_setup(s,&v,4) || !lis_opencl_star_apply(s,a) ||
+       !lis_opencl_amg_coarse_ok(s) || s->amg.star_calls!=1 ||
+       s->cl.clEnqueueReadBuffer(s->queue,a->x,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+       !matches(got,expected,4)) goto done;
+    val[0]=40;
+    if(s->cl.clEnqueueWriteBuffer(s->queue,a->val,CL_TRUE,0,sizeof(val),val,0,NULL,NULL)!=CL_SUCCESS ||
+       !lis_opencl_star_apply(s,a) || lis_opencl_amg_coarse_ok(s)) goto done;
+    ok=1;
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    lis_opencl_amg_destroy(s);
+    return ok;
+}
+
 int main(int argc, char **argv)
 {
     int ptr[] = {0, 2, 2, 4, 5};
@@ -663,6 +749,8 @@ int main(int argc, char **argv)
     CHECK(test_amg_multivector(&s));
     CHECK(test_amg_block(&s));
     CHECK(test_amg_dense_terminal(&s));
+    CHECK(test_amg_sparse_terminal(&s));
+    CHECK(test_amg_star_terminal(&s));
     CHECK(test_paired_dot(&s));
     CHECK(test_spmv_group(&s));
     CHECK(test_fused_updates(&s));
