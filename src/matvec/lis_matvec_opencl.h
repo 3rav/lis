@@ -1046,7 +1046,7 @@ typedef struct {
     cl_context context;
     cl_command_queue queue;
     cl_program program, optional_program;
-    int optional_checked;
+    int optional_checked,optional_enqueued;
     cl_kernel kernel, spmv_group, spmv_vector;
     size_t spmv_local,spmv_vector_local,spmv_vector_lanes,spmv_vector_calls;
     int spmv_vector_checked,spmv_vector_rows;
@@ -1472,6 +1472,22 @@ static inline cl_kernel lis_opencl_optional_kernel(lis_opencl_state *s,const cha
     return k;
 }
 
+/* Mark an attempted enqueue conservatively, even if the driver returns
+ * an error. Never retry a mutating operation after this boundary. */
+static inline cl_int lis_opencl_optional_enqueue(lis_opencl_state *s,cl_kernel k,
+    const size_t *global,const size_t *local)
+{
+    s->optional_enqueued=1;
+    return s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,global,local,0,NULL,NULL);
+}
+
+static inline int lis_opencl_optional_fallback(lis_opencl_state *s,const char *name)
+{
+    if(s->optional_enqueued) return 0;
+    if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: %s preparation failed; using baseline\n",name);
+    return 1;
+}
+
 static int lis_opencl_reserve(lis_opencl_state *s, int slot, size_t bytes)
 {
     cl_int err;
@@ -1836,6 +1852,7 @@ static inline int lis_opencl_cg_pair_jacobi(lis_opencl_state *s,int n,double alp
     cl_mem v[]={p,q,x,r,d,z};
     size_t global=(size_t)n;
     int i,j;
+    if(s) s->optional_enqueued=0;
     if(!s || s->disabled || n<0 || !isfinite(alpha)) return 0;
     if(!n) return 1;
     for(i=0;i<6;++i) {
@@ -1851,8 +1868,7 @@ static inline int lis_opencl_cg_pair_jacobi(lis_opencl_state *s,int n,double alp
        s->cl.clSetKernelArg(s->cg_pair_jacobi,1,sizeof(a),&a)!=CL_SUCCESS) return 0;
     for(i=0;i<6;++i)
         if(s->cl.clSetKernelArg(s->cg_pair_jacobi,(cl_uint)(i+2),sizeof(v[i]),&v[i])!=CL_SUCCESS) return 0;
-    return s->cl.clEnqueueNDRangeKernel(s->queue,s->cg_pair_jacobi,1,NULL,
-                                      &global,NULL,0,NULL,NULL)==CL_SUCCESS;
+    return lis_opencl_optional_enqueue(s,s->cg_pair_jacobi,&global,NULL)==CL_SUCCESS;
 }
 
 static inline int lis_opencl_bicg_direction(lis_opencl_state *s,int n,
@@ -1887,6 +1903,7 @@ static inline int lis_opencl_bicg_direction_jacobi(lis_opencl_state *s,int n,
     cl_mem v[]={r,q,p,d,z};
     size_t global=(size_t)n;
     int i,j;
+    if(s) s->optional_enqueued=0;
     if(!s || s->disabled || n<0 || (first!=0 && first!=1) ||
        !isfinite(beta) || !isfinite(omega)) return 0;
     if(!n) return 1;
@@ -1905,8 +1922,7 @@ static inline int lis_opencl_bicg_direction_jacobi(lis_opencl_state *s,int n,
        s->cl.clSetKernelArg(s->bicg_direction_jacobi,3,sizeof(w),&w)!=CL_SUCCESS) return 0;
     for(i=0;i<5;++i)
         if(s->cl.clSetKernelArg(s->bicg_direction_jacobi,(cl_uint)(i+4),sizeof(v[i]),&v[i])!=CL_SUCCESS) return 0;
-    if(s->cl.clEnqueueNDRangeKernel(s->queue,s->bicg_direction_jacobi,1,NULL,
-                                     &global,NULL,0,NULL,NULL)!=CL_SUCCESS) return 0;
+    if(lis_opencl_optional_enqueue(s,s->bicg_direction_jacobi,&global,NULL)!=CL_SUCCESS) return 0;
     ++s->bicg_jacobi_calls;
     return 1;
 }
@@ -2089,6 +2105,7 @@ static inline int lis_opencl_vec_axpy_norm(lis_opencl_state *s,int n,double alph
     cl_double a=alpha,scalar;
     cl_mem out;
     size_t local,block,groups,global;
+    if(s) s->optional_enqueued=0;
     if(!s || s->disabled || n<0 || !norm || !isfinite(alpha)) return 0;
     if(!n) { *norm=0; return 1; }
     if(!x || !y || x==y || !lis_opencl_state_init(s) ||
@@ -2111,7 +2128,7 @@ static inline int lis_opencl_vec_axpy_norm(lis_opencl_state *s,int n,double alph
        s->cl.clSetKernelArg(s->axpy_norm,3,sizeof(y),&y)!=CL_SUCCESS ||
        s->cl.clSetKernelArg(s->axpy_norm,4,sizeof(out),&out)!=CL_SUCCESS ||
        s->cl.clSetKernelArg(s->axpy_norm,5,local*sizeof(cl_double),NULL)!=CL_SUCCESS ||
-       s->cl.clEnqueueNDRangeKernel(s->queue,s->axpy_norm,1,NULL,&global,&local,0,NULL,NULL)!=CL_SUCCESS) return 0;
+       lis_opencl_optional_enqueue(s,s->axpy_norm,&global,&local)!=CL_SUCCESS) return 0;
     if(groups==1) {
         if(s->cl.clEnqueueReadBuffer(s->queue,out,CL_TRUE,0,sizeof(scalar),&scalar,0,NULL,NULL)!=CL_SUCCESS) return 0;
         *norm=scalar;
@@ -2146,7 +2163,7 @@ static inline int lis_opencl_vec_pair_reduce_impl(lis_opencl_state *s,int n,
            s->cl.clSetKernelArg(kernel,5,sizeof(in),&in)!=CL_SUCCESS ||
            s->cl.clSetKernelArg(kernel,6,sizeof(out),&out)!=CL_SUCCESS ||
            s->cl.clSetKernelArg(kernel,7,components*local*sizeof(cl_double),NULL)!=CL_SUCCESS ||
-           s->cl.clEnqueueNDRangeKernel(s->queue,kernel,1,NULL,&global,&local,0,NULL,NULL)!=CL_SUCCESS)
+           lis_opencl_optional_enqueue(s,kernel,&global,&local)!=CL_SUCCESS)
             return 0;
         if(groups==1) break;
         count=(cl_int)groups;groups=(groups+block-1)/block;
@@ -2200,6 +2217,7 @@ static inline int lis_opencl_cg_spmv_dot(lis_opencl_state *s,int n,
     cl_mem in,out;
     size_t local,block,groups,global;
     int i,slot=0;
+    if(s) s->optional_enqueued=0;
     if(!s || s->disabled || n<=0 || !p || !q || p==q || !result ||
        !s->kernel || !s->queue || !lis_opencl_spmv_allows_fusion(s,n) ||
        (size_t)n>=(size_t)-1/sizeof(cl_int) ||
@@ -2228,7 +2246,7 @@ static inline int lis_opencl_cg_spmv_dot(lis_opencl_state *s,int n,
            s->cl.clSetKernelArg(s->cg_spmv_dot,7,sizeof(in),&in)!=CL_SUCCESS ||
            s->cl.clSetKernelArg(s->cg_spmv_dot,8,sizeof(out),&out)!=CL_SUCCESS ||
            s->cl.clSetKernelArg(s->cg_spmv_dot,9,local*sizeof(cl_double),NULL)!=CL_SUCCESS ||
-           s->cl.clEnqueueNDRangeKernel(s->queue,s->cg_spmv_dot,1,NULL,&global,&local,0,NULL,NULL)!=CL_SUCCESS) return 0;
+           lis_opencl_optional_enqueue(s,s->cg_spmv_dot,&global,&local)!=CL_SUCCESS) return 0;
         if(groups==1) break;
         count=(cl_int)groups;groups=(groups+block-1)/block;
         in=out;partial=1;slot=1-slot;
@@ -2251,6 +2269,7 @@ static inline int lis_opencl_bicg_spmv_dots(lis_opencl_state *s,int n,int omega_
     cl_mem in,out,kargs[3]={x,left,y};
     size_t local,block,groups,global;
     int i,slot=0;
+    if(s) s->optional_enqueued=0;
     if(!s || s->disabled || n<=0 || (omega_step!=0 && omega_step!=1) ||
        !x || !left || !y || x==y || left==y || !first || !second || first==second ||
        !s->kernel || !s->queue || !lis_opencl_spmv_allows_fusion(s,n) ||
@@ -2281,7 +2300,7 @@ static inline int lis_opencl_bicg_spmv_dots(lis_opencl_state *s,int n,int omega_
         if(s->cl.clSetKernelArg(k,9,sizeof(in),&in)!=CL_SUCCESS ||
            s->cl.clSetKernelArg(k,10,sizeof(out),&out)!=CL_SUCCESS ||
            s->cl.clSetKernelArg(k,11,2*local*sizeof(cl_double),NULL)!=CL_SUCCESS ||
-           s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&global,&local,0,NULL,NULL)!=CL_SUCCESS) return 0;
+           lis_opencl_optional_enqueue(s,k,&global,&local)!=CL_SUCCESS) return 0;
         if(groups==1) break;
         count=(cl_int)groups;groups=(groups+block-1)/block;
         in=out;partial=1;slot=1-slot;
@@ -2407,7 +2426,13 @@ static inline int lis_opencl_cg_spmv_tune(lis_opencl_state *s,int n,
             mode=(j+(round<0?0:round))%3;
             if(!available[mode]) continue;
             start=lis_opencl_spmv_tune_now();
-            if(!lis_opencl_spmv_tune_probe(s,n,p,q,mode,&pq)) goto done;
+            if(!lis_opencl_spmv_tune_probe(s,n,p,q,mode,&pq)) {
+                if(mode!=2 || !lis_opencl_optional_fallback(s,"CG SpMV tuning candidate")) goto done;
+                available[2]=0;
+                samples[2][0]=samples[2][1]=samples[2][2]=-1;
+                if(baseline==2) { baseline=0;*chosen=0; }
+                continue;
+            }
             end=lis_opencl_spmv_tune_now();
             ++probes;
             if(!isfinite(pq) || pq<=0) goto done;
@@ -2440,6 +2465,7 @@ static inline int lis_opencl_vec_dot_norm_scaled(lis_opencl_state *s,int n,
 {
     cl_int err;
     cl_double scalar[4];
+    if(s) s->optional_enqueued=0;
     if(!s || s->disabled || n<0 || !dot || !norm || dot==norm) return 0;
     if(!n) { *dot=*norm=0; return 1; }
     if(!x || !y || !lis_opencl_state_init(s)) return 0;
@@ -2462,6 +2488,7 @@ static inline int lis_opencl_vec_dot_norm(lis_opencl_state *s,int n,
     cl_mem x,cl_mem y,double *dot,double *norm)
 {
     cl_int err;
+    if(s) s->optional_enqueued=0;
     if(!s || s->disabled || n<0 || !dot || !norm || dot==norm) return 0;
     if(!n) { *dot=*norm=0; return 1; }
     if(!x || !y || !lis_opencl_state_init(s)) return 0;
@@ -3054,16 +3081,23 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
                 fused_spmv=tuned_mode==2;
             }
             if (fused_spmv) {
-                if (!lis_opencl_cg_spmv_dot(s,n,v[P],v[Q],&pq)) goto done;
-                ++fused_spmv_calls;
-            } else if (!lis_opencl_spmv_device(s,n,v[P],v[Q]) ||
-                       !lis_opencl_vec_dot(s,n,v[P],v[Q],&pq)) goto done;
+                if (!lis_opencl_cg_spmv_dot(s,n,v[P],v[Q],&pq)) {
+                    if(!lis_opencl_optional_fallback(s,"CG SpMV/DOT")) goto done;
+                    fused_spmv=0;
+                } else ++fused_spmv_calls;
+            }
+            if (!fused_spmv && (!lis_opencl_spmv_device(s,n,v[P],v[Q]) ||
+                       !lis_opencl_vec_dot(s,n,v[P],v[Q],&pq))) goto done;
             if (!isfinite(pq) || pq<=0) goto done;
             alpha=rho/pq;
             if (fused_jacobi && iter<maxiter) {
-                if (!lis_opencl_cg_pair_jacobi(s,n,alpha,v[P],v[Q],v[X],v[R],d,v[Z])) goto done;
-                ++fused_jacobi_calls;
-            } else if (!lis_opencl_vec_pair(s,n,alpha,v[P],v[Q],v[X],v[R])) goto done;
+                if (!lis_opencl_cg_pair_jacobi(s,n,alpha,v[P],v[Q],v[X],v[R],d,v[Z])) {
+                    if(!lis_opencl_optional_fallback(s,"CG Jacobi")) goto done;
+                    fused_jacobi=0;
+                } else ++fused_jacobi_calls;
+            }
+            if ((!fused_jacobi || iter==maxiter) &&
+                !lis_opencl_vec_pair(s,n,alpha,v[P],v[Q],v[X],v[R])) goto done;
         } else {
             if ((!bicg_fused || iter==1) &&
                 !lis_opencl_vec_dot(s,n,v[SHADOW],v[R],&rho)) goto done;
@@ -3071,8 +3105,12 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
             if (bicg_jacobi_fused) {
                 beta=iter==1?0:(rho/old)*(alpha/omega);
                 if (!lis_opencl_bicg_direction_jacobi(s,n,iter==1,beta,omega,
-                        v[R],v[Q],v[P],d,v[Z])) goto done;
-            } else {
+                        v[R],v[Q],v[P],d,v[Z])) {
+                    if(!lis_opencl_optional_fallback(s,"BiCGSTAB direction/Jacobi")) goto done;
+                    bicg_jacobi_fused=0;
+                }
+            }
+            if (!bicg_jacobi_fused) {
                 if (iter==1) {
                     if (!lis_opencl_vec_copy(s,n,v[R],v[P])) goto done;
                 } else {
@@ -3081,26 +3119,33 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
                 }
                 if (!lis_opencl_apply_diag(s,n,d,v[P],v[Z])) goto done;
             }
-            if (bicg_spmv_fused) {
-                if (!lis_opencl_bicg_spmv_dots(s,n,0,v[Z],v[SHADOW],v[Q],&pq,&tt)) goto done;
-            } else if (!lis_opencl_spmv_device(s,n,v[Z],v[Q]) ||
-                       !lis_opencl_vec_dot(s,n,v[SHADOW],v[Q],&pq)) goto done;
+            if (bicg_spmv_fused && !lis_opencl_bicg_spmv_dots(s,n,0,v[Z],v[SHADOW],v[Q],&pq,&tt)) {
+                if(!lis_opencl_optional_fallback(s,"BiCGSTAB alpha SpMV/DOT")) goto done;
+                bicg_spmv_fused=0;
+            }
+            if (!bicg_spmv_fused && (!lis_opencl_spmv_device(s,n,v[Z],v[Q]) ||
+                       !lis_opencl_vec_dot(s,n,v[SHADOW],v[Q],&pq))) goto done;
             if (!isfinite(pq) || pq==0) goto done;
             alpha=rho/pq;
             if (bicg_jacobi_fused) {
                 /* Reuse the CG update: H=D*(R-alpha*Q). The norm still
                  * decides whether the omega step is needed. */
-                if (!lis_opencl_cg_pair_jacobi(s,n,alpha,v[Z],v[Q],v[X],v[R],d,v[H])) goto done;
-                ++s->bicg_jacobi_calls;
-            } else if (!lis_opencl_vec_pair(s,n,alpha,v[Z],v[Q],v[X],v[R])) goto done;
+                if (!lis_opencl_cg_pair_jacobi(s,n,alpha,v[Z],v[Q],v[X],v[R],d,v[H])) {
+                    if(!lis_opencl_optional_fallback(s,"BiCGSTAB alpha/Jacobi")) goto done;
+                    bicg_jacobi_fused=0;
+                } else ++s->bicg_jacobi_calls;
+            }
+            if (!bicg_jacobi_fused && !lis_opencl_vec_pair(s,n,alpha,v[Z],v[Q],v[X],v[R])) goto done;
             if (!lis_opencl_vec_nrm2(s,n,v[R],&norm) ||
                 !isfinite(norm) || !isfinite(norm*bnrm)) goto done;
             if (norm*bnrm<=tol) goto certify;
             if (!bicg_jacobi_fused && !lis_opencl_apply_diag(s,n,d,v[R],v[H])) goto done;
-            if (bicg_spmv_fused) {
-                if (!lis_opencl_bicg_spmv_dots(s,n,1,v[H],v[R],v[T],&ts,&tt)) goto done;
-            } else if (!lis_opencl_spmv_device(s,n,v[H],v[T]) ||
-                       !lis_opencl_vec_dot_pair(s,n,v[T],v[R],v[T],&ts,&tt)) goto done;
+            if (bicg_spmv_fused && !lis_opencl_bicg_spmv_dots(s,n,1,v[H],v[R],v[T],&ts,&tt)) {
+                if(!lis_opencl_optional_fallback(s,"BiCGSTAB omega SpMV/DOT")) goto done;
+                bicg_spmv_fused=0;
+            }
+            if (!bicg_spmv_fused && (!lis_opencl_spmv_device(s,n,v[H],v[T]) ||
+                       !lis_opencl_vec_dot_pair(s,n,v[T],v[R],v[T],&ts,&tt))) goto done;
             if (!isfinite(ts) || !isfinite(tt) || ts==0 || tt<=0) goto done;
             omega=ts/tt;
             if (omega==0 || !lis_opencl_vec_pair(s,n,omega,v[H],v[T],v[X],v[R])) goto done;
@@ -3111,24 +3156,32 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
              * must be checked before interpreting the next rho as a breakdown.
              * The intermediate (alpha-step) convergence test stays unchanged. */
             old=rho;
-            if (!lis_opencl_vec_dot_norm_scaled(s,n,v[R],v[SHADOW],&rho,&norm) ||
-                !isfinite(norm) || !isfinite(norm*bnrm)) goto done;
-            ++bicg_fused_reads;
-            if (norm*bnrm<=tol) goto certify;
-            continue;
+            if (!lis_opencl_vec_dot_norm_scaled(s,n,v[R],v[SHADOW],&rho,&norm)) {
+                if(!lis_opencl_optional_fallback(s,"BiCGSTAB RHO/NRM2")) goto done;
+                bicg_fused=0;
+            } else {
+                if(!isfinite(norm) || !isfinite(norm*bnrm)) goto done;
+                ++bicg_fused_reads;
+                if (norm*bnrm<=tol) goto certify;
+                continue;
+            }
         }
         if (fused && iter<maxiter) {
             /* Compute rho for the next iteration alongside the current
              * residual norm. Convergence is checked before testing rho:
              * an exactly zero residual is a valid converged solution. */
             old=rho;
-            if ((!fused_jacobi && !lis_opencl_apply_diag(s,n,d,v[R],v[Z])) ||
-                !(scaled_nrm2?lis_opencl_vec_dot_norm_scaled(s,n,v[R],v[Z],&rho,&norm):
-                              lis_opencl_vec_dot_norm(s,n,v[R],v[Z],&rho,&norm)) ||
-                !isfinite(norm) || !isfinite(norm*bnrm)) goto done;
-            ++fused_reads;
-            if (norm*bnrm<=tol) goto certify;
-            continue;
+            if (!fused_jacobi && !lis_opencl_apply_diag(s,n,d,v[R],v[Z])) goto done;
+            if (!(scaled_nrm2?lis_opencl_vec_dot_norm_scaled(s,n,v[R],v[Z],&rho,&norm):
+                              lis_opencl_vec_dot_norm(s,n,v[R],v[Z],&rho,&norm))) {
+                if(!lis_opencl_optional_fallback(s,"CG DOT/NRM2")) goto done;
+                fused=fused_jacobi=scaled_nrm2=0;
+            } else {
+                if(!isfinite(norm) || !isfinite(norm*bnrm)) goto done;
+                ++fused_reads;
+                if (norm*bnrm<=tol) goto certify;
+                continue;
+            }
         }
         if (!lis_opencl_vec_nrm2(s,n,v[R],&norm) ||
             !isfinite(norm) || !isfinite(norm*bnrm)) goto done;
@@ -3154,19 +3207,19 @@ certify:
     memcpy(x,candidate,bytes);
     *iterations=iter;
     *residual=certified;
-    if(bicg_jacobi_fused && lis_opencl_verbose())
+    if((bicg_jacobi_fused || s->bicg_jacobi_calls!=bicg_jacobi_start) && lis_opencl_verbose())
         fprintf(stderr,"LIS OpenCL: BiCGSTAB fused Jacobi launches=%zu\n",s->bicg_jacobi_calls-bicg_jacobi_start);
-    if(bicg_spmv_fused && lis_opencl_verbose())
+    if((bicg_spmv_fused || s->bicg_spmv_dots_calls!=bicg_spmv_start) && lis_opencl_verbose())
         fprintf(stderr,"LIS OpenCL: BiCGSTAB fused SpMV/DOT launches=%zu\n",s->bicg_spmv_dots_calls-bicg_spmv_start);
-    if(bicg_fused && lis_opencl_verbose())
+    if((bicg_fused || bicg_fused_reads) && lis_opencl_verbose())
         fprintf(stderr,"LIS OpenCL: BiCGSTAB fused RHO/NRM2 reads=%zu\n",bicg_fused_reads);
-    if(fused && lis_opencl_verbose())
+    if((fused || fused_reads) && lis_opencl_verbose())
         fprintf(stderr,"LIS OpenCL: CG fused DOT/NRM2 reads=%zu\n",fused_reads);
-    if(scaled_nrm2 && lis_opencl_verbose())
+    if((scaled_nrm2 || s->dot_norm_scaled_calls!=scaled_start) && lis_opencl_verbose())
         fprintf(stderr,"LIS OpenCL: CG scaled NRM2 reads=%zu\n",s->dot_norm_scaled_calls-scaled_start);
-    if(fused_jacobi && lis_opencl_verbose())
+    if((fused_jacobi || fused_jacobi_calls) && lis_opencl_verbose())
         fprintf(stderr,"LIS OpenCL: CG fused Jacobi launches=%zu\n",fused_jacobi_calls);
-    if(fused_spmv && lis_opencl_verbose())
+    if((fused_spmv || fused_spmv_calls) && lis_opencl_verbose())
         fprintf(stderr,"LIS OpenCL: CG fused SpMV/DOT launches=%zu\n",fused_spmv_calls);
     ok=1;
 done:
@@ -3198,6 +3251,7 @@ static inline int lis_opencl_cgs2(lis_opencl_state *s,int n,int count,
     size_t groups,global,local,finish_local,batches;
     double coeff[LIS_OPENCL_GMRES_LIMIT],total[LIS_OPENCL_GMRES_LIMIT]={0};
     int pass,i,j;
+    if(s) s->optional_enqueued=0;
     if(!s || s->disabled || n<=0 || count<=0 || count>LIS_OPENCL_GMRES_LIMIT || !v || !w || !h || !norm) return 0;
     for(i=0;i<count;++i) {
         if(!v[i] || v[i]==w) return 0;
@@ -3239,14 +3293,14 @@ static inline int lis_opencl_cgs2(lis_opencl_state *s,int n,int count,
             }
             if(s->cl.clSetKernelArg(dot,8,sizeof(cl_mem),&s->reduction[0])!=CL_SUCCESS ||
                s->cl.clSetKernelArg(dot,9,4*local*sizeof(cl_double),NULL)!=CL_SUCCESS ||
-               s->cl.clEnqueueNDRangeKernel(s->queue,dot,1,NULL,&global,&local,0,NULL,NULL)!=CL_SUCCESS) return 0;
+               lis_opencl_optional_enqueue(s,dot,&global,&local)!=CL_SUCCESS) return 0;
         }
         global=batches*finish_local;
         if(s->cl.clSetKernelArg(finish,0,sizeof(groups32),&groups32)!=CL_SUCCESS ||
            s->cl.clSetKernelArg(finish,1,sizeof(cl_mem),&s->reduction[0])!=CL_SUCCESS ||
            s->cl.clSetKernelArg(finish,2,sizeof(cl_mem),&s->reduction[1])!=CL_SUCCESS ||
            s->cl.clSetKernelArg(finish,3,4*finish_local*sizeof(cl_double),NULL)!=CL_SUCCESS ||
-           s->cl.clEnqueueNDRangeKernel(s->queue,finish,1,NULL,&global,&finish_local,0,NULL,NULL)!=CL_SUCCESS ||
+           lis_opencl_optional_enqueue(s,finish,&global,&finish_local)!=CL_SUCCESS ||
            s->cl.clEnqueueReadBuffer(s->queue,s->reduction[1],CL_TRUE,0,4*batches*sizeof(cl_double),coeff,0,NULL,NULL)!=CL_SUCCESS) return 0;
         for(i=0;i<count;++i) {
             total[i]+=coeff[i];
@@ -3264,7 +3318,7 @@ static inline int lis_opencl_cgs2(lis_opencl_state *s,int n,int count,
                 if(s->cl.clSetKernelArg(update,(cl_uint)(2+j),sizeof(a),&a)!=CL_SUCCESS ||
                    s->cl.clSetKernelArg(update,(cl_uint)(7+j),sizeof(b),&b)!=CL_SUCCESS) return 0;
             }
-            if(s->cl.clEnqueueNDRangeKernel(s->queue,update,1,NULL,&global,NULL,0,NULL,NULL)!=CL_SUCCESS) return 0;
+            if(lis_opencl_optional_enqueue(s,update,&global,NULL)!=CL_SUCCESS) return 0;
         }
     }
     if(!lis_opencl_vec_nrm2(s,n,w,norm) || !isfinite(*norm)) return 0;
@@ -3282,6 +3336,7 @@ static inline int lis_opencl_gmres_update(lis_opencl_state *s,int n,int count,
     cl_int err,rows=n;
     size_t global=(size_t)n;
     int i,j;
+    if(s) s->optional_enqueued=0;
     if(!s || s->disabled || n<=0 || count<=0 || count>LIS_OPENCL_GMRES_LIMIT || !z || !a || !x) return 0;
     for(i=0;i<count;++i)
         if(!z[i] || z[i]==x || !isfinite(a[i])) return 0;
@@ -3302,7 +3357,7 @@ static inline int lis_opencl_gmres_update(lis_opencl_state *s,int n,int count,
             if(s->cl.clSetKernelArg(update,(cl_uint)(2+j),sizeof(coeff),&coeff)!=CL_SUCCESS ||
                s->cl.clSetKernelArg(update,(cl_uint)(7+j),sizeof(basis),&basis)!=CL_SUCCESS) return 0;
         }
-        if(s->cl.clEnqueueNDRangeKernel(s->queue,update,1,NULL,&global,NULL,0,NULL,NULL)!=CL_SUCCESS) return 0;
+        if(lis_opencl_optional_enqueue(s,update,&global,NULL)!=CL_SUCCESS) return 0;
     }
     s->gmres_update_launches+=((size_t)count+3)/4;
     return 1;
@@ -3415,15 +3470,20 @@ static inline int lis_opencl_gmres_trial(lis_opencl_state *s,int n,int nnz,
             if(lis_opencl_trial_expired(deadline)) goto done;
             if (!lis_opencl_apply_diag(s,n,d,v[j],z[j]) ||
                 !lis_opencl_spmv_device(s,n,z[j],v[j+1])) goto done;
-            if(cgs2 && j>=3) {
-                if(!lis_opencl_cgs2(s,n,j+1,v,v[j+1],col,&norm)) goto done;
-            } else {
+            if(cgs2 && j>=3 && !lis_opencl_cgs2(s,n,j+1,v,v[j+1],col,&norm)) {
+                if(!lis_opencl_optional_fallback(s,"GMRES CGS2")) goto done;
+                cgs2=0;
+            }
+            if(!cgs2 || j<3) {
                 for (k=0;k<=j;++k) {
                     if (!lis_opencl_vec_dot(s,n,v[k],v[j+1],&t) || !isfinite(t)) goto done;
                     if(fused && k==j) {
-                        if(!lis_opencl_vec_axpy_norm(s,n,-t,v[k],v[j+1],&norm)) goto done;
-                        ++fused_calls;
-                    } else if(!lis_opencl_vec_axpy(s,n,-t,v[k],v[j+1])) goto done;
+                        if(!lis_opencl_vec_axpy_norm(s,n,-t,v[k],v[j+1],&norm)) {
+                            if(!lis_opencl_optional_fallback(s,"GMRES AXPY/NRM2")) goto done;
+                            fused=0;
+                        } else ++fused_calls;
+                    }
+                    if((!fused || k!=j) && !lis_opencl_vec_axpy(s,n,-t,v[k],v[j+1])) goto done;
                     col[k]=t;
                 }
                 if ((!fused && !lis_opencl_vec_nrm2(s,n,v[j+1],&norm)) || !isfinite(norm)) goto done;
@@ -3454,9 +3514,11 @@ static inline int lis_opencl_gmres_trial(lis_opencl_state *s,int n,int nnz,
             g[i]=t/a;
             if (!isfinite(g[i])) goto done;
         }
-        if(batched) {
-            if(!lis_opencl_gmres_update(s,n,used,z,g,dx)) goto done;
-        } else {
+        if(batched && !lis_opencl_gmres_update(s,n,used,z,g,dx)) {
+            if(!lis_opencl_optional_fallback(s,"GMRES batch update")) goto done;
+            batched=0;
+        }
+        if(!batched) {
             for (i=0;i<used;++i)
                 if (!lis_opencl_vec_axpy(s,n,g[i],z[i],dx)) goto done;
         }
@@ -3485,11 +3547,11 @@ certify:
     if (!isfinite(certified) || certified>tol) goto done;
     memcpy(x,candidate,bytes);
     *iterations=iter; *residual=certified; ok=1;
-    if(batched && lis_opencl_verbose())
+    if((batched || s->gmres_update_launches!=update_start) && lis_opencl_verbose())
         fprintf(stderr,"LIS OpenCL: GMRES/FGMRES batched solution update launches=%zu\n",s->gmres_update_launches-update_start);
-    if(cgs2 && lis_opencl_verbose())
+    if((cgs2 || s->cgs2_reads!=cgs2_start) && lis_opencl_verbose())
         fprintf(stderr,"LIS OpenCL: GMRES/FGMRES CGS2 coefficient reads=%zu\n",s->cgs2_reads-cgs2_start);
-    if(fused && lis_opencl_verbose())
+    if((fused || fused_calls) && lis_opencl_verbose())
         fprintf(stderr,"LIS OpenCL: GMRES/FGMRES fused AXPY/NRM2 reads=%zu\n",fused_calls);
 done:
     if (s->queue) s->cl.clFinish(s->queue);

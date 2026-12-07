@@ -1553,6 +1553,42 @@ static int test_optional_failure(void)
         optional_builds==1 && optional_releases==1;
 }
 
+static int optional_args_fail,optional_enqueue_fail,optional_enqueues;
+static cl_int CL_API_CALL test_optional_arg(cl_kernel k,cl_uint i,size_t n,const void *a)
+{
+    (void)k;(void)i;(void)n;(void)a;
+    return optional_args_fail?CL_INVALID_ARG_VALUE:CL_SUCCESS;
+}
+static cl_int CL_API_CALL test_optional_enqueue(cl_command_queue q,cl_kernel k,cl_uint dim,
+    const size_t *offset,const size_t *global,const size_t *local,cl_uint count,
+    const cl_event *wait,cl_event *event)
+{
+    (void)q;(void)k;(void)dim;(void)offset;(void)global;(void)local;
+    (void)count;(void)wait;(void)event;
+    ++optional_enqueues;
+    return optional_enqueue_fail?CL_OUT_OF_RESOURCES:CL_SUCCESS;
+}
+static int test_optional_enqueue_boundary(void)
+{
+    lis_opencl_state s={0};
+    cl_mem v[6];int i;
+    for(i=0;i<6;++i) v[i]=(cl_mem)(uintptr_t)(i+1);
+    s.context=(cl_context)(uintptr_t)1;s.queue=(cl_command_queue)(uintptr_t)1;
+    s.program=(cl_program)(uintptr_t)1;s.kernel=(cl_kernel)(uintptr_t)1;
+    s.cg_pair_jacobi=(cl_kernel)(uintptr_t)2;
+    s.cl.clSetKernelArg=test_optional_arg;s.cl.clEnqueueNDRangeKernel=test_optional_enqueue;
+    optional_args_fail=1;optional_enqueue_fail=0;optional_enqueues=0;
+    if(lis_opencl_cg_pair_jacobi(&s,1,1,v[0],v[1],v[2],v[3],v[4],v[5]) ||
+       optional_enqueues || !lis_opencl_optional_fallback(&s,"mock")) return 0;
+    optional_args_fail=0;optional_enqueue_fail=1;
+    if(lis_opencl_cg_pair_jacobi(&s,1,1,v[0],v[1],v[2],v[3],v[4],v[5]) ||
+       optional_enqueues!=1 || lis_opencl_optional_fallback(&s,"mock")) return 0;
+    optional_args_fail=1;
+    if(lis_opencl_cg_pair_jacobi(&s,1,1,v[0],v[1],v[2],v[3],v[4],v[5]) ||
+       optional_enqueues!=1 || !lis_opencl_optional_fallback(&s,"mock")) return 0;
+    return 1;
+}
+
 static int test_ilu_record_policy(void)
 {
     lis_opencl_state s={0};
@@ -1915,6 +1951,8 @@ int main(int argc, char **argv)
     CHECK(test_command_policy());
     CHECK(test_multi_policy());
     CHECK(test_optional_failure());
+    CHECK(test_optional_enqueue_boundary());
+    puts("PASS: optional enqueue fallback boundary (mock)");
     puts("PASS: optional program build failure isolated (mock)");
     CHECK(test_ilu_record_policy());
     CHECK(test_ilu_hybrid_plan());
