@@ -41,6 +41,7 @@ AC_ARG_ENABLE(longlong, AS_HELP_STRING([--enable-longlong],[enable long long int
 AC_ARG_ENABLE(longdouble, AS_HELP_STRING([--enable-longdouble],[enable long double support [[default=no]]]))
 AC_ARG_ENABLE(complex, AS_HELP_STRING([--enable-complex],[enable complex scalar support [[default=no]]]))
 AC_ARG_ENABLE(test, AS_HELP_STRING([--enable-test],[enable test programs [[default=yes]]]))
+AC_ARG_ENABLE([opencl], AS_HELP_STRING([--enable-opencl],[enable experimental OpenCL FP64 CSR backend [[default=no]]]), [], [enable_opencl=no])
 
 AC_MSG_CHECKING([for a library suffix to use])
 AC_ARG_WITH(library-suffix,
@@ -1325,6 +1326,28 @@ AC_TYPE_SIZE_T
 
 # Configurations for Library Functions
 
+# Experimental OpenCL backend (serial, real double, 32-bit indices).
+AS_IF([test "x$enable_opencl" = xyes], [
+  AS_IF([test "x$enable_mpi" = xyes || test "x$enable_complex" = xyes ||
+         test "x$enable_longdouble" = xyes || test "x$enable_longlong" = xyes],
+    [AC_MSG_ERROR([OpenCL currently requires a non-MPI, real double, 32-bit index build])])
+  case "$host_os" in
+    darwin*)
+      AC_CHECK_HEADER([OpenCL/opencl.h], [], [AC_MSG_ERROR([OpenCL headers not found])])
+      LIBS="-framework OpenCL $LIBS"
+      AC_LINK_IFELSE([AC_LANG_PROGRAM([[#include <OpenCL/opencl.h>]],
+        [[return clGetPlatformIDs(0, 0, 0);]])], [],
+        [AC_MSG_ERROR([OpenCL framework not found])])
+      ;;
+    *)
+      AC_CHECK_HEADER([CL/cl.h], [], [AC_MSG_ERROR([OpenCL headers not found])])
+      AC_CHECK_LIB([OpenCL], [clGetPlatformIDs], [],
+        [AC_MSG_ERROR([OpenCL library not found])])
+      ;;
+  esac
+  AC_DEFINE([LIS_ENABLE_OPENCL], [1], [Enable experimental OpenCL CSR backend])
+])
+
 LIBS="-lm $LIBS"
 
 
@@ -1352,6 +1375,7 @@ DEFS="$DEFSADD $DEFS"
 AC_OUTPUT
 
 echo
+echo "  Build with OpenCL library                  = $enable_opencl"
 echo "  Build with OpenMP library                  = $enable_omp"
 echo "  Build with MPI library                     = $enable_mpi"
 echo "  Enable FORTRAN 77 compatible interface     = $enable_fortran"
