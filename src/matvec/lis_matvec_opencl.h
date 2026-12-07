@@ -231,6 +231,59 @@ static const char lis_opencl_csr_source[] =
     "    failed[0]=1;\n"
     "    for(int i=0;i<n;++i) x[i]=NAN;\n"
     "}\n"
+    "/* Native arrowhead Schur application; one work-item per leaf/core row.\n"
+    " * Separate launches provide global ordering between dependent stages. */\n"
+    "__kernel void lis_star_leaf(const int l,const int inverse,\n"
+    "    __global const int *rows,__global const int *partner,\n"
+    "    __global const double *di,__global const double *dc,\n"
+    "    __global const double *b,__global const double *work,__global double *out) {\n"
+    "    size_t i=get_global_id(0);\n"
+    "    if(i>=(size_t)l) return;\n"
+    "    int p=partner[i];\n"
+    "    double t=di[i]*(inverse?work[i]:b[rows[i]]);\n"
+    "    if(p>=0) t+=dc[i]*(inverse?work[p]:b[rows[p]]);\n"
+    "    out[inverse?rows[i]:(int)i]=t;\n"
+    "}\n"
+    "__kernel void lis_star_core_rhs(const int c,const int l,\n"
+    "    __global const int *rows,__global const double *f,\n"
+    "    __global const double *b,__global const double *leaf,__global double *rhs) {\n"
+    "    size_t i=get_global_id(0);\n"
+    "    if(i>=(size_t)c) return;\n"
+    "    double t=b[rows[i]];\n"
+    "    for(int k=0;k<l;++k) if(f[i*(size_t)l+k]!=0) t-=f[i*(size_t)l+k]*leaf[k];\n"
+    "    rhs[i]=t;\n"
+    "}\n"
+    "__kernel void lis_star_leaf_rhs(const int l,const int c,\n"
+    "    __global const int *rows,__global const double *g,\n"
+    "    __global const double *b,__global const double *sol,__global double *work) {\n"
+    "    size_t i=get_global_id(0);\n"
+    "    if(i>=(size_t)l) return;\n"
+    "    double t=b[rows[i]];\n"
+    "    for(int j=0;j<c;++j) if(g[i*(size_t)c+j]!=0) t-=g[i*(size_t)c+j]*sol[j];\n"
+    "    work[i]=t;\n"
+    "}\n"
+    "__kernel void lis_star_scatter(const int c,__global const int *rows,\n"
+    "    __global const double *sol,__global double *x) {\n"
+    "    size_t i=get_global_id(0);\n"
+    "    if(i<(size_t)c) x[rows[i]]=sol[i];\n"
+    "}\n"
+    "/* Preserve the native componentwise backward-error guard. Multiple\n"
+    " * failing rows only set the same sticky flag, never clear it. */\n"
+    "__kernel void lis_star_check(const int n,__global const int *ptr,\n"
+    "    __global const int *idx,__global const double *val,\n"
+    "    __global const double *b,__global const double *x,volatile __global int *failed) {\n"
+    "    size_t i=get_global_id(0);\n"
+    "    if(i>=(size_t)n) return;\n"
+    "    double ax=0,scale=fabs(b[i]);\n"
+    "    for(int p=ptr[i];p<ptr[i+1];++p) {\n"
+    "        double a=val[p],v=x[idx[p]];\n"
+    "        ax+=a*v;scale+=fabs(a)*fabs(v);\n"
+    "    }\n"
+    "    double discrepancy=fabs(b[i]-ax);\n"
+    "    if(!isfinite(scale)||!isfinite(discrepancy)||\n"
+    "       (scale==0?discrepancy!=0:discrepancy>1e-9*scale))\n"
+    "        atomic_or(failed,1);\n"
+    "}\n"
     "__kernel void lis_amg_restrict(const int nc,__global const int *ptr,\n"
     "    __global const int *rows,__global const uchar *p,\n"
     "    __global const double *b,__global const double *ax,__global double *bc,\n"
@@ -512,6 +565,11 @@ typedef struct {
     cl_kernel smooth,restrict_kernel,prolong,block,coarse_kernel;
     cl_mem coarse_lu,coarse_pivots,coarse_failed;
     size_t coarse_gpu_calls,coarse_cpu_calls;
+    int sparse_passes,star_core,star_leaves;
+    size_t sparse_calls,star_calls;
+    cl_kernel star_leaf,star_core_rhs,star_leaf_rhs,star_scatter,star_check;
+    cl_mem star_core_rows,star_leaf_rows,star_partner,star_di,star_dc,star_f,star_g;
+    cl_mem star_work,star_rhs,star_sol;
     double *coarse_rhs,*coarse_x;
     void *context;
     lis_opencl_mfamg_coarse_fn coarse;
@@ -591,6 +649,15 @@ static void lis_opencl_amg_destroy(lis_opencl_state *s)
     if(p->coarse_lu) s->cl.clReleaseMemObject(p->coarse_lu);
     if(p->coarse_pivots) s->cl.clReleaseMemObject(p->coarse_pivots);
     if(p->coarse_failed) s->cl.clReleaseMemObject(p->coarse_failed);
+    {
+        cl_kernel kernels[]={p->star_leaf,p->star_core_rhs,p->star_leaf_rhs,p->star_scatter,p->star_check};
+        cl_mem buffers[]={p->star_core_rows,p->star_leaf_rows,p->star_partner,p->star_di,p->star_dc,
+            p->star_f,p->star_g,p->star_work,p->star_rhs,p->star_sol};
+        for(j=0;j<(int)(sizeof(kernels)/sizeof(kernels[0]));++j)
+            if(kernels[j]) s->cl.clReleaseKernel(kernels[j]);
+        for(j=0;j<(int)(sizeof(buffers)/sizeof(buffers[0]));++j)
+            if(buffers[j]) s->cl.clReleaseMemObject(buffers[j]);
+    }
     free(p->coarse_rhs);free(p->coarse_x);
     memset(p,0,sizeof(*p));
 }
