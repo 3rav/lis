@@ -205,10 +205,12 @@ static int test_amg_cycle(lis_opencl_state *s)
     const int ptr[]={0,1,2},idx[]={0,1},aggregate[]={0,0};
     const double val[]={2,3},diag[]={2,3},prolong[]={1,1};
     double b[]={2,6},coarse=5,ref[2],got[2],correction;
+    int pivot=0;
     lis_opencl_mfamg_view v={0};
     cl_mem db=NULL,dx=NULL;
     cl_int err;
-    int i,ok=0;
+    int i,mode,ok=0;
+    const char *policy=getenv("LIS_OPENCL_MFAMG_COARSE");
     v.nlevels=2;v.smooth_steps=1;v.context=&coarse;v.coarse=test_amg_coarse;
     v.level[0].n=2;v.level[0].nc=1;v.level[0].nnz=2;
     v.level[0].ptr=ptr;v.level[0].idx=idx;v.level[0].val=val;
@@ -226,9 +228,19 @@ static int test_amg_cycle(lis_opencl_state *s)
     if(err!=CL_SUCCESS || !db) goto done;
     dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(b),NULL,&err);
     if(err!=CL_SUCCESS || !dx) goto done;
-    if(!lis_opencl_amg_setup(s,&v) || !lis_opencl_amg_apply(s,2,db,dx) ||
-       s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
-       !matches(got,ref,2)) goto done;
+    for(mode=0;mode<2;++mode) {
+        if(mode==0 && policy && !strcmp(policy,"gpu")) continue;
+        v.coarse_lu=mode?&coarse:NULL;v.coarse_pivots=mode?&pivot:NULL;
+        if(!lis_opencl_amg_setup(s,&v) || !lis_opencl_amg_apply(s,2,db,dx) ||
+           !lis_opencl_amg_coarse_ok(s) ||
+           s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+           !matches(got,ref,2)) goto done;
+        if(mode && (!policy || strcmp(policy,"cpu"))) {
+            if(s->amg.coarse_gpu_calls!=1 || s->amg.coarse_cpu_calls ||
+               s->amg.coarse_rhs || s->amg.coarse_x) goto done;
+        } else if(s->amg.coarse_cpu_calls!=1 || s->amg.coarse_gpu_calls) goto done;
+        lis_opencl_amg_destroy(s);
+    }
     ok=1;
 done:
     if(s->queue) s->cl.clFinish(s->queue);
@@ -360,7 +372,8 @@ static int test_amg_multivector(lis_opencl_state *s)
     const double val[]={2,4,2,4},p[]={1,0,0,1,1,0.5,-0.5,1};
     const uint16_t ph[]={0x3c00,0,0,0x3c00,0x3c00,0x3800,0xb800,0x3c00};
     const uint16_t dh[]={0x4000,0x4400,0x4000,0x4400};
-    double b[]={2,1,-1,3},ref[4],got[4],cb[2]={0},cx[2],coarse[4]={0};
+    double b[]={2,1,-1,3},ref[4],got[4],cb[2]={0},cx[2],coarse[4]={0},lu[4];
+    const int piv[]={0,1};
     lis_opencl_mfamg_view v={0};
     cl_mem db=NULL,dx=NULL;
     cl_int err;
@@ -380,6 +393,9 @@ static int test_amg_multivector(lis_opencl_state *s)
         }
     }
     test_amg_multicoarse(coarse,cb,cx);
+    memcpy(lu,coarse,sizeof(lu));
+    lu[2]/=lu[0];lu[3]-=lu[2]*lu[1];
+    v.coarse_lu=lu;v.coarse_pivots=piv;
     for(i=0;i<4;++i) {
         for(j=0;j<2;++j) ref[i]+=p[2*i+j]*cx[j];
         ref[i]+=0.5*(b[i]-val[i]*ref[i])/val[i];
@@ -420,7 +436,7 @@ static int test_amg_block(lis_opencl_state *s)
      * Second block deliberately invalid. Third block has width 1. */
     const double lu[]={2,6,0.5,-1,0,0,0,0,5,0,0,0};
     const uint16_t lh[]={0x4000,0x4600,0x3800,0xbc00,0,0,0,0,0x4500,0,0,0};
-    int piv[]={1,1,0,1,0,0};
+    int piv[]={1,1,0,1,0,0},coarse_pivot=0;
     const int valid[]={1,0,1};
     double b[]={3,4,6,8,10},ref[5]={0},got[5],res[5],correction[5];
     lis_opencl_mfamg_view v={0};
@@ -428,6 +444,7 @@ static int test_amg_block(lis_opencl_state *s)
     cl_int err;
     int mode,pass,i,j,ok=0;
     v.nlevels=2;v.smooth_steps=1;v.context=(void *)&coarse;v.coarse=test_amg_coarse;
+    v.coarse_lu=&coarse;v.coarse_pivots=&coarse_pivot;
     v.level[0].n=5;v.level[0].nc=1;v.level[0].nnz=7;
     v.level[0].ptr=ptr;v.level[0].idx=idx;v.level[0].val=val;
     v.level[0].aggregate=agg;v.level[0].prolong=prolong;
@@ -471,6 +488,59 @@ done:
     lis_opencl_amg_destroy(s);
     if(db) s->cl.clReleaseMemObject(db);
     if(dx) s->cl.clReleaseMemObject(dx);
+    return ok;
+}
+
+/* Explicit terminal LU test, independent of the V-cycle. Includes row
+ * swaps, the maximum supported size, singular selection and sticky error. */
+static int test_amg_dense_terminal(lis_opencl_state *s)
+{
+    enum { N=64 };
+    double lu[N*N]={0},b[N],expected[N],got[N],saved;
+    int piv[N],i,j,ok=0;
+    lis_opencl_mfamg_view v={0};
+    lis_opencl_amg_level *l=&s->amg.level[0];
+    const char *policy=getenv("LIS_OPENCL_MFAMG_COARSE");
+    cl_int err;
+    if(policy && !strcmp(policy,"cpu")) return 1;
+    /* L=I, upper triangular U with one superdiagonal; P swaps rows 0,1. */
+    for(i=0;i<N;++i) {
+        lu[i*N+i]=2;
+        if(i+1<N) lu[i*N+i+1]=1;
+        expected[i]=(double)(i%7-3);
+        piv[i]=i;
+    }
+    piv[0]=1;
+    for(i=0;i<N;++i) {
+        b[i]=0;
+        for(j=i;j<N;++j) b[i]+=lu[i*N+j]*expected[j];
+    }
+    saved=b[0];b[0]=b[1];b[1]=saved;
+    v.coarse_lu=lu;v.coarse_pivots=piv;
+    s->amg.nlevels=1;l->n=N;
+    l->rhs=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,sizeof(b),b,&err);
+    if(err!=CL_SUCCESS || !l->rhs) goto done;
+    l->x=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(b),NULL,&err);
+    if(err!=CL_SUCCESS || !l->x ||
+       !lis_opencl_amg_coarse_setup(s,&v,N) ||
+       !lis_opencl_amg_coarse_apply(s,l) || !lis_opencl_amg_coarse_ok(s) ||
+       s->cl.clEnqueueReadBuffer(s->queue,l->x,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+       !matches(got,expected,N)) goto done;
+    saved=b[0];b[0]=INFINITY;
+    if(s->cl.clEnqueueWriteBuffer(s->queue,l->rhs,CL_TRUE,0,sizeof(b),b,0,NULL,NULL)!=CL_SUCCESS ||
+       !lis_opencl_amg_coarse_apply(s,l) || lis_opencl_amg_coarse_ok(s)) goto done;
+    b[0]=saved;
+    if(s->cl.clEnqueueWriteBuffer(s->queue,l->rhs,CL_TRUE,0,sizeof(b),b,0,NULL,NULL)!=CL_SUCCESS ||
+       !lis_opencl_amg_coarse_apply(s,l) || lis_opencl_amg_coarse_ok(s)) goto done;
+    lis_opencl_amg_destroy(s);
+    lu[0]=0; /* no native callback: singular factor must not use GPU LU */
+    if(lis_opencl_amg_coarse_setup(s,&v,N)) goto done;
+    lu[0]=2;piv[0]=N;
+    if(lis_opencl_amg_coarse_setup(s,&v,N)) goto done;
+    ok=1;
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    lis_opencl_amg_destroy(s);
     return ok;
 }
 
@@ -592,6 +662,7 @@ int main(int argc, char **argv)
     CHECK(test_amg_cycle(&s));
     CHECK(test_amg_multivector(&s));
     CHECK(test_amg_block(&s));
+    CHECK(test_amg_dense_terminal(&s));
     CHECK(test_paired_dot(&s));
     CHECK(test_spmv_group(&s));
     CHECK(test_fused_updates(&s));
