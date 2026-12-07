@@ -148,7 +148,7 @@ static const char lis_opencl_csr_source[] =
     "    else y[i]=scale[i]*x[map[i]];\n"
     "}\n"
     "/* IEEE binary16 storage, FP64 arithmetic, no cl_khr_fp16 required. */\n"
-    "inline double lis_amg_coeff(__global const uchar *p,int packed,size_t i) {\n"
+    "static inline double lis_amg_coeff(__global const uchar *p,int packed,size_t i) {\n"
     "    if(!packed) return ((__global const double *)p)[i];\n"
     "    ushort h=((__global const ushort *)p)[i];\n"
     "    uint e=(h>>10)&31u,m=h&1023u;\n"
