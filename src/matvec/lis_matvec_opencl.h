@@ -95,6 +95,34 @@ static const char lis_opencl_csr_source[] =
     "    }\n"
     "    if(lid==0) out[get_group_id(0)]=tmp[0];\n"
     "}\n"
+    "/* BiCGSTAB: q=A*z and shadow^T q; or t=A*h and (r^T t,t^T t). */\n"
+    "static inline double2 lis_bicg_row_dot(size_t row,__global const int *ptr,\n"
+    "    __global const int *idx,__global const double *val,\n"
+    "    __global const double *x,__global const double *left,__global double *y,\n"
+    "    int omega_step) {\n"
+    "    double sum=0.0;\n"
+    "    for(int j=ptr[row];j<ptr[row+1];++j) sum+=val[j]*x[idx[j]];\n"
+    "    y[row]=sum;\n"
+    "    return (double2)(left[row]*sum,omega_step?sum*sum:0.0);\n"
+    "}\n"
+    "__kernel void lis_bicg_spmv_dots(const int n,const int partial,const int omega_step,\n"
+    "    __global const int *ptr,__global const int *idx,__global const double *val,\n"
+    "    __global const double *x,__global const double *left,__global double *y,\n"
+    "    __global const double2 *in,__global double2 *out,__local double2 *tmp) {\n"
+    "    size_t lid=get_local_id(0),width=get_local_size(0);\n"
+    "    size_t i=get_group_id(0)*(2*width)+lid;\n"
+    "    double2 a=(double2)(0.0),b=(double2)(0.0);\n"
+    "    if(i<(size_t)n) a=partial?in[i]:lis_bicg_row_dot(i,ptr,idx,val,x,left,y,omega_step);\n"
+    "    i+=width;\n"
+    "    if(i<(size_t)n) b=partial?in[i]:lis_bicg_row_dot(i,ptr,idx,val,x,left,y,omega_step);\n"
+    "    tmp[lid]=a+b;\n"
+    "    barrier(CLK_LOCAL_MEM_FENCE);\n"
+    "    for(size_t step=width/2;step>0;step/=2) {\n"
+    "        if(lid<step) tmp[lid]+=tmp[lid+step];\n"
+    "        barrier(CLK_LOCAL_MEM_FENCE);\n"
+    "    }\n"
+    "    if(lid==0) out[get_group_id(0)]=tmp[0];\n"
+    "}\n"
     "/* One work-group per row, cooperative reduction for long rows. */\n"
     "__kernel void csr_spmv_group(const int n, __global const int *ptr,\n"
     "  __global const int *idx, __global const double *val,\n"
@@ -856,6 +884,8 @@ typedef struct {
     cl_kernel cg_pair_jacobi;
     cl_kernel cg_spmv_dot;
     size_t cg_spmv_dot_local;
+    cl_kernel bicg_spmv_dots;
+    size_t bicg_spmv_dots_local,bicg_spmv_dots_calls;
     cl_mem reduction[2];
     size_t reduction_bytes, reduction_local;
     cl_kernel dot_pair;
@@ -977,6 +1007,7 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
     if (s->vec_pair) s->cl.clReleaseKernel(s->vec_pair);
     if (s->cg_pair_jacobi) s->cl.clReleaseKernel(s->cg_pair_jacobi);
     if (s->cg_spmv_dot) s->cl.clReleaseKernel(s->cg_spmv_dot);
+    if (s->bicg_spmv_dots) s->cl.clReleaseKernel(s->bicg_spmv_dots);
     if (s->bicg_direction) s->cl.clReleaseKernel(s->bicg_direction);
     if (s->vec_update) s->cl.clReleaseKernel(s->vec_update);
     if (s->subgroup_dot) s->cl.clReleaseKernel(s->subgroup_dot);
@@ -1013,6 +1044,7 @@ static cl_program lis_opencl_try_il(lis_opencl_state *s,const char *path)
     static const struct { const char *name;cl_uint args; } required[]={
         {"csr_spmv",6},
         {"lis_cg_spmv_dot",10},
+        {"lis_bicg_spmv_dots",12},
         {"csr_spmv_group",7},
         {"lis_vec_update",5},
         {"lis_halo_spmv",8},
@@ -1827,6 +1859,59 @@ static inline int lis_opencl_cg_spmv_dot(lis_opencl_state *s,int n,
     return 1;
 }
 
+/* Scalar SpMV with a distinct left vector. In the alpha step no squared
+ * norm is needed; in the omega step both ordinary DOTs are reduced.
+ * As in the separate DOT path, nonfinite results are rejected by the solver.
+ * The caller owns distinct vectors and discards a failed transactional trial. */
+static inline int lis_opencl_bicg_spmv_dots(lis_opencl_state *s,int n,int omega_step,
+    cl_mem x,cl_mem left,cl_mem y,double *first,double *second)
+{
+    cl_int err,count=n,partial=0,mode=omega_step;
+    cl_double scalar[2];
+    cl_mem in,out,kargs[3]={x,left,y};
+    size_t local,block,groups,global;
+    int i,slot=0;
+    if(!s || s->disabled || n<=0 || (omega_step!=0 && omega_step!=1) ||
+       !x || !left || !y || x==y || left==y || !first || !second || first==second ||
+       !s->kernel || !s->queue || lis_opencl_spmv_wants_group(s,n) ||
+       (size_t)n>=(size_t)-1/sizeof(cl_int) ||
+       s->sizes[0]!=((size_t)n+1)*sizeof(cl_int)) return 0;
+    for(i=0;i<3;++i) if(!s->buffers[i] || !s->valid[i]) return 0;
+    if(!s->bicg_spmv_dots) {
+        s->bicg_spmv_dots=s->cl.clCreateKernel(s->program,"lis_bicg_spmv_dots",&err);
+        if(err!=CL_SUCCESS || !s->bicg_spmv_dots) return 0;
+    }
+    if(!s->bicg_spmv_dots_local)
+        s->bicg_spmv_dots_local=lis_opencl_local_width(s,s->bicg_spmv_dots,128,2*sizeof(cl_double));
+    local=s->bicg_spmv_dots_local;
+    if(!local) return 0;
+    block=2*local;
+    groups=((size_t)n+block-1)/block;
+    if(groups>(size_t)-1/2 || !lis_opencl_reduction_reserve(s,2*groups)) return 0;
+    in=s->reduction[1];
+    for(;;) {
+        cl_kernel k=s->bicg_spmv_dots;
+        out=s->reduction[slot];global=groups*local;
+        if(s->cl.clSetKernelArg(k,0,sizeof(count),&count)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,1,sizeof(partial),&partial)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,2,sizeof(mode),&mode)!=CL_SUCCESS) return 0;
+        for(i=0;i<3;++i)
+            if(s->cl.clSetKernelArg(k,(cl_uint)(i+3),sizeof(cl_mem),&s->buffers[i])!=CL_SUCCESS ||
+               s->cl.clSetKernelArg(k,(cl_uint)(i+6),sizeof(cl_mem),&kargs[i])!=CL_SUCCESS) return 0;
+        if(s->cl.clSetKernelArg(k,9,sizeof(in),&in)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,10,sizeof(out),&out)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,11,2*local*sizeof(cl_double),NULL)!=CL_SUCCESS ||
+           s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&global,&local,0,NULL,NULL)!=CL_SUCCESS) return 0;
+        if(groups==1) break;
+        count=(cl_int)groups;groups=(groups+block-1)/block;
+        in=out;partial=1;slot=1-slot;
+    }
+    if(s->cl.clEnqueueReadBuffer(s->queue,out,CL_TRUE,0,sizeof(scalar),scalar,0,NULL,NULL)!=CL_SUCCESS) return 0;
+    *first=scalar[0];*second=scalar[1];
+    ++s->spmv_scalar_calls;++s->bicg_spmv_dots_calls;
+    return 1;
+}
+
 /* Optional CG-only, solve-local tuning of the complete p^T A p path.
  * No vendor IDs, profiling queue, persistent cache or extra vector allocation.
  * Every probe reads the same p, overwrites only q and reduction scratch,
@@ -2297,7 +2382,9 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
     const char *fast_nrm2=getenv("LIS_OPENCL_CG_FAST_NRM2");
     const char *spmv_tune=getenv("LIS_OPENCL_CG_SPMV_TUNE");
     const char *bicg_fusion=getenv("LIS_OPENCL_BICGSTAB_FUSED_RHO");
-    int bicg_fused=0;
+    const char *bicg_spmv=getenv("LIS_OPENCL_BICGSTAB_FUSED_SPMV");
+    int bicg_fused=0,bicg_spmv_fused=0;
+    size_t bicg_spmv_start=0;
     size_t bicg_fused_reads=0;
     int tune=0,tuned_mode=-1,previous_policy=-1;
     int fused=0,fused_jacobi=0,fused_spmv=0,scaled_nrm2=0;
@@ -2352,6 +2439,9 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
     bicg_fused=bicgstab && bicg_fusion && !strcmp(bicg_fusion,"1");
     fused_spmv=!bicgstab && !lis_opencl_spmv_wants_group(s,n) &&
                spmv_fusion && !strcmp(spmv_fusion,"1");
+    bicg_spmv_fused=bicgstab && !lis_opencl_spmv_wants_group(s,n) &&
+                    bicg_spmv && !strcmp(bicg_spmv,"1");
+    bicg_spmv_start=s->bicg_spmv_dots_calls;
     tune=!bicgstab && s->spmv_policy==2 && maxiter>=32 &&
          spmv_tune && !strcmp(spmv_tune,"1");
 
@@ -2395,19 +2485,23 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
                 beta=(rho/old)*(alpha/omega);
                 if (!lis_opencl_bicg_direction(s,n,beta,omega,v[R],v[Q],v[P])) goto done;
             }
-            if (!lis_opencl_apply_diag(s,n,d,v[P],v[Z]) ||
-                !lis_opencl_spmv_device(s,n,v[Z],v[Q]) ||
-                !lis_opencl_vec_dot(s,n,v[SHADOW],v[Q],&pq) ||
-                !isfinite(pq) || pq==0) goto done;
+            if (!lis_opencl_apply_diag(s,n,d,v[P],v[Z])) goto done;
+            if (bicg_spmv_fused) {
+                if (!lis_opencl_bicg_spmv_dots(s,n,0,v[Z],v[SHADOW],v[Q],&pq,&tt)) goto done;
+            } else if (!lis_opencl_spmv_device(s,n,v[Z],v[Q]) ||
+                       !lis_opencl_vec_dot(s,n,v[SHADOW],v[Q],&pq)) goto done;
+            if (!isfinite(pq) || pq==0) goto done;
             alpha=rho/pq;
             if (!lis_opencl_vec_pair(s,n,alpha,v[Z],v[Q],v[X],v[R]) ||
                 !lis_opencl_vec_nrm2(s,n,v[R],&norm) ||
                 !isfinite(norm) || !isfinite(norm*bnrm)) goto done;
             if (norm*bnrm<=tol) goto certify;
-            if (!lis_opencl_apply_diag(s,n,d,v[R],v[H]) ||
-                !lis_opencl_spmv_device(s,n,v[H],v[T]) ||
-                !lis_opencl_vec_dot_pair(s,n,v[T],v[R],v[T],&ts,&tt) ||
-                !isfinite(ts) || !isfinite(tt) || ts==0 || tt<=0) goto done;
+            if (!lis_opencl_apply_diag(s,n,d,v[R],v[H])) goto done;
+            if (bicg_spmv_fused) {
+                if (!lis_opencl_bicg_spmv_dots(s,n,1,v[H],v[R],v[T],&ts,&tt)) goto done;
+            } else if (!lis_opencl_spmv_device(s,n,v[H],v[T]) ||
+                       !lis_opencl_vec_dot_pair(s,n,v[T],v[R],v[T],&ts,&tt)) goto done;
+            if (!isfinite(ts) || !isfinite(tt) || ts==0 || tt<=0) goto done;
             omega=ts/tt;
             if (omega==0 || !lis_opencl_vec_pair(s,n,omega,v[H],v[T],v[X],v[R])) goto done;
         }
@@ -2460,6 +2554,8 @@ certify:
     memcpy(x,candidate,bytes);
     *iterations=iter;
     *residual=certified;
+    if(bicg_spmv_fused && lis_opencl_verbose())
+        fprintf(stderr,"LIS OpenCL: BiCGSTAB fused SpMV/DOT launches=%zu\n",s->bicg_spmv_dots_calls-bicg_spmv_start);
     if(bicg_fused && lis_opencl_verbose())
         fprintf(stderr,"LIS OpenCL: BiCGSTAB fused RHO/NRM2 reads=%zu\n",bicg_fused_reads);
     if(fused && lis_opencl_verbose())

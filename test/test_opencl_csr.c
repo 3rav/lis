@@ -191,6 +191,62 @@ done:
     return ok;
 }
 
+/* Distinct right/left operands, non-power-of-two length and multiple
+ * reduction passes. Compare both modes against independent CPU CSR. */
+static int test_bicg_spmv_dots(lis_opencl_state *s)
+{
+    enum { N=513, NNZ=2*N };
+    int ptr[N+1],idx[NNZ],i,j,mode,omega,ok=0,previous=s->spmv_policy;
+    double val[NNZ],x[N],left[N],want[N],got[N],dot=0,square=0,a,b;
+    cl_mem dl=NULL;
+    cl_int err;
+    size_t before;
+    for(i=0;i<N;++i) {
+        ptr[i]=2*i;idx[2*i]=i;idx[2*i+1]=(i+1)%N;
+        val[2*i]=2;val[2*i+1]=-1;
+        x[i]=(double)(i%11-5);left[i]=(double)(i%7-3);
+    }
+    ptr[N]=NNZ;
+    for(i=0;i<N;++i) {
+        want[i]=0;
+        for(j=ptr[i];j<ptr[i+1];++j) want[i]+=val[j]*x[idx[j]];
+        dot+=left[i]*want[i];square+=want[i]*want[i];
+    }
+    s->spmv_policy=0;
+    if(!lis_opencl_csr_spmv_cached(s,N,NNZ,ptr,idx,val,x,got) || !matches(got,want,N)) goto done;
+    dl=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,sizeof(left),left,&err);
+    if(err!=CL_SUCCESS || !dl) goto done;
+    for(mode=0;mode<3;++mode) {
+        s->spmv_policy=mode;
+        for(omega=0;omega<2;++omega) {
+            before=s->bicg_spmv_dots_calls;
+            a=123;b=456;
+            if(mode==1) {
+                if(lis_opencl_bicg_spmv_dots(s,N,omega,s->buffers[3],dl,s->buffers[4],&a,&b) ||
+                   a!=123 || b!=456 || s->bicg_spmv_dots_calls!=before) goto done;
+            } else {
+                size_t scalar=s->spmv_scalar_calls;
+                if(!lis_opencl_bicg_spmv_dots(s,N,omega,s->buffers[3],dl,s->buffers[4],&a,&b) ||
+                   a!=dot || b!=(omega?square:0) || s->bicg_spmv_dots_calls!=before+1 ||
+                   s->spmv_scalar_calls!=scalar+1 ||
+                   s->cl.clEnqueueReadBuffer(s->queue,s->buffers[4],CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+                   !matches(got,want,N)) goto done;
+            }
+        }
+    }
+    before=s->bicg_spmv_dots_calls;a=123;b=456;
+    if(lis_opencl_bicg_spmv_dots(s,N,2,s->buffers[3],dl,s->buffers[4],&a,&b) ||
+       lis_opencl_bicg_spmv_dots(s,N,0,s->buffers[3],s->buffers[4],s->buffers[4],&a,&b) ||
+       lis_opencl_bicg_spmv_dots(s,N,1,s->buffers[3],dl,s->buffers[4],&a,&a) ||
+       a!=123 || b!=456 || s->bicg_spmv_dots_calls!=before) goto done;
+    puts("PASS: BiCGSTAB fused SpMV/DOT alpha and omega, tail and group exclusion");
+    ok=1;
+done:
+    s->spmv_policy=previous;
+    if(dl) s->cl.clReleaseMemObject(dl);
+    return ok;
+}
+
 /* A failed GPU trial is transactional, including its reported metadata. */
 static int test_resident_krylov(lis_opencl_state *s)
 {
@@ -207,6 +263,8 @@ static int test_resident_krylov(lis_opencl_state *s)
     int iter, method, pc;
     const char *fusion=getenv("LIS_OPENCL_BICGSTAB_FUSED_RHO");
     const int fused=fusion && !strcmp(fusion,"1");
+    const char *spmv=getenv("LIS_OPENCL_BICGSTAB_FUSED_SPMV");
+    const int spmv_fused=spmv && !strcmp(spmv,"1") && s->spmv_policy!=1;
     for (method=0;method<2;++method) {
         const double *a=method?nonsym:spd, *rhs=method?b2:b;
         const double *r=method?r2:r0;
@@ -221,10 +279,15 @@ static int test_resident_krylov(lis_opencl_state *s)
                 memcmp(x,initial,sizeof(x)) || iter!=-1 || residual!=99)
                 return 0;
             if(method && s->dot_norm_scaled_calls!=before) return 0;
+            size_t spmv_before=s->bicg_spmv_dots_calls;
             if (!lis_opencl_krylov_trial(s,method,3,7,ptr,idx,a,rhs,r,d,
                    x,bnrm,1e-12,20,&iter,&residual) ||
                 iter<1 || iter>20 || !(residual<=1e-12) ||
                 !matches(x,exact,3)) return 0;
+            if(method && (spmv_fused?
+                   (s->bicg_spmv_dots_calls-spmv_before!=(size_t)(2*iter-1) &&
+                    s->bicg_spmv_dots_calls-spmv_before!=(size_t)(2*iter)):
+                   s->bicg_spmv_dots_calls!=spmv_before)) return 0;
             if(method && (iter<2 || (fused?
                    (s->dot_norm_scaled_calls-before!=(size_t)(iter-1) &&
                     s->dot_norm_scaled_calls-before!=(size_t)iter):
@@ -236,15 +299,17 @@ static int test_resident_krylov(lis_opencl_state *s)
     {
         const int ip[]={0,1,2,3}, ii[]={0,1,2};
         const double ia[]={1,1,1}, ib[]={1,2,3};
-        size_t before=s->dot_norm_scaled_calls;
+        size_t before=s->dot_norm_scaled_calls, spmv_before=s->bicg_spmv_dots_calls;
         memset(x,0,sizeof(x)); iter=-1; residual=99;
         if(!lis_opencl_krylov_trial(s,1,3,3,ip,ii,ia,ib,ib,NULL,x,
                 1.0/hypot(hypot(1,2),3),1e-12,20,&iter,&residual) ||
            iter!=1 || residual!=0 || !matches(x,ib,3) ||
-           s->dot_norm_scaled_calls!=before) return 0;
+           s->dot_norm_scaled_calls!=before ||
+           s->bicg_spmv_dots_calls-spmv_before!=(size_t)spmv_fused) return 0;
     }
     printf("PASS: BiCGSTAB RHO/NRM2 fusion %s, early convergence and rollback\n",
            fused?"ON":"OFF");
+    printf("PASS: BiCGSTAB fused SpMV/DOT solver path %s, early convergence\n",spmv_fused?"ON":"OFF");
     /* Restarted GMRES: force one incomplete cycle and then converge. */
     for (pc=0;pc<2;++pc) {
         const double *d=pc?diag:NULL;
@@ -1271,6 +1336,7 @@ int main(int argc, char **argv)
         CHECK(!lis_opencl_csr_spmv_local(&s,2,3,4,lp,li,lv,lx,y));
         CHECK(matches(y,expected,2));
     }
+    CHECK(test_bicg_spmv_dots(&s));
     rc = 0;
     puts("PASS: OpenCL CSR SpMV, matrix transfer reuse and native FP64 BLAS");
 done:
