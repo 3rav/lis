@@ -415,6 +415,7 @@ static int test_amg_block(lis_opencl_state *s)
     const int agg[]={0,0,0,0,0};
     const double val[]={1,2,2,6,3,4,5},diag[]={1,6,3,4,5};
     const double prolong[]={1,1,1,1,1},coarse=26;
+    const uint16_t dh[]={0x3c00,0x4600,0x4200,0x4400,0x4500};
     /* First block [1,2;2,6]: pivot row 1, factor [2,6;0.5,-1].
      * Second block deliberately invalid. Third block has width 1. */
     const double lu[]={2,6,0.5,-1,0,0,0,0,5,0,0,0};
@@ -449,11 +450,13 @@ static int test_amg_block(lis_opencl_state *s)
     if(err!=CL_SUCCESS || !db) goto done;
     dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(b),NULL,&err);
     if(err!=CL_SUCCESS || !dx) goto done;
-    for(mode=0;mode<2;++mode) {
-        v.level[0].block_lu=mode?NULL:lu;
-        v.level[0].block_lu_half=mode?lh:NULL;
+    for(mode=0;mode<4;++mode) {
+        v.level[0].block_lu=(mode&1)?NULL:lu;
+        v.level[0].block_lu_half=(mode&1)?lh:NULL;
+        v.level[0].diagonal=(mode&2)?NULL:diag;
+        v.level[0].diagonal_half=(mode&2)?dh:NULL;
         if(!lis_opencl_amg_setup(s,&v) ||
-           s->amg.level[0].coeff_bytes!=15*sizeof(double)+12*(mode?sizeof(uint16_t):sizeof(double)) ||
+           s->amg.level[0].coeff_bytes!=10*sizeof(double)+5*((mode&2)?sizeof(uint16_t):sizeof(double))+12*((mode&1)?sizeof(uint16_t):sizeof(double)) ||
            !lis_opencl_amg_smooth(s,&s->amg.level[0],db,dx,1) ||
            !lis_opencl_amg_smooth(s,&s->amg.level[0],db,dx,0) ||
            s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
