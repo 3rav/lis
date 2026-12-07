@@ -132,7 +132,7 @@ Use ordinary LIS options:
 | Jacobi | Exact reciprocal diagonal from native LIS preconditioner |
 | ILU(k)/ILUT | Native FP64 scalar factors built on CPU, GPU dependency-level forward/backward triangular solves |
 | ILUTP | Ordered native FP64 factors, row/column permutations and equilibration on GPU |
-| MFAMG | Scalar/multivector aggregate CSR hierarchy, weighted or block Jacobi, GPU restriction/prolongation and smoothing, native dense coarse LU on GPU (<=64 unknowns), singular fallback on CPU |
+| MFAMG | Scalar/multivector aggregate CSR hierarchy, weighted or block Jacobi, GPU restriction/prolongation and smoothing, native dense LU, sparse terminal smoother and eligible Star/Schur on GPU; singular dense fallback on CPU |
 | MPI | Host-staged ghost exchange and local CSR SpMV on GPU, per-process device selection; not resident distributed Krylov |
 
 The resident paths require unsplit square CSR, real FP64, 32-bit indices,
@@ -143,7 +143,7 @@ nonsymmetric Krylov methods and one OpenMP worker to preserve native
 triangular semantics. Packed FP16/FP32 factors, RAS, Schur, unsupported
 symbolic state, non-CSR formats and other modes stay on CPU. MFAMG adapter
 requires an assembled CSR hierarchy, scalar or multivector prolongation,
-weighted or block Jacobi, dense terminal and no star/sparse terminal.
+weighted or block Jacobi, and supported dense, sparse or Star/Schur terminal.
 Native packed binary16 diagonal, prolongation and block LU coefficients
 remain 16-bit in GPU memory. The kernels decode them exactly to FP64 using
 integer loads and arithmetic (no cl_khr_fp16 required). This is compressed
@@ -174,7 +174,8 @@ latency-oriented baseline, not a claim of faster dense arithmetic.
 LU and retains the native CPU rank-revealing path for zero U diagonals.
 `cpu` forces the reference host solve, and `gpu` rejects any terminal
 that cannot use device LU. An invalid policy/factor or allocation error
-rejects the resident trial. Native star/sparse terminals remain CPU.
+rejects the resident trial. For native sparse/Star terminals, auto and gpu select the supported device
+path; cpu rejects the resident trial and uses the ordinary CPU solver.
 A device numerical error poisons the coarse vector and sets a sticky
 flag checked before final Krylov certification; no per-cycle flag read
 is needed. Existing transactional fallback and true residual certification
@@ -183,6 +184,35 @@ remain mandatory. Verbose teardown reports GPU/CPU coarse launch counts.
 For a nonsingular MFAMG hierarchy this removes two blocking coarse-vector
 transfers per V-cycle, while the outer Krylov algorithm still uses CPU
 scalar control and final residual certification.
+
+## Sparse and Star/Schur terminals
+
+A native sparse terminal is not an exact solve. Its already configured
+1..32 weighted- or block-Jacobi passes are enqueued on the resident CSR
+level, with no dense allocation, transfer or change in pass count.
+LIS_MFAMG_SPARSE_TERMINAL and LIS_MFAMG_SPARSE_TERMINAL_PASSES retain their
+native meaning; the OpenCL adapter reads the prepared state, not the
+environment anew.
+
+The native Star/Schur terminal is accepted for up to 8192 unknowns and
+a nonsingular Schur core of at most 64 unknowns. Core/leaf maps, reciprocal
+leaf partners (isolated 1x1 or 2x2 blocks), inverse leaf coefficients,
+F/G coupling and the existing Schur LU are validated and uploaded once.
+Independent work-items compute inverse leaf corrections, core RHS, leaf
+RHS and scatter; the existing dense device LU solves the Schur core.
+A separate CSR kernel evaluates the native componentwise backward-error
+criterion (1e-9 times the row scale), setting a sticky failure flag via
+integer atomics. Final Krylov certification rejects any trial with this
+flag. No terminal vector is read to the host. This preserves the native
+factorization and acceptance criterion, although floating-point ordering
+can differ. Unsupported or failed trials fall back to the CPU solver.
+Single-level hierarchies may use caller-owned device vectors directly.
+
+Diagnostics report star/sparse application counts. Tests cover a
+two-level sparse cycle with three passes, an invalid pass count, a
+single-level nonsymmetric Star/Schur case with noncontiguous core and
+paired/scalar leaves, and rejection against a deliberately altered CSR
+operator. No actual device execution or speedup has yet been confirmed.
 
 ## MFAMG compressed storage
 
@@ -274,7 +304,7 @@ benchmark results are not supplied by this draft.
   independent residual comparisons; no speedup is claimed.
 - Broader LIS semantics (history, custom convergence, scaling, nullspace,
   mixed precision, block formats and non-CSR paths).
-- Complete MFAMG/AMG variants (including star/sparse terminal) and packed or parallel ILUTP, distributed
+- Complete MFAMG/AMG variants beyond the supported scalar/block and terminal subsets and packed or parallel ILUTP, distributed
   resident Krylov and single-process multi-GPU scheduling.
 - Benchmark and tune the provisional SpMV strategy on representative matrices.
 - Optional subgroup reductions, SPIR-V and command buffers only when
