@@ -128,6 +128,9 @@ static void lis_opencl_report_spmv(const lis_opencl_state *state)
     if(lis_opencl_verbose() && (state->amg.coarse_gpu_calls || state->amg.coarse_cpu_calls))
         fprintf(stderr,"LIS OpenCL: MFAMG coarse launches gpu=%zu cpu=%zu\n",
             state->amg.coarse_gpu_calls,state->amg.coarse_cpu_calls);
+    if(lis_opencl_verbose() && state->amg.ready)
+        fprintf(stderr,"LIS OpenCL: MFAMG direct restriction calls=%zu fused SpMV/restrict=%zu\n",
+            state->amg.restrict_direct_calls,state->amg.restrict_fused_calls);
     if(lis_opencl_verbose() && state->subgroup_policy)
         fprintf(stderr,"LIS OpenCL: subgroup reductions dot=%zu pair=%zu fallback=%zu\n",
             state->subgroup_dot_calls,state->subgroup_pair_calls,state->subgroup_fallbacks);

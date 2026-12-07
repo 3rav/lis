@@ -20,7 +20,7 @@ static inline double lis_opencl_half_value(uint16_t h)
 static inline int lis_opencl_amg_transfer_setup(lis_opencl_state *s,
     lis_opencl_amg_level *l,const lis_opencl_mfamg_level_view *a)
 {
-    int i,j,k,ag,rank,base,nnz,ok=0;
+    int i,j,k,ag,rank,base,nnz,ok=0,rank_one=1;
     int *pp=NULL,*pc=NULL,*rp=NULL,*ri=NULL,*next=NULL;
     double *rv=NULL;
     uint16_t *rh=NULL;
@@ -53,6 +53,7 @@ static inline int lis_opencl_amg_transfer_setup(lis_opencl_state *s,
             if(ag<0 || ag>=a->nc) goto done;
             rank=1;base=ag;pp[i]=i;
         }
+        if(rank!=1) rank_one=0;
         double diag=a->diagonal_half?lis_opencl_half_value(a->diagonal_half[i]):a->diagonal[i];
         if(!isfinite(diag) || diag==0) goto done;
         for(j=0;j<rank;++j) {
@@ -68,6 +69,7 @@ static inline int lis_opencl_amg_transfer_setup(lis_opencl_state *s,
         k=next[pc[j]]++;ri[k]=i;
         if(rh) rh[k]=a->prolong_half[j]; else rv[k]=a->prolong[j];
     }
+    l->restrict_rank_one=rank_one;
     l->diag_packed=!!a->diagonal_half;l->prolong_packed=!!a->prolong_half;
     if((size_t)nnz>((size_t)-1-(size_t)a->n*ds)/(2*ps)) goto done;
     l->coeff_bytes=(size_t)a->n*ds+2*(size_t)nnz*ps;
@@ -355,6 +357,16 @@ static inline int lis_opencl_amg_setup(lis_opencl_state *s,
     if(err!=CL_SUCCESS || !p->smooth) goto done;
     p->restrict_kernel=s->cl.clCreateKernel(s->program,"lis_amg_restrict",&err);
     if(err!=CL_SUCCESS || !p->restrict_kernel) goto done;
+    {
+        const char *fusion=getenv("LIS_OPENCL_MFAMG_FUSED_RESTRICT");
+        if(fusion && !strcmp(fusion,"1")) {
+            p->restrict_fused=s->cl.clCreateKernel(s->program,"lis_amg_restrict_spmv",&err);
+            if(err!=CL_SUCCESS || !p->restrict_fused) {
+                if(p->restrict_fused) s->cl.clReleaseKernel(p->restrict_fused);
+                p->restrict_fused=NULL; /* keep the original two kernels */
+            }
+        }
+    }
     p->prolong=s->cl.clCreateKernel(s->program,"lis_amg_prolong",&err);
     if(err!=CL_SUCCESS || !p->prolong) goto done;
     for(k=0;k<v->nlevels;++k) {
@@ -470,6 +482,46 @@ static inline int lis_opencl_amg_smooth(lis_opencl_state *s,
         lis_opencl_amg_enqueue(s,k,&global,NULL)==CL_SUCCESS;
 }
 
+/* Keep the command-buffer recording path unchanged. Direct dispatch can
+ * fuse rank-one restriction without an intermediate Ax or duplicated rows. */
+static inline int lis_opencl_amg_restrict_apply(lis_opencl_state *s,
+    lis_opencl_amg_level *l,cl_mem b,cl_mem x,cl_mem bc)
+{
+    lis_opencl_amg *p=&s->amg;
+    cl_kernel k=p->restrict_kernel;
+    cl_int rows=l->nc,packed=l->prolong_packed;
+    size_t global=(size_t)rows;
+    if(p->restrict_fused && l->restrict_rank_one && !p->cmd_recording) {
+        k=p->restrict_fused;
+        if(s->cl.clSetKernelArg(k,0,sizeof(rows),&rows)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,1,sizeof(l->restrict_ptr),&l->restrict_ptr)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,2,sizeof(l->restrict_rows),&l->restrict_rows)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,3,sizeof(l->restrict_val),&l->restrict_val)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,4,sizeof(l->ptr),&l->ptr)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,5,sizeof(l->idx),&l->idx)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,6,sizeof(l->val),&l->val)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,7,sizeof(b),&b)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,8,sizeof(x),&x)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,9,sizeof(bc),&bc)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,10,sizeof(packed),&packed)!=CL_SUCCESS ||
+           lis_opencl_amg_enqueue(s,k,&global,NULL)!=CL_SUCCESS) return 0;
+        ++p->restrict_fused_calls;
+        return 1;
+    }
+    if(!lis_opencl_amg_spmv(s,l,x) ||
+       s->cl.clSetKernelArg(k,0,sizeof(rows),&rows)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,1,sizeof(l->restrict_ptr),&l->restrict_ptr)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,2,sizeof(l->restrict_rows),&l->restrict_rows)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,3,sizeof(l->restrict_val),&l->restrict_val)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,4,sizeof(b),&b)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,5,sizeof(l->ax),&l->ax)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,6,sizeof(bc),&bc)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,7,sizeof(packed),&packed)!=CL_SUCCESS ||
+       lis_opencl_amg_enqueue(s,k,&global,NULL)!=CL_SUCCESS) return 0;
+    if(!p->cmd_recording) ++p->restrict_direct_calls;
+    return 1;
+}
+
 static inline int lis_opencl_amg_apply_direct(lis_opencl_state *s,int n,cl_mem input,cl_mem output)
 {
     lis_opencl_amg *p=&s->amg;
@@ -485,18 +537,7 @@ static inline int lis_opencl_amg_apply_direct(lis_opencl_state *s,int n,cl_mem i
         b=i?l->rhs:input;x=i?l->x:output;
         for(j=0;j<p->smooth_steps;++j)
             if(!lis_opencl_amg_smooth(s,l,b,x,j==0)) return 0;
-        if(!lis_opencl_amg_spmv(s,l,x)) return 0;
-        k=p->restrict_kernel;rows=l->nc;global=(size_t)rows;packed=l->prolong_packed;
-        if(s->cl.clSetKernelArg(k,0,sizeof(rows),&rows)!=CL_SUCCESS ||
-           s->cl.clSetKernelArg(k,1,sizeof(l->restrict_ptr),&l->restrict_ptr)!=CL_SUCCESS ||
-           s->cl.clSetKernelArg(k,2,sizeof(l->restrict_rows),&l->restrict_rows)!=CL_SUCCESS ||
-           s->cl.clSetKernelArg(k,3,sizeof(l->restrict_val),&l->restrict_val)!=CL_SUCCESS ||
-           s->cl.clSetKernelArg(k,4,sizeof(b),&b)!=CL_SUCCESS ||
-           s->cl.clSetKernelArg(k,5,sizeof(l->ax),&l->ax)!=CL_SUCCESS ||
-           s->cl.clSetKernelArg(k,6,sizeof(next->rhs),&next->rhs)!=CL_SUCCESS ||
-           s->cl.clSetKernelArg(k,7,sizeof(packed),&packed)!=CL_SUCCESS ||
-           lis_opencl_amg_enqueue(s,k,&global,NULL)!=CL_SUCCESS)
-            return 0;
+        if(!lis_opencl_amg_restrict_apply(s,l,b,x,next->rhs)) return 0;
     }
     l=&p->level[p->nlevels-1];
     if(p->nlevels==1) {

@@ -750,12 +750,78 @@ static int test_amg_cycle(lis_opencl_state *s)
            !lis_opencl_amg_coarse_ok(s) ||
            s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
            !matches(got,ref,2)) goto done;
+        if(!s->amg.cmd_replays &&
+           (s->amg.restrict_fused_calls!=(size_t)!!s->amg.restrict_fused ||
+            s->amg.restrict_direct_calls!=(size_t)!s->amg.restrict_fused)) goto done;
         if(mode && (!policy || strcmp(policy,"cpu"))) {
             if(s->amg.coarse_gpu_calls!=1 || s->amg.coarse_cpu_calls ||
                s->amg.coarse_rhs || s->amg.coarse_x) goto done;
         } else if(s->amg.coarse_cpu_calls!=1 || s->amg.coarse_gpu_calls) goto done;
         lis_opencl_amg_destroy(s);
     }
+    ok=1;
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    lis_opencl_amg_destroy(s);
+    if(db) s->cl.clReleaseMemObject(db);
+    if(dx) s->cl.clReleaseMemObject(dx);
+    return ok;
+}
+
+/* Exercise off-diagonal CSR rows, noncontiguous aggregates, an empty
+ * restriction row and both coefficient formats against a CPU reference. */
+static int test_amg_fused_restrict(lis_opencl_state *s)
+{
+    const int ptr[]={0,2,4,7,9,11},idx[]={0,2,1,4,0,2,3,1,3,2,4};
+    const int agg[]={2,0,2,0,2},piv[]={0,1,2};
+    const double val[]={4,-1,3,2,-2,5,1,-1,4,2,3};
+    const double d[]={4,3,5,4,3},p[]={1,-0.5,2,0.5,-1};
+    const uint16_t ph[]={0x3c00,0xb800,0x4000,0x3800,0xbc00};
+    const double lu[]={1,0,0,0,1,0,0,0,1};
+    double b[]={2,6,-3,1,7},x[]={-1,2,3,-4,0.5},ref[3]={0},got[3],ax;
+    lis_opencl_mfamg_view v={0};
+    cl_mem db=NULL,dx=NULL;
+    cl_kernel saved=NULL;
+    cl_int err;
+    int i,j,packed,ok=0;
+    const char *policy=getenv("LIS_OPENCL_MFAMG_COARSE");
+    /* The existing CPU-coarse integration test covers that policy. */
+    if(policy && !strcmp(policy,"cpu")) return 1;
+    v.nlevels=2;v.smooth_steps=1;v.coarse_lu=lu;v.coarse_pivots=piv;
+    v.level[0].n=5;v.level[0].nc=3;v.level[0].nnz=11;
+    v.level[0].ptr=ptr;v.level[0].idx=idx;v.level[0].val=val;
+    v.level[0].aggregate=agg;v.level[0].diagonal=d;
+    v.level[0].omega=0.6;v.level[1].n=3;
+    for(i=0;i<5;++i) {
+        ax=0;
+        for(j=ptr[i];j<ptr[i+1];++j) ax+=val[j]*x[idx[j]];
+        ref[agg[i]]+=p[i]*(b[i]-ax);
+    }
+    db=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,sizeof(b),b,&err);
+    if(err!=CL_SUCCESS || !db) goto done;
+    dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,sizeof(x),x,&err);
+    if(err!=CL_SUCCESS || !dx) goto done;
+    for(packed=0;packed<2;++packed) {
+        v.level[0].prolong=packed?NULL:p;v.level[0].prolong_half=packed?ph:NULL;
+        if(!lis_opencl_amg_setup(s,&v) || !s->amg.level[0].restrict_rank_one) goto done;
+        /* Force both implementations regardless of the user option. */
+        if(!s->amg.restrict_fused) {
+            s->amg.restrict_fused=s->cl.clCreateKernel(s->program,"lis_amg_restrict_spmv",&err);
+            if(err!=CL_SUCCESS || !s->amg.restrict_fused) goto done;
+        }
+        if(!lis_opencl_amg_restrict_apply(s,&s->amg.level[0],db,dx,s->amg.level[1].rhs) ||
+           s->amg.restrict_fused_calls!=1 || s->amg.restrict_direct_calls ||
+           s->cl.clEnqueueReadBuffer(s->queue,s->amg.level[1].rhs,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+           !matches(got,ref,3)) goto done;
+        saved=s->amg.restrict_fused;s->amg.restrict_fused=NULL;
+        i=lis_opencl_amg_restrict_apply(s,&s->amg.level[0],db,dx,s->amg.level[1].rhs);
+        s->amg.restrict_fused=saved;saved=NULL;
+        if(!i || s->amg.restrict_direct_calls!=1 || s->amg.restrict_fused_calls!=1 ||
+           s->cl.clEnqueueReadBuffer(s->queue,s->amg.level[1].rhs,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+           !matches(got,ref,3)) goto done;
+        lis_opencl_amg_destroy(s);
+    }
+    puts("PASS: MFAMG fused SpMV/restriction, FP64/packed and direct comparison");
     ok=1;
 done:
     if(s->queue) s->cl.clFinish(s->queue);
@@ -1017,7 +1083,8 @@ static int test_amg_multivector(lis_opencl_state *s)
     if(!lis_opencl_amg_setup(s,&v) ||
        s->amg.level[0].coeff_bytes!=20*sizeof(uint16_t) ||
        !s->amg.level[0].diag_packed || !s->amg.level[0].prolong_packed ||
-       !lis_opencl_amg_apply(s,4,db,dx) ||
+       s->amg.level[0].restrict_rank_one ||
+       !lis_opencl_amg_apply(s,4,db,dx) || s->amg.restrict_fused_calls ||
        s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
        !matches(got,ref,4)) goto done;
     lis_opencl_amg_destroy(s);
@@ -1711,6 +1778,7 @@ int main(int argc, char **argv)
     CHECK(test_ilu_levels(&s));
     CHECK(test_ilu_batch_tail(&s));
     CHECK(test_amg_cycle(&s));
+    CHECK(test_amg_fused_restrict(&s));
     CHECK(test_amg_multivector(&s));
     CHECK(test_amg_block(&s));
     CHECK(test_amg_dense_terminal(&s));

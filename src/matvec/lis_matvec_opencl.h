@@ -582,6 +582,22 @@ static const char lis_opencl_csr_source[] =
     "    }\n"
     "    bc[i]=sum;\n"
     "}\n"
+    "/* Rank-one interpolation: each fine row belongs to one restriction row. */\n"
+    "__kernel void lis_amg_restrict_spmv(const int nc,__global const int *rp,\n"
+    "    __global const int *rows,__global const uchar *p,\n"
+    "    __global const int *ap,__global const int *ai,__global const double *av,\n"
+    "    __global const double *b,__global const double *x,__global double *bc,\n"
+    "    const int packed) {\n"
+    "    size_t i=get_global_id(0);\n"
+    "    if(i>=(size_t)nc) return;\n"
+    "    double sum=0;\n"
+    "    for(int j=rp[i];j<rp[i+1];++j) {\n"
+    "        int row=rows[j]; double ax=0;\n"
+    "        for(int k=ap[row];k<ap[row+1];++k) ax+=av[k]*x[ai[k]];\n"
+    "        sum+=lis_amg_coeff(p,packed,j)*(b[row]-ax);\n"
+    "    }\n"
+    "    bc[i]=sum;\n"
+    "}\n"
     "__kernel void lis_amg_prolong(const int n,__global const int *ptr,\n"
     "    __global const int *cols,__global const uchar *p,\n"
     "    __global const double *xc,__global double *x,const int packed) {\n"
@@ -937,6 +953,7 @@ typedef struct {
 typedef struct {
     int n,nc;
     int diag_packed,prolong_packed,block_packed,block_size,block_count;
+    int restrict_rank_one;
     size_t coeff_bytes;
     double omega;
     cl_mem ptr,idx,val,diag,prolong_ptr,prolong_cols,prolong;
@@ -947,6 +964,8 @@ typedef struct {
     int ready,nlevels,smooth_steps;
     lis_opencl_amg_level level[LIS_OPENCL_MFAMG_MAX_LEVELS];
     cl_kernel smooth,restrict_kernel,prolong,block,coarse_kernel;
+    cl_kernel restrict_fused;
+    size_t restrict_direct_calls,restrict_fused_calls;
     cl_mem coarse_lu,coarse_pivots,coarse_failed;
     size_t coarse_gpu_calls,coarse_cpu_calls;
     int sparse_passes,star_core,star_leaves;
@@ -1083,6 +1102,7 @@ static void lis_opencl_amg_destroy(lis_opencl_state *s)
     if(p->smooth) s->cl.clReleaseKernel(p->smooth);
     if(p->block) s->cl.clReleaseKernel(p->block);
     if(p->restrict_kernel) s->cl.clReleaseKernel(p->restrict_kernel);
+    if(p->restrict_fused) s->cl.clReleaseKernel(p->restrict_fused);
     if(p->prolong) s->cl.clReleaseKernel(p->prolong);
     if(p->coarse_kernel) s->cl.clReleaseKernel(p->coarse_kernel);
     if(p->coarse_lu) s->cl.clReleaseMemObject(p->coarse_lu);
@@ -1189,6 +1209,7 @@ static cl_program lis_opencl_try_il(lis_opencl_state *s,const char *path)
         {"lis_star_scatter",4},
         {"lis_star_check",7},
         {"lis_amg_restrict",8},
+        {"lis_amg_restrict_spmv",11},
         {"lis_amg_prolong",7}
     };
     FILE *f=NULL;
