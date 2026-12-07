@@ -95,32 +95,35 @@ void lis_opencl_solve_end(void *token)
     free(scope);
 }
 
-static int lis_opencl_krylov_requested(int bicgstab)
+static int lis_opencl_krylov_requested(int method)
 {
-    const char *enabled = getenv(bicgstab ? "LIS_OPENCL_BICGSTAB" : "LIS_OPENCL_CG");
+    const char *enabled = getenv(method == 0 ? "LIS_OPENCL_CG" :
+        method == 1 ? "LIS_OPENCL_BICGSTAB" : "LIS_OPENCL_GMRES");
     return lis_opencl_requested() && enabled && !strcmp(enabled,"1");
 }
 
 /* Keep native initial/final certification and rejected trials on CPU. */
-static void lis_opencl_krylov_prepare(int bicgstab)
+static void lis_opencl_krylov_prepare(int method)
 {
-    if (lis_opencl_current_scope && lis_opencl_krylov_requested(bicgstab))
+    if (lis_opencl_current_scope && lis_opencl_krylov_requested(method))
         lis_opencl_current_scope->cpu_only_spmv = 1;
 }
 
 void lis_opencl_cg_prepare(void) { lis_opencl_krylov_prepare(0); }
 void lis_opencl_bicgstab_prepare(void) { lis_opencl_krylov_prepare(1); }
+void lis_opencl_gmres_prepare(void) { lis_opencl_krylov_prepare(2); }
 
 /* Called only after the native initial-residual helper succeeded. */
-static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int bicgstab)
+static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
 {
     LIS_MATRIX A = solver->A;
     lis_opencl_state *state;
     const double *diagonal = NULL;
-    const char *name = bicgstab ? "BiCGSTAB" : "CG";
-    int iter, precon;
+    const char *name = method == 0 ? "CG" : method == 1 ? "BiCGSTAB" :
+        method == 2 ? "GMRES" : "FGMRES";
+    int iter, precon, accepted;
     double resid;
-    if (!lis_opencl_krylov_requested(bicgstab) ||
+    if (!lis_opencl_krylov_requested(method) ||
         !lis_opencl_current_scope || !A || !r || !solver->x || !solver->b ||
         !solver->precon ||
         solver->options[LIS_OPTIONS_SCALE] != LIS_SCALE_NONE ||
@@ -128,7 +131,7 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int bicgstab)
         solver->options[LIS_OPTIONS_MAXITER_NO_IMP] != 0 ||
         (solver->options[LIS_OPTIONS_CONV_COND] != LIS_CONV_COND_NRM2_R &&
          solver->options[LIS_OPTIONS_CONV_COND] != LIS_CONV_COND_NRM2_B) ||
-        (bicgstab && solver->options[LIS_OPTIONS_INIT_SHADOW_RESID] == LIS_RANDOM) ||
+        (method == 1 && solver->options[LIS_OPTIONS_INIT_SHADOW_RESID] == LIS_RANDOM) ||
         solver->monitor || solver->convergence || solver->nullspace_dim ||
         solver->left_nullspace_dim || solver->near_nullspace_dim ||
         solver->precision != LIS_PRECISION_DOUBLE ||
@@ -147,9 +150,16 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int bicgstab)
     }
     state = &lis_opencl_current_scope->state;
     if (state->disabled) return 0;
-    if (!lis_opencl_krylov_trial(state,bicgstab,A->n,A->nnz,A->ptr,A->index,A->value,
-        solver->b->value,r->value,diagonal,solver->x->value,solver->bnrm,
-        solver->tol,solver->options[LIS_OPTIONS_MAXITER],&iter,&resid)) {
+    if (method >= 2)
+        accepted = lis_opencl_gmres_trial(state,A->n,A->nnz,A->ptr,A->index,A->value,
+            solver->b->value,r->value,diagonal,solver->x->value,solver->bnrm,
+            solver->tol,solver->options[LIS_OPTIONS_MAXITER],
+            solver->options[LIS_OPTIONS_RESTART],&iter,&resid);
+    else
+        accepted = lis_opencl_krylov_trial(state,method,A->n,A->nnz,A->ptr,A->index,A->value,
+            solver->b->value,r->value,diagonal,solver->x->value,solver->bnrm,
+            solver->tol,solver->options[LIS_OPTIONS_MAXITER],&iter,&resid);
+    if (!accepted) {
         lis_opencl_state_destroy(state);
         state->disabled = 1;
         if (lis_opencl_verbose())
@@ -170,6 +180,9 @@ int lis_opencl_try_cg(LIS_SOLVER solver,LIS_VECTOR r)
 
 int lis_opencl_try_bicgstab(LIS_SOLVER solver,LIS_VECTOR r)
 { return lis_opencl_try_krylov(solver,r,1); }
+
+int lis_opencl_try_gmres(LIS_SOLVER solver,LIS_VECTOR r,int flexible)
+{ return lis_opencl_try_krylov(solver,r,flexible ? 3 : 2); }
 
 static int lis_opencl_dispatch_csr(LIS_MATRIX A, const LIS_SCALAR *x,
                                    LIS_SCALAR *y)
