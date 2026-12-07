@@ -85,6 +85,30 @@ done:
     return ok;
 }
 
+/* A failed GPU trial is transactional, including its reported metadata. */
+static int test_resident_cg(lis_opencl_state *s)
+{
+    const int ptr[] = {0, 2, 5, 7};
+    const int idx[] = {0, 1, 0, 1, 2, 1, 2};
+    const double val[] = {4, -1, -1, 4, -1, -1, 3};
+    const double b[] = {2, 4, 7}, exact[] = {1, 2, 3};
+    const double initial[] = {0.5, 0.5, 0.5};
+    const double r0[] = {0.5, 3, 6};
+    double x[3], residual = 99.0, bnrm = 1.0 / sqrt(69.0);
+    int iter = -1;
+    memcpy(x, initial, sizeof(x));
+    if (lis_opencl_cg_trial(s, 3, 7, ptr, idx, val, b, r0,
+            x, bnrm, 1e-12, 1, &iter, &residual) ||
+        memcmp(x, initial, sizeof(x)) || iter != -1 || residual != 99.0)
+        return 0;
+    if (!lis_opencl_cg_trial(s, 3, 7, ptr, idx, val, b, r0,
+            x, bnrm, 1e-12, 20, &iter, &residual) ||
+        iter < 1 || iter > 20 || !(residual <= 1e-12) ||
+        !matches(x, exact, 3))
+        return 0;
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
     int ptr[] = {0, 2, 2, 4, 5};
@@ -192,6 +216,7 @@ int main(int argc, char **argv)
     CHECK(matches(y, exp2, 2));
     CHECK(s.matrix_uploads == 9);
     CHECK(test_device_blas(&s));
+    CHECK(test_resident_cg(&s));
     rc = 0;
     puts("PASS: OpenCL CSR SpMV, matrix transfer reuse and native FP64 BLAS");
 done:
