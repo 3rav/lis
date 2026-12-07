@@ -23,7 +23,10 @@ int main(int argc,char **argv)
     LIS_INT i,is,ie;
     int rank,size,fail=0,allfail=0,pc;
     int cg=argc>1 && !strcmp(argv[1],"--cg");
-    if(cg) { argc=1;argv[1]=NULL; }
+    int krylov=argc>1 && !strcmp(argv[1],"--krylov");
+    int method;
+    const char *names[]={"bicgstab","gmres","fgmres"};
+    if(cg || krylov) { argc=1;argv[1]=NULL; }
     if(lis_initialize(&argc,&argv)) return 1;
     MPI_Comm_rank(MPI_COMM_WORLD,&rank);
     MPI_Comm_size(MPI_COMM_WORLD,&size);
@@ -33,8 +36,8 @@ int main(int argc,char **argv)
     MPI_Allreduce(&fail,&allfail,1,MPI_INT,MPI_MAX,MPI_COMM_WORLD);
     if(allfail) goto done;
     for(i=is;i<ie;++i) {
-        if(lis_matrix_set_value(LIS_INS_VALUE,i,i,cg?(double)(i+3):2,A) ||
-           lis_matrix_set_value(LIS_INS_VALUE,i,(i+2)%4,-1,A)) fail=1;
+        if(lis_matrix_set_value(LIS_INS_VALUE,i,i,(cg||krylov)?(double)(i+3):2,A) ||
+           lis_matrix_set_value(LIS_INS_VALUE,i,(i+2)%4,krylov?(i<2?-1.0:0.5):-1.0,A)) fail=1;
     }
     if(lis_matrix_set_type(A,LIS_MATRIX_CSR)) fail=1;
     MPI_Allreduce(&fail,&allfail,1,MPI_INT,MPI_MAX,MPI_COMM_WORLD);
@@ -52,16 +55,16 @@ int main(int argc,char **argv)
     if(A->np<=A->n) fail=1;
     MPI_Allreduce(&fail,&allfail,1,MPI_INT,MPI_MAX,MPI_COMM_WORLD);
     if(allfail) goto done;
-    if(cg) {
+    if(cg || krylov) {
         char options[256];
         for(i=is;i<ie;++i)
-            if(lis_vector_set_value(LIS_INS_VALUE,i,(double)(i+3)*(i+1)-((i+2)%4+1),y)) fail=1;
+            if(lis_vector_set_value(LIS_INS_VALUE,i,(double)(i+3)*(i+1)+(krylov?(i<2?-1.0:0.5):-1.0)*((i+2)%4+1),y)) fail=1;
         MPI_Allreduce(&fail,&allfail,1,MPI_INT,MPI_MAX,MPI_COMM_WORLD);
         if(allfail) goto done;
-        for(pc=0;pc<2;++pc) {
+        for(method=0;method<(krylov?3:1);++method) for(pc=0;pc<2;++pc) {
             if(lis_solver_create(&solver)) fail=1;
-            snprintf(options,sizeof(options),"-i cg -p %s -scale none -print none "
-                     "-maxiter 30 -maxiter_noimp 0 -tol 1e-12",pc?"jacobi":"none");
+            snprintf(options,sizeof(options),"-i %s -p %s -scale none -print none "
+                     "-restart 3 -maxiter 100 -maxiter_noimp 0 -tol 1e-12",krylov?names[method]:"cg",pc?"jacobi":"none");
             if(!fail && (lis_vector_set_all(0.0,x) || lis_solver_set_option(options,solver))) fail=1;
             MPI_Allreduce(&fail,&allfail,1,MPI_INT,MPI_MAX,MPI_COMM_WORLD);
             if(allfail) goto done;
@@ -84,7 +87,7 @@ done:
     if(y) lis_vector_destroy(y);
     if(x) lis_vector_destroy(x);
     if(A) lis_matrix_destroy(A);
-    if(!rank && !allfail) puts(cg?"PASS: MPI CG and Jacobi PCG certified":"PASS: MPI ghost-column CSR SpMV");
+    if(!rank && !allfail) puts(krylov?"PASS: MPI nonsymmetric Krylov certified":cg?"PASS: MPI CG and Jacobi PCG certified":"PASS: MPI ghost-column CSR SpMV");
     lis_finalize();
     return allfail?1:0;
 #endif
