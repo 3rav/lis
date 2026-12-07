@@ -209,7 +209,7 @@ static LIS_INT bordered(struct work *w,const struct config *c,const double *z,
             st=lis_wtime();rc=pc_setup(&pc,A,&w->applications);w->pc_time+=lis_wtime()-st;
             if(rc)goto done;
         }
-        rc=lis_solve_block_fgmres(A,1,b,x,c->maxiter,30,1e-12,c->precon?pc_apply:NULL,c->precon?&pc:NULL,&it,&batches,rel);
+        rc=lis_solve_block_fgmres(A,1,b,x,c->maxiter,30,array_model(c)?5e-11:1e-12,c->precon?pc_apply:NULL,c->precon?&pc:NULL,&it,&batches,rel);
         if(it>0)*iterations+=it;
         if(rc){fprintf(stderr,"ARC_LINEAR_FAILURE directions=%d residual=%.12g code=%d\n",(int)it,(double)rel[0],(int)rc);goto done;}
     }else{

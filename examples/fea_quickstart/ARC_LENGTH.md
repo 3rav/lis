@@ -104,4 +104,6 @@ from cancellation of O(n) master coefficients at the fold. The independent
 linear certificate and tangent directional check use that same row scaling;
 nonlinear equilibrium and the independently assembled axial-force certificate
 remain on the unscaled physical equations. Master sums use long-double
-accumulation. No acceptance tolerances are relaxed.
+accumulation. The array Krylov request is 5e-11 rather than 1e-12 to avoid exhausting
+iterations at floating-point stagnation; the independent linear certificate
+remains <=1e-10 and all nonlinear acceptance tolerances remain unchanged.
