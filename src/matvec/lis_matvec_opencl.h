@@ -952,6 +952,36 @@ fail:
     return NULL;
 }
 
+/* Bounded diagnostic strings: no driver string is a format string, and
+ * control characters cannot create false certification records. */
+static void lis_opencl_device_text(lis_opencl_state *s,cl_device_info param,char *out,size_t cap)
+{
+    size_t i;
+    if(!cap) return;
+    memset(out,0,cap);
+    if(s->cl.clGetDeviceInfo(s->device,param,cap-1,out,NULL)!=CL_SUCCESS || !out[0]) {
+        snprintf(out,cap,"unknown");
+        return;
+    }
+    out[cap-1]='\0';
+    for(i=0;out[i];++i)
+        if((unsigned char)out[i]<32 || (unsigned char)out[i]==127) out[i]=' ';
+}
+
+static void lis_opencl_report_device(lis_opencl_state *s)
+{
+    char vendor[256],name[256],driver[256];
+    cl_device_type type=0;
+    if(s->cl.clGetDeviceInfo(s->device,CL_DEVICE_TYPE,sizeof(type),&type,NULL)!=CL_SUCCESS)
+        type=0;
+    lis_opencl_device_text(s,CL_DEVICE_VENDOR,vendor,sizeof(vendor));
+    lis_opencl_device_text(s,CL_DEVICE_NAME,name,sizeof(name));
+    lis_opencl_device_text(s,CL_DRIVER_VERSION,driver,sizeof(driver));
+    fprintf(stderr,"LIS OpenCL: device type=%s vendor=%s name=%s driver=%s\n",
+            (type&CL_DEVICE_TYPE_GPU)?"GPU":(type&CL_DEVICE_TYPE_CPU)?"CPU":"other",
+            vendor,name,driver);
+}
+
 static int lis_opencl_state_init_ordinal(lis_opencl_state *s,long requested)
 {
     lis_opencl_device selected;
@@ -990,9 +1020,11 @@ static int lis_opencl_state_init_ordinal(lis_opencl_state *s,long requested)
     s->c_version = selected.c_version;
     option = lis_opencl_build_option(s->c_version);
     if (!option) return 0;
-    if (lis_opencl_verbose())
+    if (lis_opencl_verbose()) {
         fprintf(stderr, "LIS OpenCL: API %d.%d, compiler %s, FP64\n",
                 s->api_version / 100, (s->api_version % 100) / 10, option);
+        lis_opencl_report_device(s);
+    }
     s->context = s->cl.clCreateContext(NULL, 1, &device, NULL, NULL, &err);
     if (err != CL_SUCCESS || !s->context) return 0;
     if (s->api_version >= 200) {
