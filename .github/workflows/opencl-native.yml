@@ -150,3 +150,25 @@ jobs:
           mpirun -n 2 /tmp/opencl-mpi > /tmp/opencl-mpi.log 2>&1 || { cat /tmp/opencl-mpi.log; exit 1; }
           cat /tmp/opencl-mpi.log
           test "$(grep -c 'local CSR SpMV completed' /tmp/opencl-mpi.log)" = 2
+      - name: Require collective resident CG and Jacobi PCG on both ranks
+        run: |
+          LIS_OPENCL=0 timeout 90s mpirun -n 2 /tmp/opencl-mpi --cg
+          export LIS_OPENCL=1 LIS_OPENCL_MPI_CG=1 LIS_OPENCL_DEVICE=0 LIS_OPENCL_VERBOSE=1 POCL_MAX_PTHREAD_COUNT=2
+          timeout 90s mpirun -n 2 /tmp/opencl-mpi --cg > /tmp/opencl-mpi-cg.log 2>&1 || { cat /tmp/opencl-mpi-cg.log; exit 1; }
+          cat /tmp/opencl-mpi-cg.log
+          test "$(grep -c 'MPI resident CG certified' /tmp/opencl-mpi-cg.log)" = 4
+          test "$(grep -Ec 'MPI resident CG certified.*halo=[1-9][0-9]* exports=2 imports=2' /tmp/opencl-mpi-cg.log)" = 4
+      - name: Reject rank-local device failure collectively, without deadlock
+        run: |
+          export LIS_OPENCL=1 LIS_OPENCL_MPI_CG=1 LIS_OPENCL_VERBOSE=1 POCL_MAX_PTHREAD_COUNT=2
+          timeout 90s mpirun -n 1 env LIS_OPENCL_DEVICE=0 /tmp/opencl-mpi --cg : -n 1 env LIS_OPENCL_DEVICE=999999 /tmp/opencl-mpi --cg > /tmp/opencl-mpi-fail.log 2>&1 || { cat /tmp/opencl-mpi-fail.log; exit 1; }
+          cat /tmp/opencl-mpi-fail.log
+          test "$(grep -c 'MPI resident CG rejected; collective CPU fallback' /tmp/opencl-mpi-fail.log)" = 4
+          if grep -q 'MPI resident CG certified' /tmp/opencl-mpi-fail.log; then exit 1; fi
+      - name: Reject mismatched rank opt-in
+        run: |
+          export LIS_OPENCL=1 LIS_OPENCL_DEVICE=0 LIS_OPENCL_VERBOSE=1 POCL_MAX_PTHREAD_COUNT=2
+          timeout 90s mpirun -n 1 env LIS_OPENCL_MPI_CG=1 /tmp/opencl-mpi --cg : -n 1 env LIS_OPENCL_MPI_CG=0 /tmp/opencl-mpi --cg > /tmp/opencl-mpi-opt.log 2>&1 || { cat /tmp/opencl-mpi-opt.log; exit 1; }
+          cat /tmp/opencl-mpi-opt.log
+          if grep -q 'MPI resident CG certified' /tmp/opencl-mpi-opt.log; then exit 1; fi
+
