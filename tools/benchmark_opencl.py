@@ -61,9 +61,11 @@ def main():
     p.add_argument("--timeout", type=float, default=600)
     p.add_argument("--out", type=Path, default=Path("opencl-benchmark"))
     args = p.parse_args()
-    if args.repeats < 1 or args.threads < 1 or not math.isfinite(args.tol) or args.tol <= 0 or args.timeout <= 0:
+    if args.repeats < 1 or args.threads < 1 or not math.isfinite(args.tol) or args.tol <= 0 or not math.isfinite(args.timeout) or args.timeout <= 0:
         p.error("invalid repeats, threads, tolerance or timeout")
     args.out.mkdir(parents=True, exist_ok=True)
+    if any(args.out.iterdir()):
+        p.error("output directory must be empty")
     env = os.environ.copy()
     # Do not let a previous multi-GPU or MPI experiment change this
     # single-rank resident benchmark. Other optional GPU knobs are kept
