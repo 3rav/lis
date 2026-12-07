@@ -568,6 +568,7 @@ test_ilutp_tri_levels$(EXEEXT):
 if ENABLE_OPENCL
   test_PROGRAMS += test_opencl_csr
   test_opencl_csr_SOURCES = test_opencl_csr.c
+  test_opencl_csr_CPPFLAGS = $(AM_CPPFLAGS) -I$(top_srcdir)/src/matvec/opencl_headers
   test_opencl_csr_LDADD =
   TESTS += test_opencl_csr$(EXEEXT)
 endif
