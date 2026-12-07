@@ -971,7 +971,7 @@ typedef struct {
     size_t reduction_bytes, reduction_local;
     cl_kernel axpy_norm;
     cl_kernel cgs4_dot,cgs4_finish,cgs4_update;
-    size_t cgs4_dot_local,cgs4_finish_local,cgs2_reads;
+    size_t cgs4_dot_local,cgs4_finish_local,cgs2_reads,gmres_update_launches;
     size_t axpy_norm_local,axpy_norm_calls;
     cl_kernel dot_pair;
     size_t dot_pair_local, dot_pair_calls;
@@ -2857,6 +2857,41 @@ static inline int lis_opencl_cgs2(lis_opencl_state *s,int n,int count,
     return 1;
 }
 
+/* x += sum(a[i]*z[i]), preserving the order of the scalar AXPYs.
+ * Reuse the CGS update kernel with negated coefficients. Validate the
+ * entire list before enqueueing; a runtime failure rejects the trial. */
+static inline int lis_opencl_gmres_update(lis_opencl_state *s,int n,int count,
+    const cl_mem *z,const double *a,cl_mem x)
+{
+    cl_int err,rows=n;
+    size_t global=(size_t)n;
+    int i,j;
+    if(!s || s->disabled || n<=0 || count<=0 || count>128 || !z || !a || !x) return 0;
+    for(i=0;i<count;++i)
+        if(!z[i] || z[i]==x || !isfinite(a[i])) return 0;
+    if(!lis_opencl_state_init(s)) return 0;
+    if(!s->cgs4_update) {
+        s->cgs4_update=s->cl.clCreateKernel(s->program,"lis_cgs4_update",&err);
+        if(err!=CL_SUCCESS || !s->cgs4_update) return 0;
+    }
+    for(i=0;i<count;i+=4) {
+        cl_int active=count-i<4?count-i:4;
+        cl_kernel update=s->cgs4_update;
+        if(s->cl.clSetKernelArg(update,0,sizeof(rows),&rows)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(update,1,sizeof(active),&active)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(update,6,sizeof(x),&x)!=CL_SUCCESS) return 0;
+        for(j=0;j<4;++j) {
+            cl_double coeff=j<active?-a[i+j]:0.0;
+            cl_mem basis=z[i+(j<active?j:0)];
+            if(s->cl.clSetKernelArg(update,(cl_uint)(2+j),sizeof(coeff),&coeff)!=CL_SUCCESS ||
+               s->cl.clSetKernelArg(update,(cl_uint)(7+j),sizeof(basis),&basis)!=CL_SUCCESS) return 0;
+        }
+        if(s->cl.clEnqueueNDRangeKernel(s->queue,update,1,NULL,&global,NULL,0,NULL,NULL)!=CL_SUCCESS) return 0;
+    }
+    s->gmres_update_launches+=((size_t)count+3)/4;
+    return 1;
+}
+
 /* Restarted right-preconditioned GMRES / FGMRES with a fixed identity or
  * Jacobi preconditioner. Arnoldi V and preconditioned Z stay on device.
  * CPU handles the small Hessenberg least-squares problem and control.
@@ -2874,6 +2909,9 @@ static inline int lis_opencl_gmres_trial(lis_opencl_state *s,int n,int nnz,
     int i,j,k,m,iter=0,used,ok=0;
     const char *fusion=getenv("LIS_OPENCL_GMRES_FUSED_NORM");
     const char *orthog=getenv("LIS_OPENCL_GMRES_CGS2");
+    const char *update=getenv("LIS_OPENCL_GMRES_BATCH_UPDATE");
+    int batched=update && !strcmp(update,"1");
+    size_t update_start=0;
     int cgs2=orthog && !strcmp(orthog,"1");
     size_t cgs2_start=0;
     int fused=fusion && !strcmp(fusion,"1");
@@ -2935,6 +2973,7 @@ static inline int lis_opencl_gmres_trial(lis_opencl_state *s,int n,int nnz,
     if (s->cl.clEnqueueWriteBuffer(s->queue,v[0],CL_TRUE,0,bytes,r0,0,NULL,NULL)!=CL_SUCCESS)
         goto done;
     cgs2_start=s->cgs2_reads;
+    update_start=s->gmres_update_launches;
     while (iter<maxiter) {
         if (!lis_opencl_vec_nrm2(s,n,v[0],&norm) ||
             !isfinite(norm) || !isfinite(norm*bnrm)) goto done;
@@ -2987,8 +3026,12 @@ static inline int lis_opencl_gmres_trial(lis_opencl_state *s,int n,int nnz,
             g[i]=t/a;
             if (!isfinite(g[i])) goto done;
         }
-        for (i=0;i<used;++i)
-            if (!lis_opencl_vec_axpy(s,n,g[i],z[i],dx)) goto done;
+        if(batched) {
+            if(!lis_opencl_gmres_update(s,n,used,z,g,dx)) goto done;
+        } else {
+            for (i=0;i<used;++i)
+                if (!lis_opencl_vec_axpy(s,n,g[i],z[i],dx)) goto done;
+        }
         /* Recompute true residual on GPU after every restart. */
         if (!lis_opencl_spmv_device(s,n,dx,v[0]) ||
             !lis_opencl_vec_xpay(s,n,-1,db,v[0]) ||
@@ -3014,6 +3057,8 @@ certify:
     if (!isfinite(certified) || certified>tol) goto done;
     memcpy(x,candidate,bytes);
     *iterations=iter; *residual=certified; ok=1;
+    if(batched && lis_opencl_verbose())
+        fprintf(stderr,"LIS OpenCL: GMRES/FGMRES batched solution update launches=%zu\n",s->gmres_update_launches-update_start);
     if(cgs2 && lis_opencl_verbose())
         fprintf(stderr,"LIS OpenCL: GMRES/FGMRES CGS2 coefficient reads=%zu\n",s->cgs2_reads-cgs2_start);
     if(fused && lis_opencl_verbose())

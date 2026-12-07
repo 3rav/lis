@@ -291,6 +291,69 @@ done:
     return ok;
 }
 
+/* Dense overlapping basis vectors, exact binary fractions, all tail
+ * widths and the maximum supported basis size. Compare independent CPU
+ * sum and the original sequence of device AXPYs. */
+static int test_gmres_update(lis_opencl_state *s)
+{
+    enum { N=513, K=128 };
+    cl_mem z[K]={0},x=NULL,y=NULL,bad[K];
+    double basis[N],initial[N],expected[N],got[N],ref[N],a[K];
+    const int counts[]={1,2,3,4,5,7,128};
+    int i,j,k,c,ok=0;
+    cl_int err;
+    size_t before;
+    for(i=0;i<N;++i) initial[i]=(i%13-6)*0.125;
+    for(j=0;j<K;++j) {
+        a[j]=(j%9-4)*0.25;
+        for(i=0;i<N;++i) basis[i]=((i+3*j)%17-8)*0.125;
+        z[j]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,sizeof(basis),basis,&err);
+        CHECK(err==CL_SUCCESS && z[j]);
+    }
+    x=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(initial),NULL,&err);
+    CHECK(err==CL_SUCCESS && x);
+    y=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(initial),NULL,&err);
+    CHECK(err==CL_SUCCESS && y);
+    for(c=0;c<(int)(sizeof(counts)/sizeof(counts[0]));++c) {
+        k=counts[c]; memcpy(expected,initial,sizeof(initial));
+        CHECK(s->cl.clEnqueueWriteBuffer(s->queue,x,CL_TRUE,0,sizeof(initial),initial,0,NULL,NULL)==CL_SUCCESS);
+        CHECK(s->cl.clEnqueueWriteBuffer(s->queue,y,CL_TRUE,0,sizeof(initial),initial,0,NULL,NULL)==CL_SUCCESS);
+        for(j=0;j<k;++j) {
+            CHECK(lis_opencl_vec_axpy(s,N,a[j],z[j],y));
+            for(i=0;i<N;++i) expected[i]+=a[j]*(((i+3*j)%17-8)*0.125);
+        }
+        before=s->gmres_update_launches;
+        CHECK(lis_opencl_gmres_update(s,N,k,z,a,x));
+        CHECK(s->gmres_update_launches-before==((size_t)k+3)/4);
+        CHECK(s->cl.clEnqueueReadBuffer(s->queue,x,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)==CL_SUCCESS);
+        CHECK(s->cl.clEnqueueReadBuffer(s->queue,y,CL_TRUE,0,sizeof(ref),ref,0,NULL,NULL)==CL_SUCCESS);
+        CHECK(matches(got,expected,N) && matches(got,ref,N));
+    }
+    before=s->gmres_update_launches;
+    memcpy(bad,z,sizeof(bad)); bad[K-1]=x;
+    CHECK(!lis_opencl_gmres_update(s,N,K,bad,a,x));
+    bad[K-1]=NULL;
+    CHECK(!lis_opencl_gmres_update(s,N,K,bad,a,x));
+    a[K-1]=NAN;
+    CHECK(!lis_opencl_gmres_update(s,N,K,z,a,x));
+    CHECK(!lis_opencl_gmres_update(s,N,0,z,a,x));
+    CHECK(!lis_opencl_gmres_update(s,N,129,z,a,x));
+    CHECK(!lis_opencl_gmres_update(s,0,1,z,a,x));
+    CHECK(!lis_opencl_gmres_update(s,N,1,NULL,a,x));
+    CHECK(!lis_opencl_gmres_update(s,N,1,z,NULL,x));
+    CHECK(s->gmres_update_launches==before);
+    CHECK(s->cl.clEnqueueReadBuffer(s->queue,x,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)==CL_SUCCESS);
+    CHECK(matches(got,expected,N));
+    puts("PASS: batched GMRES solution update, CPU and AXPY comparison, tails and invalid arguments");
+    ok=1;
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    if(x) s->cl.clReleaseMemObject(x);
+    if(y) s->cl.clReleaseMemObject(y);
+    for(j=0;j<K;++j) if(z[j]) s->cl.clReleaseMemObject(z[j]);
+    return ok;
+}
+
 /* Orthogonal disjoint two-entry basis, near-dependent input, tail,
  * multiple batches, and scaled norms. Also exercise restarted GMRES. */
 static int test_cgs2(lis_opencl_state *s)
@@ -302,7 +365,7 @@ static int test_cgs2(lis_opencl_state *s)
     int ptr[M+1],idx[3*M],nnz=0,iter;
     int counts[]={1,4,7,128}, i,j,k,c,mode,ok=0;
     cl_int err;
-    size_t before=s->cgs2_reads;
+    size_t before=s->cgs2_reads,update_before;
     for(k=0;k<K;++k) {
         memset(basis,0,sizeof(basis)); basis[2*k]=0.6; basis[2*k+1]=0.8;
         v[k]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,sizeof(basis),basis,&err);
@@ -351,11 +414,16 @@ static int test_cgs2(lis_opencl_state *s)
     }
     ptr[M]=nnz;
     before=s->cgs2_reads;
+    update_before=s->gmres_update_launches;
     CHECK(lis_opencl_gmres_trial(s,M,nnz,ptr,idx,val,rhs,rhs,diag,x,1/want,1e-10,200,8,&iter,&residual));
     CHECK(iter>8 && residual<=1e-10);
     for(i=0;i<M;++i) CHECK(fabs(x[i]-1.0)<1e-8);
     { const char *opt=getenv("LIS_OPENCL_GMRES_CGS2");
       CHECK((s->cgs2_reads>before)==(opt && !strcmp(opt,"1"))); }
+    { const char *opt=getenv("LIS_OPENCL_GMRES_BATCH_UPDATE");
+      size_t expected=(size_t)(iter/8)*2+((size_t)(iter%8)+3)/4;
+      CHECK(s->gmres_update_launches-update_before==(opt && !strcmp(opt,"1")?expected:0)); }
+    puts("PASS: GMRES batched solution update solver path and restart counter");
     /* Six decades in the diagonal; nonsymmetric upper bidiagonal,
      * without preconditioning, so the scale separation is retained. */
     nnz=0; want=0;
@@ -1532,6 +1600,7 @@ int main(int argc, char **argv)
         CHECK(matches(y,expected,2));
     }
     CHECK(test_bicg_spmv_dots(&s));
+    CHECK(test_gmres_update(&s));
     CHECK(test_cgs2(&s));
     rc = 0;
     puts("PASS: OpenCL CSR SpMV, matrix transfer reuse and native FP64 BLAS");
