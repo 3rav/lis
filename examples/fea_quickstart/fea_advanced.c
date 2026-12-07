@@ -91,7 +91,7 @@ static LIS_INT session_open(struct session *s,const struct profile *p,enum polic
         TRY(lis_structural_reuse_create(2,3*n,&s->structural));
         TRY(lis_structural_reuse_get_solver(s->structural,&s->solver));
     }else TRY(lis_solver_create(&s->solver));
-    snprintf(options,sizeof(options),"-i %s -p %s -scale none -restart 30 -maxiter %d -tol 1e-12",p->method,p->pc,maxiter);
+    snprintf(options,sizeof(options),"-i %s -p %s -scale none -restart 30 -maxiter %d -tol 1e-12",p->method,p->model==GROUPED?"mfamg":p->pc,maxiter);
     TRY(lis_solver_set_option(options,s->solver));
     TRY(lis_solver_set_sequence_policy(s->solver,LIS_SEQUENCE_POLICY_AUTO));
     if(policy==NUMERIC)TRY(lis_solver_set_sequence_precon_refresh_policy(s->solver,LIS_SEQUENCE_PRECON_REFRESH_JACOBI_NUMERIC));
