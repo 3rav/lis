@@ -98,6 +98,15 @@ jobs:
           test "$(grep -c 'resident .* certified' /tmp/opencl-subgroup.log)" = 23
           grep -E 'subgroup reductions dot=[0-9]+ pair=[0-9]+ fallback=[0-9]+' /tmp/opencl-subgroup.log
 
+      - name: Exercise optional MFAMG command buffer and portable fallback
+        env:
+          LIS_OPENCL_COMMAND_BUFFER: "1"
+          LIS_OPENCL_VERBOSE: "1"
+        run: |
+          /tmp/opencl-csr > /tmp/opencl-command.log 2>&1 || { cat /tmp/opencl-command.log; exit 1; }
+          cat /tmp/opencl-command.log
+          grep -E 'PASS: actual MFAMG command-buffer replay|SKIP: command-buffer 1.0 unavailable' /tmp/opencl-command.log
+
   cpu-only:
     runs-on: ubuntu-latest
     steps:
