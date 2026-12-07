@@ -27,7 +27,7 @@ static int matches(const double *y, const double *expected, int n)
 static int test_device_blas(lis_opencl_state *s)
 {
     enum { N = 513 };
-    double x[N], y[N], want = 0.0, result, extreme[2];
+    double x[N], y[N], want = 0.0, result, paired, extreme[2];
     cl_mem dx = NULL, dy = NULL;
     cl_int err;
     int i, ok = 0;
@@ -47,7 +47,9 @@ static int test_device_blas(lis_opencl_state *s)
         !lis_opencl_vec_dot(s, N, dx, dy, &result) ||
         !(fabs(result - want) <= 1e-10) ||
         !lis_opencl_vec_nrm2(s, N, dy, &result) ||
-        !(fabs(result - sqrt(want)) <= 1e-10))
+        !(fabs(result - sqrt(want)) <= 1e-10) ||
+        !lis_opencl_vec_dot_norm(s,N,dx,dy,&paired,&result) ||
+        !(fabs(paired-want)<=1e-10) || !(fabs(result-sqrt(want))<=1e-10))
         goto done;
     if (s->cl.clEnqueueReadBuffer(s->queue, dy, CL_TRUE, 0, sizeof(y),
                                 y, 0, NULL, NULL) != CL_SUCCESS ||
@@ -61,6 +63,13 @@ static int test_device_blas(lis_opencl_state *s)
         !lis_opencl_vec_dot(s, 2, dy, dy, &result) ||
         !(fabs(result - 424.0) <= 1e-12) ||
         lis_opencl_spmv_device(s, 2, dx, dx)) goto done;
+    if(s->spmv_policy==0) {
+        const double aq[]={10.0,18.0};
+        if(!lis_opencl_cg_spmv_dot(s,2,dx,dy,&result) ||
+           !(fabs(result-74.0)<=1e-12) ||
+           s->cl.clEnqueueReadBuffer(s->queue,dy,CL_TRUE,0,sizeof(aq),y,0,NULL,NULL)!=CL_SUCCESS ||
+           !matches(y,aq,2)) goto done;
+    }
 
     /* Scale-safe norm: direct squaring would overflow or underflow. */
     extreme[0] = 3e200; extreme[1] = -4e200;
@@ -73,6 +82,17 @@ static int test_device_blas(lis_opencl_state *s)
                                   extreme, 0, NULL, NULL) != CL_SUCCESS ||
         !lis_opencl_vec_nrm2(s, 2, dx, &result) ||
         !(fabs(result / 5e-200 - 1.0) <= 1e-12)) goto done;
+    /* DOT remains finite while NRM2 must not square the large input. */
+    extreme[0]=3e200; extreme[1]=-4e200;
+    if(s->cl.clEnqueueWriteBuffer(s->queue,dx,CL_TRUE,0,sizeof(extreme),extreme,0,NULL,NULL)!=CL_SUCCESS)
+        goto done;
+    extreme[0]=3e-200; extreme[1]=-4e-200;
+    if(s->cl.clEnqueueWriteBuffer(s->queue,dy,CL_TRUE,0,sizeof(extreme),extreme,0,NULL,NULL)!=CL_SUCCESS ||
+       !lis_opencl_vec_dot_norm(s,2,dx,dy,&paired,&result) ||
+       !(fabs(paired-25.0)<=1e-12) || !(fabs(result/5e200-1.0)<=1e-12) ||
+       !lis_opencl_vec_dot_norm(s,2,dy,dx,&paired,&result) ||
+       !(fabs(paired-25.0)<=1e-12) || !(fabs(result/5e-200-1.0)<=1e-12)) goto done;
+    if(!lis_opencl_vec_dot_norm(s,0,NULL,NULL,&paired,&result) || paired!=0 || result!=0) goto done;
     if (!lis_opencl_vec_dot(s, 0, NULL, NULL, &result) || result != 0.0 ||
         !lis_opencl_vec_nrm2(s, 0, NULL, &result) || result != 0.0 ||
         !lis_opencl_vec_scale(s, 0, 1.0, NULL) ||

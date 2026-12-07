@@ -67,6 +67,33 @@ static const char lis_opencl_csr_source[] =
     "    sum += val[j] * x[idx[j]];\n"
     "  y[row] = sum;\n"
     "}\n"
+    "/* Scalar CSR and p^T Ap in one pass; keep q for the CG update. */\n"
+    "static inline double lis_cg_row_dot(size_t row,__global const int *ptr,\n"
+    "    __global const int *idx,__global const double *val,\n"
+    "    __global const double *p,__global double *q) {\n"
+    "    double sum=0.0;\n"
+    "    for(int j=ptr[row];j<ptr[row+1];++j) sum+=val[j]*p[idx[j]];\n"
+    "    q[row]=sum;\n"
+    "    return p[row]*sum;\n"
+    "}\n"
+    "__kernel void lis_cg_spmv_dot(const int n,const int partial,\n"
+    "    __global const int *ptr,__global const int *idx,\n"
+    "    __global const double *val,__global const double *p,__global double *q,\n"
+    "    __global const double *in,__global double *out,__local double *tmp) {\n"
+    "    size_t lid=get_local_id(0),width=get_local_size(0);\n"
+    "    size_t i=get_group_id(0)*(2*width)+lid;\n"
+    "    double a=0.0,b=0.0;\n"
+    "    if(i<(size_t)n) a=partial?in[i]:lis_cg_row_dot(i,ptr,idx,val,p,q);\n"
+    "    i+=width;\n"
+    "    if(i<(size_t)n) b=partial?in[i]:lis_cg_row_dot(i,ptr,idx,val,p,q);\n"
+    "    tmp[lid]=a+b;\n"
+    "    barrier(CLK_LOCAL_MEM_FENCE);\n"
+    "    for(size_t step=width/2;step>0;step/=2) {\n"
+    "        if(lid<step) tmp[lid]+=tmp[lid+step];\n"
+    "        barrier(CLK_LOCAL_MEM_FENCE);\n"
+    "    }\n"
+    "    if(lid==0) out[get_group_id(0)]=tmp[0];\n"
+    "}\n"
     "/* One work-group per row, cooperative reduction for long rows. */\n"
     "__kernel void csr_spmv_group(const int n, __global const int *ptr,\n"
     "  __global const int *idx, __global const double *val,\n"
@@ -126,6 +153,18 @@ static const char lis_opencl_csr_source[] =
     "  size_t i=get_global_id(0);\n"
     "  if(i<(size_t)n) { x[i]+=alpha*p[i]; r[i]-=alpha*q[i]; }\n"
     "}\n"
+    "__kernel void lis_cg_pair_jacobi(const int n,const double alpha,\n"
+    "    __global const double *p,__global const double *q,\n"
+    "    __global double *x,__global double *r,\n"
+    "    __global const double *d,__global double *z) {\n"
+    "    size_t i=get_global_id(0);\n"
+    "    if(i<(size_t)n) {\n"
+    "        double ri=r[i]-alpha*q[i];\n"
+    "        x[i]+=alpha*p[i];\n"
+    "        r[i]=ri;\n"
+    "        z[i]=d[i]*ri;\n"
+    "    }\n"
+    "}\n"
     "__kernel void lis_bicg_direction(const int n,const double beta,const double omega,\n"
     "  __global const double *r,__global const double *q,__global double *p) {\n"
     "  size_t i=get_global_id(0);\n"
@@ -169,6 +208,27 @@ static const char lis_opencl_csr_source[] =
     "    barrier(CLK_LOCAL_MEM_FENCE);\n"
     "    for(size_t step=width/2;step>0;step/=2) {\n"
     "        if(lid<step) tmp[lid]+=tmp[lid+step];\n"
+    "        barrier(CLK_LOCAL_MEM_FENCE);\n"
+    "    }\n"
+    "    if(lid==0) out[get_group_id(0)]=tmp[0];\n"
+    "}\n"
+    "__kernel void lis_dot_norm(const int n,const int partial,\n"
+    "    __global const double *x,__global const double *y,\n"
+    "    __global const double *z,__global const double2 *in,\n"
+    "    __global double2 *out,__local double2 *tmp) {\n"
+    "    size_t lid=get_local_id(0), width=get_local_size(0);\n"
+    "    size_t i=get_group_id(0)*(2*width)+lid;\n"
+    "    double2 a=(double2)(0.0,0.0), b=(double2)(0.0,0.0);\n"
+    "    if(i<(size_t)n) a=partial?in[i]:(double2)(x[i]*y[i],z[i]);\n"
+    "    i+=width;\n"
+    "    if(i<(size_t)n) b=partial?in[i]:(double2)(x[i]*y[i],z[i]);\n"
+    "    tmp[lid]=(double2)(a.x+b.x,hypot(a.y,b.y));\n"
+    "    barrier(CLK_LOCAL_MEM_FENCE);\n"
+    "    for(size_t step=width/2;step>0;step/=2) {\n"
+    "        if(lid<step) {\n"
+    "            a=tmp[lid]; b=tmp[lid+step];\n"
+    "            tmp[lid]=(double2)(a.x+b.x,hypot(a.y,b.y));\n"
+    "        }\n"
     "        barrier(CLK_LOCAL_MEM_FENCE);\n"
     "    }\n"
     "    if(lid==0) out[get_group_id(0)]=tmp[0];\n"
@@ -758,10 +818,15 @@ typedef struct {
     int spmv_policy, spmv_group_checked;
     size_t spmv_scalar_calls, spmv_group_calls;
     cl_kernel vec_update, vec_reduce, jacobi, vec_xpay, vec_pair, bicg_direction;
+    cl_kernel cg_pair_jacobi;
+    cl_kernel cg_spmv_dot;
+    size_t cg_spmv_dot_local;
     cl_mem reduction[2];
     size_t reduction_bytes, reduction_local;
     cl_kernel dot_pair;
     size_t dot_pair_local, dot_pair_calls;
+    cl_kernel dot_norm;
+    size_t dot_norm_local;
     int subgroup_policy, subgroup_checked;
     cl_program subgroup_program;
     cl_kernel subgroup_dot, subgroup_pair;
@@ -873,12 +938,15 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
     if (s->jacobi) s->cl.clReleaseKernel(s->jacobi);
     if (s->vec_xpay) s->cl.clReleaseKernel(s->vec_xpay);
     if (s->vec_pair) s->cl.clReleaseKernel(s->vec_pair);
+    if (s->cg_pair_jacobi) s->cl.clReleaseKernel(s->cg_pair_jacobi);
+    if (s->cg_spmv_dot) s->cl.clReleaseKernel(s->cg_spmv_dot);
     if (s->bicg_direction) s->cl.clReleaseKernel(s->bicg_direction);
     if (s->vec_update) s->cl.clReleaseKernel(s->vec_update);
     if (s->subgroup_dot) s->cl.clReleaseKernel(s->subgroup_dot);
     if (s->subgroup_pair) s->cl.clReleaseKernel(s->subgroup_pair);
     if (s->subgroup_program) s->cl.clReleaseProgram(s->subgroup_program);
     if (s->dot_pair) s->cl.clReleaseKernel(s->dot_pair);
+    if (s->dot_norm) s->cl.clReleaseKernel(s->dot_norm);
     if (s->vec_reduce) s->cl.clReleaseKernel(s->vec_reduce);
     if (s->spmv_group) s->cl.clReleaseKernel(s->spmv_group);
     if (s->kernel) s->cl.clReleaseKernel(s->kernel);
@@ -906,6 +974,7 @@ static cl_program lis_opencl_try_il(lis_opencl_state *s,const char *path)
 {
     static const struct { const char *name;cl_uint args; } required[]={
         {"csr_spmv",6},
+        {"lis_cg_spmv_dot",10},
         {"csr_spmv_group",7},
         {"lis_vec_update",5},
         {"lis_halo_spmv",8},
@@ -913,9 +982,11 @@ static cl_program lis_opencl_try_il(lis_opencl_state *s,const char *path)
         {"lis_halo_scatter",4},
         {"lis_vec_xpay",4},
         {"lis_vec_pair",6},
+        {"lis_cg_pair_jacobi",8},
         {"lis_bicg_direction",6},
         {"lis_vec_reduce",6},
         {"lis_dot_pair",8},
+        {"lis_dot_norm",8},
         {"lis_jacobi",4},
         {"lis_ilu_level",10},
         {"lis_ilu_map",6},
@@ -1389,6 +1460,35 @@ static inline int lis_opencl_vec_pair(lis_opencl_state *s,int n,double alpha,
         s->cl.clEnqueueNDRangeKernel(s->queue,s->vec_pair,1,NULL,&global,NULL,0,NULL,NULL)==CL_SUCCESS;
 }
 
+/* Fuse the CG solution/residual update with the exact native Jacobi
+ * reciprocal. Only independent, solver-owned vectors are accepted. */
+static inline int lis_opencl_cg_pair_jacobi(lis_opencl_state *s,int n,double alpha,
+    cl_mem p,cl_mem q,cl_mem x,cl_mem r,cl_mem d,cl_mem z)
+{
+    cl_int rows=n,err;
+    cl_double a=alpha;
+    cl_mem v[]={p,q,x,r,d,z};
+    size_t global=(size_t)n;
+    int i,j;
+    if(!s || s->disabled || n<0 || !isfinite(alpha)) return 0;
+    if(!n) return 1;
+    for(i=0;i<6;++i) {
+        if(!v[i]) return 0;
+        for(j=0;j<i;++j) if(v[i]==v[j]) return 0;
+    }
+    if(!lis_opencl_state_init(s)) return 0;
+    if(!s->cg_pair_jacobi) {
+        s->cg_pair_jacobi=s->cl.clCreateKernel(s->program,"lis_cg_pair_jacobi",&err);
+        if(err!=CL_SUCCESS || !s->cg_pair_jacobi) return 0;
+    }
+    if(s->cl.clSetKernelArg(s->cg_pair_jacobi,0,sizeof(rows),&rows)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(s->cg_pair_jacobi,1,sizeof(a),&a)!=CL_SUCCESS) return 0;
+    for(i=0;i<6;++i)
+        if(s->cl.clSetKernelArg(s->cg_pair_jacobi,(cl_uint)(i+2),sizeof(v[i]),&v[i])!=CL_SUCCESS) return 0;
+    return s->cl.clEnqueueNDRangeKernel(s->queue,s->cg_pair_jacobi,1,NULL,
+                                      &global,NULL,0,NULL,NULL)==CL_SUCCESS;
+}
+
 static inline int lis_opencl_bicg_direction(lis_opencl_state *s,int n,
     double beta,double omega,cl_mem r,cl_mem q,cl_mem p)
 {
@@ -1623,6 +1723,73 @@ static inline int lis_opencl_vec_dot_pair(lis_opencl_state *s,int n,
         s->dot_pair_local=lis_opencl_local_width(s,s->dot_pair,128,2*sizeof(cl_double));
     if(!lis_opencl_vec_dot_pair_impl(s,n,x,y,z,first,second,s->dot_pair,s->dot_pair_local)) return 0;
     ++s->dot_pair_calls;return 1;
+}
+
+/* Fused scalar SpMV + DOT, with a scratch-only reduction tree.
+ * On failure the enclosing transactional CG trial is abandoned. */
+static inline int lis_opencl_cg_spmv_dot(lis_opencl_state *s,int n,
+    cl_mem p,cl_mem q,double *result)
+{
+    cl_int err,count=n,partial=0;
+    cl_double scalar;
+    cl_mem in,out;
+    size_t local,block,groups,global;
+    int i,slot=0;
+    if(!s || s->disabled || n<=0 || !p || !q || p==q || !result ||
+       !s->kernel || !s->queue || s->spmv_policy!=0 ||
+       (size_t)n>=(size_t)-1/sizeof(cl_int) ||
+       s->sizes[0]!=((size_t)n+1)*sizeof(cl_int)) return 0;
+    for(i=0;i<3;++i) if(!s->buffers[i] || !s->valid[i]) return 0;
+    if(!s->cg_spmv_dot) {
+        s->cg_spmv_dot=s->cl.clCreateKernel(s->program,"lis_cg_spmv_dot",&err);
+        if(err!=CL_SUCCESS || !s->cg_spmv_dot) return 0;
+    }
+    if(!s->cg_spmv_dot_local)
+        s->cg_spmv_dot_local=lis_opencl_local_width(s,s->cg_spmv_dot,128,sizeof(cl_double));
+    local=s->cg_spmv_dot_local;
+    if(!local) return 0;
+    block=2*local;
+    groups=((size_t)n+block-1)/block;
+    if(!lis_opencl_reduction_reserve(s,groups)) return 0;
+    in=s->reduction[1];
+    for(;;) {
+        out=s->reduction[slot];global=groups*local;
+        if(s->cl.clSetKernelArg(s->cg_spmv_dot,0,sizeof(count),&count)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(s->cg_spmv_dot,1,sizeof(partial),&partial)!=CL_SUCCESS) return 0;
+        for(i=0;i<3;++i)
+            if(s->cl.clSetKernelArg(s->cg_spmv_dot,(cl_uint)(i+2),sizeof(cl_mem),&s->buffers[i])!=CL_SUCCESS) return 0;
+        if(s->cl.clSetKernelArg(s->cg_spmv_dot,5,sizeof(p),&p)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(s->cg_spmv_dot,6,sizeof(q),&q)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(s->cg_spmv_dot,7,sizeof(in),&in)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(s->cg_spmv_dot,8,sizeof(out),&out)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(s->cg_spmv_dot,9,local*sizeof(cl_double),NULL)!=CL_SUCCESS ||
+           s->cl.clEnqueueNDRangeKernel(s->queue,s->cg_spmv_dot,1,NULL,&global,&local,0,NULL,NULL)!=CL_SUCCESS) return 0;
+        if(groups==1) break;
+        count=(cl_int)groups;groups=(groups+block-1)/block;
+        in=out;partial=1;slot=1-slot;
+    }
+    if(s->cl.clEnqueueReadBuffer(s->queue,out,CL_TRUE,0,sizeof(scalar),&scalar,0,NULL,NULL)!=CL_SUCCESS) return 0;
+    *result=scalar;
+    ++s->spmv_scalar_calls;
+    return 1;
+}
+
+/* Reuse the two-component reduction transport, but keep the second
+ * component a scale-safe hypot tree rather than a sum of squares. */
+static inline int lis_opencl_vec_dot_norm(lis_opencl_state *s,int n,
+    cl_mem x,cl_mem y,double *dot,double *norm)
+{
+    cl_int err;
+    if(!s || s->disabled || n<0 || !dot || !norm || dot==norm) return 0;
+    if(!n) { *dot=*norm=0; return 1; }
+    if(!x || !y || !lis_opencl_state_init(s)) return 0;
+    if(!s->dot_norm) {
+        s->dot_norm=s->cl.clCreateKernel(s->program,"lis_dot_norm",&err);
+        if(err!=CL_SUCCESS || !s->dot_norm) return 0;
+    }
+    if(!s->dot_norm_local)
+        s->dot_norm_local=lis_opencl_local_width(s,s->dot_norm,128,2*sizeof(cl_double));
+    return lis_opencl_vec_dot_pair_impl(s,n,x,y,x,dot,norm,s->dot_norm,s->dot_norm_local);
 }
 
 static inline cl_mem lis_opencl_const_buffer(lis_opencl_state *s,
@@ -1954,6 +2121,11 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
     size_t sizes[3], bytes;
     cl_int err;
     int i,j,iter,ok=0, count=bicgstab ? NV : Z+1;
+    const char *fusion=getenv("LIS_OPENCL_CG_FUSED");
+    const char *jacobi_fusion=getenv("LIS_OPENCL_CG_FUSED_JACOBI");
+    const char *spmv_fusion=getenv("LIS_OPENCL_CG_FUSED_SPMV");
+    int fused=0,fused_jacobi=0,fused_spmv=0;
+    size_t fused_reads=0,fused_jacobi_calls=0,fused_spmv_calls=0;
     if (!s || s->disabled || n<=0 || nnz<=0 || maxiter<=0 ||
         maxiter==INT_MAX || !ptr || !idx || !val || !b || !r0 || !x ||
         !iterations || !residual || !isfinite(bnrm) || bnrm<=0 ||
@@ -1996,23 +2168,33 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
         s->cl.clEnqueueWriteBuffer(s->queue,v[R],CL_TRUE,0,bytes,r0,0,NULL,NULL)!=CL_SUCCESS)
         goto done;
     if (bicgstab && !lis_opencl_vec_copy(s,n,v[R],v[SHADOW])) goto done;
+    fused=!bicgstab && !s->ilu.ready && !s->amg.ready && fusion && !strcmp(fusion,"1");
+    fused_jacobi=fused && d && jacobi_fusion && !strcmp(jacobi_fusion,"1");
+    fused_spmv=!bicgstab && s->spmv_policy==0 && spmv_fusion && !strcmp(spmv_fusion,"1");
 
     for (iter=1;iter<=maxiter;++iter) {
         if (!bicgstab) {
-            if (!lis_opencl_apply_diag(s,n,d,v[R],v[Z]) ||
-                !lis_opencl_vec_dot(s,n,v[R],v[Z],&rho) ||
-                !isfinite(rho) || rho<=0) goto done;
+            if ((!fused || iter==1) &&
+                (!lis_opencl_apply_diag(s,n,d,v[R],v[Z]) ||
+                 !lis_opencl_vec_dot(s,n,v[R],v[Z],&rho))) goto done;
+            if (!isfinite(rho) || rho<=0) goto done;
             if (iter==1) {
                 if (!lis_opencl_vec_copy(s,n,v[Z],v[P])) goto done;
             } else {
                 beta=rho/old;
                 if (!lis_opencl_vec_xpay(s,n,beta,v[Z],v[P])) goto done;
             }
-            if (!lis_opencl_spmv_device(s,n,v[P],v[Q]) ||
-                !lis_opencl_vec_dot(s,n,v[P],v[Q],&pq) ||
-                !isfinite(pq) || pq<=0) goto done;
+            if (fused_spmv) {
+                if (!lis_opencl_cg_spmv_dot(s,n,v[P],v[Q],&pq)) goto done;
+                ++fused_spmv_calls;
+            } else if (!lis_opencl_spmv_device(s,n,v[P],v[Q]) ||
+                       !lis_opencl_vec_dot(s,n,v[P],v[Q],&pq)) goto done;
+            if (!isfinite(pq) || pq<=0) goto done;
             alpha=rho/pq;
-            if (!lis_opencl_vec_pair(s,n,alpha,v[P],v[Q],v[X],v[R])) goto done;
+            if (fused_jacobi && iter<maxiter) {
+                if (!lis_opencl_cg_pair_jacobi(s,n,alpha,v[P],v[Q],v[X],v[R],d,v[Z])) goto done;
+                ++fused_jacobi_calls;
+            } else if (!lis_opencl_vec_pair(s,n,alpha,v[P],v[Q],v[X],v[R])) goto done;
         } else {
             if (!lis_opencl_vec_dot(s,n,v[SHADOW],v[R],&rho) ||
                 !isfinite(rho) || rho==0) goto done;
@@ -2038,6 +2220,18 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
             omega=ts/tt;
             if (omega==0 || !lis_opencl_vec_pair(s,n,omega,v[H],v[T],v[X],v[R])) goto done;
         }
+        if (fused && iter<maxiter) {
+            /* Compute rho for the next iteration alongside the current
+             * residual norm. Convergence is checked before testing rho:
+             * an exactly zero residual is a valid converged solution. */
+            old=rho;
+            if ((!fused_jacobi && !lis_opencl_apply_diag(s,n,d,v[R],v[Z])) ||
+                !lis_opencl_vec_dot_norm(s,n,v[R],v[Z],&rho,&norm) ||
+                !isfinite(norm) || !isfinite(norm*bnrm)) goto done;
+            ++fused_reads;
+            if (norm*bnrm<=tol) goto certify;
+            continue;
+        }
         if (!lis_opencl_vec_nrm2(s,n,v[R],&norm) ||
             !isfinite(norm) || !isfinite(norm*bnrm)) goto done;
         if (norm*bnrm<=tol) goto certify;
@@ -2062,6 +2256,12 @@ certify:
     memcpy(x,candidate,bytes);
     *iterations=iter;
     *residual=certified;
+    if(fused && lis_opencl_verbose())
+        fprintf(stderr,"LIS OpenCL: CG fused DOT/NRM2 reads=%zu\n",fused_reads);
+    if(fused_jacobi && lis_opencl_verbose())
+        fprintf(stderr,"LIS OpenCL: CG fused Jacobi launches=%zu\n",fused_jacobi_calls);
+    if(fused_spmv && lis_opencl_verbose())
+        fprintf(stderr,"LIS OpenCL: CG fused SpMV/DOT launches=%zu\n",fused_spmv_calls);
     ok=1;
 done:
     if (s->queue) s->cl.clFinish(s->queue);
