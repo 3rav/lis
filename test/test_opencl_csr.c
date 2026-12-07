@@ -238,6 +238,37 @@ done:
     return ok;
 }
 
+/* Long, empty and short rows exercise the same work-group barriers.
+ * Force scalar/group/auto without changing process environment. */
+static int test_spmv_group(lis_opencl_state *s)
+{
+    enum { N=4, NP=513, NNZ=NP+2 };
+    int ptr[]={0,NP,NP,NP+1,NNZ};
+    int idx[NNZ];
+    double val[NNZ],x[NP],ref[N],y[N];
+    int i,j,mode,ok=0,previous=s->spmv_policy;
+    size_t scalar=s->spmv_scalar_calls,group=s->spmv_group_calls;
+    for(i=0;i<NP;++i) {
+        idx[i]=i;val[i]=(double)(i%7-3);x[i]=(double)(i%13-6);
+    }
+    idx[NP]=0;val[NP]=2;
+    idx[NP+1]=NP-1;val[NP+1]=-3;
+    for(i=0;i<N;++i) {
+        ref[i]=0;
+        for(j=ptr[i];j<ptr[i+1];++j) ref[i]+=val[j]*x[idx[j]];
+    }
+    for(mode=0;mode<3;++mode) {
+        s->spmv_policy=mode;
+        if(!lis_opencl_csr_spmv_local(s,N,NP,NNZ,ptr,idx,val,x,y) ||
+           !matches(y,ref,N)) goto done;
+    }
+    if(s->spmv_scalar_calls!=scalar+1 || s->spmv_group_calls!=group+2) goto done;
+    ok=1;
+done:
+    s->spmv_policy=previous;
+    return ok;
+}
+
 int main(int argc, char **argv)
 {
     int ptr[] = {0, 2, 2, 4, 5};
@@ -348,6 +379,7 @@ int main(int argc, char **argv)
     CHECK(test_resident_krylov(&s));
     CHECK(test_ilu_levels(&s));
     CHECK(test_amg_cycle(&s));
+    CHECK(test_spmv_group(&s));
     /* Local row count differs from ghost-extended input length. */
     {
         const int lp[]={0,2,4}, li[]={0,2,1,3};
