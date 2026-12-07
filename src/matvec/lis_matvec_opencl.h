@@ -199,6 +199,17 @@ static const char lis_opencl_csr_source[] =
     "  size_t i=get_global_id(0);\n"
     "  if(i<(size_t)n) p[i]=r[i]+beta*(p[i]-omega*q[i]);\n"
     "}\n"
+    "__kernel void lis_bicg_direction_jacobi(const int n,const int first,\n"
+    "  const double beta,const double omega,__global const double *r,\n"
+    "  __global const double *q,__global double *p,\n"
+    "  __global const double *d,__global double *z) {\n"
+    "  size_t i=get_global_id(0);\n"
+    "  if(i<(size_t)n) {\n"
+    "    double pi=r[i];\n"
+    "    if(!first) pi+=beta*(p[i]-omega*q[i]);\n"
+    "    p[i]=pi; z[i]=d[i]*pi;\n"
+    "  }\n"
+    "}\n"
     "/* mode 0: dot products; 1: norm inputs; 2: sum partials; 3: norm partials.\n"
     " * hypot avoids overflow/underflow from squaring large or tiny values.\n"
     " */\n"
@@ -881,7 +892,8 @@ typedef struct {
     int spmv_policy, spmv_group_checked;
     size_t spmv_scalar_calls, spmv_group_calls;
     cl_kernel vec_update, vec_reduce, jacobi, vec_xpay, vec_pair, bicg_direction;
-    cl_kernel cg_pair_jacobi;
+    cl_kernel cg_pair_jacobi, bicg_direction_jacobi;
+    size_t bicg_jacobi_calls;
     cl_kernel cg_spmv_dot;
     size_t cg_spmv_dot_local;
     cl_kernel bicg_spmv_dots;
@@ -1009,6 +1021,7 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
     if (s->cg_spmv_dot) s->cl.clReleaseKernel(s->cg_spmv_dot);
     if (s->bicg_spmv_dots) s->cl.clReleaseKernel(s->bicg_spmv_dots);
     if (s->bicg_direction) s->cl.clReleaseKernel(s->bicg_direction);
+    if (s->bicg_direction_jacobi) s->cl.clReleaseKernel(s->bicg_direction_jacobi);
     if (s->vec_update) s->cl.clReleaseKernel(s->vec_update);
     if (s->subgroup_dot) s->cl.clReleaseKernel(s->subgroup_dot);
     if (s->subgroup_pair) s->cl.clReleaseKernel(s->subgroup_pair);
@@ -1054,6 +1067,7 @@ static cl_program lis_opencl_try_il(lis_opencl_state *s,const char *path)
         {"lis_vec_pair",6},
         {"lis_cg_pair_jacobi",8},
         {"lis_bicg_direction",6},
+        {"lis_bicg_direction_jacobi",9},
         {"lis_vec_reduce",6},
         {"lis_dot_pair",8},
         {"lis_dot_norm",8},
@@ -1587,6 +1601,40 @@ static inline int lis_opencl_bicg_direction(lis_opencl_state *s,int n,
         s->cl.clSetKernelArg(s->bicg_direction,4,sizeof(q),&q)==CL_SUCCESS &&
         s->cl.clSetKernelArg(s->bicg_direction,5,sizeof(p),&p)==CL_SUCCESS &&
         s->cl.clEnqueueNDRangeKernel(s->queue,s->bicg_direction,1,NULL,&global,NULL,0,NULL,NULL)==CL_SUCCESS;
+}
+
+/* Fuse the search-direction update (or first-iteration copy) with Jacobi.
+ * First iteration must not read the uninitialized p or q buffers. */
+static inline int lis_opencl_bicg_direction_jacobi(lis_opencl_state *s,int n,
+    int first,double beta,double omega,cl_mem r,cl_mem q,cl_mem p,cl_mem d,cl_mem z)
+{
+    cl_int rows=n,initial=first,err;
+    cl_double b=beta,w=omega;
+    cl_mem v[]={r,q,p,d,z};
+    size_t global=(size_t)n;
+    int i,j;
+    if(!s || s->disabled || n<0 || (first!=0 && first!=1) ||
+       !isfinite(beta) || !isfinite(omega)) return 0;
+    if(!n) return 1;
+    for(i=0;i<5;++i) {
+        if(!v[i]) return 0;
+        for(j=0;j<i;++j) if(v[i]==v[j]) return 0;
+    }
+    if(!lis_opencl_state_init(s)) return 0;
+    if(!s->bicg_direction_jacobi) {
+        s->bicg_direction_jacobi=s->cl.clCreateKernel(s->program,"lis_bicg_direction_jacobi",&err);
+        if(err!=CL_SUCCESS || !s->bicg_direction_jacobi) return 0;
+    }
+    if(s->cl.clSetKernelArg(s->bicg_direction_jacobi,0,sizeof(rows),&rows)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(s->bicg_direction_jacobi,1,sizeof(initial),&initial)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(s->bicg_direction_jacobi,2,sizeof(b),&b)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(s->bicg_direction_jacobi,3,sizeof(w),&w)!=CL_SUCCESS) return 0;
+    for(i=0;i<5;++i)
+        if(s->cl.clSetKernelArg(s->bicg_direction_jacobi,(cl_uint)(i+4),sizeof(v[i]),&v[i])!=CL_SUCCESS) return 0;
+    if(s->cl.clEnqueueNDRangeKernel(s->queue,s->bicg_direction_jacobi,1,NULL,
+                                     &global,NULL,0,NULL,NULL)!=CL_SUCCESS) return 0;
+    ++s->bicg_jacobi_calls;
+    return 1;
 }
 
 /* Probe the optional compiler in an isolated program once per solve.
@@ -2383,7 +2431,9 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
     const char *spmv_tune=getenv("LIS_OPENCL_CG_SPMV_TUNE");
     const char *bicg_fusion=getenv("LIS_OPENCL_BICGSTAB_FUSED_RHO");
     const char *bicg_spmv=getenv("LIS_OPENCL_BICGSTAB_FUSED_SPMV");
-    int bicg_fused=0,bicg_spmv_fused=0;
+    const char *bicg_jacobi=getenv("LIS_OPENCL_BICGSTAB_FUSED_JACOBI");
+    int bicg_fused=0,bicg_spmv_fused=0,bicg_jacobi_fused=0;
+    size_t bicg_jacobi_start=0;
     size_t bicg_spmv_start=0;
     size_t bicg_fused_reads=0;
     int tune=0,tuned_mode=-1,previous_policy=-1;
@@ -2442,6 +2492,9 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
     bicg_spmv_fused=bicgstab && !lis_opencl_spmv_wants_group(s,n) &&
                     bicg_spmv && !strcmp(bicg_spmv,"1");
     bicg_spmv_start=s->bicg_spmv_dots_calls;
+    bicg_jacobi_fused=bicgstab && d && !s->ilu.ready && !s->amg.ready &&
+                      bicg_jacobi && !strcmp(bicg_jacobi,"1");
+    bicg_jacobi_start=s->bicg_jacobi_calls;
     tune=!bicgstab && s->spmv_policy==2 && maxiter>=32 &&
          spmv_tune && !strcmp(spmv_tune,"1");
 
@@ -2479,24 +2532,35 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
             if ((!bicg_fused || iter==1) &&
                 !lis_opencl_vec_dot(s,n,v[SHADOW],v[R],&rho)) goto done;
             if (!isfinite(rho) || rho==0) goto done;
-            if (iter==1) {
-                if (!lis_opencl_vec_copy(s,n,v[R],v[P])) goto done;
+            if (bicg_jacobi_fused) {
+                beta=iter==1?0:(rho/old)*(alpha/omega);
+                if (!lis_opencl_bicg_direction_jacobi(s,n,iter==1,beta,omega,
+                        v[R],v[Q],v[P],d,v[Z])) goto done;
             } else {
-                beta=(rho/old)*(alpha/omega);
-                if (!lis_opencl_bicg_direction(s,n,beta,omega,v[R],v[Q],v[P])) goto done;
+                if (iter==1) {
+                    if (!lis_opencl_vec_copy(s,n,v[R],v[P])) goto done;
+                } else {
+                    beta=(rho/old)*(alpha/omega);
+                    if (!lis_opencl_bicg_direction(s,n,beta,omega,v[R],v[Q],v[P])) goto done;
+                }
+                if (!lis_opencl_apply_diag(s,n,d,v[P],v[Z])) goto done;
             }
-            if (!lis_opencl_apply_diag(s,n,d,v[P],v[Z])) goto done;
             if (bicg_spmv_fused) {
                 if (!lis_opencl_bicg_spmv_dots(s,n,0,v[Z],v[SHADOW],v[Q],&pq,&tt)) goto done;
             } else if (!lis_opencl_spmv_device(s,n,v[Z],v[Q]) ||
                        !lis_opencl_vec_dot(s,n,v[SHADOW],v[Q],&pq)) goto done;
             if (!isfinite(pq) || pq==0) goto done;
             alpha=rho/pq;
-            if (!lis_opencl_vec_pair(s,n,alpha,v[Z],v[Q],v[X],v[R]) ||
-                !lis_opencl_vec_nrm2(s,n,v[R],&norm) ||
+            if (bicg_jacobi_fused) {
+                /* Reuse the CG update: H=D*(R-alpha*Q). The norm still
+                 * decides whether the omega step is needed. */
+                if (!lis_opencl_cg_pair_jacobi(s,n,alpha,v[Z],v[Q],v[X],v[R],d,v[H])) goto done;
+                ++s->bicg_jacobi_calls;
+            } else if (!lis_opencl_vec_pair(s,n,alpha,v[Z],v[Q],v[X],v[R])) goto done;
+            if (!lis_opencl_vec_nrm2(s,n,v[R],&norm) ||
                 !isfinite(norm) || !isfinite(norm*bnrm)) goto done;
             if (norm*bnrm<=tol) goto certify;
-            if (!lis_opencl_apply_diag(s,n,d,v[R],v[H])) goto done;
+            if (!bicg_jacobi_fused && !lis_opencl_apply_diag(s,n,d,v[R],v[H])) goto done;
             if (bicg_spmv_fused) {
                 if (!lis_opencl_bicg_spmv_dots(s,n,1,v[H],v[R],v[T],&ts,&tt)) goto done;
             } else if (!lis_opencl_spmv_device(s,n,v[H],v[T]) ||
@@ -2554,6 +2618,8 @@ certify:
     memcpy(x,candidate,bytes);
     *iterations=iter;
     *residual=certified;
+    if(bicg_jacobi_fused && lis_opencl_verbose())
+        fprintf(stderr,"LIS OpenCL: BiCGSTAB fused Jacobi launches=%zu\n",s->bicg_jacobi_calls-bicg_jacobi_start);
     if(bicg_spmv_fused && lis_opencl_verbose())
         fprintf(stderr,"LIS OpenCL: BiCGSTAB fused SpMV/DOT launches=%zu\n",s->bicg_spmv_dots_calls-bicg_spmv_start);
     if(bicg_fused && lis_opencl_verbose())

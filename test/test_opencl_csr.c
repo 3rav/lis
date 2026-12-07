@@ -265,6 +265,8 @@ static int test_resident_krylov(lis_opencl_state *s)
     const int fused=fusion && !strcmp(fusion,"1");
     const char *spmv=getenv("LIS_OPENCL_BICGSTAB_FUSED_SPMV");
     const int spmv_fused=spmv && !strcmp(spmv,"1") && s->spmv_policy!=1;
+    const char *jacobi=getenv("LIS_OPENCL_BICGSTAB_FUSED_JACOBI");
+    const int jacobi_fused=jacobi && !strcmp(jacobi,"1");
     for (method=0;method<2;++method) {
         const double *a=method?nonsym:spd, *rhs=method?b2:b;
         const double *r=method?r2:r0;
@@ -280,10 +282,12 @@ static int test_resident_krylov(lis_opencl_state *s)
                 return 0;
             if(method && s->dot_norm_scaled_calls!=before) return 0;
             size_t spmv_before=s->bicg_spmv_dots_calls;
+            size_t jacobi_before=s->bicg_jacobi_calls;
             if (!lis_opencl_krylov_trial(s,method,3,7,ptr,idx,a,rhs,r,d,
                    x,bnrm,1e-12,20,&iter,&residual) ||
                 iter<1 || iter>20 || !(residual<=1e-12) ||
                 !matches(x,exact,3)) return 0;
+            if(s->bicg_jacobi_calls-jacobi_before!=(size_t)(method && pc && jacobi_fused?2*iter:0)) return 0;
             if(method && (spmv_fused?
                    (s->bicg_spmv_dots_calls-spmv_before!=(size_t)(2*iter-1) &&
                     s->bicg_spmv_dots_calls-spmv_before!=(size_t)(2*iter)):
@@ -299,17 +303,26 @@ static int test_resident_krylov(lis_opencl_state *s)
     {
         const int ip[]={0,1,2,3}, ii[]={0,1,2};
         const double ia[]={1,1,1}, ib[]={1,2,3};
+        const double id[]={1,1,1};
+        size_t jacobi_before=s->bicg_jacobi_calls;
         size_t before=s->dot_norm_scaled_calls, spmv_before=s->bicg_spmv_dots_calls;
         memset(x,0,sizeof(x)); iter=-1; residual=99;
         if(!lis_opencl_krylov_trial(s,1,3,3,ip,ii,ia,ib,ib,NULL,x,
                 1.0/hypot(hypot(1,2),3),1e-12,20,&iter,&residual) ||
            iter!=1 || residual!=0 || !matches(x,ib,3) ||
            s->dot_norm_scaled_calls!=before ||
-           s->bicg_spmv_dots_calls-spmv_before!=(size_t)spmv_fused) return 0;
+           s->bicg_spmv_dots_calls-spmv_before!=(size_t)spmv_fused ||
+           s->bicg_jacobi_calls!=jacobi_before) return 0;
+        memset(x,0,sizeof(x)); iter=-1; residual=99;
+        if(!lis_opencl_krylov_trial(s,1,3,3,ip,ii,ia,ib,ib,id,x,
+                1.0/hypot(hypot(1,2),3),1e-12,20,&iter,&residual) ||
+           iter!=1 || residual!=0 || !matches(x,ib,3) ||
+           s->bicg_jacobi_calls-jacobi_before!=(size_t)(jacobi_fused?2:0)) return 0;
     }
     printf("PASS: BiCGSTAB RHO/NRM2 fusion %s, early convergence and rollback\n",
            fused?"ON":"OFF");
     printf("PASS: BiCGSTAB fused SpMV/DOT solver path %s, early convergence\n",spmv_fused?"ON":"OFF");
+    printf("PASS: BiCGSTAB fused Jacobi solver path %s, identity exclusion and early convergence\n",jacobi_fused?"ON":"OFF");
     /* Restarted GMRES: force one incomplete cycle and then converge. */
     for (pc=0;pc<2;++pc) {
         const double *d=pc?diag:NULL;
@@ -524,6 +537,49 @@ static int test_fused_updates(lis_opencl_state *s)
 done:
     if(s->queue) s->cl.clFinish(s->queue);
     for(i=0;i<4;++i) if(v[i]) s->cl.clReleaseMemObject(v[i]);
+    return ok;
+}
+
+/* Independent CPU reference for both direction modes, including negative
+ * reciprocal diagonals and an odd vector length. */
+static int test_bicg_jacobi(lis_opencl_state *s)
+{
+    enum { N=513 };
+    double r[N],q[N],p[N],d[N],z[N],ref[N],got[N];
+    double *host[]={r,q,p,d,z};
+    cl_mem v[5]={0};
+    cl_int err;
+    int i,mode,ok=0;
+    size_t before=s->bicg_jacobi_calls;
+    for(i=0;i<N;++i) {
+        r[i]=(i%13-6)*0.25;q[i]=(i%7-3)*0.5;
+        p[i]=NAN;d[i]=(i%2?-1:1)*0.125;z[i]=NAN;
+    }
+    for(i=0;i<5;++i) {
+        v[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,
+                                  sizeof(r),host[i],&err);
+        if(err!=CL_SUCCESS || !v[i]) goto done;
+    }
+    for(mode=1;mode>=0;--mode) {
+        for(i=0;i<N;++i) ref[i]=mode?r[i]:r[i]+0.5*(p[i]-0.25*q[i]);
+        if(!lis_opencl_bicg_direction_jacobi(s,N,mode,0.5,0.25,v[0],v[1],v[2],v[3],v[4]) ||
+           s->cl.clEnqueueReadBuffer(s->queue,v[2],CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+           !matches(got,ref,N)) goto done;
+        memcpy(p,ref,sizeof(p));
+        for(i=0;i<N;++i) ref[i]*=d[i];
+        if(s->cl.clEnqueueReadBuffer(s->queue,v[4],CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+           !matches(got,ref,N)) goto done;
+    }
+    if(lis_opencl_bicg_direction_jacobi(s,N,0,1,1,v[0],v[1],v[2],v[3],v[2]) ||
+       lis_opencl_bicg_direction_jacobi(s,N,2,1,1,v[0],v[1],v[2],v[3],v[4]) ||
+       lis_opencl_bicg_direction_jacobi(s,N,0,NAN,1,v[0],v[1],v[2],v[3],v[4]) ||
+       !lis_opencl_bicg_direction_jacobi(s,0,1,0,1,NULL,NULL,NULL,NULL,NULL) ||
+       s->bicg_jacobi_calls-before!=2) goto done;
+    puts("PASS: BiCGSTAB direction/Jacobi first and recurrent updates, tail and invalid arguments");
+    ok=1;
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    for(i=0;i<5;++i) if(v[i]) s->cl.clReleaseMemObject(v[i]);
     return ok;
 }
 
@@ -1327,6 +1383,7 @@ int main(int argc, char **argv)
     CHECK(test_subgroup_reductions(&s));
     CHECK(test_spmv_group(&s));
     CHECK(test_fused_updates(&s));
+    CHECK(test_bicg_jacobi(&s));
     /* Local row count differs from ghost-extended input length. */
     {
         const int lp[]={0,2,4}, li[]={0,2,1,3};
