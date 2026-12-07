@@ -86,11 +86,20 @@ void *lis_opencl_solve_begin(void)
     return scope;
 }
 
+static void lis_opencl_report_spmv(const lis_opencl_state *state)
+{
+    if(lis_opencl_verbose() && (state->spmv_scalar_calls || state->spmv_group_calls))
+        fprintf(stderr,"LIS OpenCL: SpMV launches scalar=%zu group=%zu local=%zu, CSR uploads=%zu\n",
+            state->spmv_scalar_calls,state->spmv_group_calls,
+            state->spmv_local,state->matrix_uploads);
+}
+
 void lis_opencl_solve_end(void *token)
 {
     lis_opencl_scope *scope = token;
     if (!scope || scope != lis_opencl_current_scope) return;
     lis_opencl_current_scope = scope->previous;
+    lis_opencl_report_spmv(&scope->state);
     lis_opencl_state_destroy(&scope->state);
     free(scope);
 }
@@ -235,7 +244,10 @@ static int lis_opencl_dispatch_csr(LIS_MATRIX A, const LIS_SCALAR *x,
                                      A->index, A->value, x, y);
     if (ok && lis_opencl_verbose() && !lis_opencl_current_scope)
         fprintf(stderr,"LIS OpenCL: local CSR SpMV completed\n");
-    if (!lis_opencl_current_scope) lis_opencl_state_destroy(&temporary);
+    if (!lis_opencl_current_scope) {
+        lis_opencl_report_spmv(&temporary);
+        lis_opencl_state_destroy(&temporary);
+    }
     return ok;
 }
 #endif
