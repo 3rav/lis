@@ -238,6 +238,44 @@ done:
     return ok;
 }
 
+/* Explicit fused-kernel checks independent of Krylov convergence. */
+static int test_fused_updates(lis_opencl_state *s)
+{
+    double p[]={1,2,-3},q[]={4,-5,6},x[]={2,3,4},r[]={5,6,7};
+    const double ex[]={4,7,-2},er[]={-3,16,-5};
+    double got[3],tmp[3];
+    cl_mem v[4]={0};
+    double *host[]={p,q,x,r};
+    cl_int err;
+    int i,ok=0;
+    for(i=0;i<4;++i) {
+        v[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,
+                                  sizeof(p),host[i],&err);
+        if(err!=CL_SUCCESS || !v[i]) goto done;
+    }
+    if(!lis_opencl_vec_pair(s,3,2,v[0],v[1],v[2],v[3]) ||
+       s->cl.clEnqueueReadBuffer(s->queue,v[2],CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+       !matches(got,ex,3) ||
+       s->cl.clEnqueueReadBuffer(s->queue,v[3],CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+       !matches(got,er,3)) goto done;
+    if(!lis_opencl_bicg_direction(s,3,2,1,v[3],v[1],v[0]) ||
+       s->cl.clEnqueueReadBuffer(s->queue,v[0],CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS)
+        goto done;
+    /* p = r + 2*(p-q) */
+    for(i=0;i<3;++i) tmp[i]=er[i]+2*(p[i]-q[i]);
+    if(!matches(got,tmp,3) || !lis_opencl_vec_xpay(s,3,-1,v[3],v[2]) ||
+       s->cl.clEnqueueReadBuffer(s->queue,v[2],CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS)
+        goto done;
+    for(i=0;i<3;++i) tmp[i]=er[i]-ex[i];
+    if(!matches(got,tmp,3) || lis_opencl_vec_pair(s,3,2,v[0],v[1],v[2],v[2]))
+        goto done;
+    ok=1;
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    for(i=0;i<4;++i) if(v[i]) s->cl.clReleaseMemObject(v[i]);
+    return ok;
+}
+
 /* Long, empty and short rows exercise the same work-group barriers.
  * Force scalar/group/auto without changing process environment. */
 static int test_spmv_group(lis_opencl_state *s)
@@ -256,6 +294,10 @@ static int test_spmv_group(lis_opencl_state *s)
     for(i=0;i<N;++i) {
         ref[i]=0;
         for(j=ptr[i];j<ptr[i+1];++j) ref[i]+=val[j]*x[idx[j]];
+    }
+    if(!lis_opencl_spmv_group_init(s)) {
+        puts("SKIP: cooperative SpMV needs at least two work-items per group");
+        return 1;
     }
     for(mode=0;mode<3;++mode) {
         s->spmv_policy=mode;
@@ -380,6 +422,7 @@ int main(int argc, char **argv)
     CHECK(test_ilu_levels(&s));
     CHECK(test_amg_cycle(&s));
     CHECK(test_spmv_group(&s));
+    CHECK(test_fused_updates(&s));
     /* Local row count differs from ghost-extended input length. */
     {
         const int lp[]={0,2,4}, li[]={0,2,1,3};
