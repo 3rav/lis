@@ -95,6 +95,29 @@ and standalone Ruiz. Only the portfolio interprets maxiter as a total
 reservation. The Jacobi-first fallback is intentionally limited to one
 iteration to exercise escalation; this is a demonstrator, not tuned defaults.
 
-Next: process-level memory/time policy and real FE matrix sequences. Compare with PETSc/hypre/Belos on identical
+## Process-isolated memory policy
+
+The twelfth P1 workflow is `fea-memory-budget`, a policy in the existing
+Python launcher, not another native C solver. It accepts actual Matrix Market
+input and requires an explicit algebraic operator class:
+
+```sh
+python3 examples/fea_quickstart/fea_auto.py A.mtx \
+  --policy fea-memory-budget --operator general --memory-mib 512 \
+  --timeout 120 --max-attempts 4
+```
+
+For general systems the order is low-memory BiCGSTAB/Jacobi, FGMRES/Jacobi,
+packed FP32 ILUTP, then ordinary ILUTP tiers. For caller-confirmed SPD
+systems it starts with CG/Jacobi, CG/SSOR, scalar AMG, optionally elasticity
+when a genuine geometry map is supplied. These are heuristic choices, not
+monotonic memory bounds. Each attempt is a fresh one-thread child and
+shares a cumulative time budget; only numerical failure can escalate.
+Allocation/unsupported/crash failures stop rather than trigger another
+attempt. Linux RLIMIT_AS caps child virtual address space, not RSS; it is
+not an aggregate physical-memory guarantee. Existing launcher defaults
+and exit codes are unchanged.
+
+Next: real FE matrix sequences. Compare with PETSc/hypre/Belos on identical
 operators, RHS and tolerances in a separate validation layer. No
 external solver comparison has yet been performed.

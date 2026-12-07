@@ -7,6 +7,9 @@ on:
       - 'examples/fea_vector_amg/fea_q1.h'
       - 'examples/fea_quickstart/fea_rbm.h'
       - 'examples/fea_quickstart/test_advanced.py'
+      - 'examples/fea_quickstart/fea_auto.py'
+      - 'examples/fea_quickstart/test_auto.py'
+      - 'examples/fea_quickstart/test_memory_budget.py'
       - 'examples/fea_quickstart/ADVANCED.md'
       - '.github/workflows/fea-advanced.yml'
   workflow_dispatch:
@@ -47,7 +50,14 @@ jobs:
           make -j2
           ./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude $CFLAGS -Wall -Wextra -Werror examples/fea_quickstart/fea_advanced.c src/liblis.la $LDFLAGS -lm -o examples/fea_quickstart/fea_advanced
       - name: Workflow regression
-        run: python3 examples/fea_quickstart/test_advanced.py
+        run: |
+          python3 examples/fea_quickstart/test_advanced.py
+          python3 examples/fea_quickstart/test_auto.py
+      - name: Real isolated memory policy smoke test
+        if: matrix.mode != 'sanitizer'
+        run: |
+          ./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude $CFLAGS -Wall -Wextra examples/fea_quickstart/fea_bench.c src/liblis.la $LDFLAGS -lm -o examples/fea_quickstart/fea_bench
+          python3 examples/fea_quickstart/test_memory_budget.py
       - name: Four-thread workflow regression
         if: matrix.mode == 'openmp'
         env:
