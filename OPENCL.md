@@ -1,78 +1,142 @@
-# Experimental OpenCL GPU support
+# Experimental native OpenCL GPU support
 
-Base: upstream LIS develop (2.1.26), commit 43c4466c175bcff4841440fcb24e3cc0d91c1e38.
+Base: upstream LIS develop 2.1.26, commit
+43c4466c175bcff4841440fcb24e3cc0d91c1e38. This branch is a draft,
+not a qualified release.
 
-Phase 5: a dependency-minimized OpenCL 3.1 (specification revision 3.1.2), solve-scoped, correctness-first CSR sparse matrix-vector multiplication (SpMV)
-backend for real double precision and 32-bit indices in non-MPI builds.
-Existing CPU behavior remains the default. OpenMP CPU fallback is unchanged.
+## Build: no OpenCL SDK or numerical libraries
 
-## Build and run (Linux)
-
-No OpenCL SDK, installed OpenCL development headers, linker import library,
-CLBlast, clBLAS, CUDA, or other numerical library is required to build LIS.
-Four original Khronos OpenCL headers are bundled in
-`src/matvec/opencl_headers/CL`, with their Apache-2.0 license, from
-https://github.com/KhronosGroup/OpenCL-Headers/tree/669be0b6da0d23988025586045d9514d5a893bcd.
-The host compiler must support C11 thread-local storage.
-The host API target is CL_TARGET_OPENCL_VERSION=310; 3.1.2 is a specification
-revision, not a kernel compiler language version.
-
-When offload is requested, LIS opens the system OpenCL runtime dynamically
-and resolves its functions without linking libOpenCL. It uses POSIX dlopen
-(libdl only where needed) or Windows LoadLibraryEx/GetProcAddress. A compatible
-vendor GPU driver/runtime with FP64 and source compilation is still necessary
-to actually run GPU work; without it LIS uses CPU. The default CPU-only build
-adds no dependencies. The optional GPU-enabled build can run on a CPU-only
-system with no OpenCL library installed. The Apple system framework can be
-loaded dynamically for its supported legacy language; Windows/macOS have not
-been validated in this prototype.
+The default CPU build is unchanged. For GPU support:
 
 ```sh
 sh reconfigure.sh
-./configure --enable-opencl
+./configure --enable-opencl --enable-omp
 make -j
 ```
 
-The generated Autotools files are not updated in this initial branch;
-run reconfigure.sh before using the new configure option.
+Four original Khronos OpenCL 3.1 headers and the Apache-2.0 license are
+bundled in src/matvec/opencl_headers, from
+https://github.com/KhronosGroup/OpenCL-Headers/tree/669be0b6da0d23988025586045d9514d5a893bcd.
+A C11 thread-local capable host compiler is required. LIS does not link
+libOpenCL and needs no SDK, installed development headers, CLBlast, clBLAS,
+CUDA, rocBLAS, or third-party numerical library. The system loader uses
+dlopen (libdl only where necessary) or Windows LoadLibraryEx/GetProcAddress.
+Actual GPU execution requires a compatible vendor driver/runtime and FP64
+source compilation. Missing runtime or device falls back to CPU. Windows
+and macOS loading have not been qualified.
 
-Enable offload explicitly when running an existing LIS application:
+Regenerate the Autotools files before configure. GPU-enabled builds
+currently support real FP64 and 32-bit indices. MPI is optional; the
+resident Krylov paths are non-MPI only.
+
+## Runtime selection
+
 ```sh
 export LIS_OPENCL=1
-export LIS_OPENCL_VERBOSE=1
-# Run your existing LIS executable or test command here.
-```
-
-Unset LIS_OPENCL or set it to 0 for normal CPU behavior.
-
-## Runtime version negotiation
-
-The backend ranks available FP64 GPUs by their highest supported OpenCL C
-language version, then by API version. OpenCL 3.x devices are queried using
-CL_DEVICE_OPENCL_C_ALL_VERSIONS; older devices use the legacy compiler
-version query. The preferred order is CL3.1, CL3.0, CL2.0, CL1.2.
-OpenCL 2.1/2.2 runtimes use CL2.0 when supported. Runtime API 2.0 or newer
-uses clCreateCommandQueueWithProperties; only OpenCL 1.2 uses the deprecated
-queue creation API.
-
-```sh
-# Default: prefer 3.1, allow older compatible GPU runtimes.
 export LIS_OPENCL_MIN_VERSION=auto
-# Strict: accept only API and compiler 3.1 or newer (supported language 3.1).
+export LIS_OPENCL_VERBOSE=1
+# Optional: require OpenCL API and OpenCL C 3.1
 export LIS_OPENCL_MIN_VERSION=3.1
 ```
 
-Other accepted minimums are 3.0, 2.0 and 1.2. An invalid minimum rejects
-offload. If the selected compiler fails to build the program, the backend
-falls back to CPU rather than silently retrying an older language or GPU.
-Verbose mode reports the selected API and compiler option and build failures.
-No compatible GPU, split CSR, non-square local layout or an OpenCL error
-causes transparent CPU fallback. A successful GPU result is staged on the
-host before replacing the output. Other matrix formats and transpose
-operations are unchanged. MPI, complex, long double and 64-bit index
-configurations are not supported by this initial OpenCL build option.
+CL_TARGET_OPENCL_VERSION=310 targets OpenCL API 3.1 (specification
+revision 3.1.2). Kernel compiler options are CL3.1, CL3.0, CL2.0, CL1.2.
+Default selects the highest supported compiler version on an available
+FP64 GPU, then API version. OpenCL 3.x compiler versions are queried
+explicitly; older runtimes use the legacy compiler-version query.
+Only the 1.2 API uses legacy queue creation. A build or runtime error
+falls back to CPU; an unsupported device is not silently accepted in
+strict mode.
 
-## Correctness and transfer-reuse regression
+LIS_OPENCL_DEVICE=auto is the default. Set an integer ordinal (zero-based
+among compatible devices in enumeration order) to select a specific GPU.
+LIS_OPENCL_DEVICE=local-rank reads OMPI_COMM_WORLD_LOCAL_RANK,
+MPI_LOCALRANKID, or SLURM_LOCALID. It does not modulo-wrap when ranks
+outnumber compatible devices; an invalid or unavailable ordinal falls
+back to CPU. These settings are per process, not per thread.
+
+## Native GPU primitives and resource ownership
+
+- FP64 CSR SpMV, COPY, SCALE, AXPY, DOT, stable NRM2 and Jacobi.
+- Multi-pass reductions keep intermediate partials on GPU; only final
+  scalars reach CPU. NRM2 uses hypot instead of naive squaring.
+- A solve-scoped thread-local context owns queues, compiled kernels,
+  buffers, reductions and optional preconditioner plans. Nested solves
+  restore the parent scope; all resources are released on return.
+- Generic SpMV reuses unchanged CSR arrays via exact host snapshots.
+  This costs additional host memory and comparisons; no borrowed mutable
+  CSR pointers are retained. The generic path transfers x and y each time.
+- Resident Krylov trials keep working vectors on device, with CPU
+  scalar recurrence and independent native CSR residual certification.
+  Host x and metadata are committed only after certification.
+  A failed or exhausted trial restarts the CPU method from the original
+  state, potentially repeating the full iteration budget.
+
+## Solver and preconditioner coverage
+
+```sh
+export LIS_OPENCL=1
+export LIS_OPENCL_CG=1
+export LIS_OPENCL_BICGSTAB=1
+export LIS_OPENCL_GMRES=1
+export LIS_OPENCL_VERBOSE=1
+```
+
+Use ordinary LIS options:
+```text
+-i cg       -p none   -scale none -print none -maxiter_noimp 0
+-i cg       -p jacobi -scale none -print none -maxiter_noimp 0
+-i bicgstab -p jacobi -scale none -print none -maxiter_noimp 0
+-i gmres    -p ilut   -scale none -print none -maxiter_noimp 0
+-i fgmres   -p mfamg  -scale none -print none -maxiter_noimp 0
+```
+
+| Path | Implemented experimental subset |
+| --- | --- |
+| CG/PCG | Identity/Jacobi, SPD assumed, positive reciprocal diagonal |
+| BiCGSTAB | Identity/Jacobi/eligible ILU/ILUT(P), deterministic shadow residual |
+| GMRES | Restarted Arnoldi basis, fixed native precon, restart <= 128 |
+| FGMRES | Stored preconditioned basis, fixed native precon or supported MFAMG V-cycle; no application stop hook |
+| Jacobi | Exact reciprocal diagonal from native LIS preconditioner |
+| ILU(k)/ILUT | Native FP64 scalar factors built on CPU, GPU dependency-level forward/backward triangular solves |
+| ILUTP | Ordered native FP64 factors, row/column permutations and equilibration on GPU |
+| MFAMG | Scalar aggregate CSR hierarchy, weighted Jacobi, GPU restriction/prolongation and smoothing, native dense coarse solve on CPU (<=64 unknowns) |
+| MPI | Host-staged ghost exchange and local CSR SpMV on GPU, per-process device selection; not resident distributed Krylov |
+
+The resident paths require unsplit square CSR, real FP64, 32-bit indices,
+one rank, NRM2 convergence, no scaling, no output/history or stagnation
+policy, no application monitor/convergence callbacks or nullspace handling.
+CG must be used only with SPD matrices. ILU/ILUT(P) is restricted to
+nonsymmetric Krylov methods and one OpenMP worker to preserve native
+triangular semantics. Packed FP16/FP32 factors, RAS, Schur, unsupported
+symbolic state, non-CSR formats and other modes stay on CPU. MFAMG adapter
+requires an assembled CSR hierarchy, scalar prolongation, uncompressed
+diagonal/prolongation, weighted Jacobi, dense terminal and no star/sparse
+terminal. Block/multivector/contact-specific unsupported variants and
+SA-AMG remain native CPU paths. MFAMG setup and dense coarse solve stay CPU.
+
+Ordinary initial and final residual certification remain on CPU for
+explicit resident solver modes. The verbose "resident METHOD certified"
+message distinguishes actual OpenCL completion from a CPU fallback.
+Passing a native integration test alone does not establish GPU execution.
+
+## MPI and multiple devices
+
+```sh
+./configure --enable-mpi --enable-opencl
+make -j
+LIS_OPENCL=1 LIS_OPENCL_DEVICE=local-rank mpirun -n 2 ./test/test_opencl_mpi
+```
+
+For two physical GPUs on one node, local rank 0/1 can use compatible
+device 0/1 respectively. The MPI test uses a four-row matrix with remote
+column dependencies. Existing LIS MPI exchanges occur on host; local
+input buffers include ghost columns, output contains owned rows only.
+No new MPI collective is introduced. Distributed scalar reductions and
+all other algorithms remain native CPU. A single process does not yet
+partition one solve across multiple GPUs.
+
+## Validation
 
 ```sh
 cc -std=c11 -O2 -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o test_opencl_csr
@@ -80,103 +144,57 @@ cc -std=c11 -O2 -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o t
 ./test_opencl_csr
 ```
 
-Exit 0 = success; 1 = failure; 77 = no suitable GPU. The test is also registered in the optional OpenCL build's make check suite. It checks language version policy even without a GPU, plus actual selected version, reuse, changes to values/indices/row offsets, buffer resizing, and device BLAS on a GPU.
-On platforms where dlopen is part of libc, omit -ldl if necessary.
-The test checks the fallback contract when the loader or a GPU is missing,
-and the policy-only mode returns success without requiring any runtime.
-The smoke test explicitly checks offload rather than silently
-accepting CPU fallback. Also compare complete LIS solver residuals and
-iteration counts with LIS_OPENCL unset and set to 1 before production use.
-
-## Resource lifetime and matrix residency
-
-Each standard solve kernel call (including the FGMRES stop-hook path) owns
-a thread-local scope. Nested solves get independent scopes and restore their
-parent scope at exit. The first supported SpMV initializes the device context,
-command queue, program and kernel. All resources are released on return,
-including error returns. No public LIS structure or ABI was changed.
-
-The five device buffers (CSR row offsets, indices, values, input and output)
-are reused when their byte sizes match. Exact host snapshots of the three CSR
-arrays detect changes even if the application edits the same memory in place;
-only modified arrays are uploaded again. Input vectors are uploaded and
-results downloaded on every call. An OpenCL failure releases the resources and
-disables further offload in that solve, leaving the CPU path available.
-Calls outside a solver scope use a temporary state.
-
-## Native device-resident FP64 BLAS
-
-Private kernels are compiled from the same embedded OpenCL C source as CSR
-SpMV. COPY, SCALE and AXPY enqueue operations on caller-owned device vectors.
-DOT and NRM2 use a portable multi-pass work-group reduction with reusable
-scratch buffers; intermediate partials stay on GPU and only the final scalar
-is read. NRM2 combines values with hypot to avoid the overflow/underflow
-of naive sum-of-squares. Device-to-device SpMV accepts the uploaded CSR
-matrix and distinct device vectors, without intermediate host transfers.
-The experimental resident CG path owns device vectors and discards a failed
-trial before resuming the CPU solver. Other Krylov loops are unchanged.
-
-Tests cover a non-power-of-two length, chained vector operations, extreme
-norms, resident SpMV/DOT, invalid inputs and the empty reduction.
-
-## Experimental GPU-resident CG
-
-Enable explicitly:
-```sh
-export LIS_OPENCL=1
-export LIS_OPENCL_CG=1
-export LIS_OPENCL_MIN_VERSION=3.1
-export LIS_OPENCL_VERBOSE=1
-# LIS solver options: -i cg -p none -scale none -print none -maxiter_noimp 0
-```
-
-The standard CG path accepts this option for serial, real FP64, unsplit
-square CSR, 32-bit indices, identity preconditioner, NRM2 convergence,
-no scaling, no output/history, no stagnation limit, and no application
-monitor/convergence callbacks or nullspace handling. The matrix must be
-SPD as for ordinary CG; the backend does not prove SPD.
-
-Native LIS initial residual and tolerance handling remain in place. The
-matrix and four working vectors (x,r,p,q) stay on GPU during the trial.
-Only reduction scalars cross to CPU per iteration; scalar alpha/beta and
-iteration control are on CPU. The candidate solution is read once on
-convergence and independently certified with host CSR arithmetic and
-the LIS residual normalization. Only a certified result updates x and
-solver metadata. Ordinary LIS final residual certification still runs.
-A rejected GPU trial (including exhaustion of its iteration budget or
-numerical breakdown) discards GPU resources and restarts the existing
-CPU CG loop from the unchanged initial state. This may repeat up to the
-entire iteration budget. Explicit CG mode keeps native initial/final
-SpMV and ineligible/rejected CG loops on CPU. Other solvers keep the
-previous generic SpMV offload behavior.
-
-The standalone GPU test now covers an SPD warm start, certified solution
-and transactional iteration-limit rejection. The native integration test
-is registered in make check; run it explicitly with GPU mode and diagnostics:
+Omit -ldl where not needed. Exit 77 means no suitable device/runtime;
+the no-device fallback contract is checked. Tests cover language selection,
+matrix mutation/reuse/resize, ghost columns, vector BLAS and stable norms,
+transactional resident CG/PCG/BiCGSTAB/GMRES, ILU level solve and ordered
+factor mapping, and a scalar two-level MFAMG cycle against CPU arithmetic.
 
 ```sh
-LIS_OPENCL=0 ./test/test_opencl_cg
-LIS_OPENCL=1 LIS_OPENCL_CG=1 LIS_OPENCL_VERBOSE=1 ./test/test_opencl_cg
+OMP_NUM_THREADS=1 LIS_OPENCL=0 ./test/test_opencl_cg
+OMP_NUM_THREADS=1 LIS_OPENCL=1 LIS_OPENCL_CG=1 LIS_OPENCL_BICGSTAB=1 \
+  LIS_OPENCL_GMRES=1 LIS_OPENCL_VERBOSE=1 ./test/test_opencl_cg
 ```
 
-A successful GPU trial prints `resident CG certified`; a passing solution
-alone does not prove GPU execution because fallback is intentional.
-The GPU path is experimental
-and not yet qualified on physical GPU hardware.
+The native integration test exercises 17 solver/preconditioner combinations.
+The OpenCL native validation workflow includes CPU-only and no-SDK builds,
+readelf dependency inspection, a software OpenCL runtime (PoCL) for actual
+kernel execution, and a two-rank MPI ghost-column test. PoCL and MPI
+packages are CI-only for the relevant jobs, not production GPU dependencies.
+LIS_OPENCL_TEST_CPU_DEVICE is an isolated CI build flag, never enabled in
+production. Software execution is not a GPU performance benchmark.
 
-## Known limitations and next phases
+## Benchmark on exported CalculiX matrices
 
-- Bytewise CSR comparisons cost host memory bandwidth and require an
-  additional host copy of the matrix. This is a safe baseline, not a
-  zero-overhead matrix generation cache. Do not mutate arrays concurrently
-  with SpMV.
-- Reuse lasts for one solve kernel invocation, not across independent solves.
-  Other existing LIS solver loops remain host-authoritative; resident CG is
-  an explicit opt-in path with restricted eligibility.
-- The highest supported compiler version is preferred; ties use the API version
-  and then enumeration order. Explicit device selection, SPIR-V, subgroups
-  and command-buffer optimizations are not yet implemented.
-- Next: GPU Jacobi/PCG, BiCGSTAB, native integration tests and performance
-  benchmarks. Support residual history and additional convergence modes only
-  after their CPU semantics are covered.
-- Do not use this experimental backend for production without validation.
+The native benchmark accepts Matrix Market matrix and RHS files, or
+"known" to construct b=A*ones. Use identical input and tolerances:
+
+```sh
+OMP_NUM_THREADS=1 LIS_OPENCL=0 \
+  ./test/bench_opencl_native K.mtx f.mtx cg jacobi 1e-10 > cpu.csv
+OMP_NUM_THREADS=1 LIS_OPENCL=1 LIS_OPENCL_CG=1 LIS_OPENCL_VERBOSE=1 \
+  ./test/bench_opencl_native K.mtx f.mtx cg jacobi 1e-10 > gpu.csv 2> gpu.log
+```
+
+The CSV records requested mode, dimensions, solver status, iteration
+count, relative residual, wall and LIS timing. Check gpu.log for actual
+resident completion. Run multiple independent samples, record GPU model,
+driver, FP64 capability, thread count and matrix structure, and compare
+against both single-worker and tuned OpenMP CPU baselines. Do not compare
+fallback runs as GPU timing. Actual CalculiX integration and hardware
+benchmark results are not supplied by this draft.
+
+## Open qualification gates
+
+- Full host compilation and CI results must be checked on the current head.
+- Physical AMD/NVIDIA/Intel GPU validation including OpenCL C 3.1 and
+  independent residual comparisons; no speedup is claimed.
+- Broader LIS semantics (history, custom convergence, scaling, nullspace,
+  mixed precision, block formats and non-CSR paths).
+- Complete MFAMG/AMG variants and packed or parallel ILUTP, distributed
+  resident Krylov and single-process multi-GPU scheduling.
+- Optional subgroup reductions, SPIR-V and command buffers only when
+  runtime support and measured benefit justify them; no additional
+  mandatory toolchain or library.
+- Integration with actual CalculiX exports, realistic scale and repeatable
+  performance/memory benchmarks, code review and release qualification.
