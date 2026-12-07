@@ -112,6 +112,8 @@ void lis_opencl_solve_end(void *token)
 
 #ifndef USE_MPI /* Fully resident Krylov is serial only. */
 extern int lis_opencl_mfamg_export(LIS_SOLVER,lis_opencl_mfamg_view *);
+extern int lis_opencl_half_ilu_export(LIS_PRECON,uint16_t ***,uint16_t ***,
+                                      const int16_t **,const int16_t **);
 static int lis_opencl_krylov_requested(int method)
 {
     const char *enabled = getenv(method == 0 ? "LIS_OPENCL_CG" :
@@ -171,6 +173,9 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     if (state->disabled) return 0;
     if (ilu) {
         LIS_PRECON pc=solver->precon;
+        uint16_t **hl=NULL,**hu=NULL;
+        const int16_t *sl=NULL,*su=NULL;
+        int fp32=!!(pc->ilutp_fp32_l || pc->ilutp_fp32_u);
 #ifdef _OPENMP
         /* Preserve the native serial triangular semantics. */
         if (omp_get_max_threads()!=1) return 0;
@@ -178,14 +183,18 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
         if (!pc->L || !pc->U || !pc->D || pc->L->n!=A->n ||
             pc->U->n!=A->n || pc->D->n!=A->n ||
             pc->L->bs!=1 || pc->U->bs!=1 ||
-            pc->half || pc->ilut_ras || pc->ilutp_fp32_l || pc->ilutp_fp32_u ||
+            pc->ilut_ras ||
+            (fp32 && (!pc->ilutp_fp32_l || !pc->ilutp_fp32_u || !pc->ilut_perm || pc->half)) ||
+            (pc->half && pc->ilutp_colperm && pc->ilutp_symbolic_factor) ||
             pc->ilut_apply_active || solver->ilut_schur ||
             (pc->ilutp_symbolic_factor && !pc->ilutp_symbolic_valid))
             return 0;
-        if (!lis_opencl_ilu_setup(state,A->n,
+        if (pc->half && !lis_opencl_half_ilu_export(pc,&hl,&hu,&sl,&su)) return 0;
+        if (!lis_opencl_ilu_setup_packed(state,A->n,
             pc->L->nnz,pc->L->index,pc->L->value,
             pc->U->nnz,pc->U->index,pc->U->value,pc->D->value,
-            pc->ilut_perm,pc->ilutp_colperm,pc->ilut_row_scale,pc->ilut_col_scale)) {
+            pc->ilut_perm,pc->ilutp_colperm,pc->ilut_row_scale,pc->ilut_col_scale,
+            pc->ilutp_fp32_l,pc->ilutp_fp32_u,hl,hu,sl,su)) {
             lis_opencl_state_destroy(state);
             state->disabled=1;
             return 0;
