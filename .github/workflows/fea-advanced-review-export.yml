@@ -1,0 +1,64 @@
+name: Export advanced FEA review bundle
+on:
+  push:
+    branches: [review/fea-advanced-diffs]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+      - name: Export pinned full-index patches and check apply
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p review/patches review/context
+          out="$PWD/review"
+          core=708663b0c88aab219d94ff1789e4b44523a3f5af
+          p1=ca583a0a44c2e434454eb7dc0388dbbb33d21699
+          p2=e6196494d9289931560e13a33088d167a707dbef
+          arc=200936ca9a8713329d79b3471cf81f829058e1f0
+          krylov=3c5619ebce3717df5417ad906ad84ffc7a7e3cdc
+          amg=92112ec7f618f12fad7612e092e5c3eaa7f95c84
+          verify() {
+            local name="$1" from="$2" to="$3" work
+            git diff --binary --full-index "$from" "$to" > "$out/patches/$name.diff"
+            git diff --stat "$from" "$to" > "$out/patches/$name.stat.txt"
+            git diff --check "$from" "$to" 
+            work="$(mktemp -d)"
+            git worktree add --detach "$work" "$from"
+            git -C "$work" apply --check "$out/patches/$name.diff"
+            git -C "$work" apply --index "$out/patches/$name.diff"
+            test "$(git -C "$work" write-tree)" = "$(git rev-parse "$to^{tree}")"
+            git worktree remove --force "$work"
+            printf '%s %s %s APPLY_AND_TREE_MATCH PASS\n' "$name" "$from" "$to" | tee -a "$out/apply-checks.txt"
+          }
+          verify 01-advanced-p1 "$core" "$p1"
+          verify 02-multiphysics-p2-including-arc-v1 "$p1" "$p2"
+          verify 03-arc-length-scalable "$p2" "$arc"
+          verify 04-reference-petsc-belos "$p1" "$krylov"
+          verify 05-reference-vector-amg "$p2" "$amg"
+          verify all-profiles-combined "$core" "$arc"
+          # Verify the primary series sequentially, not only in isolation.
+          work="$(mktemp -d)"
+          git worktree add --detach "$work" "$core"
+          for name in 01-advanced-p1 02-multiphysics-p2-including-arc-v1 03-arc-length-scalable; do
+            git -C "$work" apply --index "$out/patches/$name.diff"
+          done
+          test "$(git -C "$work" write-tree)" = "$(git rev-parse "$arc^{tree}")"
+          git worktree remove --force "$work"
+          echo 'SEQUENTIAL 01+02+03 TREE_MATCH PASS' | tee -a "$out/apply-checks.txt"
+          # Focused sources for context (not a second set of patches).
+          git archive "$arc" examples/fea_quickstart examples/fea_vector_amg include/lis.h include/lis_precon.h src/solver/lis_solver_gmres.c src/solver/lis_solver_fgcrodr.c src/solver/lis_solver.c src/precon/lis_precon_kkt.inc src/precon/lis_precon_mfamg.c src/matrix/lis_matrix_csr.c | tar -x -C "$out/context"
+          git archive "$krylov" examples/fea_reference | tar -x -C "$out/context"
+          git archive "$amg" examples/fea_amg_reference | tar -x -C "$out/context"
+          (cd "$out"; find . -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS.txt.tmp; sed '/SHA256SUMS.txt.tmp$/d' SHA256SUMS.txt.tmp > SHA256SUMS.txt; rm SHA256SUMS.txt.tmp)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fea-advanced-review-diffs
+          path: review/
+          retention-days: 30
