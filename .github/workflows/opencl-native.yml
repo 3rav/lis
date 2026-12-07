@@ -21,8 +21,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Regenerate and build without OpenCL SDK
         run: |
-          autoreconf -fi
-          ./configure --enable-opencl --enable-omp --disable-shared
+          sh configure-opencl.sh --enable-omp --disable-shared
           make -C src -j2
       - name: Build native tests without linking OpenCL
         run: |
@@ -45,6 +44,7 @@ jobs:
           rc=0; /tmp/opencl-csr || rc=$?
           test "$rc" = 77
           /tmp/opencl-cg
+          if /tmp/opencl-cg --require-resident; then echo 'FAIL: missing runtime passed strict test'; exit 1; fi
   kernel-runtime:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -56,8 +56,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends pocl-opencl-icd
       - name: Build with test-only CPU device selection
         run: |
-          autoreconf -fi
-          CPPFLAGS=-DLIS_OPENCL_TEST_CPU_DEVICE ./configure --enable-opencl --enable-omp --enable-half --disable-shared
+          CPPFLAGS=-DLIS_OPENCL_TEST_CPU_DEVICE sh configure-opencl.sh --enable-omp --enable-half --disable-shared
           make -C src -j2
           cc -std=c11 -O2 -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/opencl-csr
           cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/test_opencl_cg.c src/.libs/liblis.a -ldl -lm -o /tmp/opencl-cg
@@ -72,7 +71,8 @@ jobs:
           OMP_NUM_THREADS: "1"
         run: |
           /tmp/opencl-csr
-          /tmp/opencl-cg > /tmp/opencl-cg.log 2>&1 || { cat /tmp/opencl-cg.log; exit 1; }
+          if LIS_OPENCL=0 /tmp/opencl-cg --require-resident; then echo 'FAIL: disabled backend passed strict test'; exit 1; fi
+          /tmp/opencl-cg --require-resident > /tmp/opencl-cg.log 2>&1 || { cat /tmp/opencl-cg.log; exit 1; }
           cat /tmp/opencl-cg.log
           test "$(grep -c 'resident CG certified' /tmp/opencl-cg.log)" = 2
           test "$(grep -c 'resident BiCGSTAB certified' /tmp/opencl-cg.log)" = 7
@@ -106,7 +106,7 @@ jobs:
           LIS_OPENCL_VERBOSE: "1"
           OMP_NUM_THREADS: "1"
         run: |
-          /tmp/opencl-cg > /tmp/opencl-group.log 2>&1 || { cat /tmp/opencl-group.log; exit 1; }
+          /tmp/opencl-cg --require-resident > /tmp/opencl-group.log 2>&1 || { cat /tmp/opencl-group.log; exit 1; }
           cat /tmp/opencl-group.log
           test "$(grep -c 'resident .* certified' /tmp/opencl-group.log)" = 23
           test "$(grep -Ec 'SpMV launches scalar=0 group=[1-9][0-9]*' /tmp/opencl-group.log)" = 23
@@ -123,7 +123,7 @@ jobs:
           LIS_OPENCL_VERBOSE: "1"
           OMP_NUM_THREADS: "1"
         run: |
-          /tmp/opencl-cg > /tmp/opencl-subgroup.log 2>&1 || { cat /tmp/opencl-subgroup.log; exit 1; }
+          /tmp/opencl-cg --require-resident > /tmp/opencl-subgroup.log 2>&1 || { cat /tmp/opencl-subgroup.log; exit 1; }
           cat /tmp/opencl-subgroup.log
           test "$(grep -c 'resident .* certified' /tmp/opencl-subgroup.log)" = 23
           grep -E 'subgroup reductions dot=[0-9]+ pair=[0-9]+ fallback=[0-9]+' /tmp/opencl-subgroup.log
@@ -142,7 +142,7 @@ jobs:
           cat /tmp/opencl-command.log
           grep -E 'PASS: actual MFAMG command-buffer replay|SKIP: command-buffer 1.0 unavailable' /tmp/opencl-command.log
           grep -E 'PASS: actual ILU command-buffer replay|SKIP: ILU command-buffer 1.0 unavailable' /tmp/opencl-command.log
-          /tmp/opencl-cg > /tmp/opencl-ilu-command.log 2>&1 || { cat /tmp/opencl-ilu-command.log; exit 1; }
+          /tmp/opencl-cg --require-resident > /tmp/opencl-ilu-command.log 2>&1 || { cat /tmp/opencl-ilu-command.log; exit 1; }
           cat /tmp/opencl-ilu-command.log
           test "$(grep -c 'resident .* certified' /tmp/opencl-ilu-command.log)" = 23
           grep -E 'ILU command buffer records=[0-9]+ replays=[0-9]+ kernels=[0-9]+ fallback=[0-9]+ busy=[0-9]+' /tmp/opencl-ilu-command.log
@@ -157,7 +157,7 @@ jobs:
           OMP_NUM_THREADS: "1"
         run: |
           printf 'invalid module' >/tmp/bad.lisspv
-          LIS_OPENCL_SPIRV=/tmp/bad.lisspv /tmp/opencl-cg > /tmp/il-fallback.log 2>&1 || { cat /tmp/il-fallback.log; exit 1; }
+          LIS_OPENCL_SPIRV=/tmp/bad.lisspv /tmp/opencl-cg --require-resident > /tmp/il-fallback.log 2>&1 || { cat /tmp/il-fallback.log; exit 1; }
           cat /tmp/il-fallback.log
           test "$(grep -c 'resident .* certified' /tmp/il-fallback.log)" = 23
           grep -q 'SPIR-V unavailable or rejected; building source' /tmp/il-fallback.log
@@ -190,8 +190,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends libopenmpi-dev openmpi-bin pocl-opencl-icd
       - name: Build native MPI local CSR path
         run: |
-          autoreconf -fi
-          CC=mpicc CPPFLAGS=-DLIS_OPENCL_TEST_CPU_DEVICE ./configure --enable-mpi --enable-opencl --disable-shared
+          CC=mpicc CPPFLAGS=-DLIS_OPENCL_TEST_CPU_DEVICE sh configure-opencl.sh --enable-mpi --disable-shared
           make -C src -j2
           mpicc -std=c11 -O2 -Iinclude -DHAVE_CONFIG_H test/test_opencl_mpi.c src/.libs/liblis.a -ldl -lm -o /tmp/opencl-mpi
       - name: Compare CPU and actual two-rank OpenCL ghost SpMV
