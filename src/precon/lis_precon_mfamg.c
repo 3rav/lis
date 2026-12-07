@@ -15652,7 +15652,8 @@ int lis_opencl_mfamg_export(LIS_SOLVER solver,lis_opencl_mfamg_view *v)
         if(k==s->nlevels-1) return l->n==s->coarse_n;
         if(l->A->matrix_type!=LIS_MATRIX_CSR || l->A->is_splited ||
            l->A->n!=l->n || l->A->np!=l->n ||
-           l->smoother_type!=LIS_MFAMG_SMOOTHER_WEIGHTED_JACOBI ||
+           (l->smoother_type!=LIS_MFAMG_SMOOTHER_WEIGHTED_JACOBI &&
+            l->smoother_type!=LIS_MFAMG_SMOOTHER_BLOCK_JACOBI) ||
            !l->aggregate || (!l->prolong && !l->prolong_half) ||
            (!l->diagonal_half && (!l->diagonal || l->diagonal->n!=l->n || !l->diagonal->value))) return 0;
         a->nc=l->nc;a->nnz=l->A->nnz;a->ptr=l->A->ptr;
@@ -15662,6 +15663,11 @@ int lis_opencl_mfamg_export(LIS_SOLVER solver,lis_opencl_mfamg_view *v)
         a->aggregate_count=l->aggregate_count;a->aggregate_rank=l->aggregate_rank;
         a->aggregate_offset=l->aggregate_offset;a->prolong_row_ptr=l->prolong_row_ptr;
         a->prolong_half=l->prolong_half;a->diagonal_half=l->diagonal_half;
+        if(l->smoother_type==LIS_MFAMG_SMOOTHER_BLOCK_JACOBI) {
+            a->block_size=l->block_size;a->block_count=l->block_count;
+            a->block_lu=l->block_lu;a->block_lu_half=l->block_lu_half;
+            a->block_pivots=l->block_pivots;a->block_valid=l->block_valid;
+        }
     }
     return 0;
 }
