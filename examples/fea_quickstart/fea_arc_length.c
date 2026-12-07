@@ -62,12 +62,12 @@ static double first_fold(const struct config *c)
 }
 static void force(const double *z,double *f,const struct config *c)
 {
-    int i,n=c->n;double v;
-    f[0]=(array_model(c)?cell_load(c,0,z[0]):load_curve(c,z[0]))-pattern(c,0)*z[n];
+    int i,n=c->n;double v;long double master=(array_model(c)?cell_load(c,0,z[0]):load_curve(c,z[0]))-pattern(c,0)*z[n];
     for(i=1;i<n;i++){
-        v=spring(c,i)*(z[i]-z[0]);f[0]-=v;
+        v=spring(c,i)*(z[i]-z[0]);master-=v;
         f[i]=v+(array_model(c)?cell_load(c,i,z[i])-pattern(c,i)*z[n]:0);
     }
+    f[0]=(double)master;
 }
 static void close_work(struct work *w)
 {
@@ -141,11 +141,12 @@ static LIS_INT pc_apply(LIS_INT direction,LIS_VECTOR v,LIS_VECTOR z,void *arg)
 }
 static void fill_tangent(LIS_MATRIX A,const struct config *c,const double *z,const double *normal,double factor)
 {
-    int i,n=c->n,k=0;double d=array_model(c)?cell_tangent(c,0,z[0]):load_tangent(c,z[0]);
+    int i,n=c->n,k=0;long double d=array_model(c)?cell_tangent(c,0,z[0]):load_tangent(c,z[0]);
+    double scale0=array_model(c)?1.0/n:1;
     for(i=1;i<n;i++)d+=spring(c,i);
-    A->value[k++]=d;
-    for(i=1;i<n;i++)A->value[k++]=-spring(c,i);
-    A->value[k++]=-pattern(c,0);
+    A->value[k++]=(double)(d*scale0);
+    for(i=1;i<n;i++)A->value[k++]=-spring(c,i)*scale0;
+    A->value[k++]=-pattern(c,0)*scale0;
     for(i=1;i<n;i++){
         A->value[k++]=-spring(c,i);
         A->value[k++]=spring(c,i)+(array_model(c)?cell_tangent(c,i,z[i]):0);
@@ -183,7 +184,8 @@ static double tangent_certificate(LIS_MATRIX A,const struct config *c,const doub
     force(plus,fp,c);force(minus,fm,c);
     for(i=0;i<n;i++){
         long double p=0;for(k=A->ptr[i];k<A->ptr[i+1];k++){j=A->index[k];p+=(long double)A->value[k]*(0.3+sin(0.37*j));}
-        d=(fp[i]-fm[i])/(2*h);err=hypot(err,(double)p-d);ref=hypot(ref,d);
+        d=(fp[i]-fm[i])/(2*h);if(i==0&&array_model(c))d/=n;
+        err=hypot(err,(double)p-d);ref=hypot(ref,d);
     }
     return err/fmax(1,ref);
 }
@@ -199,6 +201,7 @@ static LIS_INT bordered(struct work *w,const struct config *c,const double *z,
     fill_tangent(A,c,z,normal,factor);
     TRY(lis_matrix_mark_values_changed(A));
     for(i=0;i<=n;i++)w->b->value[i]=rhs[i];
+    if(array_model(c))w->b->value[0]/=n;
     TRY(lis_vector_set_all(0,w->x));
     w->calls++;
     if(array_model(c)||c->precon){
@@ -208,7 +211,7 @@ static LIS_INT bordered(struct work *w,const struct config *c,const double *z,
         }
         rc=lis_solve_block_fgmres(A,1,b,x,c->maxiter,30,1e-12,c->precon?pc_apply:NULL,c->precon?&pc:NULL,&it,&batches,rel);
         if(it>0)*iterations+=it;
-        if(rc)goto done;
+        if(rc){fprintf(stderr,"ARC_LINEAR_FAILURE directions=%d residual=%.12g code=%d\n",(int)it,(double)rel[0],(int)rc);goto done;}
     }else{
         rc=lis_solve(A,w->b,w->x,w->s);
         if(rc!=LIS_SUCCESS&&rc!=LIS_MAXITER&&rc!=LIS_BREAKDOWN)goto done;
@@ -221,9 +224,9 @@ static LIS_INT bordered(struct work *w,const struct config *c,const double *z,
         delta[i]=w->x->value[i];if(!isfinite(delta[i])){rc=LIS_BREAKDOWN;goto done;}
     }
     for(i=0;i<=n;i++){
-        long double r=rhs[i];
+        long double r=w->b->value[i];
         for(j=A->ptr[i];j<A->ptr[i+1];j++)r-=(long double)A->value[j]*delta[A->index[j]];
-        rn=hypot(rn,(double)r);bn=hypot(bn,rhs[i]);
+        rn=hypot(rn,(double)r);bn=hypot(bn,w->b->value[i]);
     }
     rn=bn>0?rn/bn:rn;
     if(!isfinite(rn)||rn>1e-10){rc=LIS_MAXITER;goto done;}

@@ -97,3 +97,11 @@ fea_arc_length arc-length --model truss-array --precon arrowhead \
 fea_arc_length arc-length --model truss-array-imperfect --precon arrowhead \
   --size 256 --steps 24 --ds 0.06 --max-ds 0.08
 ```
+
+For array models the master equation is divided by n in both the tangent
+and the linear RHS. This equivalent left scaling avoids loss of precision
+from cancellation of O(n) master coefficients at the fold. The independent
+linear certificate and tangent directional check use that same row scaling;
+nonlinear equilibrium and the independently assembled axial-force certificate
+remain on the unscaled physical equations. Master sums use long-double
+accumulation. No acceptance tolerances are relaxed.
