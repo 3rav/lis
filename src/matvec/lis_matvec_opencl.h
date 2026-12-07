@@ -76,6 +76,24 @@ static const char lis_opencl_csr_source[] =
     "                         __global const double *r, __global double *z) {\n"
     "    size_t i = get_global_id(0);\n"
     "    if (i < (size_t)n) z[i] = d[i] * r[i];\n"
+    "}\n"
+    "/* One kernel launch per independent triangular dependency level. */\n"
+    "__kernel void lis_ilu_level(const int first, const int upper,\n"
+    "   __global const int *order, __global const int *ptr,\n"
+    "   __global const int *idx, __global const double *val,\n"
+    "   __global const double *d, __global double *x) {\n"
+    "    int i=order[(size_t)first+get_global_id(0)];\n"
+    "    double t=x[i];\n"
+    "    for(int j=ptr[i];j<ptr[i+1];++j) t-=val[j]*x[idx[j]];\n"
+    "    x[i]=upper?d[i]*t:t;\n"
+    "}\n"
+    "__kernel void lis_ilu_map(const int n,const int scatter,\n"
+    "    __global const int *map,__global const double *scale,\n"
+    "    __global const double *x,__global double *y) {\n"
+    "    size_t i=get_global_id(0);\n"
+    "    if(i>=(size_t)n) return;\n"
+    "    if(scatter) y[map[i]]=scale[i]*x[i];\n"
+    "    else y[i]=scale[i]*x[map[i]];\n"
     "}\n";
 
 /* Language versions are not inferred from the runtime's version string.
@@ -274,12 +292,25 @@ done:
     return selected;
 }
 
+typedef struct {
+    cl_mem ptr,idx,val,order;
+    int *offset;
+    int levels;
+} lis_opencl_tri;
+typedef struct {
+    lis_opencl_tri tri[2];
+    cl_mem diag, in_map, out_map, in_scale, out_scale, work;
+    cl_kernel level, map;
+    int n, ready;
+} lis_opencl_ilu;
+
 /* Zero-initialize before first use; destroy once at end of the scope.
  * Each state belongs to one calling thread. No borrowed host pointers are
  * retained: byte-for-byte snapshots allow safe reuse even with mutable CSR.
  */
 typedef struct {
     lis_cl_api cl;
+    lis_opencl_ilu ilu;
     cl_device_id device;
     cl_context context;
     cl_command_queue queue;
@@ -298,10 +329,34 @@ typedef struct {
     size_t matrix_uploads;
 } lis_opencl_state;
 
+static void lis_opencl_ilu_destroy(lis_opencl_state *s)
+{
+    lis_opencl_ilu *p=&s->ilu;
+    int k;
+    for(k=0;k<2;++k) {
+        lis_opencl_tri *t=&p->tri[k];
+        if(t->ptr) s->cl.clReleaseMemObject(t->ptr);
+        if(t->idx) s->cl.clReleaseMemObject(t->idx);
+        if(t->val) s->cl.clReleaseMemObject(t->val);
+        if(t->order) s->cl.clReleaseMemObject(t->order);
+        free(t->offset);
+    }
+    if(p->diag) s->cl.clReleaseMemObject(p->diag);
+    if(p->in_map) s->cl.clReleaseMemObject(p->in_map);
+    if(p->out_map) s->cl.clReleaseMemObject(p->out_map);
+    if(p->in_scale) s->cl.clReleaseMemObject(p->in_scale);
+    if(p->out_scale) s->cl.clReleaseMemObject(p->out_scale);
+    if(p->work) s->cl.clReleaseMemObject(p->work);
+    if(p->level) s->cl.clReleaseKernel(p->level);
+    if(p->map) s->cl.clReleaseKernel(p->map);
+    memset(p,0,sizeof(*p));
+}
+
 static void lis_opencl_state_destroy(lis_opencl_state *s)
 {
     int i;
     if (s->queue) s->cl.clFinish(s->queue);
+    lis_opencl_ilu_destroy(s);
     for (i = 0; i < 5; ++i)
         if (s->buffers[i]) s->cl.clReleaseMemObject(s->buffers[i]);
     for (i = 0; i < 2; ++i)
@@ -662,6 +717,186 @@ static inline int lis_opencl_vec_nrm2(lis_opencl_state *s, int n, cl_mem x,
 {
     return lis_opencl_vec_reduce(s, n, 1, x, x, result);
 }
+static inline cl_mem lis_opencl_const_buffer(lis_opencl_state *s,
+                                              size_t bytes,const void *data)
+{
+    cl_int err;
+    cl_mem b=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,
+                                  bytes,(void *)data,&err);
+    if(err==CL_SUCCESS && b) return b;
+    if(b) s->cl.clReleaseMemObject(b);
+    return NULL;
+}
+
+/* Flatten a native triangular factor and construct an exact level schedule.
+ * A row reads only already completed levels. No atomics or spin-wait.
+ */
+static inline int lis_opencl_tri_setup(lis_opencl_state *s,lis_opencl_tri *t,
+    int n,const int *count,int *const *index,double *const *value,int upper)
+{
+    int *ptr=NULL,*idx=NULL,*order=NULL,*level=NULL,*next=NULL;
+    double *val=NULL;
+    int i,j,k,col,nnz=0,maxlevel=0,ok=0;
+    size_t ni=(size_t)n*sizeof(int);
+    if(!count || !index || !value) return 0;
+    ptr=malloc(ni+sizeof(int));
+    level=malloc(ni);
+    order=malloc(ni);
+    next=calloc((size_t)n,sizeof(int));
+    if(!ptr || !level || !order || !next) goto done;
+    ptr[0]=0;
+    for(i=0;i<n;++i) {
+        if(count[i]<0 || count[i]>INT_MAX-nnz ||
+           (count[i] && (!index[i] || !value[i]))) goto done;
+        nnz+=count[i]; ptr[i+1]=nnz;
+    }
+    if((size_t)nnz>(size_t)-1/sizeof(double) ||
+       (size_t)nnz>(size_t)-1/sizeof(int)) goto done;
+    idx=malloc((size_t)(nnz?nnz:1)*sizeof(int));
+    val=malloc((size_t)(nnz?nnz:1)*sizeof(double));
+    if(!idx || !val) goto done;
+    if(!nnz) { idx[0]=0; val[0]=0; }
+    for(k=0;k<n;++k) {
+        i=upper?n-1-k:k;
+        level[i]=0;
+        for(j=0;j<count[i];++j) {
+            col=index[i][j];
+            if(col<0 || col>=n || (upper?col<=i:col>=i) ||
+               !isfinite(value[i][j])) goto done;
+            if(level[i]<=level[col]) level[i]=level[col]+1;
+            idx[ptr[i]+j]=col; val[ptr[i]+j]=value[i][j];
+        }
+        if(maxlevel<level[i]) maxlevel=level[i];
+        ++next[level[i]];
+    }
+    t->levels=maxlevel+1;
+    t->offset=malloc(((size_t)t->levels+1)*sizeof(int));
+    if(!t->offset) goto done;
+    t->offset[0]=0;
+    for(i=0;i<t->levels;++i) {
+        t->offset[i+1]=t->offset[i]+next[i];
+        next[i]=t->offset[i];
+    }
+    for(i=0;i<n;++i) order[next[level[i]]++]=i;
+    t->ptr=lis_opencl_const_buffer(s,ni+sizeof(int),ptr);
+    t->idx=lis_opencl_const_buffer(s,(size_t)(nnz?nnz:1)*sizeof(int),idx);
+    t->val=lis_opencl_const_buffer(s,(size_t)(nnz?nnz:1)*sizeof(double),val);
+    t->order=lis_opencl_const_buffer(s,ni,order);
+    ok=t->ptr && t->idx && t->val && t->order;
+done:
+    free(ptr);free(idx);free(val);free(order);free(level);free(next);
+    return ok;
+}
+
+/* Optional ordered FP64 ILUT(P): gather R P b, solve LU, scatter P^T C Q.
+ * The caller must pass the native factor arrays, not reconstruct factors.
+ */
+static inline int lis_opencl_ilu_setup(lis_opencl_state *s,int n,
+    const int *lc,int *const *li,double *const *lv,
+    const int *uc,int *const *ui,double *const *uv,const double *diagonal,
+    const int *perm,const int *colperm,const double *row_scale,const double *col_scale)
+{
+    lis_opencl_ilu *p=&s->ilu;
+    int i,j,ok=0;
+    int *map=NULL,*seen=NULL;
+    double *scale=NULL;
+    cl_int err;
+    size_t ni,nd;
+    if(n<=0 || n==INT_MAX || !diagonal || p->ready ||
+       (size_t)n >= (size_t)-1/sizeof(int) ||
+       (size_t)n > (size_t)-1/sizeof(double) ||
+       (!perm && (colperm || row_scale || col_scale)) ||
+       (perm && !row_scale)) return 0;
+    ni=(size_t)n*sizeof(int); nd=(size_t)n*sizeof(double);
+    for(i=0;i<n;++i)
+        if(!isfinite(diagonal[i]) || diagonal[i]==0) return 0;
+    if(!lis_opencl_state_init(s)) return 0;
+    if(!lis_opencl_tri_setup(s,&p->tri[0],n,lc,li,lv,0) ||
+       !lis_opencl_tri_setup(s,&p->tri[1],n,uc,ui,uv,1)) goto done;
+    p->diag=lis_opencl_const_buffer(s,nd,diagonal);
+    p->level=s->cl.clCreateKernel(s->program,"lis_ilu_level",&err);
+    if(!p->diag || err!=CL_SUCCESS || !p->level) goto done;
+    if(perm) {
+        map=malloc(ni); seen=calloc((size_t)n,sizeof(int)); scale=malloc(nd);
+        if(!map || !seen || !scale) goto done;
+        for(i=0;i<n;++i) {
+            j=perm[i];
+            if(j<0 || j>=n || seen[j]++ || !isfinite(row_scale[i]) ||
+               row_scale[i]==0) goto done;
+            map[i]=j; scale[i]=row_scale[i];
+        }
+        p->in_map=lis_opencl_const_buffer(s,ni,map);
+        p->in_scale=lis_opencl_const_buffer(s,nd,scale);
+        memset(seen,0,ni);
+        for(i=0;i<n;++i) {
+            j=colperm?colperm[i]:i;
+            if(j<0 || j>=n || seen[j]++) goto done;
+            map[i]=perm[j]; scale[i]=col_scale?col_scale[j]:1.0;
+            if(!isfinite(scale[i]) || scale[i]==0) goto done;
+        }
+        p->out_map=lis_opencl_const_buffer(s,ni,map);
+        p->out_scale=lis_opencl_const_buffer(s,nd,scale);
+        p->work=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,nd,NULL,&err);
+        if(err!=CL_SUCCESS || !p->work) goto done;
+        p->map=s->cl.clCreateKernel(s->program,"lis_ilu_map",&err);
+        if(err!=CL_SUCCESS || !p->map || !p->in_map || !p->in_scale ||
+           !p->out_map || !p->out_scale) goto done;
+    }
+    p->n=n; p->ready=1; ok=1;
+done:
+    free(map);free(seen);free(scale);
+    if(!ok) lis_opencl_ilu_destroy(s);
+    return ok;
+}
+
+static inline int lis_opencl_ilu_map(lis_opencl_state *s,int n,int scatter,
+    cl_mem map,cl_mem scale,cl_mem x,cl_mem y)
+{
+    cl_int rows=n,mode=scatter;
+    size_t global=(size_t)n;
+    cl_kernel k=s->ilu.map;
+    return s->cl.clSetKernelArg(k,0,sizeof(rows),&rows)==CL_SUCCESS &&
+        s->cl.clSetKernelArg(k,1,sizeof(mode),&mode)==CL_SUCCESS &&
+        s->cl.clSetKernelArg(k,2,sizeof(map),&map)==CL_SUCCESS &&
+        s->cl.clSetKernelArg(k,3,sizeof(scale),&scale)==CL_SUCCESS &&
+        s->cl.clSetKernelArg(k,4,sizeof(x),&x)==CL_SUCCESS &&
+        s->cl.clSetKernelArg(k,5,sizeof(y),&y)==CL_SUCCESS &&
+        s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&global,NULL,0,NULL,NULL)==CL_SUCCESS;
+}
+
+static inline int lis_opencl_ilu_apply(lis_opencl_state *s,int n,cl_mem r,cl_mem z)
+{
+    lis_opencl_ilu *p=&s->ilu;
+    cl_mem x=p->work?p->work:z;
+    cl_kernel k=p->level;
+    cl_int first,upper;
+    int l;
+    size_t global;
+    if(!p->ready || p->n!=n || !r || !z) return 0;
+    if(p->work) {
+        if(!lis_opencl_ilu_map(s,n,0,p->in_map,p->in_scale,r,x)) return 0;
+    } else if(!lis_opencl_vec_copy(s,n,r,x)) return 0;
+    for(upper=0;upper<2;++upper) {
+        lis_opencl_tri *t=&p->tri[upper];
+        if(s->cl.clSetKernelArg(k,1,sizeof(upper),&upper)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,2,sizeof(t->order),&t->order)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,3,sizeof(t->ptr),&t->ptr)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,4,sizeof(t->idx),&t->idx)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,5,sizeof(t->val),&t->val)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,6,sizeof(p->diag),&p->diag)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,7,sizeof(x),&x)!=CL_SUCCESS) return 0;
+        for(l=0;l<t->levels;++l) {
+            first=t->offset[l];
+            global=(size_t)(t->offset[l+1]-t->offset[l]);
+            if(!global) continue;
+            if(s->cl.clSetKernelArg(k,0,sizeof(first),&first)!=CL_SUCCESS ||
+               s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&global,NULL,0,NULL,NULL)!=CL_SUCCESS)
+                return 0;
+        }
+    }
+    return !p->work || lis_opencl_ilu_map(s,n,1,p->out_map,p->out_scale,x,z);
+}
+
 /* A NULL diagonal denotes identity; otherwise use the exact reciprocal
  * diagonal already owned by LIS, including a deliberately reused precon.
  */
@@ -670,6 +905,7 @@ static inline int lis_opencl_apply_diag(lis_opencl_state *s, int n,
 {
     cl_int rows = n, err;
     size_t global = (size_t)n;
+    if (s->ilu.ready) return lis_opencl_ilu_apply(s,n,r,z);
     if (!d) return lis_opencl_vec_copy(s,n,r,z);
     if (!s->jacobi) {
         s->jacobi = s->cl.clCreateKernel(s->program,"lis_jacobi",&err);
