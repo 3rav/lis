@@ -13,7 +13,7 @@ profiles={
     "incompressible-elasticity": ("dense","lower"),
     "mixed-pressure-displacement": ("lower","dense"),
     "contact-kkt": ("dense","lower"),
-    "harmonic-real": ("numeric","fresh"),
+    "harmonic-real": ("ilutp","numeric"),
     "modal-shift-invert": ("retained","fresh"),
     "buckling-inner": ("fresh",),
     "sensitivity-adjoint": ("fresh",),
@@ -70,5 +70,5 @@ for profile,variants in profiles.items():
 run("unknown",expected=2)
 run("contact-kkt","--variant","jacobi",expected=2)
 run("incompressible-elasticity","--size","32",expected=2)
-run("harmonic-real","--maxiter","1",expected=10)
+run("harmonic-real","--variant","numeric","--maxiter","1",expected=10)
 print("MULTIPHYSICS failure and input contracts PASS")

@@ -19,7 +19,7 @@ static const struct profile profiles[]={
     {"incompressible-elasticity","dense","lower",INCOMP},
     {"mixed-pressure-displacement","lower","dense",MIXED},
     {"contact-kkt","dense","lower",CONTACT},
-    {"harmonic-real","numeric","fresh",HARMONIC},
+    {"harmonic-real","ilutp","numeric",HARMONIC},
     {"modal-shift-invert","retained","fresh",MODAL},
     {"buckling-inner","fresh","",BUCKLING},
     {"sensitivity-adjoint","fresh","",ADJOINT}

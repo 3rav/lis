@@ -10,7 +10,8 @@ static int harmonic_row(int i,LIS_INT *j,LIS_SCALAR *v,void *arg){
     return k;
 }
 static LIS_INT harmonic(const struct config *c){
-    int n=c->n,i,k,step,fresh=!strcmp(c->variant,"fresh");
+    int n=c->n,i,k,step,fresh=!strcmp(c->variant,"ilutp");
+    char options[64];
     struct harmonic_ctx ctx={n,0};struct linear l={0};struct report rep;
     LIS_MATRIX terms[3]={NULL,NULL,NULL},A=NULL;LIS_CSR_AFFINE plan=NULL;LIS_INT rc;
     LIS_SCALAR coeff[3];double freq[]={0.5,1.1,1.4,1.65},w;
@@ -24,7 +25,16 @@ static LIS_INT harmonic(const struct config *c){
         coeff[0]=1;coeff[1]=-w*w;coeff[2]=w;
         if(!step){
             TRY(lis_csr_affine_create(3,terms,coeff,8*n,&plan,&A));
-            TRY(lin_open(&l,A,"-i fgmres -p jacobi",c->maxiter,1,0));
+            if(fresh){
+                TRY(lin_open(&l,A,"-i fgmres -p ilut -ilutp 1 -ilutp_full 1 -ilutp_threshold 0",c->maxiter,0,1));
+            }else{
+                TRY(lin_open(&l,A,"-i fgmres -p jacobi",c->maxiter,1,0));
+                /* Short restarted Jacobi FGMRES may stagnate near resonance.
+                 * The bounded small reference uses a full-dimension restart,
+                 * not a weakened residual tolerance. */
+                snprintf(options,sizeof(options),"-restart %d",2*n);
+                TRY(lis_solver_set_option(options,l.s));
+            }
         }else TRY(lis_csr_affine_update(plan,coeff));
         for(i=0;i<n;i++){truth[i]=sin(0.13*i+0.02*step);truth[n+i]=0.3*cos(0.17*i+0.03*step);}
         for(i=0;i<n;i++){

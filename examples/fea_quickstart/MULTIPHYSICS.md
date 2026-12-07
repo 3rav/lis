@@ -12,7 +12,7 @@ native extensions, not external solver dependencies.
 | incompressible-elasticity | Q1 displacement stiffness, independent patch divergence constraints G u=0 | Native dense Schur / lower Schur |
 | mixed-pressure-displacement | Same explicit displacement-pressure fixture with C=0.2 I | Lower Schur / dense Schur |
 | contact-kkt | Four unilateral upper bounds, primal-dual active set, exact zero multiplier block | Dense Schur / lower Schur |
-| harmonic-real | Real block form of K-omega^2 M+i omega C; four frequencies | Affine CSR/Jacobi numeric refresh / fresh |
+| harmonic-real | Real block form of K-omega^2 M+i omega C; four frequencies | Affine CSR/fresh ILUTP / Jacobi numeric refresh |
 | modal-shift-invert | Single nearest eigenpair of a known interior shifted generalized pencil | Retained ILUTP / fresh |
 | buckling-inner | Four shifted K-lambda G inner solves on either side of first critical load | Fresh single-thread ILUTP |
 | sensitivity-adjoint | Nonsymmetric operator, explicit transpose solve, parameter-dependent RHS | Primal/adjoint and two centered finite differences |
@@ -26,7 +26,13 @@ solves the active KKT equations and checks equilibrium, nonpenetration,
 nonnegative multipliers and complementarity. Changing active-set
 dimension forces rebuild; no structural reuse across numbering changes.
 Harmonic example uses real arithmetic and separately checks real and
-imaginary equations. The spectral example implements a small outer
+imaginary equations. The default rebuilds single-thread ILUTP factors
+at every frequency; the persistent affine union is reused. The numeric
+Jacobi reference retains diagonal refresh with restart=2*n (the full
+real-system dimension), bounded by the small fixture size. During initial
+qualification Jacobi with restart 30 exhausted 1000 iterations near
+resonance; no tolerance was relaxed. This comparison changes both
+preconditioner and Krylov storage, not merely a reuse flag. The spectral example implements a small outer
 shift-invert inverse iteration with M-normalization and independent
 eigenpair certificate; it extracts one selected eigenpair, not a complete
 spectrum. Buckling is explicitly an **inner** solve, not critical-load
