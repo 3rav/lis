@@ -513,32 +513,37 @@ static inline int lis_opencl_spmv_device(lis_opencl_state *s, int n,
                                         NULL, 0, NULL, NULL) == CL_SUCCESS;
 }
 
-/* Requires valid, unsplit, square CSR (zero-based indices).
+/* Requires valid unsplit local CSR (zero-based indices, n rows, np columns).
  * The host int and double representations must match OpenCL int/double.
  * An OpenCL failure disables this state until destroyed, leaving y intact.
  */
-static int lis_opencl_csr_spmv_cached(lis_opencl_state *s, int n, int nnz,
+static int lis_opencl_csr_spmv_local(lis_opencl_state *s, int n, int np, int nnz,
                                      const int *ptr, const int *idx,
                                      const double *val, const double *x,
                                      double *y)
 {
     size_t sizes[5];
     int i;
-    if (s->disabled || n <= 0 || nnz <= 0 ||
+    if (s->disabled || n <= 0 || np < n || nnz <= 0 ||
         !ptr || !idx || !val || !x || !y ||
         sizeof(int) != sizeof(cl_int) || sizeof(double) != sizeof(cl_double))
         return 0;
     if ((size_t)n >= (size_t)-1 / sizeof(cl_int) ||
-        (size_t)n > (size_t)-1 / sizeof(cl_double) ||
+        (size_t)np > (size_t)-1 / sizeof(cl_double) ||
         (size_t)nnz > (size_t)-1 / sizeof(cl_int) ||
         (size_t)nnz > (size_t)-1 / sizeof(cl_double))
         return 0;
 
+    /* A valid local CSR may reference imported MPI ghost columns. */
+    if (ptr[0] != 0 || ptr[n] != nnz) return 0;
+    for (i=0;i<n;++i) if(ptr[i]<0 || ptr[i]>ptr[i+1] || ptr[i+1]>nnz) return 0;
+    for (i=0;i<nnz;++i) if(idx[i]<0 || idx[i]>=np) return 0;
     if (!lis_opencl_state_init(s)) goto fail;
     sizes[0] = ((size_t)n + 1) * sizeof(cl_int);
     sizes[1] = (size_t)nnz * sizeof(cl_int);
     sizes[2] = (size_t)nnz * sizeof(cl_double);
-    sizes[3] = sizes[4] = (size_t)n * sizeof(cl_double);
+    sizes[3] = (size_t)np * sizeof(cl_double);
+    sizes[4] = (size_t)n * sizeof(cl_double);
 
     for (i = 0; i < 5; ++i)
         if (!lis_opencl_reserve(s, i, sizes[i])) goto fail;
@@ -561,6 +566,11 @@ fail:
     lis_opencl_state_destroy(s);
     s->disabled = 1;
     return 0;
+}
+static inline int lis_opencl_csr_spmv_cached(lis_opencl_state *s,int n,int nnz,
+    const int *ptr,const int *idx,const double *val,const double *x,double *y)
+{
+    return lis_opencl_csr_spmv_local(s,n,n,nnz,ptr,idx,val,x,y);
 }
 /* Internal device-resident BLAS API. A future GPU solver owns vector cl_mem
  * objects (CL_MEM_READ_WRITE, at least n doubles), releases them before
