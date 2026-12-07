@@ -312,7 +312,7 @@ static inline int lis_opencl_amg_setup(lis_opencl_state *s,
     int i,k,ok=0,terminal;
     size_t bytes;
     const char *policy=getenv("LIS_OPENCL_MFAMG_COARSE");
-    if(!v || v->nlevels<2 || v->nlevels>LIS_OPENCL_MFAMG_MAX_LEVELS ||
+    if(!v || v->nlevels<1 || v->nlevels>LIS_OPENCL_MFAMG_MAX_LEVELS ||
        v->smooth_steps<1 || v->smooth_steps>3 || p->ready ||
        v->sparse_passes<0 || v->sparse_passes>32 ||
        (v->sparse_passes && v->star_core) ||
@@ -443,7 +443,7 @@ static inline int lis_opencl_amg_smooth(lis_opencl_state *s,
 static inline int lis_opencl_amg_apply(lis_opencl_state *s,int n,cl_mem input,cl_mem output)
 {
     lis_opencl_amg *p=&s->amg;
-    lis_opencl_amg_level *l,*next;
+    lis_opencl_amg_level *l,*next,terminal;
     cl_mem b,x;
     cl_kernel k;
     cl_int rows,packed;
@@ -469,6 +469,9 @@ static inline int lis_opencl_amg_apply(lis_opencl_state *s,int n,cl_mem input,cl
             return 0;
     }
     l=&p->level[p->nlevels-1];
+    if(p->nlevels==1) {
+        terminal=*l;terminal.rhs=input;terminal.x=output;l=&terminal;
+    }
     if(p->star_core) {
         if(!lis_opencl_star_apply(s,l)) return 0;
     } else if(p->sparse_passes) {
