@@ -1,4 +1,4 @@
-/* Private experimental MPI CG/PCG backend. Included only from CSR.
+/* Private experimental MPI Krylov backend. Included only from CSR.
  * MPI uses host buffers; only halo entries and reduction scalars cross
  * the device boundary in an iteration. No GPU-aware MPI is required.
  * Every local OpenCL error is voted on before another collective.
@@ -160,17 +160,18 @@ static int lis_opencl_mpi_norm(MPI_Comm comm,int ok,double local,double *result)
 
 /* No rank changes the host solution until all ranks certify the same
  * candidate. Failure/exhaustion leaves original x and r intact. */
-static int lis_opencl_mpi_cg_trial(lis_opencl_state *s,LIS_SOLVER solver,LIS_VECTOR r,
+static int lis_opencl_mpi_krylov_trial(lis_opencl_state *s,LIS_SOLVER solver,LIS_VECTOR r,int method,
     const double *diagonal,int *iterations,double *residual)
 {
-    enum { X,R,P,Q,Z,NV };
+    enum { X,R,P,Q,Z,SHADOW,H,T,NV };
     LIS_MATRIX A=solver->A;
     lis_opencl_halo h={0};
     cl_mem v[NV]={0},d=NULL;
-    double *candidate=NULL,rho,old=1,pq,alpha,beta,norm=0,local=0;
+    double *candidate=NULL,rho,old=1,pq,alpha=1,beta,omega=1,ts,tt,norm=0,local=0;
     double bnrm=solver->bnrm,tol=solver->tol,params[2]={bnrm,tol},root[2];
     int maxiter=solver->options[LIS_OPTIONS_MAXITER],rootiter=maxiter;
     int n=A->n,np=A->np,nnz=A->nnz,i,j,iter,ok=1,accepted=0;
+    int count=method?NV:Z+1;
     size_t bytes,sizes[3];
     cl_int err;
     h.comm=A->comm;
@@ -189,7 +190,7 @@ static int lis_opencl_mpi_cg_trial(lis_opencl_state *s,LIS_SOLVER solver,LIS_VEC
     for(i=0;ok && i<n;++i)
         if(A->ptr[i]<0 || A->ptr[i]>A->ptr[i+1] || A->ptr[i+1]>nnz ||
            !isfinite(solver->x->value[i]) || !isfinite(solver->b->value[i]) ||
-           !isfinite(r->value[i]) || (diagonal && (!isfinite(diagonal[i]) || diagonal[i]<=0))) ok=0;
+           !isfinite(r->value[i]) || (diagonal && (!isfinite(diagonal[i]) || diagonal[i]==0 || (!method && diagonal[i]<0)))) ok=0;
     for(j=0;ok && j<nnz;++j)
         if(A->index[j]<0 || A->index[j]>=np || !isfinite(A->value[j])) ok=0;
     if(!lis_opencl_mpi_vote(h.comm,ok)) return 0;
@@ -201,9 +202,9 @@ static int lis_opencl_mpi_cg_trial(lis_opencl_state *s,LIS_SOLVER solver,LIS_VEC
     for(i=0;ok && i<3;++i) ok=lis_opencl_reserve(s,i,sizes[i]);
     if(ok) ok=lis_opencl_upload_matrix(s,0,A->ptr) &&
         lis_opencl_upload_matrix(s,1,A->index) && lis_opencl_upload_matrix(s,2,A->value);
-    for(i=0;ok && i<NV;++i) {
+    for(i=0;ok && i<count;++i) {
         v[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,
-            i==P?(size_t)np*sizeof(double):bytes,NULL,&err);
+            (i==P || (method && (i==Z || i==H)))?(size_t)np*sizeof(double):bytes,NULL,&err);
         ok=err==CL_SUCCESS && v[i];
     }
     if(ok && diagonal) {
@@ -218,8 +219,9 @@ static int lis_opencl_mpi_cg_trial(lis_opencl_state *s,LIS_SOLVER solver,LIS_VEC
     for(i=0;ok && i<h.size;++i) if(h.check[i]!=h.rc[i]) ok=0;
     if(!lis_opencl_mpi_vote(h.comm,ok)) goto done;
 
+    if(method && !lis_opencl_mpi_vote(h.comm,lis_opencl_vec_copy(s,n,v[R],v[SHADOW]))) goto done;
     for(iter=1;iter<=maxiter;++iter) {
-        ok=lis_opencl_apply_diag(s,n,d,v[R],v[Z]);
+        ok=1;
 #ifdef LIS_OPENCL_TEST_CPU_DEVICE
         /* CI-only rank-local failure after successful setup and one
          * complete iteration; never enabled in production builds. */
@@ -228,6 +230,9 @@ static int lis_opencl_mpi_cg_trial(lis_opencl_state *s,LIS_SOLVER solver,LIS_VEC
             if(fail && !strcmp(fail,"2")) ok=0;
         }
 #endif
+        if(!lis_opencl_mpi_vote(h.comm,ok)) goto done;
+        if(!method) {
+        ok=lis_opencl_apply_diag(s,n,d,v[R],v[Z]);
         if(!lis_opencl_mpi_vote(h.comm,ok) ||
            !lis_opencl_mpi_dot(s,h.comm,n,v[R],v[Z],&rho) || rho<=0) goto done;
         beta=rho/old;
@@ -237,8 +242,38 @@ static int lis_opencl_mpi_cg_trial(lis_opencl_state *s,LIS_SOLVER solver,LIS_VEC
            !lis_opencl_mpi_spmv(s,&h,v[P],v[Q]) ||
            !lis_opencl_mpi_dot(s,h.comm,n,v[P],v[Q],&pq) || pq<=0) goto done;
         alpha=rho/pq;
-        ok=lis_opencl_vec_pair(s,n,alpha,v[P],v[Q],v[X],v[R]) &&
-           lis_opencl_vec_nrm2(s,n,v[R],&local);
+        ok=lis_opencl_vec_pair(s,n,alpha,v[P],v[Q],v[X],v[R]);
+        } else {
+            if(!lis_opencl_mpi_dot(s,h.comm,n,v[SHADOW],v[R],&rho) || rho==0) goto done;
+            beta=(rho/old)*(alpha/omega);
+            ok=iter==1?lis_opencl_vec_copy(s,n,v[R],v[P]):
+                lis_opencl_bicg_direction(s,n,beta,omega,v[R],v[Q],v[P]);
+            ok=ok && lis_opencl_apply_diag(s,n,d,v[P],v[Z]);
+            if(!lis_opencl_mpi_vote(h.comm,ok) ||
+               !lis_opencl_mpi_spmv(s,&h,v[Z],v[Q]) ||
+               !lis_opencl_mpi_dot(s,h.comm,n,v[SHADOW],v[Q],&pq) || pq==0) goto done;
+            alpha=rho/pq;
+            ok=lis_opencl_vec_pair(s,n,alpha,v[Z],v[Q],v[X],v[R]) &&
+               lis_opencl_vec_nrm2(s,n,v[R],&local);
+            if(!lis_opencl_mpi_norm(h.comm,ok,local,&norm) || !isfinite(norm*bnrm)) goto done;
+            if(norm*bnrm<=tol) break;
+            ok=lis_opencl_apply_diag(s,n,d,v[R],v[H]);
+            if(!lis_opencl_mpi_vote(h.comm,ok) ||
+               !lis_opencl_mpi_spmv(s,&h,v[H],v[T])) goto done;
+            {
+                double pair[2]={0,0},global[2];
+                ok=lis_opencl_vec_dot_pair(s,n,v[T],v[R],v[T],&pair[0],&pair[1]) &&
+                   isfinite(pair[0]) && isfinite(pair[1]);
+                if(!lis_opencl_mpi_vote(h.comm,ok) ||
+                   MPI_Allreduce(pair,global,2,MPI_DOUBLE,MPI_SUM,h.comm)!=MPI_SUCCESS) goto done;
+                ts=global[0];tt=global[1];
+            }
+            if(!isfinite(ts) || !isfinite(tt) || ts==0 || tt<=0) goto done;
+            omega=ts/tt;
+            if(!isfinite(omega) || omega==0) goto done;
+            ok=lis_opencl_vec_pair(s,n,omega,v[H],v[T],v[X],v[R]);
+        }
+        ok=ok && lis_opencl_vec_nrm2(s,n,v[R],&local);
         if(!lis_opencl_mpi_norm(h.comm,ok,local,&norm) || !isfinite(norm*bnrm)) goto done;
         if(norm*bnrm<=tol) break;
         old=rho;
@@ -262,8 +297,8 @@ static int lis_opencl_mpi_cg_trial(lis_opencl_state *s,LIS_SOLVER solver,LIS_VEC
     memcpy(solver->x->value,candidate,bytes);
     *iterations=iter;*residual=norm*bnrm;accepted=1;
     if(lis_opencl_verbose())
-        fprintf(stderr,"LIS OpenCL: MPI resident CG certified rank=%d iterations=%d halo=%zu exports=%d imports=%d\n",
-            (int)A->my_rank,iter,h.exchanges,h.ns,h.nr);
+        fprintf(stderr,"LIS OpenCL: MPI resident %s certified rank=%d iterations=%d halo=%zu exports=%d imports=%d\n",
+            method?"BiCGSTAB":"CG",(int)A->my_rank,iter,h.exchanges,h.ns,h.nr);
 done:
     if(s->queue) s->cl.clFinish(s->queue);
     lis_opencl_halo_destroy(s,&h);
