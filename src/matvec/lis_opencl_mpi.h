@@ -210,7 +210,7 @@ static int lis_opencl_mpi_norm(MPI_Comm comm,int ok,double local,double *result)
 /* No rank changes the host solution until all ranks certify the same
  * candidate. Failure/exhaustion leaves original x and r intact. */
 static int lis_opencl_mpi_krylov_trial(lis_opencl_state *s,LIS_SOLVER solver,LIS_VECTOR r,int method,
-    const double *diagonal,int *iterations,double *residual)
+    const double *diagonal,int budget,int *iterations,double *residual)
 {
     enum { X,R,P,Q,Z,SHADOW,H,T,NV };
     LIS_MATRIX A=solver->A;
@@ -242,7 +242,8 @@ static int lis_opencl_mpi_krylov_trial(lis_opencl_state *s,LIS_SOLVER solver,LIS
            !isfinite(r->value[i]) || (diagonal && (!isfinite(diagonal[i]) || diagonal[i]==0 || (!method && diagonal[i]<0)))) ok=0;
     for(j=0;ok && j<nnz;++j)
         if(A->index[j]<0 || A->index[j]>=np || !isfinite(A->value[j])) ok=0;
-    if(!lis_opencl_mpi_vote(h.comm,ok)) return 0;
+    if(!lis_opencl_mpi_vote(h.comm,ok && budget>0 && budget<=maxiter)) return 0;
+    maxiter=budget;
     bytes=(size_t)n*sizeof(double);
     sizes[0]=((size_t)n+1)*sizeof(int);sizes[1]=(size_t)nnz*sizeof(int);
     sizes[2]=(size_t)nnz*sizeof(double);
@@ -361,7 +362,7 @@ done:
  * All Arnoldi vectors are device-resident; small Hessenberg is replicated
  * on host, with identical globally reduced coefficients on all ranks. */
 static int lis_opencl_mpi_gmres_trial(lis_opencl_state *s,LIS_SOLVER solver,LIS_VECTOR r,
-    int method,const double *diagonal,int *iterations,double *residual)
+    int method,const double *diagonal,int budget,int *iterations,double *residual)
 {
     enum { LIMIT=128 };
     LIS_MATRIX A=solver->A;
@@ -378,7 +379,7 @@ static int lis_opencl_mpi_gmres_trial(lis_opencl_state *s,LIS_SOLVER solver,LIS_
     h.comm=A->comm;
     if(MPI_Bcast(&rootm,1,MPI_INT,0,h.comm)!=MPI_SUCCESS) return 0;
     if(!lis_opencl_mpi_vote(h.comm,m==rootm && m>0 && m<=LIMIT)) return 0;
-    if(m>maxiter) m=maxiter;
+    if(m>budget) m=budget;
     if(m>A->gn) m=A->gn;
     if(!lis_opencl_mpi_vote(h.comm,m>0)) return 0;
     ld=(size_t)m+1;
@@ -400,7 +401,8 @@ static int lis_opencl_mpi_gmres_trial(lis_opencl_state *s,LIS_SOLVER solver,LIS_
            !isfinite(r->value[i]) || (diagonal && (!isfinite(diagonal[i]) || diagonal[i]==0))) ok=0;
     for(j=0;ok && j<nnz;++j)
         if(A->index[j]<0 || A->index[j]>=np || !isfinite(A->value[j])) ok=0;
-    if(!lis_opencl_mpi_vote(h.comm,ok)) return 0;
+    if(!lis_opencl_mpi_vote(h.comm,ok && budget>0 && budget<=maxiter)) return 0;
+    maxiter=budget;
     bytes=(size_t)n*sizeof(double);
     sizes[0]=((size_t)n+1)*sizeof(int);sizes[1]=(size_t)nnz*sizeof(int);
     sizes[2]=(size_t)nnz*sizeof(double);
