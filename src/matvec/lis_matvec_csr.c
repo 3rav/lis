@@ -95,52 +95,65 @@ void lis_opencl_solve_end(void *token)
     free(scope);
 }
 
-/* Keep native initial and final residual certification on CPU for an
- * explicitly requested resident CG solve, including rejected trials.
- */
-void lis_opencl_cg_prepare(void)
+static int lis_opencl_krylov_requested(int bicgstab)
 {
-    const char *enabled = getenv("LIS_OPENCL_CG");
-    if (lis_opencl_current_scope && lis_opencl_requested() &&
-        enabled && !strcmp(enabled, "1"))
+    const char *enabled = getenv(bicgstab ? "LIS_OPENCL_BICGSTAB" : "LIS_OPENCL_CG");
+    return lis_opencl_requested() && enabled && !strcmp(enabled,"1");
+}
+
+/* Keep native initial/final certification and rejected trials on CPU. */
+static void lis_opencl_krylov_prepare(int bicgstab)
+{
+    if (lis_opencl_current_scope && lis_opencl_krylov_requested(bicgstab))
         lis_opencl_current_scope->cpu_only_spmv = 1;
 }
 
-/* Called only after the native CG initial-residual helper succeeded.
- * Conservative eligibility avoids changing callback, scaling, nullspace,
- * preconditioner, history or early-stop semantics in this first GPU path.
- */
-int lis_opencl_try_cg(LIS_SOLVER solver, LIS_VECTOR r)
+void lis_opencl_cg_prepare(void) { lis_opencl_krylov_prepare(0); }
+void lis_opencl_bicgstab_prepare(void) { lis_opencl_krylov_prepare(1); }
+
+/* Called only after the native initial-residual helper succeeded. */
+static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int bicgstab)
 {
     LIS_MATRIX A = solver->A;
     lis_opencl_state *state;
-    int iter;
+    const double *diagonal = NULL;
+    const char *name = bicgstab ? "BiCGSTAB" : "CG";
+    int iter, precon;
     double resid;
-    const char *enabled = getenv("LIS_OPENCL_CG");
-    if (!lis_opencl_requested() || !enabled || strcmp(enabled,"1") ||
+    if (!lis_opencl_krylov_requested(bicgstab) ||
         !lis_opencl_current_scope || !A || !r || !solver->x || !solver->b ||
-        !solver->precon || solver->precon->precon_type != LIS_PRECON_TYPE_NONE ||
-        solver->options[LIS_OPTIONS_PRECON] != LIS_PRECON_TYPE_NONE ||
+        !solver->precon ||
         solver->options[LIS_OPTIONS_SCALE] != LIS_SCALE_NONE ||
         solver->options[LIS_OPTIONS_OUTPUT] != LIS_PRINT_NONE ||
         solver->options[LIS_OPTIONS_MAXITER_NO_IMP] != 0 ||
-        solver->options[LIS_OPTIONS_CONV_COND] == LIS_CONV_COND_NRM1_B ||
+        (solver->options[LIS_OPTIONS_CONV_COND] != LIS_CONV_COND_NRM2_R &&
+         solver->options[LIS_OPTIONS_CONV_COND] != LIS_CONV_COND_NRM2_B) ||
+        (bicgstab && solver->options[LIS_OPTIONS_INIT_SHADOW_RESID] == LIS_RANDOM) ||
         solver->monitor || solver->convergence || solver->nullspace_dim ||
         solver->left_nullspace_dim || solver->near_nullspace_dim ||
         solver->precision != LIS_PRECISION_DOUBLE ||
         A->matrix_type != LIS_MATRIX_CSR || A->is_splited || A->np != A->n ||
         solver->x->n != A->n || solver->b->n != A->n || r->n != A->n)
         return 0;
+    precon = solver->options[LIS_OPTIONS_PRECON];
+    if (precon != solver->precon->precon_type ||
+        (precon != LIS_PRECON_TYPE_NONE && precon != LIS_PRECON_TYPE_JACOBI) ||
+        (precon != LIS_PRECON_TYPE_NONE && solver->options[LIS_OPTIONS_ADDS]))
+        return 0;
+    if (precon == LIS_PRECON_TYPE_JACOBI) {
+        if (!solver->precon->D || solver->precon->D->n != A->n ||
+            !solver->precon->D->value) return 0;
+        diagonal = solver->precon->D->value;
+    }
     state = &lis_opencl_current_scope->state;
     if (state->disabled) return 0;
-    if (!lis_opencl_cg_trial(state, A->n, A->nnz, A->ptr, A->index, A->value,
-        solver->b->value, r->value, solver->x->value, solver->bnrm,
-        solver->tol, solver->options[LIS_OPTIONS_MAXITER], &iter, &resid)) {
-        /* CPU retry must not offload individual SpMVs in this solve. */
+    if (!lis_opencl_krylov_trial(state,bicgstab,A->n,A->nnz,A->ptr,A->index,A->value,
+        solver->b->value,r->value,diagonal,solver->x->value,solver->bnrm,
+        solver->tol,solver->options[LIS_OPTIONS_MAXITER],&iter,&resid)) {
         lis_opencl_state_destroy(state);
         state->disabled = 1;
         if (lis_opencl_verbose())
-            fprintf(stderr, "LIS OpenCL: CG trial rejected; retrying on CPU\n");
+            fprintf(stderr,"LIS OpenCL: %s trial rejected; retrying on CPU\n",name);
         return 0;
     }
     solver->retcode = LIS_SUCCESS;
@@ -148,9 +161,15 @@ int lis_opencl_try_cg(LIS_SOLVER solver, LIS_VECTOR r)
     solver->resid = resid;
     solver->ptime = 0.0;
     if (lis_opencl_verbose())
-        fprintf(stderr, "LIS OpenCL: resident CG certified in %d iterations\n", iter);
+        fprintf(stderr,"LIS OpenCL: resident %s certified in %d iterations\n",name,iter);
     return 1;
 }
+
+int lis_opencl_try_cg(LIS_SOLVER solver,LIS_VECTOR r)
+{ return lis_opencl_try_krylov(solver,r,0); }
+
+int lis_opencl_try_bicgstab(LIS_SOLVER solver,LIS_VECTOR r)
+{ return lis_opencl_try_krylov(solver,r,1); }
 
 static int lis_opencl_dispatch_csr(LIS_MATRIX A, const LIS_SCALAR *x,
                                    LIS_SCALAR *y)
