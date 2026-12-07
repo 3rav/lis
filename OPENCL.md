@@ -151,7 +151,17 @@ SpMV and ineligible/rejected CG loops on CPU. Other solvers keep the
 previous generic SpMV offload behavior.
 
 The standalone GPU test now covers an SPD warm start, certified solution
-and transactional iteration-limit rejection. The GPU path is experimental
+and transactional iteration-limit rejection. The native integration test
+is registered in make check; run it explicitly with GPU mode and diagnostics:
+
+```sh
+LIS_OPENCL=0 ./test/test_opencl_cg
+LIS_OPENCL=1 LIS_OPENCL_CG=1 LIS_OPENCL_VERBOSE=1 ./test/test_opencl_cg
+```
+
+A successful GPU trial prints `resident CG certified`; a passing solution
+alone does not prove GPU execution because fallback is intentional.
+The GPU path is experimental
 and not yet qualified on physical GPU hardware.
 
 ## Known limitations and next phases
