@@ -188,7 +188,7 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     const double *diagonal = NULL;
     const char *name = method == 0 ? "CG" : method == 1 ? "BiCGSTAB" :
         method == 2 ? "GMRES" : "FGMRES";
-    int iter, precon, accepted, ilu, amg;
+    int iter, precon, accepted, ilu, amg, budget;
     double resid;
     if (!lis_opencl_krylov_requested(method) ||
         !lis_opencl_current_scope || !A || !r || !solver->x || !solver->b ||
@@ -205,6 +205,11 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
         A->matrix_type != LIS_MATRIX_CSR || A->is_splited || A->np != A->n ||
         solver->x->n != A->n || solver->b->n != A->n || r->n != A->n)
         return 0;
+    budget=lis_opencl_trial_budget(solver->options[LIS_OPTIONS_MAXITER],getenv("LIS_OPENCL_TRIAL_MAXITER"));
+    if(!budget) {
+        if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: invalid trial budget; using CPU\n");
+        return 0;
+    }
     precon = solver->options[LIS_OPTIONS_PRECON];
     ilu = precon == LIS_PRECON_TYPE_ILU || precon == LIS_PRECON_TYPE_ILUT;
     amg = precon == LIS_PRECON_TYPE_MFAMG;
@@ -260,17 +265,17 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     if (method >= 2)
         accepted = lis_opencl_gmres_trial(state,A->n,A->nnz,A->ptr,A->index,A->value,
             solver->b->value,r->value,diagonal,solver->x->value,solver->bnrm,
-            solver->tol,solver->options[LIS_OPTIONS_MAXITER],
+            solver->tol,budget,
             solver->options[LIS_OPTIONS_RESTART],&iter,&resid);
     else
         accepted = lis_opencl_krylov_trial(state,method,A->n,A->nnz,A->ptr,A->index,A->value,
             solver->b->value,r->value,diagonal,solver->x->value,solver->bnrm,
-            solver->tol,solver->options[LIS_OPTIONS_MAXITER],&iter,&resid);
+            solver->tol,budget,&iter,&resid);
     if (!accepted) {
         lis_opencl_state_destroy(state);
         state->disabled = 1;
         if (lis_opencl_verbose())
-            fprintf(stderr,"LIS OpenCL: %s trial rejected; retrying on CPU\n",name);
+            fprintf(stderr,"LIS OpenCL: %s trial rejected; retrying on CPU (GPU budget=%d)\n",name,budget);
         return 0;
     }
     solver->retcode = LIS_SUCCESS;
@@ -311,7 +316,7 @@ static int lis_opencl_try_mpi_krylov(LIS_SOLVER solver,LIS_VECTOR r,int method)
     LIS_MATRIX A=solver->A;
     lis_opencl_state *state=lis_opencl_current_scope?&lis_opencl_current_scope->state:NULL;
     const double *diagonal=NULL;
-    int precon=solver->options[LIS_OPTIONS_PRECON],iter,ok,votes[6],all[6];
+    int precon=solver->options[LIS_OPTIONS_PRECON],iter,ok,votes[7],all[7],budget;
     double resid;
     const char *name=method==0?"CG":method==1?"BiCGSTAB":method==2?"GMRES":"FGMRES";
     /* All ranks enter the eligibility vote even when their environment
@@ -336,18 +341,22 @@ static int lis_opencl_try_mpi_krylov(LIS_SOLVER solver,LIS_VECTOR r,int method)
         ok=solver->precon->D && solver->precon->D->n==A->n && solver->precon->D->value;
         if(ok) diagonal=solver->precon->D->value;
     }
+    budget=lis_opencl_trial_budget(solver->options[LIS_OPTIONS_MAXITER],getenv("LIS_OPENCL_TRIAL_MAXITER"));
+    ok=ok && budget>0;
     votes[0]=!!ok;votes[1]=!lis_opencl_mpi_requested(method);
     votes[2]=method;votes[3]=-method;
     votes[4]=ok?precon:0;votes[5]=ok?-precon:0;
-    if(MPI_Allreduce(votes,all,6,MPI_INT,MPI_MIN,A->comm)!=MPI_SUCCESS) return 0;
+    votes[6]=budget;
+    if(MPI_Allreduce(votes,all,7,MPI_INT,MPI_MIN,A->comm)!=MPI_SUCCESS) return 0;
+    budget=all[6];
     if(!all[1] && !lis_opencl_suspended && lis_opencl_current_scope)
         lis_opencl_current_scope->cpu_only_spmv=1;
     if(!all[0] || all[2]!=-all[3] || all[4]!=-all[5]) return 0;
-    if(!(method>=2?lis_opencl_mpi_gmres_trial(state,solver,r,method,diagonal,&iter,&resid):
-        lis_opencl_mpi_krylov_trial(state,solver,r,method,diagonal,&iter,&resid))) {
+    if(!(method>=2?lis_opencl_mpi_gmres_trial(state,solver,r,method,diagonal,budget,&iter,&resid):
+        lis_opencl_mpi_krylov_trial(state,solver,r,method,diagonal,budget,&iter,&resid))) {
         lis_opencl_state_destroy(state);state->disabled=1;
         if(lis_opencl_verbose())
-            fprintf(stderr,"LIS OpenCL: MPI resident %s rejected; collective CPU fallback rank=%d\n",name,(int)A->my_rank);
+            fprintf(stderr,"LIS OpenCL: MPI resident %s rejected; collective CPU fallback rank=%d (GPU budget=%d)\n",name,(int)A->my_rank,budget);
         return 0;
     }
     solver->retcode=LIS_SUCCESS;solver->iter=iter;solver->resid=resid;solver->ptime=0;
