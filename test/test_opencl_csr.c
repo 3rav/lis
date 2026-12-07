@@ -388,11 +388,79 @@ static int test_amg_multivector(lis_opencl_state *s)
     if(err!=CL_SUCCESS || !db) goto done;
     dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(b),NULL,&err);
     if(err!=CL_SUCCESS || !dx) goto done;
-    if(!lis_opencl_amg_setup(s,&v) || !lis_opencl_amg_apply(s,4,db,dx) ||
+    if(!lis_opencl_amg_setup(s,&v) ||
+       s->amg.level[0].coeff_bytes!=20*sizeof(uint16_t) ||
+       !s->amg.level[0].diag_packed || !s->amg.level[0].prolong_packed ||
+       !lis_opencl_amg_apply(s,4,db,dx) ||
        s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
        !matches(got,ref,4)) goto done;
     lis_opencl_amg_destroy(s);
     pp[2]=3; /* malformed row rank must be rejected */
+    if(lis_opencl_amg_setup(s,&v)) goto done;
+    ok=1;
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    lis_opencl_amg_destroy(s);
+    if(db) s->cl.clReleaseMemObject(db);
+    if(dx) s->cl.clReleaseMemObject(dx);
+    return ok;
+}
+
+/* Block-Jacobi uses the native pivoted factors, a singular-block scalar
+ * fallback and a shortened last block. Compare two smoothing passes
+ * to independently computed block inverse corrections. */
+static int test_amg_block(lis_opencl_state *s)
+{
+    const int ptr[]={0,2,4,5,6,7},idx[]={0,1,0,1,2,3,4};
+    const int agg[]={0,0,0,0,0};
+    const double val[]={1,2,2,6,3,4,5},diag[]={1,6,3,4,5};
+    const double prolong[]={1,1,1,1,1},coarse=26;
+    /* First block [1,2;2,6]: pivot row 1, factor [2,6;0.5,-1].
+     * Second block deliberately invalid. Third block has width 1. */
+    const double lu[]={2,6,0.5,-1,0,0,0,0,5,0,0,0};
+    const uint16_t lh[]={0x4000,0x4600,0x3800,0xbc00,0,0,0,0,0x4500,0,0,0};
+    int piv[]={1,1,0,1,0,0};
+    const int valid[]={1,0,1};
+    double b[]={3,4,6,8,10},ref[5]={0},got[5],res[5],correction[5];
+    lis_opencl_mfamg_view v={0};
+    cl_mem db=NULL,dx=NULL;
+    cl_int err;
+    int mode,pass,i,j,ok=0;
+    v.nlevels=2;v.smooth_steps=1;v.context=(void *)&coarse;v.coarse=test_amg_coarse;
+    v.level[0].n=5;v.level[0].nc=1;v.level[0].nnz=7;
+    v.level[0].ptr=ptr;v.level[0].idx=idx;v.level[0].val=val;
+    v.level[0].aggregate=agg;v.level[0].prolong=prolong;
+    v.level[0].diagonal=diag;v.level[0].omega=0.5;v.level[1].n=1;
+    v.level[0].block_size=2;v.level[0].block_count=3;
+    v.level[0].block_pivots=piv;v.level[0].block_valid=valid;
+    /* Reference applies the block smoother directly twice, bypassing
+     * the coarse cycle to isolate the block kernel's initial/update modes. */
+    for(pass=0;pass<2;++pass) {
+        for(i=0;i<5;++i) {
+            res[i]=b[i];
+            for(j=ptr[i];j<ptr[i+1];++j) res[i]-=val[j]*ref[idx[j]];
+        }
+        correction[0]=(6*res[0]-2*res[1])/2;
+        correction[1]=(-2*res[0]+res[1])/2;
+        for(i=2;i<5;++i) correction[i]=res[i]/diag[i];
+        for(i=0;i<5;++i) ref[i]+=0.5*correction[i];
+    }
+    db=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,sizeof(b),b,&err);
+    if(err!=CL_SUCCESS || !db) goto done;
+    dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(b),NULL,&err);
+    if(err!=CL_SUCCESS || !dx) goto done;
+    for(mode=0;mode<2;++mode) {
+        v.level[0].block_lu=mode?NULL:lu;
+        v.level[0].block_lu_half=mode?lh:NULL;
+        if(!lis_opencl_amg_setup(s,&v) ||
+           s->amg.level[0].coeff_bytes!=15*sizeof(double)+12*(mode?sizeof(uint16_t):sizeof(double)) ||
+           !lis_opencl_amg_smooth(s,&s->amg.level[0],db,dx,1) ||
+           !lis_opencl_amg_smooth(s,&s->amg.level[0],db,dx,0) ||
+           s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+           !matches(got,ref,5)) goto done;
+        lis_opencl_amg_destroy(s);
+    }
+    piv[0]=2;
     if(lis_opencl_amg_setup(s,&v)) goto done;
     ok=1;
 done:
@@ -520,6 +588,7 @@ int main(int argc, char **argv)
     CHECK(test_ilu_levels(&s));
     CHECK(test_amg_cycle(&s));
     CHECK(test_amg_multivector(&s));
+    CHECK(test_amg_block(&s));
     CHECK(test_paired_dot(&s));
     CHECK(test_spmv_group(&s));
     CHECK(test_fused_updates(&s));
