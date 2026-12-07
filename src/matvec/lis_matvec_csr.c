@@ -121,7 +121,7 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     const double *diagonal = NULL;
     const char *name = method == 0 ? "CG" : method == 1 ? "BiCGSTAB" :
         method == 2 ? "GMRES" : "FGMRES";
-    int iter, precon, accepted;
+    int iter, precon, accepted, ilu;
     double resid;
     if (!lis_opencl_krylov_requested(method) ||
         !lis_opencl_current_scope || !A || !r || !solver->x || !solver->b ||
@@ -139,10 +139,11 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
         solver->x->n != A->n || solver->b->n != A->n || r->n != A->n)
         return 0;
     precon = solver->options[LIS_OPTIONS_PRECON];
+    ilu = precon == LIS_PRECON_TYPE_ILU || precon == LIS_PRECON_TYPE_ILUT;
     if (precon != solver->precon->precon_type ||
-        (precon != LIS_PRECON_TYPE_NONE && precon != LIS_PRECON_TYPE_JACOBI) ||
-        (precon != LIS_PRECON_TYPE_NONE && solver->options[LIS_OPTIONS_ADDS]))
-        return 0;
+        (precon != LIS_PRECON_TYPE_NONE && precon != LIS_PRECON_TYPE_JACOBI && !ilu) ||
+        (precon != LIS_PRECON_TYPE_NONE && solver->options[LIS_OPTIONS_ADDS]) ||
+        (ilu && method == 0)) return 0;
     if (precon == LIS_PRECON_TYPE_JACOBI) {
         if (!solver->precon->D || solver->precon->D->n != A->n ||
             !solver->precon->D->value) return 0;
@@ -150,6 +151,28 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     }
     state = &lis_opencl_current_scope->state;
     if (state->disabled) return 0;
+    if (ilu) {
+        LIS_PRECON pc=solver->precon;
+#ifdef _OPENMP
+        /* Preserve the native serial triangular semantics. */
+        if (omp_get_max_threads()!=1) return 0;
+#endif
+        if (!pc->L || !pc->U || !pc->D || pc->L->n!=A->n ||
+            pc->U->n!=A->n || pc->D->n!=A->n ||
+            pc->L->bs!=1 || pc->U->bs!=1 ||
+            pc->half || pc->ilut_ras || pc->ilutp_fp32_l || pc->ilutp_fp32_u ||
+            pc->ilut_apply_active || solver->ilut_schur ||
+            (pc->ilutp_symbolic_factor && !pc->ilutp_symbolic_valid))
+            return 0;
+        if (!lis_opencl_ilu_setup(state,A->n,
+            pc->L->nnz,pc->L->index,pc->L->value,
+            pc->U->nnz,pc->U->index,pc->U->value,pc->D->value,
+            pc->ilut_perm,pc->ilutp_colperm,pc->ilut_row_scale,pc->ilut_col_scale)) {
+            lis_opencl_state_destroy(state);
+            state->disabled=1;
+            return 0;
+        }
+    }
     if (method >= 2)
         accepted = lis_opencl_gmres_trial(state,A->n,A->nnz,A->ptr,A->index,A->value,
             solver->b->value,r->value,diagonal,solver->x->value,solver->bnrm,
