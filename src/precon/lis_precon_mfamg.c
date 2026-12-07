@@ -15644,6 +15644,7 @@ int lis_opencl_mfamg_export(LIS_SOLVER solver,lis_opencl_mfamg_view *v)
     memset(v,0,sizeof(*v));
     v->nlevels=s->nlevels;v->smooth_steps=s->vcycle_smooth_steps;
     v->context=s;v->coarse=lis_opencl_mfamg_coarse;
+    v->coarse_lu=s->lu;v->coarse_pivots=s->pivots;
     for(k=0;k<s->nlevels;++k) {
         struct LIS_MFAMG_LEVEL *l=&s->levels[k];
         lis_opencl_mfamg_level_view *a=&v->level[k];
