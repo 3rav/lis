@@ -259,37 +259,39 @@ int lis_opencl_try_bicgstab(LIS_SOLVER solver,LIS_VECTOR r)
 int lis_opencl_try_gmres(LIS_SOLVER solver,LIS_VECTOR r,int flexible)
 { return lis_opencl_try_krylov(solver,r,flexible ? 3 : 2); }
 
-#else /* USE_MPI: collective resident CG/PCG */
+#else /* USE_MPI: collective resident Krylov */
 #include "lis_opencl_mpi.h"
 
-static int lis_opencl_mpi_requested(void)
+static int lis_opencl_mpi_requested(int method)
 {
-    const char *enabled=getenv("LIS_OPENCL_MPI_CG");
+    const char *enabled=getenv(method==0?"LIS_OPENCL_MPI_CG":method==1?"LIS_OPENCL_MPI_BICGSTAB":"LIS_OPENCL_MPI_GMRES");
     return lis_opencl_requested() && enabled && !strcmp(enabled,"1");
 }
 
-void lis_opencl_cg_prepare(void)
+static void lis_opencl_mpi_prepare(int method)
 {
-    if(lis_opencl_current_scope && lis_opencl_mpi_requested())
+    if(lis_opencl_current_scope && lis_opencl_mpi_requested(method))
         lis_opencl_current_scope->cpu_only_spmv=1;
 }
 
-int lis_opencl_try_cg(LIS_SOLVER solver,LIS_VECTOR r)
+static int lis_opencl_try_mpi_krylov(LIS_SOLVER solver,LIS_VECTOR r,int method)
 {
     LIS_MATRIX A=solver->A;
     lis_opencl_state *state=lis_opencl_current_scope?&lis_opencl_current_scope->state:NULL;
     const double *diagonal=NULL;
     int precon=solver->options[LIS_OPTIONS_PRECON],iter,ok,votes[2],all[2];
     double resid;
+    const char *name=method==0?"CG":method==1?"BiCGSTAB":method==2?"GMRES":"FGMRES";
     /* All ranks enter the eligibility vote even when their environment
      * differs or a local scope allocation failed. */
-    ok=lis_opencl_mpi_requested() && state && !state->disabled &&
+    ok=lis_opencl_mpi_requested(method) && state && !state->disabled &&
         r && solver->x && solver->b && solver->precon &&
         solver->options[LIS_OPTIONS_SCALE]==LIS_SCALE_NONE &&
         solver->options[LIS_OPTIONS_OUTPUT]==LIS_PRINT_NONE &&
         !solver->options[LIS_OPTIONS_MAXITER_NO_IMP] &&
         (solver->options[LIS_OPTIONS_CONV_COND]==LIS_CONV_COND_NRM2_R ||
          solver->options[LIS_OPTIONS_CONV_COND]==LIS_CONV_COND_NRM2_B) &&
+        (method!=1 || solver->options[LIS_OPTIONS_INIT_SHADOW_RESID]!=LIS_RANDOM) &&
         !solver->monitor && !solver->convergence && !solver->nullspace_dim &&
         !solver->left_nullspace_dim && !solver->near_nullspace_dim &&
         solver->precision==LIS_PRECISION_DOUBLE &&
@@ -302,19 +304,27 @@ int lis_opencl_try_cg(LIS_SOLVER solver,LIS_VECTOR r)
         ok=solver->precon->D && solver->precon->D->n==A->n && solver->precon->D->value;
         if(ok) diagonal=solver->precon->D->value;
     }
-    votes[0]=!!ok;votes[1]=!lis_opencl_mpi_requested();
+    votes[0]=!!ok;votes[1]=!lis_opencl_mpi_requested(method);
     if(MPI_Allreduce(votes,all,2,MPI_INT,MPI_MIN,A->comm)!=MPI_SUCCESS) return 0;
     if(!all[1] && lis_opencl_current_scope) lis_opencl_current_scope->cpu_only_spmv=1;
     if(!all[0]) return 0;
-    if(!lis_opencl_mpi_cg_trial(state,solver,r,diagonal,&iter,&resid)) {
+    if(!(method>=2?lis_opencl_mpi_gmres_trial(state,solver,r,method,diagonal,&iter,&resid):
+        lis_opencl_mpi_krylov_trial(state,solver,r,method,diagonal,&iter,&resid))) {
         lis_opencl_state_destroy(state);state->disabled=1;
         if(lis_opencl_verbose())
-            fprintf(stderr,"LIS OpenCL: MPI resident CG rejected; collective CPU fallback rank=%d\n",(int)A->my_rank);
+            fprintf(stderr,"LIS OpenCL: MPI resident %s rejected; collective CPU fallback rank=%d\n",name,(int)A->my_rank);
         return 0;
     }
     solver->retcode=LIS_SUCCESS;solver->iter=iter;solver->resid=resid;solver->ptime=0;
     return 1;
 }
+void lis_opencl_cg_prepare(void) { lis_opencl_mpi_prepare(0); }
+void lis_opencl_bicgstab_prepare(void) { lis_opencl_mpi_prepare(1); }
+void lis_opencl_gmres_prepare(void) { lis_opencl_mpi_prepare(2); }
+int lis_opencl_try_cg(LIS_SOLVER s,LIS_VECTOR r) { return lis_opencl_try_mpi_krylov(s,r,0); }
+int lis_opencl_try_bicgstab(LIS_SOLVER s,LIS_VECTOR r) { return lis_opencl_try_mpi_krylov(s,r,1); }
+int lis_opencl_try_gmres(LIS_SOLVER s,LIS_VECTOR r,int flexible) { return lis_opencl_try_mpi_krylov(s,r,flexible?3:2); }
+
 #endif /* USE_MPI */
 
 static int lis_opencl_dispatch_csr(LIS_MATRIX A, const LIS_SCALAR *x,
@@ -328,7 +338,7 @@ static int lis_opencl_dispatch_csr(LIS_MATRIX A, const LIS_SCALAR *x,
         return 0;
 #ifdef USE_MPI
     /* A failed scope allocation must not start a new device during a CG trial. */
-    if (!lis_opencl_current_scope && lis_opencl_mpi_requested()) return 0;
+    if (!lis_opencl_current_scope && (lis_opencl_mpi_requested(0) || lis_opencl_mpi_requested(1) || lis_opencl_mpi_requested(2))) return 0;
 #endif
     state = lis_opencl_current_scope ? &lis_opencl_current_scope->state : &temporary;
     ok = lis_opencl_csr_spmv_local(state, A->n, A->np, A->nnz, A->ptr,
