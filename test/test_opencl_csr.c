@@ -311,6 +311,98 @@ done:
     return ok;
 }
 
+static int test_paired_dot(lis_opencl_state *s)
+{
+    enum { N=513 };
+    double x[N],y[N],z[N],a=0,b=0,got1=99,got2=99;
+    cl_mem v[3]={0};
+    double *host[]={x,y,z};
+    cl_int err;
+    int i,ok=0;
+    size_t calls=s->dot_pair_calls;
+    for(i=0;i<N;++i) {
+        x[i]=i%13-6;y[i]=i%7-3;z[i]=i%11-5;
+        a+=x[i]*y[i];b+=x[i]*z[i];
+    }
+    for(i=0;i<3;++i) {
+        v[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,
+                                  sizeof(x),host[i],&err);
+        if(err!=CL_SUCCESS || !v[i]) goto done;
+    }
+    if(!lis_opencl_vec_dot_pair(s,N,v[0],v[1],v[2],&got1,&got2) ||
+       got1!=a || got2!=b || s->dot_pair_calls!=calls+1) goto done;
+    if(lis_opencl_vec_dot_pair(s,N,v[0],v[1],v[2],&got1,&got1) ||
+       got1!=a || !lis_opencl_vec_dot_pair(s,0,NULL,NULL,NULL,&got1,&got2) ||
+       got1!=0 || got2!=0) goto done;
+    ok=1;
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    for(i=0;i<3;++i) if(v[i]) s->cl.clReleaseMemObject(v[i]);
+    return ok;
+}
+
+static int test_amg_multicoarse(void *ctx,const double *b,double *x)
+{
+    const double *a=ctx;
+    double det=a[0]*a[3]-a[1]*a[2];
+    x[0]=(a[3]*b[0]-a[1]*b[1])/det;
+    x[1]=(a[0]*b[1]-a[2]*b[0])/det;
+    return 1;
+}
+
+/* Native multivector layout (one aggregate, rank two), packed P and D.
+ * Compare the complete V-cycle with independently computed dense transfer. */
+static int test_amg_multivector(lis_opencl_state *s)
+{
+    const int ptr[]={0,1,2,3,4},idx[]={0,1,2,3},agg[]={0,0,0,0};
+    const int rank[]={2},offset[]={0,2};
+    int pp[]={0,2,4,6,8};
+    const double val[]={2,4,2,4},p[]={1,0,0,1,1,0.5,-0.5,1};
+    const uint16_t ph[]={0x3c00,0,0,0x3c00,0x3c00,0x3800,0xb800,0x3c00};
+    const uint16_t dh[]={0x4000,0x4400,0x4000,0x4400};
+    double b[]={2,1,-1,3},ref[4],got[4],cb[2]={0},cx[2],coarse[4]={0};
+    lis_opencl_mfamg_view v={0};
+    cl_mem db=NULL,dx=NULL;
+    cl_int err;
+    int i,j,k,ok=0;
+    v.nlevels=2;v.smooth_steps=1;v.context=coarse;v.coarse=test_amg_multicoarse;
+    v.level[0].n=4;v.level[0].nc=2;v.level[0].nnz=4;
+    v.level[0].ptr=ptr;v.level[0].idx=idx;v.level[0].val=val;
+    v.level[0].aggregate=agg;v.level[0].aggregate_count=1;
+    v.level[0].aggregate_rank=rank;v.level[0].aggregate_offset=offset;
+    v.level[0].prolong_row_ptr=pp;v.level[0].prolong_half=ph;
+    v.level[0].diagonal_half=dh;v.level[0].omega=0.5;v.level[1].n=2;
+    for(i=0;i<4;++i) {
+        ref[i]=0.5*b[i]/val[i];
+        for(j=0;j<2;++j) {
+            cb[j]+=p[2*i+j]*(b[i]-val[i]*ref[i]);
+            for(k=0;k<2;++k) coarse[2*j+k]+=p[2*i+j]*val[i]*p[2*i+k];
+        }
+    }
+    test_amg_multicoarse(coarse,cb,cx);
+    for(i=0;i<4;++i) {
+        for(j=0;j<2;++j) ref[i]+=p[2*i+j]*cx[j];
+        ref[i]+=0.5*(b[i]-val[i]*ref[i])/val[i];
+    }
+    db=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,sizeof(b),b,&err);
+    if(err!=CL_SUCCESS || !db) goto done;
+    dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(b),NULL,&err);
+    if(err!=CL_SUCCESS || !dx) goto done;
+    if(!lis_opencl_amg_setup(s,&v) || !lis_opencl_amg_apply(s,4,db,dx) ||
+       s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+       !matches(got,ref,4)) goto done;
+    lis_opencl_amg_destroy(s);
+    pp[2]=3; /* malformed row rank must be rejected */
+    if(lis_opencl_amg_setup(s,&v)) goto done;
+    ok=1;
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    lis_opencl_amg_destroy(s);
+    if(db) s->cl.clReleaseMemObject(db);
+    if(dx) s->cl.clReleaseMemObject(dx);
+    return ok;
+}
+
 int main(int argc, char **argv)
 {
     int ptr[] = {0, 2, 2, 4, 5};
@@ -353,7 +445,13 @@ int main(int argc, char **argv)
     CHECK(strcmp(lis_opencl_build_option(200), "-cl-std=CL2.0") == 0);
     CHECK(strcmp(lis_opencl_build_option(120), "-cl-std=CL1.2") == 0);
     CHECK(lis_opencl_build_option(312) == NULL);
-    puts("PASS: OpenCL language selection policy");
+    CHECK(lis_opencl_half_value(0x3c00)==1.0);
+    CHECK(lis_opencl_half_value(0xb800)==-0.5);
+    CHECK(lis_opencl_half_value(1)==ldexp(1.0,-24));
+    CHECK(signbit(lis_opencl_half_value(0x8000)));
+    CHECK(isinf(lis_opencl_half_value(0x7c00)));
+    CHECK(isnan(lis_opencl_half_value(0x7e00)));
+    puts("PASS: OpenCL language selection policy and binary16 decoding");
     if (argc == 2 && !strcmp(argv[1], "--policy-only")) { rc = 0; goto done; }
 
     if (!lis_cl_load(&s.cl)) {
@@ -421,6 +519,8 @@ int main(int argc, char **argv)
     CHECK(test_resident_krylov(&s));
     CHECK(test_ilu_levels(&s));
     CHECK(test_amg_cycle(&s));
+    CHECK(test_amg_multivector(&s));
+    CHECK(test_paired_dot(&s));
     CHECK(test_spmv_group(&s));
     CHECK(test_fused_updates(&s));
     /* Local row count differs from ghost-extended input length. */
