@@ -145,7 +145,11 @@ static int test_ilu_levels(lis_opencl_state *s)
     int lc[]={0,1,2}, uc[]={2,1,0};
     int l1[]={0},l2[]={0,1},u0[]={1,2},u1[]={2};
     int *li[]={NULL,l1,l2},*ui[]={u0,u1,NULL};
-    double l1v[]={0.5},l2v[]={-0.2,0.3},u0v[]={1,-2},u1v[]={0.5};
+    double l1v[]={0.5},l2v[]={-0.125,0.25},u0v[]={1,-2},u1v[]={0.5};
+    const float fl[]={0.5f,-0.125f,0.25f},fu[]={1,-2,0.5f};
+    uint16_t h1[]={0x4000},h2[]={0xa400,0x2800},h3[]={0x3800,0xbc00},h4[]={0x4400};
+    uint16_t *hl[]={NULL,h1,h2},*hu[]={h3,h4,NULL};
+    const int16_t sl[]={0,-2,3},su[]={1,-3,0};
     double *lv[]={NULL,l1v,l2v},*uv[]={u0v,u1v,NULL};
     double d[]={0.25,0.5,1.0/3.0};
     int perm[]={2,0,1}, colperm[]={1,2,0};
@@ -153,13 +157,13 @@ static int test_ilu_levels(lis_opencl_state *s)
     double b[]={3,-1,2}, ref[3],tmp[3],got[3];
     cl_mem db=NULL,dx=NULL;
     cl_int err;
-    int mode,i,j,k,ok=0;
+    int mode,packed,i,j,k,ok=0;
     db=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,
                             sizeof(b),b,&err);
     if(err!=CL_SUCCESS || !db) goto done;
     dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(b),NULL,&err);
     if(err!=CL_SUCCESS || !dx) goto done;
-    for(mode=0;mode<2;++mode) {
+    for(mode=0;mode<2;++mode) for(packed=0;packed<3;++packed) {
         for(i=0;i<3;++i) tmp[i]=mode?rs[i]*b[perm[i]]:b[i];
         for(i=0;i<3;++i)
             for(j=0;j<lc[i];++j) tmp[i]-=lv[i][j]*tmp[li[i][j]];
@@ -171,14 +175,25 @@ static int test_ilu_levels(lis_opencl_state *s)
             k=mode?colperm[i]:i;
             ref[mode?perm[k]:i]=tmp[i]*(mode?cs[k]:1);
         }
-        if(!lis_opencl_ilu_setup(s,3,lc,li,lv,uc,ui,uv,d,
-                 mode?perm:NULL,mode?colperm:NULL,mode?rs:NULL,mode?cs:NULL) ||
+        if(!lis_opencl_ilu_setup_packed(s,3,lc,li,packed?NULL:lv,uc,ui,packed?NULL:uv,d,
+                 mode?perm:NULL,mode?colperm:NULL,mode?rs:NULL,mode?cs:NULL,
+                 packed==1?fl:NULL,packed==1?fu:NULL,packed==2?hl:NULL,packed==2?hu:NULL,
+                 packed==2?sl:NULL,packed==2?su:NULL) ||
+           s->ilu.tri[0].mode!=packed || s->ilu.tri[1].mode!=packed ||
+           s->ilu.tri[0].coeff_bytes!=(size_t)3*(packed==2?2:packed==1?4:8) ||
+           s->ilu.tri[1].coeff_bytes!=(size_t)3*(packed==2?2:packed==1?4:8) ||
            !lis_opencl_ilu_apply(s,3,db,dx) ||
            s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,sizeof(got),
                                        got,0,NULL,NULL)!=CL_SUCCESS ||
            !matches(got,ref,3)) goto done;
         lis_opencl_ilu_destroy(s);
     }
+    /* Nonfinite packed values, missing paired factor and invalid row scaling. */
+    h1[0]=0x7c00;
+    if(lis_opencl_ilu_setup_packed(s,3,lc,li,NULL,uc,ui,NULL,d,NULL,NULL,NULL,NULL,
+         NULL,NULL,hl,hu,sl,su)) goto done;
+    if(lis_opencl_ilu_setup_packed(s,3,lc,li,NULL,uc,ui,NULL,d,NULL,NULL,NULL,NULL,
+         fl,NULL,NULL,NULL,NULL,NULL)) goto done;
     /* Reject an invalid lower dependency before any launch. */
     l1[0]=1;
     if(lis_opencl_ilu_setup(s,3,lc,li,lv,uc,ui,uv,d,NULL,NULL,NULL,NULL))
