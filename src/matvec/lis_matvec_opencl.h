@@ -252,6 +252,57 @@ static const char lis_opencl_csr_source[] =
     "    }\n"
     "    if(lid==0) out[get_group_id(0)]=tmp[0];\n"
     "}\n"
+    "/* Four simultaneous projections, with one final reduction per batch. */\n"
+    "static inline double4 lis_cgs4_row(size_t i,int count,__global const double *w,\n"
+    "    __global const double *v0,__global const double *v1,\n"
+    "    __global const double *v2,__global const double *v3) {\n"
+    "    double x=w[i];\n"
+    "    return (double4)(x*v0[i],count>1?x*v1[i]:0.0,\n"
+    "                     count>2?x*v2[i]:0.0,count>3?x*v3[i]:0.0);\n"
+    "}\n"
+    "__kernel void lis_cgs4_dot(int n,int count,int batch,__global const double *w,\n"
+    "    __global const double *v0,__global const double *v1,\n"
+    "    __global const double *v2,__global const double *v3,\n"
+    "    __global double4 *out,__local double4 *tmp) {\n"
+    "    size_t lid=get_local_id(0),width=get_local_size(0);\n"
+    "    size_t i=get_group_id(0)*(2*width)+lid;\n"
+    "    double4 a=(double4)(0.0);\n"
+    "    if(i<(size_t)n) a=lis_cgs4_row(i,count,w,v0,v1,v2,v3);\n"
+    "    i+=width;\n"
+    "    if(i<(size_t)n) a+=lis_cgs4_row(i,count,w,v0,v1,v2,v3);\n"
+    "    tmp[lid]=a;\n"
+    "    barrier(CLK_LOCAL_MEM_FENCE);\n"
+    "    for(size_t step=width/2;step>0;step/=2) {\n"
+    "        if(lid<step) tmp[lid]+=tmp[lid+step];\n"
+    "        barrier(CLK_LOCAL_MEM_FENCE);\n"
+    "    }\n"
+    "    if(lid==0) out[(size_t)batch*get_num_groups(0)+get_group_id(0)]=tmp[0];\n"
+    "}\n"
+    "__kernel void lis_cgs4_finish(int groups,__global const double4 *in,\n"
+    "    __global double4 *out,__local double4 *tmp) {\n"
+    "    size_t lid=get_local_id(0),width=get_local_size(0),batch=get_group_id(0);\n"
+    "    double4 a=(double4)(0.0);\n"
+    "    for(size_t i=lid;i<(size_t)groups;i+=width) a+=in[batch*(size_t)groups+i];\n"
+    "    tmp[lid]=a;\n"
+    "    barrier(CLK_LOCAL_MEM_FENCE);\n"
+    "    for(size_t step=width/2;step>0;step/=2) {\n"
+    "        if(lid<step) tmp[lid]+=tmp[lid+step];\n"
+    "        barrier(CLK_LOCAL_MEM_FENCE);\n"
+    "    }\n"
+    "    if(lid==0) out[batch]=tmp[0];\n"
+    "}\n"
+    "__kernel void lis_cgs4_update(int n,int count,double a,double b,double c,double d,\n"
+    "    __global double *w,__global const double *v0,__global const double *v1,\n"
+    "    __global const double *v2,__global const double *v3) {\n"
+    "    size_t i=get_global_id(0);\n"
+    "    if(i<(size_t)n) {\n"
+    "        double x=w[i]-a*v0[i];\n"
+    "        if(count>1) x-=b*v1[i];\n"
+    "        if(count>2) x-=c*v2[i];\n"
+    "        if(count>3) x-=d*v3[i];\n"
+    "        w[i]=x;\n"
+    "    }\n"
+    "}\n"
     "__kernel void lis_dot_pair(const int n,const int partial,\n"
     "    __global const double *x,__global const double *y,\n"
     "    __global const double *z,__global const double2 *in,\n"
@@ -919,6 +970,8 @@ typedef struct {
     cl_mem reduction[2];
     size_t reduction_bytes, reduction_local;
     cl_kernel axpy_norm;
+    cl_kernel cgs4_dot,cgs4_finish,cgs4_update;
+    size_t cgs4_dot_local,cgs4_finish_local,cgs2_reads;
     size_t axpy_norm_local,axpy_norm_calls;
     cl_kernel dot_pair;
     size_t dot_pair_local, dot_pair_calls;
@@ -1050,6 +1103,9 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
     if (s->dot_norm) s->cl.clReleaseKernel(s->dot_norm);
     if (s->dot_norm_scaled) s->cl.clReleaseKernel(s->dot_norm_scaled);
     if (s->axpy_norm) s->cl.clReleaseKernel(s->axpy_norm);
+    if (s->cgs4_dot) s->cl.clReleaseKernel(s->cgs4_dot);
+    if (s->cgs4_finish) s->cl.clReleaseKernel(s->cgs4_finish);
+    if (s->cgs4_update) s->cl.clReleaseKernel(s->cgs4_update);
     if (s->vec_reduce) s->cl.clReleaseKernel(s->vec_reduce);
     if (s->spmv_group) s->cl.clReleaseKernel(s->spmv_group);
     if (s->kernel) s->cl.clReleaseKernel(s->kernel);
@@ -1091,6 +1147,9 @@ static cl_program lis_opencl_try_il(lis_opencl_state *s,const char *path)
         {"lis_bicg_direction_jacobi",9},
         {"lis_vec_reduce",6},
         {"lis_axpy_norm",6},
+        {"lis_cgs4_dot",10},
+        {"lis_cgs4_finish",4},
+        {"lis_cgs4_update",11},
         {"lis_dot_pair",8},
         {"lis_dot_norm",8},
         {"lis_dot_norm_scaled",8},
@@ -2713,6 +2772,91 @@ static inline int lis_opencl_cg_trial(lis_opencl_state *s,int n,int nnz,
     return lis_opencl_krylov_trial(s,0,n,nnz,ptr,idx,val,b,r0,NULL,x,
                                    bnrm,tol,maxiter,iterations,residual);
 }
+/* Two CGS passes. All projections in a pass see the same w; the
+ * Hessenberg coefficients accumulate both passes. Separate basis buffers
+ * avoid a packed-basis allocation. Only two blocking coefficient reads. */
+static inline int lis_opencl_cgs2(lis_opencl_state *s,int n,int count,
+    const cl_mem *v,cl_mem w,double *h,double *norm)
+{
+    cl_int err,rows=n,groups32;
+    size_t groups,global,local,finish_local,batches;
+    double coeff[128],total[128]={0};
+    int pass,i,j;
+    if(!s || s->disabled || n<=0 || count<=0 || count>128 || !v || !w || !h || !norm) return 0;
+    for(i=0;i<count;++i) {
+        if(!v[i] || v[i]==w) return 0;
+        for(j=0;j<i;++j) if(v[i]==v[j]) return 0;
+    }
+    if(!lis_opencl_state_init(s)) return 0;
+    if(!s->cgs4_dot) {
+        s->cgs4_dot=s->cl.clCreateKernel(s->program,"lis_cgs4_dot",&err);
+        if(err!=CL_SUCCESS || !s->cgs4_dot) return 0;
+    }
+    if(!s->cgs4_finish) {
+        s->cgs4_finish=s->cl.clCreateKernel(s->program,"lis_cgs4_finish",&err);
+        if(err!=CL_SUCCESS || !s->cgs4_finish) return 0;
+    }
+    if(!s->cgs4_update) {
+        s->cgs4_update=s->cl.clCreateKernel(s->program,"lis_cgs4_update",&err);
+        if(err!=CL_SUCCESS || !s->cgs4_update) return 0;
+    }
+    if(!s->cgs4_dot_local) s->cgs4_dot_local=lis_opencl_local_width(s,s->cgs4_dot,128,4*sizeof(cl_double));
+    if(!s->cgs4_finish_local) s->cgs4_finish_local=lis_opencl_local_width(s,s->cgs4_finish,128,4*sizeof(cl_double));
+    local=s->cgs4_dot_local; finish_local=s->cgs4_finish_local;
+    if(!local || !finish_local) return 0;
+    groups=((size_t)n+2*local-1)/(2*local); batches=((size_t)count+3)/4;
+    if(groups>INT_MAX || groups>(size_t)-1/(4*batches) ||
+       !lis_opencl_reduction_reserve(s,4*batches*groups)) return 0;
+    groups32=(cl_int)groups;
+    for(pass=0;pass<2;++pass) {
+        cl_kernel dot=s->cgs4_dot,finish=s->cgs4_finish,update=s->cgs4_update;
+        global=groups*local;
+        for(i=0;i<count;i+=4) {
+            cl_int active=count-i<4?count-i:4,batch=i/4;
+            if(s->cl.clSetKernelArg(dot,0,sizeof(rows),&rows)!=CL_SUCCESS ||
+               s->cl.clSetKernelArg(dot,1,sizeof(active),&active)!=CL_SUCCESS ||
+               s->cl.clSetKernelArg(dot,2,sizeof(batch),&batch)!=CL_SUCCESS ||
+               s->cl.clSetKernelArg(dot,3,sizeof(w),&w)!=CL_SUCCESS) return 0;
+            for(j=0;j<4;++j) {
+                cl_mem a=v[i+(j<active?j:0)];
+                if(s->cl.clSetKernelArg(dot,(cl_uint)(4+j),sizeof(a),&a)!=CL_SUCCESS) return 0;
+            }
+            if(s->cl.clSetKernelArg(dot,8,sizeof(cl_mem),&s->reduction[0])!=CL_SUCCESS ||
+               s->cl.clSetKernelArg(dot,9,4*local*sizeof(cl_double),NULL)!=CL_SUCCESS ||
+               s->cl.clEnqueueNDRangeKernel(s->queue,dot,1,NULL,&global,&local,0,NULL,NULL)!=CL_SUCCESS) return 0;
+        }
+        global=batches*finish_local;
+        if(s->cl.clSetKernelArg(finish,0,sizeof(groups32),&groups32)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(finish,1,sizeof(cl_mem),&s->reduction[0])!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(finish,2,sizeof(cl_mem),&s->reduction[1])!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(finish,3,4*finish_local*sizeof(cl_double),NULL)!=CL_SUCCESS ||
+           s->cl.clEnqueueNDRangeKernel(s->queue,finish,1,NULL,&global,&finish_local,0,NULL,NULL)!=CL_SUCCESS ||
+           s->cl.clEnqueueReadBuffer(s->queue,s->reduction[1],CL_TRUE,0,4*batches*sizeof(cl_double),coeff,0,NULL,NULL)!=CL_SUCCESS) return 0;
+        for(i=0;i<count;++i) {
+            total[i]+=coeff[i];
+            if(!isfinite(coeff[i]) || !isfinite(total[i])) return 0;
+        }
+        global=(size_t)n;
+        for(i=0;i<count;i+=4) {
+            cl_int active=count-i<4?count-i:4;
+            if(s->cl.clSetKernelArg(update,0,sizeof(rows),&rows)!=CL_SUCCESS ||
+               s->cl.clSetKernelArg(update,1,sizeof(active),&active)!=CL_SUCCESS ||
+               s->cl.clSetKernelArg(update,6,sizeof(w),&w)!=CL_SUCCESS) return 0;
+            for(j=0;j<4;++j) {
+                cl_double a=j<active?coeff[i+j]:0;
+                cl_mem b=v[i+(j<active?j:0)];
+                if(s->cl.clSetKernelArg(update,(cl_uint)(2+j),sizeof(a),&a)!=CL_SUCCESS ||
+                   s->cl.clSetKernelArg(update,(cl_uint)(7+j),sizeof(b),&b)!=CL_SUCCESS) return 0;
+            }
+            if(s->cl.clEnqueueNDRangeKernel(s->queue,update,1,NULL,&global,NULL,0,NULL,NULL)!=CL_SUCCESS) return 0;
+        }
+    }
+    if(!lis_opencl_vec_nrm2(s,n,w,norm) || !isfinite(*norm)) return 0;
+    memcpy(h,total,(size_t)count*sizeof(*h));
+    s->cgs2_reads+=2;
+    return 1;
+}
+
 /* Restarted right-preconditioned GMRES / FGMRES with a fixed identity or
  * Jacobi preconditioner. Arnoldi V and preconditioned Z stay on device.
  * CPU handles the small Hessenberg least-squares problem and control.
@@ -2729,6 +2873,9 @@ static inline int lis_opencl_gmres_trial(lis_opencl_state *s,int n,int nnz,
     size_t sizes[3],bytes,ld;
     int i,j,k,m,iter=0,used,ok=0;
     const char *fusion=getenv("LIS_OPENCL_GMRES_FUSED_NORM");
+    const char *orthog=getenv("LIS_OPENCL_GMRES_CGS2");
+    int cgs2=orthog && !strcmp(orthog,"1");
+    size_t cgs2_start=0;
     int fused=fusion && !strcmp(fusion,"1");
     size_t fused_calls=0;
     cl_int err;
@@ -2787,6 +2934,7 @@ static inline int lis_opencl_gmres_trial(lis_opencl_state *s,int n,int nnz,
     }
     if (s->cl.clEnqueueWriteBuffer(s->queue,v[0],CL_TRUE,0,bytes,r0,0,NULL,NULL)!=CL_SUCCESS)
         goto done;
+    cgs2_start=s->cgs2_reads;
     while (iter<maxiter) {
         if (!lis_opencl_vec_nrm2(s,n,v[0],&norm) ||
             !isfinite(norm) || !isfinite(norm*bnrm)) goto done;
@@ -2800,15 +2948,19 @@ static inline int lis_opencl_gmres_trial(lis_opencl_state *s,int n,int nnz,
             double *col=h+(size_t)j*ld;
             if (!lis_opencl_apply_diag(s,n,d,v[j],z[j]) ||
                 !lis_opencl_spmv_device(s,n,z[j],v[j+1])) goto done;
-            for (k=0;k<=j;++k) {
-                if (!lis_opencl_vec_dot(s,n,v[k],v[j+1],&t) || !isfinite(t)) goto done;
-                if(fused && k==j) {
-                    if(!lis_opencl_vec_axpy_norm(s,n,-t,v[k],v[j+1],&norm)) goto done;
-                    ++fused_calls;
-                } else if(!lis_opencl_vec_axpy(s,n,-t,v[k],v[j+1])) goto done;
-                col[k]=t;
+            if(cgs2 && j>=3) {
+                if(!lis_opencl_cgs2(s,n,j+1,v,v[j+1],col,&norm)) goto done;
+            } else {
+                for (k=0;k<=j;++k) {
+                    if (!lis_opencl_vec_dot(s,n,v[k],v[j+1],&t) || !isfinite(t)) goto done;
+                    if(fused && k==j) {
+                        if(!lis_opencl_vec_axpy_norm(s,n,-t,v[k],v[j+1],&norm)) goto done;
+                        ++fused_calls;
+                    } else if(!lis_opencl_vec_axpy(s,n,-t,v[k],v[j+1])) goto done;
+                    col[k]=t;
+                }
+                if ((!fused && !lis_opencl_vec_nrm2(s,n,v[j+1],&norm)) || !isfinite(norm)) goto done;
             }
-            if ((!fused && !lis_opencl_vec_nrm2(s,n,v[j+1],&norm)) || !isfinite(norm)) goto done;
             col[j+1]=norm;
             if (norm>0 && (!isfinite(1.0/norm) ||
                 !lis_opencl_vec_scale(s,n,1.0/norm,v[j+1]))) goto done;
@@ -2862,6 +3014,8 @@ certify:
     if (!isfinite(certified) || certified>tol) goto done;
     memcpy(x,candidate,bytes);
     *iterations=iter; *residual=certified; ok=1;
+    if(cgs2 && lis_opencl_verbose())
+        fprintf(stderr,"LIS OpenCL: GMRES/FGMRES CGS2 coefficient reads=%zu\n",s->cgs2_reads-cgs2_start);
     if(fused && lis_opencl_verbose())
         fprintf(stderr,"LIS OpenCL: GMRES/FGMRES fused AXPY/NRM2 reads=%zu\n",fused_calls);
 done:

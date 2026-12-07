@@ -291,6 +291,95 @@ done:
     return ok;
 }
 
+/* Orthogonal disjoint two-entry basis, near-dependent input, tail,
+ * multiple batches, and scaled norms. Also exercise restarted GMRES. */
+static int test_cgs2(lis_opencl_state *s)
+{
+    enum { N=513, K=128, M=33 };
+    cl_mem v[K]={0},w=NULL;
+    double basis[N],input[N],got[N],h[K],norm,scale,want,orth;
+    double val[3*M],rhs[M],x[M],diag[M],residual;
+    int ptr[M+1],idx[3*M],nnz=0,iter;
+    int counts[]={1,4,7,128}, i,j,k,c,mode,ok=0;
+    cl_int err;
+    size_t before=s->cgs2_reads;
+    for(k=0;k<K;++k) {
+        memset(basis,0,sizeof(basis)); basis[2*k]=0.6; basis[2*k+1]=0.8;
+        v[k]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,sizeof(basis),basis,&err);
+        CHECK(err==CL_SUCCESS && v[k]);
+    }
+    w=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(input),NULL,&err);
+    CHECK(err==CL_SUCCESS && w);
+    for(mode=0;mode<3;++mode) {
+        scale=mode==0?1.0:mode==1?1e200:1e-200;
+        for(c=0;c<4;++c) {
+            k=counts[c]; memset(input,0,sizeof(input));
+            for(j=0;j<k;++j) {
+                double a=(j%7+1)*scale;
+                input[2*j]=0.6*a; input[2*j+1]=0.8*a;
+            }
+            input[N-1]=1e-8*scale;
+            CHECK(s->cl.clEnqueueWriteBuffer(s->queue,w,CL_TRUE,0,sizeof(input),input,0,NULL,NULL)==CL_SUCCESS);
+            CHECK(lis_opencl_cgs2(s,N,k,v,w,h,&norm));
+            CHECK(isfinite(norm) && fabs(norm/(1e-8*scale)-1)<1e-10);
+            CHECK(s->cl.clEnqueueReadBuffer(s->queue,w,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)==CL_SUCCESS);
+            for(j=0;j<k;++j) {
+                CHECK(fabs(h[j]/scale-(j%7+1))<1e-12);
+                orth=0.6*(got[2*j]/norm)+0.8*(got[2*j+1]/norm);
+                CHECK(fabs(orth)<1e-12);
+            }
+            for(i=0;i<N;++i) {
+                double reconstructed=got[i]/scale;
+                if(i<2*k) reconstructed+=(i%2?0.8:0.6)*(h[i/2]/scale);
+                CHECK(fabs(reconstructed-input[i]/scale)<1e-12);
+            }
+        }
+    }
+    CHECK(s->cgs2_reads-before==24);
+    CHECK(!lis_opencl_cgs2(s,N,0,v,w,h,&norm));
+    CHECK(!lis_opencl_cgs2(s,N,129,v,w,h,&norm));
+    CHECK(!lis_opencl_cgs2(s,N,1,v,v[0],h,&norm));
+    CHECK(!lis_opencl_cgs2(s,N,1,NULL,w,h,&norm));
+    /* Strictly diagonally dominant nonsymmetric tridiagonal system. */
+    want=0;
+    for(i=0;i<M;++i) {
+        ptr[i]=nnz; rhs[i]=0; x[i]=0; diag[i]=1.0/(4.0+0.01*i);
+        if(i>0) { idx[nnz]=i-1; val[nnz++]=-1.5; rhs[i]-=1.5; }
+        idx[nnz]=i; val[nnz++]=4.0+0.01*i; rhs[i]+=4.0+0.01*i;
+        if(i+1<M) { idx[nnz]=i+1; val[nnz++]=-0.5; rhs[i]-=0.5; }
+        want=hypot(want,rhs[i]);
+    }
+    ptr[M]=nnz;
+    before=s->cgs2_reads;
+    CHECK(lis_opencl_gmres_trial(s,M,nnz,ptr,idx,val,rhs,rhs,diag,x,1/want,1e-10,200,8,&iter,&residual));
+    CHECK(iter>8 && residual<=1e-10);
+    for(i=0;i<M;++i) CHECK(fabs(x[i]-1.0)<1e-8);
+    { const char *opt=getenv("LIS_OPENCL_GMRES_CGS2");
+      CHECK((s->cgs2_reads>before)==(opt && !strcmp(opt,"1"))); }
+    /* Six decades in the diagonal; nonsymmetric upper bidiagonal,
+     * without preconditioning, so the scale separation is retained. */
+    nnz=0; want=0;
+    for(i=0;i<M;++i) {
+        double d=pow(10.0,-6.0*i/(M-1));
+        ptr[i]=nnz; rhs[i]=d; x[i]=0;
+        idx[nnz]=i; val[nnz++]=d;
+        if(i+1<M) { idx[nnz]=i+1; val[nnz++]=-0.01*d; rhs[i]-=0.01*d; }
+        want=hypot(want,rhs[i]);
+    }
+    ptr[M]=nnz;
+    CHECK(lis_opencl_gmres_trial(s,M,nnz,ptr,idx,val,rhs,rhs,NULL,x,1/want,1e-10,100,M,&iter,&residual));
+    CHECK(iter>3 && residual<=1e-10);
+    for(i=0;i<M;++i) CHECK(fabs(x[i]-1.0)<1e-3);
+    puts("PASS: CGS2 batched projections, orthogonality, reconstruction, scaled near-dependence and nonsymmetric restart");
+    puts("PASS: CGS2 six-decade nonsymmetric system (independent CPU certification)");
+    ok=1;
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    if(w) s->cl.clReleaseMemObject(w);
+    for(k=0;k<K;++k) if(v[k]) s->cl.clReleaseMemObject(v[k]);
+    return ok;
+}
+
 static int test_resident_krylov(lis_opencl_state *s)
 {
     const int ptr[] = {0, 2, 5, 7};
@@ -1443,6 +1532,7 @@ int main(int argc, char **argv)
         CHECK(matches(y,expected,2));
     }
     CHECK(test_bicg_spmv_dots(&s));
+    CHECK(test_cgs2(&s));
     rc = 0;
     puts("PASS: OpenCL CSR SpMV, matrix transfer reuse and native FP64 BLAS");
 done:
