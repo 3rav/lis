@@ -407,6 +407,24 @@ static const char lis_opencl_csr_source[] =
     "    for(int j=ptr[i];j<ptr[i+1];++j) t-=lis_ilu_coeff(val,mode,j,e)*x[idx[j]];\n"
     "    x[i]=upper?d[i]*t:t;\n"
     "}\n"
+    "/* A single work-group processes consecutive independent levels. */\n"
+    "__kernel void lis_ilu_batch(const int first,const int upper,\n"
+    "    __global const int *order,__global const int *ptr,\n"
+    "    __global const int *idx,__global const uchar *val,\n"
+    "    __global const double *d,__global double *x,const int mode,\n"
+    "    __global const short *scale,const int end,__global const int *offset) {\n"
+    "    size_t lane=get_local_id(0);\n"
+    "    for(int l=first;l<end;++l) {\n"
+    "        size_t pos=(size_t)offset[l]+lane;\n"
+    "        if(pos<(size_t)offset[l+1]) {\n"
+    "            int i=order[pos]; double t=x[i];\n"
+    "            int e=mode==2?(int)scale[i]:0;\n"
+    "            for(int j=ptr[i];j<ptr[i+1];++j) t-=lis_ilu_coeff(val,mode,j,e)*x[idx[j]];\n"
+    "            x[i]=upper?d[i]*t:t;\n"
+    "        }\n"
+    "        barrier(CLK_GLOBAL_MEM_FENCE);\n"
+    "    }\n"
+    "}\n"
     "__kernel void lis_ilu_map(const int n,const int scatter,\n"
     "    __global const int *map,__global const double *scale,\n"
     "    __global const double *x,__global double *y) {\n"
@@ -897,13 +915,16 @@ typedef struct {
     int *offset;
     int levels,mode;
     size_t coeff_bytes;
+    cl_mem batch_offset;
+    size_t batch_local;
 } lis_opencl_tri;
 typedef struct {
     lis_opencl_tri tri[2];
     cl_mem diag, in_map, out_map, in_scale, out_scale, work;
-    cl_kernel level, map;
+    cl_kernel level, map, batch;
     int n, ready;
     size_t direct_applies,direct_level_launches;
+    size_t direct_batch_launches,direct_batched_levels;
     lis_cl_command_api cmd_api;
     lis_cl_command_buffer cmd;
     lis_cl_sync_point cmd_last;
@@ -1018,6 +1039,7 @@ static void lis_opencl_ilu_destroy(lis_opencl_state *s)
         if(t->val) s->cl.clReleaseMemObject(t->val);
         if(t->order) s->cl.clReleaseMemObject(t->order);
         if(t->scale) s->cl.clReleaseMemObject(t->scale);
+        if(t->batch_offset) s->cl.clReleaseMemObject(t->batch_offset);
         free(t->offset);
     }
     if(p->diag) s->cl.clReleaseMemObject(p->diag);
@@ -1028,6 +1050,7 @@ static void lis_opencl_ilu_destroy(lis_opencl_state *s)
     if(p->work) s->cl.clReleaseMemObject(p->work);
     if(p->level) s->cl.clReleaseKernel(p->level);
     if(p->map) s->cl.clReleaseKernel(p->map);
+    if(p->batch) s->cl.clReleaseKernel(p->batch);
     memset(p,0,sizeof(*p));
 }
 
@@ -2303,6 +2326,54 @@ done:
     return ok;
 }
 
+/* A batch uses exactly one work-group; a wider level must use the original
+ * multi-group launch. Bound each dispatch to 64 dependency levels (not a
+ * vendor-specific size) and retain the original arithmetic/order per row.
+ * Allocation or capability failure during setup leaves the direct path intact.
+ */
+#define LIS_OPENCL_ILU_BATCH_LEVELS 64
+static inline size_t lis_opencl_ilu_batch_width(lis_opencl_state *s,cl_kernel k,
+                                               const lis_opencl_tri *t)
+{
+    size_t width=0,cap=1,local;
+    int l;
+    if(!k || !t->offset || t->levels<2) return 0;
+    for(l=0;l<t->levels;++l) {
+        size_t w=(size_t)(t->offset[l+1]-t->offset[l]);
+        if(w>width) width=w;
+    }
+    if(!width) return 0;
+    while(cap<width) cap*=2;
+    /* Existing device-limit query; one byte/lane is conservative here,
+     * although the kernel actually needs no dynamic local allocation. */
+    local=lis_opencl_local_width(s,k,cap,1);
+    return local>=width?local:0;
+}
+
+static inline void lis_opencl_ilu_batch_prepare(lis_opencl_state *s)
+{
+    lis_opencl_ilu *p=&s->ilu;
+    cl_int err;
+    int k;
+    if(!p->batch) {
+        p->batch=s->cl.clCreateKernel(s->program,"lis_ilu_batch",&err);
+        if(err!=CL_SUCCESS || !p->batch) {
+            if(p->batch) s->cl.clReleaseKernel(p->batch);
+            p->batch=NULL;
+            return;
+        }
+    }
+    for(k=0;k<2;++k) {
+        lis_opencl_tri *t=&p->tri[k];
+        size_t local;
+        if(t->batch_offset) continue;
+        local=lis_opencl_ilu_batch_width(s,p->batch,t);
+        if(!local) continue;
+        t->batch_offset=lis_opencl_const_buffer(s,((size_t)t->levels+1)*sizeof(int),t->offset);
+        if(t->batch_offset) t->batch_local=local;
+    }
+}
+
 /* Optional ordered FP64 ILUT(P): gather R P b, solve LU, scatter P^T C Q.
  * The caller must pass the native factor arrays, not reconstruct factors.
  */
@@ -2364,6 +2435,10 @@ static inline int lis_opencl_ilu_setup_packed(lis_opencl_state *s,int n,
         const char *cmd=getenv("LIS_OPENCL_COMMAND_BUFFER");
         p->cmd_policy=cmd && (!strcmp(cmd,"1") || !strcmp(cmd,"auto"));
     }
+    {
+        const char *batch=getenv("LIS_OPENCL_ILU_BATCH_LEVELS");
+        if(batch && !strcmp(batch,"1") && !p->cmd_policy) lis_opencl_ilu_batch_prepare(s);
+    }
     p->n=n; p->ready=1; ok=1;
 done:
     free(map);free(seen);free(scale);
@@ -2414,7 +2489,7 @@ static inline int lis_opencl_ilu_apply_direct(lis_opencl_state *s,int n,cl_mem r
 {
     lis_opencl_ilu *p=&s->ilu;
     cl_mem x=p->work?p->work:z;
-    cl_kernel k=p->level;
+    cl_kernel k;
     cl_int first,upper;
     int l;
     size_t global;
@@ -2425,6 +2500,9 @@ static inline int lis_opencl_ilu_apply_direct(lis_opencl_state *s,int n,cl_mem r
     for(upper=0;upper<2;++upper) {
         lis_opencl_tri *t=&p->tri[upper];
         cl_int mode=t->mode;
+        int batched=t->batch_local && t->batch_offset && p->batch &&
+                    !p->cmd_policy && !p->cmd_recording;
+        k=batched?p->batch:p->level;
         if(s->cl.clSetKernelArg(k,1,sizeof(upper),&upper)!=CL_SUCCESS ||
            s->cl.clSetKernelArg(k,2,sizeof(t->order),&t->order)!=CL_SUCCESS ||
            s->cl.clSetKernelArg(k,3,sizeof(t->ptr),&t->ptr)!=CL_SUCCESS ||
@@ -2434,6 +2512,23 @@ static inline int lis_opencl_ilu_apply_direct(lis_opencl_state *s,int n,cl_mem r
            s->cl.clSetKernelArg(k,7,sizeof(x),&x)!=CL_SUCCESS ||
            s->cl.clSetKernelArg(k,8,sizeof(mode),&mode)!=CL_SUCCESS ||
            s->cl.clSetKernelArg(k,9,sizeof(t->scale),&t->scale)!=CL_SUCCESS) return 0;
+        if(batched) {
+            size_t local=t->batch_local;
+            if(s->cl.clSetKernelArg(k,11,sizeof(t->batch_offset),&t->batch_offset)!=CL_SUCCESS) return 0;
+            for(l=0;l<t->levels;) {
+                cl_int end=l+(t->levels-l>LIS_OPENCL_ILU_BATCH_LEVELS?
+                    LIS_OPENCL_ILU_BATCH_LEVELS:t->levels-l);
+                first=l;
+                if(s->cl.clSetKernelArg(k,0,sizeof(first),&first)!=CL_SUCCESS ||
+                   s->cl.clSetKernelArg(k,10,sizeof(end),&end)!=CL_SUCCESS ||
+                   s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&local,&local,0,NULL,NULL)!=CL_SUCCESS)
+                    return 0; /* partial application: reject the transactional trial */
+                ++p->direct_batch_launches;
+                p->direct_batched_levels+=(size_t)(end-l);
+                l=end;
+            }
+            continue;
+        }
         for(l=0;l<t->levels;++l) {
             first=t->offset[l];
             global=(size_t)(t->offset[l+1]-t->offset[l]);

@@ -144,6 +144,10 @@ static void lis_opencl_report_spmv(const lis_opencl_state *state)
         fprintf(stderr,"LIS OpenCL: ILU schedule levels_L=%d levels_U=%d max_width_L=%d max_width_U=%d direct_applies=%zu direct_level_launches=%zu\n",
             state->ilu.tri[0].levels,state->ilu.tri[1].levels,max_width[0],max_width[1],
             state->ilu.direct_applies,state->ilu.direct_level_launches);
+        if(state->ilu.direct_batch_launches)
+            fprintf(stderr,"LIS OpenCL: ILU batched levels local_L=%zu local_U=%zu batch_launches=%zu batched_levels=%zu\n",
+                state->ilu.tri[0].batch_local,state->ilu.tri[1].batch_local,
+                state->ilu.direct_batch_launches,state->ilu.direct_batched_levels);
         fprintf(stderr,"LIS OpenCL: ILU storage %s L=%zu U=%zu bytes (values only)\n",fmt,
             state->ilu.tri[0].coeff_bytes,state->ilu.tri[1].coeff_bytes);
     }

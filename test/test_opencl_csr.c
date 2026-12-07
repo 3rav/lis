@@ -571,7 +571,7 @@ static int test_ilu_levels(lis_opencl_state *s)
     double b[]={3,-1,2}, b2[]={6,-2,4},ref[3],ref2[3],tmp[3],got[3];
     cl_mem db=NULL,dx=NULL,db2=NULL,dx2=NULL;
     cl_int err;
-    int mode,packed,cmdmode,i,j,k,ok=0,recorded=0;
+    int mode,packed,cmdmode,batchmode,i,j,k,ok=0,recorded=0;
     db=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,
                             sizeof(b),b,&err);
     if(err!=CL_SUCCESS || !db) goto done;
@@ -581,7 +581,8 @@ static int test_ilu_levels(lis_opencl_state *s)
     if(err!=CL_SUCCESS || !db2) goto done;
     dx2=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(b2),NULL,&err);
     if(err!=CL_SUCCESS || !dx2) goto done;
-    for(cmdmode=0;cmdmode<2;++cmdmode) for(mode=0;mode<2;++mode) for(packed=0;packed<3;++packed) {
+    for(batchmode=0;batchmode<2;++batchmode) for(cmdmode=0;cmdmode<2-batchmode;++cmdmode)
+    for(mode=0;mode<2;++mode) for(packed=0;packed<3;++packed) {
         for(i=0;i<3;++i) tmp[i]=mode?rs[i]*b[perm[i]]:b[i];
         for(i=0;i<3;++i)
             for(j=0;j<lc[i];++j) tmp[i]-=lv[i][j]*tmp[li[i][j]];
@@ -602,13 +603,22 @@ static int test_ilu_levels(lis_opencl_state *s)
            s->ilu.tri[0].coeff_bytes!=(size_t)3*(packed==2?2:packed==1?4:8) ||
            s->ilu.tri[1].coeff_bytes!=(size_t)3*(packed==2?2:packed==1?4:8)) goto done;
         s->ilu.cmd_policy=cmdmode;
+        if(batchmode) {
+            lis_opencl_ilu_batch_prepare(s);
+            if(!s->ilu.tri[0].batch_local || !s->ilu.tri[1].batch_local) goto done;
+        } else {
+            /* Environment must not alter this direct/command test. */
+            s->ilu.tri[0].batch_local=s->ilu.tri[1].batch_local=0;
+        }
         if(!lis_opencl_ilu_apply(s,3,db,dx) ||
            lis_cl_command_event(&s->cl,&s->ilu.cmd_event,1)!=1 ||
            s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,sizeof(got),
                                        got,0,NULL,NULL)!=CL_SUCCESS ||
            !matches(got,ref,3)) goto done;
         if(s->ilu.cmd_replays ? (s->ilu.direct_applies || s->ilu.direct_level_launches) :
-           (s->ilu.direct_applies!=1 || s->ilu.direct_level_launches!=6)) goto done;
+           (s->ilu.direct_applies!=1 || s->ilu.direct_level_launches!=(batchmode?0u:6u))) goto done;
+        if(s->ilu.direct_batch_launches!=(batchmode?2u:0u) ||
+           s->ilu.direct_batched_levels!=(batchmode?6u:0u)) goto done;
         if(cmdmode) {
             if(!lis_opencl_ilu_apply(s,3,db2,dx2) ||
                lis_cl_command_event(&s->cl,&s->ilu.cmd_event,1)!=1 ||
@@ -628,6 +638,7 @@ static int test_ilu_levels(lis_opencl_state *s)
         } else if(s->ilu.cmd_records || s->ilu.cmd_replays || s->ilu.cmd_fallbacks) goto done;
         lis_opencl_ilu_destroy(s);
     }
+    puts("PASS: ILU batched triangular levels, FP64/packed factors and permutation");
     if(recorded) printf("PASS: actual ILU command-buffer replay in %d/6 factor configurations\\n",recorded);
     else puts("SKIP: ILU command-buffer 1.0 unavailable; direct fallback verified");
     /* Nonfinite packed values, missing paired factor and invalid row scaling. */
@@ -648,6 +659,51 @@ done:
     if(dx) s->cl.clReleaseMemObject(dx);
     if(db2) s->cl.clReleaseMemObject(db2);
     if(dx2) s->cl.clReleaseMemObject(dx2);
+    return ok;
+}
+
+/* Two interleaved chains with a nontrivial level width and a batch tail.
+ * Exactly 65 levels per factor: four launches rather than 130. */
+static int test_ilu_batch_tail(lis_opencl_state *s)
+{
+    enum { N=130 };
+    int lc[N],uc[N],li0[N],ui0[N],*li[N],*ui[N],i,ok=0;
+    double lv0[N],uv0[N],*lv[N],*uv[N],d[N],b[N],ref[N],got[N];
+    cl_mem db=NULL,dx=NULL;
+    cl_int err;
+    for(i=0;i<N;++i) {
+        lc[i]=i>=2; uc[i]=i<N-2; li0[i]=i-2; ui0[i]=i+2;
+        li[i]=&li0[i];ui[i]=&ui0[i];lv[i]=&lv0[i];uv[i]=&uv0[i];
+        lv0[i]=0.125;uv0[i]=-0.25;d[i]=0.5;b[i]=1+(i%7);ref[i]=b[i];
+    }
+    for(i=2;i<N;++i) ref[i]-=lv0[i]*ref[i-2];
+    for(i=N-1;i>=0;--i) { if(uc[i]) ref[i]-=uv0[i]*ref[i+2];ref[i]*=d[i]; }
+    db=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,sizeof(b),b,&err);
+    if(err!=CL_SUCCESS || !db) goto done;
+    dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(b),NULL,&err);
+    if(err!=CL_SUCCESS || !dx) goto done;
+    if(!lis_opencl_ilu_setup(s,N,lc,li,lv,uc,ui,uv,d,NULL,NULL,NULL,NULL)) goto done;
+    s->ilu.cmd_policy=0;
+    lis_opencl_ilu_batch_prepare(s);
+    if(s->ilu.tri[0].levels!=65 || s->ilu.tri[1].levels!=65 ||
+       s->ilu.tri[0].batch_local<2 || s->ilu.tri[1].batch_local<2 ||
+       !lis_opencl_ilu_apply(s,N,db,dx) ||
+       s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+       !matches(got,ref,N) || s->ilu.direct_batch_launches!=4 ||
+       s->ilu.direct_batched_levels!=130 || s->ilu.direct_level_launches) goto done;
+    /* Force only the upper factor onto the portable direct path. */
+    s->ilu.tri[1].batch_local=0;
+    if(!lis_opencl_ilu_apply(s,N,db,dx) ||
+       s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+       !matches(got,ref,N) || s->ilu.direct_batch_launches!=6 ||
+       s->ilu.direct_batched_levels!=195 || s->ilu.direct_level_launches!=65) goto done;
+    ok=1;
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    lis_opencl_ilu_destroy(s);
+    if(db) s->cl.clReleaseMemObject(db);
+    if(dx) s->cl.clReleaseMemObject(dx);
+    if(ok) puts("PASS: ILU batched level chunk boundary and mixed direct fallback");
     return ok;
 }
 
@@ -1279,6 +1335,58 @@ static int test_ilu_record_policy(void)
     return 1;
 }
 
+/* No GPU required: verify explicit single-group dispatch and chunk ends. */
+static int test_ilu_batch_first,test_ilu_batch_end,test_ilu_batch_calls;
+static cl_int CL_API_CALL test_ilu_batch_arg(cl_kernel k,cl_uint index,size_t bytes,const void *arg)
+{
+    if(!k || index>11 || !bytes || !arg) return CL_INVALID_VALUE;
+    if(index==0 || index==10) {
+        if(bytes!=sizeof(cl_int)) return CL_INVALID_VALUE;
+        if(index==0) test_ilu_batch_first=*(const cl_int *)arg;
+        else test_ilu_batch_end=*(const cl_int *)arg;
+    }
+    return CL_SUCCESS;
+}
+static cl_int CL_API_CALL test_ilu_batch_enqueue(cl_command_queue q,cl_kernel k,
+    cl_uint dim,const size_t *offset,const size_t *global,const size_t *local,
+    cl_uint count,const cl_event *wait,cl_event *event)
+{
+    int tail=test_ilu_batch_calls%2;
+    if(!q || !k || dim!=1 || offset || !global || !local || *global!=8 || *local!=8 ||
+       count || wait || event || test_ilu_batch_first!=(tail?64:0) ||
+       test_ilu_batch_end!=(tail?65:64)) return CL_INVALID_VALUE;
+    ++test_ilu_batch_calls;
+    return CL_SUCCESS;
+}
+static int test_ilu_batch_dispatch(void)
+{
+    lis_opencl_state s={0};
+    int offsets[66],i,k;
+    cl_mem m=(cl_mem)(uintptr_t)1;
+    s.ilu.ready=1;s.ilu.n=520;s.queue=(cl_command_queue)(uintptr_t)1;
+    s.ilu.level=s.ilu.batch=(cl_kernel)(uintptr_t)1;s.ilu.diag=m;
+    for(i=0;i<66;++i) offsets[i]=8*i;
+    for(k=0;k<2;++k) {
+        lis_opencl_tri *t=&s.ilu.tri[k];
+        t->levels=65;t->offset=offsets;t->batch_local=8;t->batch_offset=m;
+        t->ptr=t->idx=t->val=t->order=t->scale=m;
+    }
+    s.cl.clSetKernelArg=test_ilu_batch_arg;
+    s.cl.clEnqueueNDRangeKernel=test_ilu_batch_enqueue;
+    test_ilu_batch_calls=0;
+    if(!lis_opencl_ilu_apply_direct(&s,520,m,m) || test_ilu_batch_calls!=4 ||
+       s.ilu.direct_batch_launches!=4 || s.ilu.direct_batched_levels!=130 ||
+       s.ilu.direct_applies!=1 || s.ilu.direct_level_launches) return 0;
+    /* Command-buffer policy takes precedence even with batch resources. */
+    s.ilu.cmd_policy=1;s.cl.clSetKernelArg=test_ilu_set_arg;
+    s.cl.clEnqueueNDRangeKernel=test_ilu_direct_enqueue;
+    test_ilu_direct_calls=0;
+    if(!lis_opencl_ilu_apply_direct(&s,520,m,m) || test_ilu_direct_calls!=130 ||
+       s.ilu.direct_level_launches!=130 || s.ilu.direct_batch_launches!=4 ||
+       s.ilu.direct_applies!=2) return 0;
+    return 1;
+}
+
 static int test_command_policy(void)
 {
     lis_opencl_state s={0};
@@ -1529,6 +1637,8 @@ int main(int argc, char **argv)
     CHECK(test_command_policy());
     CHECK(test_multi_policy());
     CHECK(test_ilu_record_policy());
+    CHECK(test_ilu_batch_dispatch());
+    puts("PASS: ILU batch dispatch and command-buffer priority (mock)");
     puts("PASS: OpenCL language selection policy and binary16 decoding");
     puts("PASS: command-buffer sync chain and event policy (mock)");
     if (argc == 2 && !strcmp(argv[1], "--policy-only")) { rc = 0; goto done; }
@@ -1599,6 +1709,7 @@ int main(int argc, char **argv)
     CHECK(test_axpy_norm(&s));
     CHECK(test_resident_krylov(&s));
     CHECK(test_ilu_levels(&s));
+    CHECK(test_ilu_batch_tail(&s));
     CHECK(test_amg_cycle(&s));
     CHECK(test_amg_multivector(&s));
     CHECK(test_amg_block(&s));
