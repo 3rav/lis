@@ -836,4 +836,158 @@ static inline int lis_opencl_cg_trial(lis_opencl_state *s,int n,int nnz,
     return lis_opencl_krylov_trial(s,0,n,nnz,ptr,idx,val,b,r0,NULL,x,
                                    bnrm,tol,maxiter,iterations,residual);
 }
+/* Restarted right-preconditioned GMRES / FGMRES with a fixed identity or
+ * Jacobi preconditioner. Arnoldi V and preconditioned Z stay on device.
+ * CPU handles the small Hessenberg least-squares problem and control.
+ * Limit restart to keep an experimental trial's allocations bounded.
+ */
+static inline int lis_opencl_gmres_trial(lis_opencl_state *s,int n,int nnz,
+    const int *ptr,const int *idx,const double *val,const double *b,
+    const double *r0,const double *diagonal,double *x,double bnrm,double tol,
+    int maxiter,int restart,int *iterations,double *residual)
+{
+    enum { LIMIT=128 };
+    cl_mem v[LIMIT+1]={0}, z[LIMIT]={0}, dx=NULL, db=NULL, d=NULL;
+    double *h=NULL,*g=NULL,*c=NULL,*sn=NULL,*candidate=NULL;
+    size_t sizes[3],bytes,ld;
+    int i,j,k,m,iter=0,used,ok=0;
+    cl_int err;
+    double norm,t,a,f,rot,certified;
+    if (!s || s->disabled || n<=0 || nnz<=0 || maxiter<=0 ||
+        maxiter==INT_MAX || restart<=0 || restart>LIMIT ||
+        !ptr || !idx || !val || !b || !r0 || !x || !iterations || !residual ||
+        !isfinite(bnrm) || bnrm<=0 || !isfinite(tol) || tol<0 ||
+        sizeof(int)!=sizeof(cl_int) || sizeof(double)!=sizeof(cl_double) ||
+        (size_t)n >= (size_t)-1 / sizeof(cl_int) ||
+        (size_t)n > (size_t)-1 / sizeof(cl_double) ||
+        (size_t)nnz > (size_t)-1 / sizeof(cl_int) ||
+        (size_t)nnz > (size_t)-1 / sizeof(cl_double)) return 0;
+    if (ptr[0]!=0 || ptr[n]!=nnz) return 0;
+    for (i=0;i<n;++i)
+        if (ptr[i]<0 || ptr[i]>ptr[i+1] || ptr[i+1]>nnz ||
+            !isfinite(x[i]) || !isfinite(r0[i]) || !isfinite(b[i]) ||
+            (diagonal && (!isfinite(diagonal[i]) || diagonal[i]==0))) return 0;
+    for (j=0;j<nnz;++j)
+        if (idx[j]<0 || idx[j]>=n || !isfinite(val[j])) return 0;
+    m=restart<maxiter?restart:maxiter;
+    if (m>n) m=n;
+    ld=(size_t)m+1;
+    bytes=(size_t)n*sizeof(cl_double);
+    h=malloc(ld*(size_t)m*sizeof(*h));
+    g=malloc(ld*sizeof(*g));
+    c=malloc((size_t)m*sizeof(*c));
+    sn=malloc((size_t)m*sizeof(*sn));
+    candidate=malloc(bytes);
+    if (!h || !g || !c || !sn || !candidate ||
+        !lis_opencl_state_init(s)) goto done;
+    sizes[0]=((size_t)n+1)*sizeof(cl_int);
+    sizes[1]=(size_t)nnz*sizeof(cl_int);
+    sizes[2]=(size_t)nnz*sizeof(cl_double);
+    for (i=0;i<3;++i)
+        if (!lis_opencl_reserve(s,i,sizes[i])) goto done;
+    if (!lis_opencl_upload_matrix(s,0,ptr) ||
+        !lis_opencl_upload_matrix(s,1,idx) ||
+        !lis_opencl_upload_matrix(s,2,val)) goto done;
+    dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,bytes,x,&err);
+    if (err!=CL_SUCCESS || !dx) goto done;
+    db=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,bytes,(void *)b,&err);
+    if (err!=CL_SUCCESS || !db) goto done;
+    if (diagonal) {
+        d=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,
+                              bytes,(void *)diagonal,&err);
+        if (err!=CL_SUCCESS || !d) goto done;
+    }
+    for (i=0;i<=m;++i) {
+        v[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
+        if (err!=CL_SUCCESS || !v[i]) goto done;
+        if (i<m) {
+            z[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
+            if (err!=CL_SUCCESS || !z[i]) goto done;
+        }
+    }
+    if (s->cl.clEnqueueWriteBuffer(s->queue,v[0],CL_TRUE,0,bytes,r0,0,NULL,NULL)!=CL_SUCCESS)
+        goto done;
+    while (iter<maxiter) {
+        if (!lis_opencl_vec_nrm2(s,n,v[0],&norm) ||
+            !isfinite(norm) || !isfinite(norm*bnrm)) goto done;
+        if (norm*bnrm<=tol) goto certify;
+        if (norm<=0 || !isfinite(1.0/norm) ||
+            !lis_opencl_vec_scale(s,n,1.0/norm,v[0])) goto done;
+        memset(g,0,ld*sizeof(*g));
+        g[0]=norm;
+        used=0;
+        for (j=0;j<m && iter<maxiter;++j) {
+            double *col=h+(size_t)j*ld;
+            if (!lis_opencl_apply_diag(s,n,d,v[j],z[j]) ||
+                !lis_opencl_spmv_device(s,n,z[j],v[j+1])) goto done;
+            for (k=0;k<=j;++k) {
+                if (!lis_opencl_vec_dot(s,n,v[k],v[j+1],&t) ||
+                    !isfinite(t) || !lis_opencl_vec_axpy(s,n,-t,v[k],v[j+1]))
+                    goto done;
+                col[k]=t;
+            }
+            if (!lis_opencl_vec_nrm2(s,n,v[j+1],&norm) || !isfinite(norm))
+                goto done;
+            col[j+1]=norm;
+            if (norm>0 && (!isfinite(1.0/norm) ||
+                !lis_opencl_vec_scale(s,n,1.0/norm,v[j+1]))) goto done;
+            for (k=0;k<j;++k) {
+                a=col[k]; f=col[k+1];
+                col[k]=c[k]*a+sn[k]*f;
+                col[k+1]=-sn[k]*a+c[k]*f;
+            }
+            rot=hypot(col[j],col[j+1]);
+            if (!isfinite(rot) || rot==0) goto done;
+            c[j]=col[j]/rot; sn[j]=col[j+1]/rot;
+            col[j]=rot; col[j+1]=0;
+            g[j+1]=-sn[j]*g[j]; g[j]*=c[j];
+            ++iter; used=j+1;
+            if (!isfinite(g[j+1])) goto done;
+            if (fabs(g[j+1])*bnrm<=tol || norm==0) break;
+        }
+        if (!used) goto done;
+        for (i=used-1;i>=0;--i) {
+            t=g[i];
+            for (j=i+1;j<used;++j) t-=h[i+(size_t)j*ld]*g[j];
+            a=h[i+(size_t)i*ld];
+            if (!isfinite(a) || a==0) goto done;
+            g[i]=t/a;
+            if (!isfinite(g[i])) goto done;
+        }
+        for (i=0;i<used;++i)
+            if (!lis_opencl_vec_axpy(s,n,g[i],z[i],dx)) goto done;
+        /* Recompute true residual on GPU after every restart. */
+        if (!lis_opencl_spmv_device(s,n,dx,v[0]) ||
+            !lis_opencl_vec_scale(s,n,-1,v[0]) ||
+            !lis_opencl_vec_axpy(s,n,1,db,v[0]) ||
+            !lis_opencl_vec_nrm2(s,n,v[0],&norm) ||
+            !isfinite(norm) || !isfinite(norm*bnrm)) goto done;
+        if (norm*bnrm<=tol) goto certify;
+    }
+    goto done;
+certify:
+    if (s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,bytes,candidate,0,NULL,NULL)!=CL_SUCCESS)
+        goto done;
+    certified=0;
+    for (i=0;i<n;++i) {
+        double ax=0;
+        if (!isfinite(candidate[i])) goto done;
+        for (j=ptr[i];j<ptr[i+1];++j) ax+=val[j]*candidate[idx[j]];
+        if (!isfinite(ax)) goto done;
+        certified=hypot(certified,b[i]-ax);
+    }
+    certified*=bnrm;
+    if (!isfinite(certified) || certified>tol) goto done;
+    memcpy(x,candidate,bytes);
+    *iterations=iter; *residual=certified; ok=1;
+done:
+    if (s->queue) s->cl.clFinish(s->queue);
+    if (dx) s->cl.clReleaseMemObject(dx);
+    if (db) s->cl.clReleaseMemObject(db);
+    if (d) s->cl.clReleaseMemObject(d);
+    for (i=0;i<=LIMIT;++i) if (v[i]) s->cl.clReleaseMemObject(v[i]);
+    for (i=0;i<LIMIT;++i) if (z[i]) s->cl.clReleaseMemObject(z[i]);
+    free(candidate); free(h); free(g); free(c); free(sn);
+    return ok;
+}
 #endif
