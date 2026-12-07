@@ -699,6 +699,74 @@ done:
     return ok;
 }
 
+/* Inject a rejected replay without submitting any work. The original
+ * device vectors must still be usable by the ordinary queue path. */
+static cl_int CL_API_CALL test_reject_command(cl_uint n,cl_command_queue *q,
+    lis_cl_command_buffer cmd,cl_uint ne,const cl_event *wait,cl_event *event)
+{
+    (void)n;(void)q;(void)cmd;(void)ne;(void)wait;
+    if(event) *event=NULL;
+    return CL_INVALID_OPERATION;
+}
+
+static int test_amg_command_buffer(lis_opencl_state *s)
+{
+    const int ptr[]={0,1,2},idx[]={0,1},agg[]={0,0},pivot[]={0};
+    const double val[]={2,3},prolong[]={1,1},lu[]={5};
+    double b[2][2]={{2,6},{-4,9}},ref[2],got[2],corr;
+    lis_opencl_mfamg_view v={0};
+    cl_mem db[2]={NULL,NULL},dx[2]={NULL,NULL};
+    cl_int err;
+    int i,j,ok=0;
+    const char *policy=getenv("LIS_OPENCL_MFAMG_COARSE");
+    if(policy && !strcmp(policy,"cpu")) return 1;
+    v.nlevels=2;v.smooth_steps=1;v.coarse_lu=lu;v.coarse_pivots=pivot;
+    v.level[0].n=2;v.level[0].nc=1;v.level[0].nnz=2;
+    v.level[0].ptr=ptr;v.level[0].idx=idx;v.level[0].val=val;
+    v.level[0].diagonal=val;v.level[0].aggregate=agg;v.level[0].prolong=prolong;
+    v.level[0].omega=0.6;v.level[1].n=1;
+    if(!lis_opencl_amg_setup(s,&v)) goto done;
+    s->amg.cmd_policy=1;
+    for(i=0;i<2;++i) {
+        db[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,
+                                   sizeof(b[i]),b[i],&err);
+        if(err!=CL_SUCCESS || !db[i]) goto done;
+        dx[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(b[i]),NULL,&err);
+        if(err!=CL_SUCCESS || !dx[i]) goto done;
+    }
+    for(i=0;i<3;++i) {
+        j=i%2;
+        ref[0]=0.6*b[j][0]/val[0];ref[1]=0.6*b[j][1]/val[1];
+        corr=(b[j][0]-val[0]*ref[0]+b[j][1]-val[1]*ref[1])/lu[0];
+        ref[0]+=corr;ref[1]+=corr;
+        ref[0]+=0.6*(b[j][0]-val[0]*ref[0])/val[0];
+        ref[1]+=0.6*(b[j][1]-val[1]*ref[1])/val[1];
+        if(i==2 && s->amg.cmd) s->amg.cmd_api.enqueue=test_reject_command;
+        if(!lis_opencl_amg_apply(s,2,db[j],dx[j]) ||
+           !lis_opencl_amg_coarse_ok(s) ||
+           s->cl.clEnqueueReadBuffer(s->queue,dx[j],CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+           !matches(got,ref,2)) goto done;
+        if(i<2 && s->amg.cmd_records &&
+           (s->amg.cmd_records!=1 || s->amg.cmd_replays!=(size_t)(i+1) ||
+            s->amg.cmd_kernels!=7 || s->amg.cmd_fallbacks)) goto done;
+    }
+    if(s->amg.coarse_gpu_calls!=3 || s->amg.coarse_cpu_calls ||
+       s->amg.cmd_fallbacks!=1 || s->amg.cmd) goto done;
+    if(s->amg.cmd_records) {
+        if(s->amg.cmd_replays!=2) goto done;
+        puts("PASS: actual MFAMG command-buffer replay and injected enqueue fallback");
+    } else puts("SKIP: command-buffer 1.0 unavailable; direct MFAMG fallback verified");
+    ok=1;
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    lis_opencl_amg_destroy(s);
+    for(i=0;i<2;++i) {
+        if(db[i]) s->cl.clReleaseMemObject(db[i]);
+        if(dx[i]) s->cl.clReleaseMemObject(dx[i]);
+    }
+    return ok;
+}
+
 int main(int argc, char **argv)
 {
     int ptr[] = {0, 2, 2, 4, 5};
@@ -820,6 +888,7 @@ int main(int argc, char **argv)
     CHECK(test_amg_dense_terminal(&s));
     CHECK(test_amg_sparse_terminal(&s));
     CHECK(test_amg_star_terminal(&s));
+    CHECK(test_amg_command_buffer(&s));
     CHECK(test_paired_dot(&s));
     CHECK(test_subgroup_reductions(&s));
     CHECK(test_spmv_group(&s));
