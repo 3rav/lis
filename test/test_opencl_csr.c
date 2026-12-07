@@ -192,6 +192,52 @@ done:
     return ok;
 }
 
+/* A scalar two-level V-cycle with an independently computed reference.
+ * The terminal solve intentionally uses the host callback. */
+static int test_amg_coarse(void *ctx,const double *b,double *x)
+{
+    x[0]=b[0]/*(const double *)ctx;
+    return 1;
+}
+
+static int test_amg_cycle(lis_opencl_state *s)
+{
+    const int ptr[]={0,1,2},idx[]={0,1},aggregate[]={0,0};
+    const double val[]={2,3},diag[]={2,3},prolong[]={1,1};
+    double b[]={2,6},coarse=5,ref[2],got[2],correction;
+    lis_opencl_mfamg_view v={0};
+    cl_mem db=NULL,dx=NULL;
+    cl_int err;
+    int i,ok=0;
+    v.nlevels=2;v.smooth_steps=1;v.context=&coarse;v.coarse=test_amg_coarse;
+    v.level[0].n=2;v.level[0].nc=1;v.level[0].nnz=2;
+    v.level[0].ptr=ptr;v.level[0].idx=idx;v.level[0].val=val;
+    v.level[0].diagonal=diag;v.level[0].aggregate=aggregate;
+    v.level[0].prolong=prolong;v.level[0].omega=0.6;
+    v.level[1].n=1;
+    for(i=0;i<2;++i) ref[i]=0.6*b[i]/diag[i];
+    correction=(b[0]-val[0]*ref[0]+b[1]-val[1]*ref[1])/coarse;
+    for(i=0;i<2;++i) {
+        ref[i]+=correction;
+        ref[i]+=0.6*(b[i]-val[i]*ref[i])/diag[i];
+    }
+    db=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,
+                            sizeof(b),b,&err);
+    if(err!=CL_SUCCESS || !db) goto done;
+    dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(b),NULL,&err);
+    if(err!=CL_SUCCESS || !dx) goto done;
+    if(!lis_opencl_amg_setup(s,&v) || !lis_opencl_amg_apply(s,2,db,dx) ||
+       s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+       !matches(got,ref,2)) goto done;
+    ok=1;
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    lis_opencl_amg_destroy(s);
+    if(db) s->cl.clReleaseMemObject(db);
+    if(dx) s->cl.clReleaseMemObject(dx);
+    return ok;
+}
+
 int main(int argc, char **argv)
 {
     int ptr[] = {0, 2, 2, 4, 5};
@@ -301,6 +347,7 @@ int main(int argc, char **argv)
     CHECK(test_device_blas(&s));
     CHECK(test_resident_krylov(&s));
     CHECK(test_ilu_levels(&s));
+    CHECK(test_amg_cycle(&s));
     /* Local row count differs from ghost-extended input length. */
     {
         const int lp[]={0,2,4}, li[]={0,2,1,3};
