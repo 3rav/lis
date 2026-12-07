@@ -1344,20 +1344,19 @@ AS_IF([test "x$enable_opencl" = xyes], [
     [AC_MSG_RESULT([yes])],
     [AC_MSG_RESULT([no])
      AC_MSG_ERROR([OpenCL solve scopes require C11 thread-local storage])])
-  case "$host_os" in
-    darwin*)
-      AC_CHECK_HEADER([OpenCL/opencl.h], [], [AC_MSG_ERROR([OpenCL headers not found])])
-      LIBS="-framework OpenCL $LIBS"
-      AC_LINK_IFELSE([AC_LANG_PROGRAM([[#include <OpenCL/opencl.h>]],
-        [[return clGetPlatformIDs(0, 0, 0);]])], [],
-        [AC_MSG_ERROR([OpenCL framework not found])])
-      ;;
-    *)
-      AC_CHECK_HEADER([CL/cl.h], [], [AC_MSG_ERROR([OpenCL headers not found])])
-      AC_CHECK_LIB([OpenCL], [clGetPlatformIDs], [],
-        [AC_MSG_ERROR([OpenCL library not found])])
-      ;;
-  esac
+  AC_MSG_CHECKING([for Khronos OpenCL 3.1 headers])
+  AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[
+    #define CL_TARGET_OPENCL_VERSION 310
+    #include <CL/cl.h>
+    #if !defined(CL_VERSION_3_1) || CL_TARGET_OPENCL_VERSION < 310
+    #error OpenCL 3.1 headers required
+    #endif
+  ]], [[cl_name_version v; v.version = CL_MAKE_VERSION(3,1,0); return v.version == 0;]])],
+    [AC_MSG_RESULT([yes])],
+    [AC_MSG_RESULT([no])
+     AC_MSG_ERROR([Install Khronos OpenCL 3.1 headers and set CPPFLAGS as needed])])
+  AC_CHECK_LIB([OpenCL], [clCreateCommandQueueWithProperties], [],
+    [AC_MSG_ERROR([Install a modern OpenCL ICD loader; set LDFLAGS as needed])])
   AC_DEFINE([LIS_ENABLE_OPENCL], [1], [Enable experimental OpenCL CSR backend])
 ])
 AM_CONDITIONAL([ENABLE_OPENCL], [test "x$enable_opencl" = xyes])
