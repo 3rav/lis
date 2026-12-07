@@ -95,6 +95,9 @@ static void lis_opencl_report_spmv(const lis_opencl_state *state)
     if(lis_opencl_verbose() && (state->amg.coarse_gpu_calls || state->amg.coarse_cpu_calls))
         fprintf(stderr,"LIS OpenCL: MFAMG coarse launches gpu=%zu cpu=%zu\n",
             state->amg.coarse_gpu_calls,state->amg.coarse_cpu_calls);
+    if(lis_opencl_verbose() && state->subgroup_policy)
+        fprintf(stderr,"LIS OpenCL: subgroup reductions dot=%zu pair=%zu fallback=%zu\n",
+            state->subgroup_dot_calls,state->subgroup_pair_calls,state->subgroup_fallbacks);
     if(lis_opencl_verbose() && state->ilu.ready) {
         const char *fmt=state->ilu.tri[0].mode==2?"fp16":state->ilu.tri[0].mode==1?"fp32":"fp64";
         fprintf(stderr,"LIS OpenCL: ILU storage %s L=%zu U=%zu bytes (values only)\n",fmt,
