@@ -34,6 +34,7 @@ typedef struct {
     LIS_CL_MEMBER(clGetEventInfo)
     LIS_CL_MEMBER(clReleaseEvent)
     LIS_CL_MEMBER(clWaitForEvents)
+    LIS_CL_MEMBER(clFlush)
 #undef LIS_CL_MEMBER
 } lis_cl_api;
 
@@ -153,6 +154,7 @@ static int lis_cl_load(lis_cl_api *api)
     api->clGetEventInfo = LIS_CL_SYMBOL(clGetEventInfo);
     api->clReleaseEvent = LIS_CL_SYMBOL(clReleaseEvent);
     api->clWaitForEvents = LIS_CL_SYMBOL(clWaitForEvents);
+    api->clFlush = LIS_CL_SYMBOL(clFlush);
 #undef LIS_CL_SYMBOL
     return 1;
 fail:
