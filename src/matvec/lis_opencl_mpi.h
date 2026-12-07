@@ -308,4 +308,176 @@ done:
     return accepted;
 }
 
+/* Restarted right-preconditioned GMRES/FGMRES, fixed identity/Jacobi.
+ * All Arnoldi vectors are device-resident; small Hessenberg is replicated
+ * on host, with identical globally reduced coefficients on all ranks. */
+static int lis_opencl_mpi_gmres_trial(lis_opencl_state *s,LIS_SOLVER solver,LIS_VECTOR r,
+    int method,const double *diagonal,int *iterations,double *residual)
+{
+    enum { LIMIT=128 };
+    LIS_MATRIX A=solver->A;
+    lis_opencl_halo h={0};
+    cl_mem v[LIMIT+1]={0},z[LIMIT]={0},dx=NULL,db=NULL,d=NULL;
+    double *candidate=NULL,*hh=NULL,*g=NULL,*cs=NULL,*sn=NULL;
+    double bnrm=solver->bnrm,tol=solver->tol,params[2]={bnrm,tol},root[2];
+    int maxiter=solver->options[LIS_OPTIONS_MAXITER],rootiter=maxiter;
+    int m=solver->options[LIS_OPTIONS_RESTART],rootm=m;
+    int n=A->n,np=A->np,nnz=A->nnz,i,j,k,iter=0,used,ok=1,accepted=0;
+    double norm=0,local=0,t,aa,ff,rot;
+    size_t bytes,sizes[3],ld;
+    cl_int err;
+    h.comm=A->comm;
+    if(MPI_Bcast(&rootm,1,MPI_INT,0,h.comm)!=MPI_SUCCESS) return 0;
+    if(!lis_opencl_mpi_vote(h.comm,m==rootm && m>0 && m<=LIMIT)) return 0;
+    if(m>maxiter) m=maxiter;
+    if(m>A->gn) m=A->gn;
+    if(!lis_opencl_mpi_vote(h.comm,m>0)) return 0;
+    ld=(size_t)m+1;
+    /* Check identical stopping policy before entering the iteration loop. */
+    memcpy(root,params,sizeof(root));
+    if(MPI_Bcast(root,2,MPI_DOUBLE,0,h.comm)!=MPI_SUCCESS ||
+       MPI_Bcast(&rootiter,1,MPI_INT,0,h.comm)!=MPI_SUCCESS) return 0;
+    if(!s || s->disabled || n<=0 || np<n || nnz<=0 || maxiter<=0 || maxiter==INT_MAX ||
+       !isfinite(bnrm) || bnrm<=0 || !isfinite(tol) || tol<0 ||
+       bnrm!=root[0] || tol!=root[1] || maxiter!=rootiter ||
+       !A->ptr || !A->index || !A->value || !solver->x->value || !solver->b->value || !r->value ||
+       sizeof(int)!=sizeof(cl_int) || sizeof(double)!=sizeof(cl_double) ||
+       (size_t)np>SIZE_MAX/sizeof(double) || (size_t)n>=SIZE_MAX/sizeof(int) ||
+       (size_t)nnz>SIZE_MAX/sizeof(double)) ok=0;
+    if(ok && (A->ptr[0]!=0 || A->ptr[n]!=nnz)) ok=0;
+    for(i=0;ok && i<n;++i)
+        if(A->ptr[i]<0 || A->ptr[i]>A->ptr[i+1] || A->ptr[i+1]>nnz ||
+           !isfinite(solver->x->value[i]) || !isfinite(solver->b->value[i]) ||
+           !isfinite(r->value[i]) || (diagonal && (!isfinite(diagonal[i]) || diagonal[i]==0 || 0))) ok=0;
+    for(j=0;ok && j<nnz;++j)
+        if(A->index[j]<0 || A->index[j]>=np || !isfinite(A->value[j])) ok=0;
+    if(!lis_opencl_mpi_vote(h.comm,ok)) return 0;
+    bytes=(size_t)n*sizeof(double);
+    sizes[0]=((size_t)n+1)*sizeof(int);sizes[1]=(size_t)nnz*sizeof(int);
+    sizes[2]=(size_t)nnz*sizeof(double);
+    candidate=malloc((size_t)np*sizeof(double));
+    ok=candidate && lis_opencl_state_init(s);
+    for(i=0;ok && i<3;++i) ok=lis_opencl_reserve(s,i,sizes[i]);
+    if(ok) ok=lis_opencl_upload_matrix(s,0,A->ptr) &&
+        lis_opencl_upload_matrix(s,1,A->index) && lis_opencl_upload_matrix(s,2,A->value);
+
+    hh=malloc(ld*(size_t)m*sizeof(double));g=malloc(ld*sizeof(double));
+    cs=malloc((size_t)m*sizeof(double));sn=malloc((size_t)m*sizeof(double));
+    ok=ok && hh && g && cs && sn;
+    if(ok) {
+        dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,(size_t)np*sizeof(double),NULL,&err);
+        ok=err==CL_SUCCESS && dx;
+    }
+    if(ok) { db=lis_opencl_const_buffer(s,bytes,solver->b->value);ok=db!=NULL; }
+    if(ok && diagonal) { d=lis_opencl_const_buffer(s,bytes,diagonal);ok=d!=NULL; }
+    for(i=0;ok && i<=m;++i) {
+        v[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
+        ok=err==CL_SUCCESS && v[i];
+        if(ok && i<m) {
+            z[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,(size_t)np*sizeof(double),NULL,&err);
+            ok=err==CL_SUCCESS && z[i];
+        }
+    }
+    if(ok) ok=s->cl.clEnqueueWriteBuffer(s->queue,dx,CL_TRUE,0,bytes,solver->x->value,0,NULL,NULL)==CL_SUCCESS &&
+        s->cl.clEnqueueWriteBuffer(s->queue,v[0],CL_TRUE,0,bytes,r->value,0,NULL,NULL)==CL_SUCCESS &&
+        lis_opencl_halo_setup(s,&h,A);
+    if(!lis_opencl_mpi_vote(h.comm,ok)) goto done;
+    ok=MPI_Alltoall(h.sc,1,MPI_INT,h.check,1,MPI_INT,h.comm)==MPI_SUCCESS;
+    for(i=0;ok && i<h.size;++i) if(h.check[i]!=h.rc[i]) ok=0;
+    if(!lis_opencl_mpi_vote(h.comm,ok)) goto done;
+    while(iter<maxiter) {
+        ok=lis_opencl_vec_nrm2(s,n,v[0],&local);
+        if(!lis_opencl_mpi_norm(h.comm,ok,local,&norm) || !isfinite(norm*bnrm)) goto done;
+        if(norm*bnrm<=tol) goto certify;
+        if(!lis_opencl_mpi_vote(h.comm,norm>0 && isfinite(1.0/norm) &&
+            lis_opencl_vec_scale(s,n,1.0/norm,v[0]))) goto done;
+        memset(g,0,ld*sizeof(*g));g[0]=norm;used=0;
+        for(j=0;j<m && iter<maxiter;++j) {
+            double *col=hh+(size_t)j*ld;
+            ok=lis_opencl_apply_diag(s,n,d,v[j],z[j]);
+#ifdef LIS_OPENCL_TEST_CPU_DEVICE
+            if(iter==1) {
+                const char *fail=getenv("LIS_OPENCL_TEST_MPI_FAIL_ITER");
+                if(fail && !strcmp(fail,"2")) ok=0;
+            }
+#endif
+            if(!lis_opencl_mpi_vote(h.comm,ok) ||
+               !lis_opencl_mpi_spmv(s,&h,z[j],v[j+1])) goto done;
+            for(k=0;k<=j;++k) {
+                if(!lis_opencl_mpi_dot(s,h.comm,n,v[k],v[j+1],&t) ||
+                   !lis_opencl_mpi_vote(h.comm,lis_opencl_vec_axpy(s,n,-t,v[k],v[j+1]))) goto done;
+                col[k]=t;
+            }
+            ok=lis_opencl_vec_nrm2(s,n,v[j+1],&local);
+            if(!lis_opencl_mpi_norm(h.comm,ok,local,&norm)) goto done;
+            col[j+1]=norm;
+            if(norm>0 && !lis_opencl_mpi_vote(h.comm,isfinite(1.0/norm) &&
+                lis_opencl_vec_scale(s,n,1.0/norm,v[j+1]))) goto done;
+            for(k=0;k<j;++k) {
+                aa=col[k];ff=col[k+1];
+                col[k]=cs[k]*aa+sn[k]*ff;
+                col[k+1]=-sn[k]*aa+cs[k]*ff;
+            }
+            rot=hypot(col[j],col[j+1]);
+            if(!lis_opencl_mpi_vote(h.comm,isfinite(rot) && rot>0)) goto done;
+            cs[j]=col[j]/rot;sn[j]=col[j+1]/rot;
+            col[j]=rot;col[j+1]=0;
+            g[j+1]=-sn[j]*g[j];g[j]*=cs[j];
+            ++iter;used=j+1;
+            if(!lis_opencl_mpi_vote(h.comm,isfinite(g[j+1]))) goto done;
+            if(fabs(g[j+1])*bnrm<=tol || norm==0) break;
+        }
+        if(!used) goto done;
+        ok=1;
+        for(i=used-1;i>=0;--i) {
+            t=g[i];
+            for(j=i+1;j<used;++j) t-=hh[i+(size_t)j*ld]*g[j];
+            aa=hh[i+(size_t)i*ld];
+            if(!isfinite(aa) || aa==0) { ok=0;break; }
+            g[i]=t/aa;
+            if(!isfinite(g[i])) { ok=0;break; }
+        }
+        for(i=0;ok && i<used;++i) ok=lis_opencl_vec_axpy(s,n,g[i],z[i],dx);
+        if(!lis_opencl_mpi_vote(h.comm,ok) ||
+           !lis_opencl_mpi_spmv(s,&h,dx,v[0])) goto done;
+        ok=lis_opencl_vec_xpay(s,n,-1,db,v[0]) &&
+           lis_opencl_vec_nrm2(s,n,v[0],&local);
+        if(!lis_opencl_mpi_norm(h.comm,ok,local,&norm) || !isfinite(norm*bnrm)) goto done;
+        if(norm*bnrm<=tol) goto certify;
+    }
+    goto done;
+certify:
+    ok=s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,bytes,candidate,0,NULL,NULL)==CL_SUCCESS;
+    if(!lis_opencl_mpi_vote(h.comm,ok)) goto done;
+    /* Independent CPU CSR residual with the same validated halo maps. */
+    for(i=0;i<h.ns;++i) h.send[i]=candidate[h.si[i]];
+    if(!lis_opencl_halo_exchange(&h)) goto done;
+    for(i=0;i<h.nr;++i) candidate[h.ri[i]]=h.recv[i];
+    local=0;
+    for(i=0;i<n;++i) {
+        double ax=0;
+        if(!isfinite(candidate[i])) { ok=0;break; }
+        for(j=A->ptr[i];j<A->ptr[i+1];++j) ax+=A->value[j]*candidate[A->index[j]];
+        if(!isfinite(ax)) { ok=0;break; }
+        local=hypot(local,solver->b->value[i]-ax);
+    }
+    if(!lis_opencl_mpi_norm(h.comm,ok,local,&norm) || !isfinite(norm*bnrm) || norm*bnrm>tol) goto done;
+
+    memcpy(solver->x->value,candidate,bytes);
+    *iterations=iter;*residual=norm*bnrm;accepted=1;
+    if(lis_opencl_verbose())
+        fprintf(stderr,"LIS OpenCL: MPI resident %s certified rank=%d iterations=%d halo=%zu exports=%d imports=%d\n",
+            method==3?"FGMRES":"GMRES",(int)A->my_rank,iter,h.exchanges,h.ns,h.nr);
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    lis_opencl_halo_destroy(s,&h);
+    if(dx) s->cl.clReleaseMemObject(dx);
+    if(db) s->cl.clReleaseMemObject(db);
+    if(d) s->cl.clReleaseMemObject(d);
+    for(i=0;i<=LIMIT;++i) if(v[i]) s->cl.clReleaseMemObject(v[i]);
+    for(i=0;i<LIMIT;++i) if(z[i]) s->cl.clReleaseMemObject(z[i]);
+    free(candidate);free(hh);free(g);free(cs);free(sn);
+    return accepted;
+}
+
 #endif
