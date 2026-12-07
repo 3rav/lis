@@ -83,6 +83,21 @@ jobs:
           test "$(grep -c 'ILU storage fp32' /tmp/opencl-group.log)" = 3
           test "$(grep -c 'ILU storage fp16' /tmp/opencl-group.log)" = 3
 
+      - name: Exercise optional subgroup compiler and portable fallback
+        env:
+          LIS_OPENCL: "1"
+          LIS_OPENCL_CG: "1"
+          LIS_OPENCL_BICGSTAB: "1"
+          LIS_OPENCL_GMRES: "1"
+          LIS_OPENCL_REDUCE: subgroup
+          LIS_OPENCL_VERBOSE: "1"
+          OMP_NUM_THREADS: "1"
+        run: |
+          /tmp/opencl-cg > /tmp/opencl-subgroup.log 2>&1 || { cat /tmp/opencl-subgroup.log; exit 1; }
+          cat /tmp/opencl-subgroup.log
+          test "$(grep -c 'resident .* certified' /tmp/opencl-subgroup.log)" = 23
+          grep -E 'subgroup reductions dot=[0-9]+ pair=[0-9]+ fallback=[0-9]+' /tmp/opencl-subgroup.log
+
   cpu-only:
     runs-on: ubuntu-latest
     steps:
