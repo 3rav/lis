@@ -1,0 +1,47 @@
+name: Optional vector AMG reference
+on:
+  push:
+    branches: [fea/reference-vector-amg]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      OMP_NUM_THREADS: 1
+      OPENBLAS_NUM_THREADS: 1
+      MKL_NUM_THREADS: 1
+      OMP_DYNAMIC: 'FALSE'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libpetsc-real-dev trilinos-all-dev
+      - name: Build common fixture and three reference executables
+        run: |
+          ./configure --disable-mpi --disable-fortran --disable-f90 --disable-saamg CFLAGS="-O2 -g"
+          make -j2
+          mkdir -p amg-bin
+          ./libtool --tag=CC --mode=link cc -O2 -DHAVE_CONFIG_H -I. -Iinclude examples/fea_amg_reference/export_q1.c src/liblis.la -lm -o amg-bin/export_q1
+          ./libtool --tag=CXX --mode=link c++ -std=c++17 -O2 -DHAVE_CONFIG_H -I. -Iinclude -DREFERENCE_LIS examples/fea_amg_reference/amg.cpp src/liblis.la -lm -o amg-bin/reference_lis
+          mpicxx -std=c++17 -O2 -DREFERENCE_PETSC examples/fea_amg_reference/amg.cpp $(pkg-config --cflags --libs PETSc) -o amg-bin/reference_petsc
+          cmake -S examples/fea_amg_reference -B amg-build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=mpicxx
+          cmake --build amg-build -j2
+          cp amg-build/reference_muelu amg-bin/
+      - name: Compare one-thread vector AMG configurations
+        run: |
+          mkdir -p amg-results
+          git rev-parse HEAD > amg-results/git-sha.txt
+          lscpu > amg-results/cpu.txt
+          dpkg-query -W 'libpetsc*' 'libhypre*' 'libtrilinos*' > amg-results/packages.txt
+          c++ --version > amg-results/compiler.txt
+          python3 examples/fea_amg_reference/run.py amg-bin amg-results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vector-amg-reference
+          path: amg-results/
+          if-no-files-found: warn
+          retention-days: 30
