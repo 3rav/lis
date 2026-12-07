@@ -7,6 +7,14 @@
 #include "lis.h"
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
+
+#if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI) && \
+    !defined(_COMPLEX) && !defined(USE_COMPLEX) && \
+    !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
+#define LIS_TEST_RESIDENT_AVAILABLE 1
+extern unsigned long lis_opencl_certified_count(void);
+#endif
 
 static int solve_case(int method,int jacobi)
 {
@@ -57,16 +65,42 @@ done:
 
 int main(int argc,char **argv)
 {
-    int method,pc,rc=0;
+    int method,pc,rc=0,strict=0;
+    unsigned int certified=0;
+    if(argc>1 && !strcmp(argv[1],"--require-resident")) {
+        strict=1;
+        --argc; ++argv; /* LIS sees the remaining solver arguments. */
+    }
+#ifndef LIS_TEST_RESIDENT_AVAILABLE
+    if(strict) {
+        fputs("FAIL: --require-resident needs a serial real FP64/int32 OpenCL-enabled build; regenerate configure first\n",stderr);
+        return 1;
+    }
+#endif
 #ifdef USE_HALF_PRECISION
     const int count=7;
 #else
     const int count=6;
 #endif
     if (lis_initialize(&argc,&argv)) return 1;
-    for (method=0;method<4;++method)
-        for (pc=0;pc<(method?count:2);++pc) rc |= solve_case(method,pc);
+    for (method=0;method<4;++method) {
+        for (pc=0;pc<(method?count:2);++pc) {
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+            unsigned long before=lis_opencl_certified_count();
+#endif
+            int result=solve_case(method,pc);
+            rc |= result;
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+            if(!result && lis_opencl_certified_count()-before==1ul) ++certified;
+            else if(strict) {
+                fprintf(stderr,"FAIL: resident OpenCL certification missing for method=%d preconditioner_case=%d\n",method,pc);
+                rc=1;
+            }
+#endif
+        }
+    }
     lis_finalize();
-    if (!rc) puts("PASS: native LIS CG/PCG/BiCGSTAB/GMRES/FGMRES and certified residuals");
+    printf("Resident OpenCL certifications: %u/%d\n",certified,2+3*count);
+    if (!rc) puts(strict?"PASS: every native case used certified resident OpenCL":"PASS: native solver correctness (CPU fallback allowed)");
     return rc;
 }
