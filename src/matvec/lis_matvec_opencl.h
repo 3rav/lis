@@ -194,6 +194,43 @@ static const char lis_opencl_csr_source[] =
     "        if(initial) x[start+i]=c; else x[start+i]+=c;\n"
     "    }\n"
     "}\n"
+    "/* Small dense terminal: same pivot order and triangular substitution as LIS.\n"
+    " * A sticky error flag is checked once before accepting a Krylov result.\n"
+    " * Poison x on arithmetic failure so subsequent reductions also detect it. */\n"
+    "__kernel void lis_amg_coarse_lu(const int n,__global const double *lu,\n"
+    "    __global const int *piv,__global const double *b,__global double *x,\n"
+    "    __global int *failed) {\n"
+    "    if(get_global_id(0)!=0) return;\n"
+    "    double w[64];\n"
+    "    if(n<=0 || n>64) { failed[0]=1; return; }\n"
+    "    for(int i=0;i<n;++i) {\n"
+    "        w[i]=b[i];\n"
+    "        if(!isfinite(w[i])) goto bad;\n"
+    "    }\n"
+    "    for(int i=0;i<n;++i) {\n"
+    "        int p=piv[i];\n"
+    "        if(p<0 || p>=n) goto bad;\n"
+    "        double t=w[i];w[i]=w[p];w[p]=t;\n"
+    "    }\n"
+    "    for(int i=1;i<n;++i) {\n"
+    "        double sum=w[i];\n"
+    "        for(int j=0;j<i;++j) sum-=lu[i*n+j]*w[j];\n"
+    "        if(!isfinite(sum)) goto bad;\n"
+    "        w[i]=sum;\n"
+    "    }\n"
+    "    for(int i=n-1;i>=0;--i) {\n"
+    "        double sum=w[i],d=lu[i*n+i];\n"
+    "        for(int j=i+1;j<n;++j) sum-=lu[i*n+j]*w[j];\n"
+    "        if(!isfinite(sum) || !isfinite(d) || d==0) goto bad;\n"
+    "        w[i]=sum/d;\n"
+    "        if(!isfinite(w[i])) goto bad;\n"
+    "    }\n"
+    "    for(int i=0;i<n;++i) x[i]=w[i];\n"
+    "    return;\n"
+    "bad:\n"
+    "    failed[0]=1;\n"
+    "    for(int i=0;i<n;++i) x[i]=NAN;\n"
+    "}\n"
     "__kernel void lis_amg_restrict(const int nc,__global const int *ptr,\n"
     "    __global const int *rows,__global const uchar *p,\n"
     "    __global const double *b,__global const double *ax,__global double *bc,\n"
@@ -472,7 +509,9 @@ typedef struct {
 typedef struct {
     int ready,nlevels,smooth_steps;
     lis_opencl_amg_level level[LIS_OPENCL_MFAMG_MAX_LEVELS];
-    cl_kernel smooth,restrict_kernel,prolong,block;
+    cl_kernel smooth,restrict_kernel,prolong,block,coarse_kernel;
+    cl_mem coarse_lu,coarse_pivots,coarse_failed;
+    size_t coarse_gpu_calls,coarse_cpu_calls;
     double *coarse_rhs,*coarse_x;
     void *context;
     lis_opencl_mfamg_coarse_fn coarse;
@@ -548,6 +587,10 @@ static void lis_opencl_amg_destroy(lis_opencl_state *s)
     if(p->block) s->cl.clReleaseKernel(p->block);
     if(p->restrict_kernel) s->cl.clReleaseKernel(p->restrict_kernel);
     if(p->prolong) s->cl.clReleaseKernel(p->prolong);
+    if(p->coarse_kernel) s->cl.clReleaseKernel(p->coarse_kernel);
+    if(p->coarse_lu) s->cl.clReleaseMemObject(p->coarse_lu);
+    if(p->coarse_pivots) s->cl.clReleaseMemObject(p->coarse_pivots);
+    if(p->coarse_failed) s->cl.clReleaseMemObject(p->coarse_failed);
     free(p->coarse_rhs);free(p->coarse_x);
     memset(p,0,sizeof(*p));
 }
@@ -1573,6 +1616,7 @@ static inline int lis_opencl_gmres_trial(lis_opencl_state *s,int n,int nnz,
     }
     goto done;
 certify:
+    if (!lis_opencl_amg_coarse_ok(s)) goto done;
     if (s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,bytes,candidate,0,NULL,NULL)!=CL_SUCCESS)
         goto done;
     certified=0;
