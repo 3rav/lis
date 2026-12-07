@@ -29,7 +29,13 @@ def digest(path):
 
 
 def read_result(stdout, stderr, requested, method, tol, returncode):
-    rows = list(csv.DictReader(io.StringIO(stdout)))
+    # Native MFAMG can emit informational stdout before its CSV header.
+    lines = stdout.splitlines()
+    starts = [i for i, line in enumerate(lines)
+              if line.startswith("requested,solver,precon,rows,nnz,")]
+    if len(starts) != 1:
+        raise ValueError("missing or duplicate CSV header")
+    rows = list(csv.DictReader(io.StringIO("\n".join(lines[starts[0]:]))))
     if len(rows) != 1:
         raise ValueError("benchmark must print one CSV record")
     row = rows[0]

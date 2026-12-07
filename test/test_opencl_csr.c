@@ -84,8 +84,13 @@ static int test_device_blas(lis_opencl_state *s)
         s->spmv_policy=2;
         if(!lis_opencl_cg_spmv_tune(s,2,dx,dy,1,&chosen) ||
            chosen<0 || chosen>2 || s->spmv_policy!=2 ||
-           s->spmv_scalar_calls!=scalar || s->spmv_group_calls!=group ||
-           !lis_opencl_spmv_tune_probe(s,2,dx,dy,chosen,&result) ||
+           s->spmv_scalar_calls!=scalar || s->spmv_group_calls!=group) goto done;
+        if(s->tune_cached) {
+            int again=-1;
+            if(!lis_opencl_cg_spmv_tune(s,2,dx,dy,1,&again) || again!=chosen ||
+               s->spmv_scalar_calls!=scalar || s->spmv_group_calls!=group) goto done;
+        }
+        if(!lis_opencl_spmv_tune_probe(s,2,dx,dy,chosen,&result) ||
            !(fabs(result-74.0)<=1e-12)) goto done;
         s->spmv_policy=previous;
         puts("PASS: measured SpMV tuning probes and counter isolation");
@@ -464,7 +469,7 @@ static int test_resident_krylov(lis_opencl_state *s)
     const char *fusion=getenv("LIS_OPENCL_BICGSTAB_FUSED_RHO");
     const int fused=fusion && !strcmp(fusion,"1");
     const char *spmv=getenv("LIS_OPENCL_BICGSTAB_FUSED_SPMV");
-    const int spmv_fused=spmv && !strcmp(spmv,"1") && s->spmv_policy!=1;
+    const int spmv_fused=spmv && !strcmp(spmv,"1") && s->spmv_policy!=1 && s->spmv_policy!=3;
     const char *jacobi=getenv("LIS_OPENCL_BICGSTAB_FUSED_JACOBI");
     const int jacobi_fused=jacobi && !strcmp(jacobi,"1");
     for (method=0;method<2;++method) {
@@ -683,20 +688,28 @@ static int test_ilu_batch_tail(lis_opencl_state *s)
     dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(b),NULL,&err);
     if(err!=CL_SUCCESS || !dx) goto done;
     if(!lis_opencl_ilu_setup(s,N,lc,li,lv,uc,ui,uv,d,NULL,NULL,NULL,NULL)) goto done;
-    s->ilu.cmd_policy=0;
+    s->ilu.cmd_policy=0;s->ilu.batch_hybrid=0;
     lis_opencl_ilu_batch_prepare(s);
+    s->ilu.tri[0].batch_hybrid=s->ilu.tri[1].batch_hybrid=0;
     if(s->ilu.tri[0].levels!=65 || s->ilu.tri[1].levels!=65 ||
        s->ilu.tri[0].batch_local<2 || s->ilu.tri[1].batch_local<2 ||
        !lis_opencl_ilu_apply(s,N,db,dx) ||
        s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
        !matches(got,ref,N) || s->ilu.direct_batch_launches!=4 ||
        s->ilu.direct_batched_levels!=130 || s->ilu.direct_level_launches) goto done;
+    /* Hybrid mode keeps the single tail level on the ordinary path. */
+    s->ilu.tri[0].batch_hybrid=s->ilu.tri[1].batch_hybrid=1;
+    if(!lis_opencl_ilu_apply(s,N,db,dx) ||
+       s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+       !matches(got,ref,N) || s->ilu.direct_batch_launches!=6 ||
+       s->ilu.direct_batched_levels!=258 || s->ilu.direct_level_launches!=2) goto done;
+    s->ilu.tri[0].batch_hybrid=s->ilu.tri[1].batch_hybrid=0;
     /* Force only the upper factor onto the portable direct path. */
     s->ilu.tri[1].batch_local=0;
     if(!lis_opencl_ilu_apply(s,N,db,dx) ||
        s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
-       !matches(got,ref,N) || s->ilu.direct_batch_launches!=6 ||
-       s->ilu.direct_batched_levels!=195 || s->ilu.direct_level_launches!=65) goto done;
+       !matches(got,ref,N) || s->ilu.direct_batch_launches!=8 ||
+       s->ilu.direct_batched_levels!=323 || s->ilu.direct_level_launches!=67) goto done;
     ok=1;
 done:
     if(s->queue) s->cl.clFinish(s->queue);
@@ -1043,6 +1056,35 @@ static int test_spmv_group(lis_opencl_state *s)
     ok=1;
 done:
     s->spmv_policy=previous;
+    return ok;
+}
+
+/* Empty and long rows, tail groups, and a matrix change of equal dimensions. */
+static int test_spmv_vector(lis_opencl_state *s)
+{
+    enum { N=7, NP=513, NNZ=553 };
+    int ptr[]={0,0,8,16,24,32,40,NNZ},idx[NNZ],i,j,previous=s->spmv_policy,ok=0;
+    double val[NNZ],x[NP],ref[N],y[N];
+    size_t calls=s->spmv_vector_calls;
+    for(i=0;i<NP;++i) x[i]=(double)(i%13-6);
+    for(i=0;i<NNZ;++i) { idx[i]=i%NP;val[i]=(double)(i%7-3); }
+    for(i=0;i<N;++i) {
+        ref[i]=0;for(j=ptr[i];j<ptr[i+1];++j) ref[i]+=val[j]*x[idx[j]];
+    }
+    s->spmv_policy=3;
+    if(!lis_opencl_csr_spmv_local(s,N,NP,NNZ,ptr,idx,val,x,y) || !matches(y,ref,N)) goto done;
+    if(s->spmv_vector_local>=2 && (s->spmv_vector_calls!=calls+1 || s->spmv_vector_lanes<2)) goto done;
+    calls=s->spmv_vector_calls;
+    for(i=1;i<N;++i) ptr[i]=i-1;
+    for(i=0;i<N;++i) {
+        ref[i]=0;for(j=ptr[i];j<ptr[i+1];++j) ref[i]+=val[j]*x[idx[j]];
+    }
+    if(!lis_opencl_csr_spmv_local(s,N,NP,NNZ,ptr,idx,val,x,y) || !matches(y,ref,N) ||
+       s->spmv_vector_calls!=calls) goto done;
+    ok=1;
+done:
+    s->spmv_policy=previous;
+    if(ok) puts("PASS: CSR-vector SpMV irregular rows and tail");
     return ok;
 }
 
@@ -1565,6 +1607,20 @@ static cl_int CL_API_CALL test_ilu_batch_enqueue(cl_command_queue q,cl_kernel k,
     ++test_ilu_batch_calls;
     return CL_SUCCESS;
 }
+static int test_ilu_hybrid_plan(void)
+{
+    lis_opencl_tri t={0};
+    int offsets[]={0,1,3,20,24,27,28,44,45};
+    size_t local=0;
+    t.offset=offsets;t.levels=8;t.batch_local=8;
+    if(lis_opencl_ilu_batch_end(&t,0,&local)!=2 || local!=2 ||
+       lis_opencl_ilu_batch_end(&t,2,&local)!=2 ||
+       lis_opencl_ilu_batch_end(&t,3,&local)!=6 || local!=4 ||
+       lis_opencl_ilu_batch_end(&t,6,&local)!=6 ||
+       lis_opencl_ilu_batch_end(&t,7,&local)!=7) return 0;
+    return 1;
+}
+
 static int test_ilu_batch_dispatch(void)
 {
     lis_opencl_state s={0};
@@ -1781,6 +1837,13 @@ int main(int argc, char **argv)
         CHECK(lis_opencl_spmv_wants_group(&policy,2));
         CHECK(!lis_opencl_spmv_wants_group(&policy,0));
         CHECK(!lis_opencl_spmv_wants_group(NULL,2));
+        {
+            int irregular[]={0,0,1,9,17,25,153};
+            CHECK(lis_opencl_spmv_vector_width(irregular,6,128)==8);
+            CHECK(lis_opencl_spmv_vector_width(irregular,6,4)==4);
+            policy.spmv_policy=3;
+            CHECK(!lis_opencl_spmv_allows_fusion(&policy,6));
+        }
         puts("PASS: adaptive SpMV policy boundaries");
         {
             double t[3]={1.0,0.5,0.8};
@@ -1828,6 +1891,14 @@ int main(int argc, char **argv)
     CHECK(isinf(lis_opencl_half_value(0x7c00)));
     CHECK(isnan(lis_opencl_half_value(0x7e00)));
     CHECK(lis_opencl_trial_budget(1000,NULL)==256);
+    CHECK(lis_opencl_trial_deadline(NULL,10)==0);
+    CHECK(lis_opencl_trial_deadline("0",10)==0);
+    CHECK(lis_opencl_trial_deadline("2.5",10)==12.5);
+    CHECK(lis_opencl_trial_deadline("-1",10)<0);
+    CHECK(lis_opencl_trial_deadline("nan",10)<0);
+    CHECK(lis_opencl_trial_deadline("2s",10)<0);
+    CHECK(lis_opencl_trial_deadline("1",-1)<0);
+    CHECK(!lis_opencl_trial_expired(0));
     CHECK(lis_opencl_trial_budget(12,NULL)==12);
     CHECK(lis_opencl_trial_budget(1000,"0")==1000);
     CHECK(lis_opencl_trial_budget(1000,"001")==1);
@@ -1846,6 +1917,8 @@ int main(int argc, char **argv)
     CHECK(test_optional_failure());
     puts("PASS: optional program build failure isolated (mock)");
     CHECK(test_ilu_record_policy());
+    CHECK(test_ilu_hybrid_plan());
+    puts("PASS: hybrid ILU narrow/wide segmentation");
     CHECK(test_ilu_batch_dispatch());
     puts("PASS: ILU batch dispatch and command-buffer priority (mock)");
     puts("PASS: OpenCL language selection policy and binary16 decoding");
@@ -1932,6 +2005,7 @@ int main(int argc, char **argv)
     CHECK(test_paired_dot(&s));
     CHECK(test_subgroup_reductions(&s));
     CHECK(test_spmv_group(&s));
+    CHECK(test_spmv_vector(&s));
     CHECK(test_fused_updates(&s));
     CHECK(test_bicg_jacobi(&s));
     /* Local row count differs from ghost-extended input length. */

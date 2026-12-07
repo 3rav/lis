@@ -125,6 +125,26 @@ static const char lis_opencl_csr_source[] =
     "    if(lid==0) out[get_group_id(0)]=tmp[0];\n"
     "}\n"
     "#endif\n"
+    "#ifdef LIS_OPENCL_OPTIONAL_KERNELS\n"
+    "/* Multiple independent rows per group; every lane reaches each barrier. */\n"
+    "__kernel void csr_spmv_vector(const int n,__global const int *ptr,\n"
+    "  __global const int *idx,__global const double *val,__global const double *x,\n"
+    "  __global double *y,const int lanes,__local double *tmp) {\n"
+    "  size_t lid=get_local_id(0),lane=lid%(size_t)lanes;\n"
+    "  size_t row=get_global_id(0)/(size_t)lanes;\n"
+    "  double sum=0.0;\n"
+    "  if(row<(size_t)n) {\n"
+    "    for(size_t j=(size_t)ptr[row]+lane;j<(size_t)ptr[row+1];j+=(size_t)lanes)\n"
+    "      sum+=val[j]*x[idx[j]];\n"
+    "  }\n"
+    "  tmp[lid]=sum; barrier(CLK_LOCAL_MEM_FENCE);\n"
+    "  for(size_t step=(size_t)lanes/2;step>0;step/=2) {\n"
+    "    if(lane<step) tmp[lid]+=tmp[lid+step];\n"
+    "    barrier(CLK_LOCAL_MEM_FENCE);\n"
+    "  }\n"
+    "  if(!lane && row<(size_t)n) y[row]=tmp[lid];\n"
+    "}\n"
+    "#endif\n"
     "/* One work-group per row, cooperative reduction for long rows. */\n"
     "__kernel void csr_spmv_group(const int n, __global const int *ptr,\n"
     "  __global const int *idx, __global const double *val,\n"
@@ -960,12 +980,13 @@ typedef struct {
     size_t coeff_bytes;
     cl_mem batch_offset;
     size_t batch_local;
+    int batch_hybrid;
 } lis_opencl_tri;
 typedef struct {
     lis_opencl_tri tri[2];
     cl_mem diag, in_map, out_map, in_scale, out_scale, work;
     cl_kernel level, map, batch;
-    int n, ready;
+    int n, ready, batch_hybrid;
     size_t direct_applies,direct_level_launches;
     size_t direct_batch_launches,direct_batched_levels;
     lis_cl_command_api cmd_api;
@@ -1026,8 +1047,11 @@ typedef struct {
     cl_command_queue queue;
     cl_program program, optional_program;
     int optional_checked;
-    cl_kernel kernel, spmv_group;
-    size_t spmv_local;
+    cl_kernel kernel, spmv_group, spmv_vector;
+    size_t spmv_local,spmv_vector_local,spmv_vector_lanes,spmv_vector_calls;
+    int spmv_vector_checked,spmv_vector_rows;
+    int tune_cached,tune_cached_fused,tune_cached_mode,tune_cached_n;
+    size_t tune_cached_uploads;
     int spmv_policy, spmv_group_checked;
     size_t spmv_scalar_calls, spmv_group_calls;
     cl_kernel vec_update, vec_reduce, jacobi, vec_xpay, vec_pair, bicg_direction;
@@ -1181,6 +1205,7 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
     if (s->cgs4_finish) s->cl.clReleaseKernel(s->cgs4_finish);
     if (s->cgs4_update) s->cl.clReleaseKernel(s->cgs4_update);
     if (s->vec_reduce) s->cl.clReleaseKernel(s->vec_reduce);
+    if (s->spmv_vector) s->cl.clReleaseKernel(s->spmv_vector);
     if (s->spmv_group) s->cl.clReleaseKernel(s->spmv_group);
     if (s->kernel) s->cl.clReleaseKernel(s->kernel);
     if (s->optional_program) s->cl.clReleaseProgram(s->optional_program);
@@ -1329,6 +1354,7 @@ static int lis_opencl_state_init_ordinal(lis_opencl_state *s,long requested)
         s->spmv_policy=0;
         if(policy && !strcmp(policy,"group")) s->spmv_policy=1;
         else if(policy && !strcmp(policy,"auto")) s->spmv_policy=2;
+        else if(policy && !strcmp(policy,"vector")) s->spmv_policy=3;
         else if(policy && strcmp(policy,"scalar")) {
             if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: invalid SpMV policy\n");
             return 0;
@@ -1488,6 +1514,7 @@ static int lis_opencl_upload_matrix(lis_opencl_state *s, int slot,
                             0, bytes, host, 0, NULL, NULL) != CL_SUCCESS)
         return 0;
     memcpy(s->shadow[slot], host, bytes);
+    if(slot==0) s->spmv_vector_rows=0;
     s->valid[slot] = 1;
     ++s->matrix_uploads;
     return 1;
@@ -1547,13 +1574,68 @@ static inline int lis_opencl_spmv_wants_group(const lis_opencl_state *s,int n)
            s->sizes[1]/sizeof(cl_int)/(size_t)n>=64));
 }
 
+/* Select a power-of-two lane count from the row-length distribution.
+ * Median nonempty row length limits wasted lanes for highly skewed CSR.
+ * Long rows are still handled by a strided loop. This is a conservative
+ * candidate heuristic, not a measured performance guarantee. */
+static inline size_t lis_opencl_spmv_vector_width(const int *ptr,int n,size_t local)
+{
+    size_t hist[sizeof(size_t)*CHAR_BIT]={0},seen=0,cumulative=0,width=1;
+    int i;
+    unsigned b;
+    if(!ptr || n<=0 || !local) return 1;
+    for(i=0;i<n;++i) {
+        size_t count;
+        if(ptr[i]<0 || ptr[i+1]<ptr[i]) return 1;
+        count=(size_t)(ptr[i+1]-ptr[i]);
+        if(!count) continue;
+        b=0;
+        while(count>1) { count>>=1; ++b; }
+        ++hist[b]; ++seen;
+    }
+    if(!seen) return 1;
+    for(b=0;b<sizeof(hist)/sizeof(hist[0]);++b) {
+        cumulative+=hist[b];
+        if(cumulative>=seen/2+seen%2) break;
+        if(width<=local/2) width*=2;
+    }
+    return width;
+}
+
+static inline int lis_opencl_spmv_vector_init(lis_opencl_state *s,int n)
+{
+    cl_int err;
+    size_t preferred=0,cap=128;
+    if(!s->spmv_vector_checked) {
+        s->spmv_vector_checked=1;
+        s->spmv_vector=lis_opencl_optional_kernel(s,"csr_spmv_vector",&err);
+        if(!s->spmv_vector) return 0;
+        if(s->cl.clGetKernelWorkGroupInfo(s->spmv_vector,s->device,
+           CL_KERNEL_PREFERRED_WORK_GROUP_SIZE_MULTIPLE,sizeof(preferred),&preferred,NULL)==CL_SUCCESS &&
+           preferred && preferred<=SIZE_MAX/4) cap=4*preferred;
+        s->spmv_vector_local=lis_opencl_local_width(s,s->spmv_vector,cap,sizeof(cl_double));
+    }
+    if(s->spmv_vector_local<2) return 0;
+    if(s->spmv_vector_rows!=n) {
+        s->spmv_vector_lanes=lis_opencl_spmv_vector_width((const int *)s->shadow[0],n,s->spmv_vector_local);
+        s->spmv_vector_rows=n;
+    }
+    return s->spmv_vector_lanes>=2;
+}
+
+static inline int lis_opencl_spmv_allows_fusion(const lis_opencl_state *s,int n)
+{
+    return s && s->spmv_policy!=3 && !lis_opencl_spmv_wants_group(s,n);
+}
+
 static inline int lis_opencl_spmv_device(lis_opencl_state *s, int n,
                                          cl_mem x, cl_mem y)
 {
     cl_int rows = (cl_int)n;
     size_t global, local=0;
     cl_kernel kernel;
-    int i, group=0;
+    int i, group=0,vector=0;
+    size_t lanes=1;
     if (!s || s->disabled || n <= 0 || !x || !y || x == y ||
         !s->kernel || !s->queue ||
         (size_t)n >= (size_t)-1 / sizeof(cl_int) ||
@@ -1567,7 +1649,11 @@ static inline int lis_opencl_spmv_device(lis_opencl_state *s, int n,
             group=1; local=s->spmv_local;
         } else if(s->spmv_policy==1) return 0;
     }
-    kernel=group?s->spmv_group:s->kernel;
+    if(s->spmv_policy==3 && lis_opencl_spmv_vector_init(s,n)) {
+        lanes=s->spmv_vector_lanes;local=s->spmv_vector_local;
+        if((size_t)n<=(SIZE_MAX-(local-1))/lanes) vector=1;
+    }
+    kernel=vector?s->spmv_vector:group?s->spmv_group:s->kernel;
     if (s->cl.clSetKernelArg(kernel, 0, sizeof(rows), &rows) != CL_SUCCESS)
         return 0;
     for (i = 0; i < 3; ++i)
@@ -1578,11 +1664,17 @@ static inline int lis_opencl_spmv_device(lis_opencl_state *s, int n,
         s->cl.clSetKernelArg(kernel, 5, sizeof(y), &y) != CL_SUCCESS)
         return 0;
     global=(size_t)n*(group?local:1);
-    if(group && s->cl.clSetKernelArg(kernel,6,local*sizeof(cl_double),NULL)!=CL_SUCCESS)
+    if(vector) {
+        cl_int width=(cl_int)lanes;
+        global=(((size_t)n*lanes+local-1)/local)*local;
+        if(s->cl.clSetKernelArg(kernel,6,sizeof(width),&width)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(kernel,7,local*sizeof(cl_double),NULL)!=CL_SUCCESS) return 0;
+    } else if(group && s->cl.clSetKernelArg(kernel,6,local*sizeof(cl_double),NULL)!=CL_SUCCESS)
         return 0;
     if(s->cl.clEnqueueNDRangeKernel(s->queue,kernel,1,NULL,&global,
-                      group?&local:NULL,0,NULL,NULL)!=CL_SUCCESS) return 0;
-    if(group) ++s->spmv_group_calls;
+                      (group || vector)?&local:NULL,0,NULL,NULL)!=CL_SUCCESS) return 0;
+    if(vector) ++s->spmv_vector_calls;
+    else if(group) ++s->spmv_group_calls;
     else ++s->spmv_scalar_calls;
     return 1;
 }
@@ -2109,7 +2201,7 @@ static inline int lis_opencl_cg_spmv_dot(lis_opencl_state *s,int n,
     size_t local,block,groups,global;
     int i,slot=0;
     if(!s || s->disabled || n<=0 || !p || !q || p==q || !result ||
-       !s->kernel || !s->queue || lis_opencl_spmv_wants_group(s,n) ||
+       !s->kernel || !s->queue || !lis_opencl_spmv_allows_fusion(s,n) ||
        (size_t)n>=(size_t)-1/sizeof(cl_int) ||
        s->sizes[0]!=((size_t)n+1)*sizeof(cl_int)) return 0;
     for(i=0;i<3;++i) if(!s->buffers[i] || !s->valid[i]) return 0;
@@ -2161,7 +2253,7 @@ static inline int lis_opencl_bicg_spmv_dots(lis_opencl_state *s,int n,int omega_
     int i,slot=0;
     if(!s || s->disabled || n<=0 || (omega_step!=0 && omega_step!=1) ||
        !x || !left || !y || x==y || left==y || !first || !second || first==second ||
-       !s->kernel || !s->queue || lis_opencl_spmv_wants_group(s,n) ||
+       !s->kernel || !s->queue || !lis_opencl_spmv_allows_fusion(s,n) ||
        (size_t)n>=(size_t)-1/sizeof(cl_int) ||
        s->sizes[0]!=((size_t)n+1)*sizeof(cl_int)) return 0;
     for(i=0;i<3;++i) if(!s->buffers[i] || !s->valid[i]) return 0;
@@ -2222,6 +2314,34 @@ static inline double lis_opencl_spmv_tune_now(void)
 #endif
 }
 
+/* A time budget is opt-in. Invalid values fail closed; zero preserves the
+ * existing iteration budget. A blocking driver call cannot be preempted. */
+static inline double lis_opencl_trial_deadline(const char *policy,double now)
+{
+    char *end;
+    double seconds;
+    if(!policy) return 0;
+    errno=0;seconds=strtod(policy,&end);
+    if(end==policy || *end || errno || !isfinite(seconds) || seconds<0) return -1;
+    if(seconds==0) return 0;
+    if(now<0 || !isfinite(now) || !isfinite(now+seconds)) return -1;
+    return now+seconds;
+}
+
+static inline int lis_opencl_trial_expired(double deadline)
+{
+    double now;
+    if(deadline<0) return 1;
+    if(deadline==0) return 0;
+    now=lis_opencl_spmv_tune_now();
+    if(now>=0 && now<deadline) return 0;
+    if(lis_opencl_verbose()) {
+        fprintf(stderr,"LIS OpenCL: trial time budget exhausted; rejecting candidate\n");
+        fflush(stderr);
+    }
+    return 1;
+}
+
 /* Modes: 0 scalar+DOT, 1 group+DOT, 2 fused scalar+DOT.
  * Keep the heuristic unless a measured candidate is at least 5% faster.
  * Invalid measurements cannot win. */
@@ -2256,17 +2376,30 @@ static inline int lis_opencl_cg_spmv_tune(lis_opencl_state *s,int n,
     cl_mem p,cl_mem q,int allow_fused,int *chosen)
 {
     int previous=s->spmv_policy,baseline,mode,round,j,ok=0,probes=0;
+    int requested_fused=allow_fused;
     int available[3]={1,0,allow_fused};
     double samples[3][3]={{-1,-1,-1},{-1,-1,-1},{-1,-1,-1}};
     double med[3],pq,start,end,total_start,total_end;
     size_t scalar=s->spmv_scalar_calls,group=s->spmv_group_calls;
     size_t subgroup=s->subgroup_dot_calls;
+    if(s->tune_cached && s->tune_cached_n==n && s->tune_cached_uploads==s->matrix_uploads &&
+       s->tune_cached_fused==allow_fused) {
+        *chosen=s->tune_cached_mode;
+        if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: CG SpMV tune cached selected=%d\n",*chosen);
+        return 1;
+    }
     total_start=lis_opencl_spmv_tune_now();
     if(allow_fused && !lis_opencl_optional_prepare(s,&s->cg_spmv_dot,"lis_cg_spmv_dot",
             &s->cg_spmv_dot_local,128,1,n,1)) available[2]=allow_fused=0;
     available[1]=lis_opencl_spmv_group_init(s) && (size_t)n<=(size_t)-1/s->spmv_local;
     baseline=available[1] && lis_opencl_spmv_wants_group(s,n)?1:(allow_fused?2:0);
     *chosen=baseline;
+    /* Do not pay for a full group-per-row probe when most nonempty rows
+     * are very short relative to that device's chosen group width.
+     * Never prune the existing baseline. */
+    if(available[1] && baseline!=1 &&
+       lis_opencl_spmv_vector_width((const int *)s->shadow[0],n,s->spmv_local)<s->spmv_local/4)
+        available[1]=0;
     if(total_start<0) { ok=1;goto done; }
     /* Warm each available path once; rotate the order for three samples. */
     for(round=-1;round<3;++round) {
@@ -2285,6 +2418,10 @@ static inline int lis_opencl_cg_spmv_tune(lis_opencl_state *s,int n,
         med[mode]=lis_opencl_spmv_tune_median(samples[mode][0],samples[mode][1],samples[mode][2]);
     *chosen=lis_opencl_spmv_tune_choice(med,baseline);
     total_end=lis_opencl_spmv_tune_now();
+    if(med[baseline]>0 && isfinite(med[baseline])) {
+        s->tune_cached=1;s->tune_cached_n=n;s->tune_cached_uploads=s->matrix_uploads;
+        s->tune_cached_fused=requested_fused;s->tune_cached_mode=*chosen;
+    }
     if(lis_opencl_verbose())
         fprintf(stderr,"LIS OpenCL: CG SpMV tune baseline=%d selected=%d probes=%d scalar_s=%.9g group_s=%.9g fused_s=%.9g overhead_s=%.9g\n",
             baseline,*chosen,probes,med[0],med[1],med[2],total_end>=total_start?total_end-total_start:-1.0);
@@ -2446,6 +2583,25 @@ static inline size_t lis_opencl_ilu_batch_width(lis_opencl_state *s,cl_kernel k,
     return local>=width?local:0;
 }
 
+/* Find a run of narrow dependency levels. Wide or isolated levels use
+ * the ordinary global dispatch. Only a single work-group owns a batch. */
+static inline int lis_opencl_ilu_batch_end(const lis_opencl_tri *t,int start,size_t *local)
+{
+    int end=start;
+    size_t width=0;
+    *local=1;
+    if(!t->batch_local || start<0 || start>=t->levels) return start;
+    while(end<t->levels && end-start<LIS_OPENCL_ILU_BATCH_CHUNK) {
+        size_t w=(size_t)(t->offset[end+1]-t->offset[end]);
+        if(w>t->batch_local) break;
+        if(w>width) width=w;
+        ++end;
+    }
+    if(end-start<2) return start;
+    while(*local<width) *local*=2;
+    return end;
+}
+
 static inline void lis_opencl_ilu_batch_prepare(lis_opencl_state *s)
 {
     lis_opencl_ilu *p=&s->ilu;
@@ -2463,10 +2619,20 @@ static inline void lis_opencl_ilu_batch_prepare(lis_opencl_state *s)
         lis_opencl_tri *t=&p->tri[k];
         size_t local;
         if(t->batch_offset) continue;
-        local=lis_opencl_ilu_batch_width(s,p->batch,t);
+        if(p->batch_hybrid) {
+            size_t preferred=0;
+            /* Start with at most four preferred multiples, bounded by the
+             * device and kernel limits. This is an opt-in heuristic, not a
+             * claimed universal performance threshold. */
+            if(s->cl.clGetKernelWorkGroupInfo(p->batch,s->device,
+                    CL_KERNEL_PREFERRED_WORK_GROUP_SIZE_MULTIPLE,
+                    sizeof(preferred),&preferred,NULL)!=CL_SUCCESS ||
+               !preferred || preferred>SIZE_MAX/4) continue;
+            local=lis_opencl_local_width(s,p->batch,4*preferred,1);
+        } else local=lis_opencl_ilu_batch_width(s,p->batch,t);
         if(!local) continue;
         t->batch_offset=lis_opencl_const_buffer(s,((size_t)t->levels+1)*sizeof(int),t->offset);
-        if(t->batch_offset) t->batch_local=local;
+        if(t->batch_offset) { t->batch_local=local; t->batch_hybrid=p->batch_hybrid; }
     }
 }
 
@@ -2533,7 +2699,10 @@ static inline int lis_opencl_ilu_setup_packed(lis_opencl_state *s,int n,
     }
     {
         const char *batch=getenv("LIS_OPENCL_ILU_BATCH_LEVELS");
-        if(batch && !strcmp(batch,"1") && !p->cmd_policy) lis_opencl_ilu_batch_prepare(s);
+        if(batch && (!strcmp(batch,"1") || !strcmp(batch,"hybrid")) && !p->cmd_policy) {
+            p->batch_hybrid=!strcmp(batch,"hybrid");
+            lis_opencl_ilu_batch_prepare(s);
+        }
     }
     p->n=n; p->ready=1; ok=1;
     /* Report the schedule before the first solve, including runs that time out.
@@ -2597,6 +2766,23 @@ static inline int lis_opencl_ilu_map(lis_opencl_state *s,int n,int scatter,
         lis_opencl_ilu_enqueue(s,k,&global)==CL_SUCCESS;
 }
 
+static inline int lis_opencl_ilu_factor_args(lis_opencl_state *s,cl_kernel k,
+    lis_opencl_tri *t,cl_int upper,cl_mem x)
+{
+    lis_opencl_ilu *p=&s->ilu;
+    cl_int mode=t->mode;
+    if(s->cl.clSetKernelArg(k,1,sizeof(upper),&upper)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,2,sizeof(t->order),&t->order)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,3,sizeof(t->ptr),&t->ptr)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,4,sizeof(t->idx),&t->idx)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,5,sizeof(t->val),&t->val)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,6,sizeof(p->diag),&p->diag)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,7,sizeof(x),&x)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,8,sizeof(mode),&mode)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,9,sizeof(t->scale),&t->scale)!=CL_SUCCESS) return 0;
+    return 1;
+}
+
 static inline int lis_opencl_ilu_apply_direct(lis_opencl_state *s,int n,cl_mem r,cl_mem z)
 {
     lis_opencl_ilu *p=&s->ilu;
@@ -2611,43 +2797,39 @@ static inline int lis_opencl_ilu_apply_direct(lis_opencl_state *s,int n,cl_mem r
     } else if(r!=x && !lis_opencl_vec_copy(s,n,r,x)) return 0;
     for(upper=0;upper<2;++upper) {
         lis_opencl_tri *t=&p->tri[upper];
-        cl_int mode=t->mode;
         int batched=t->batch_local && t->batch_offset && p->batch &&
                     !p->cmd_policy && !p->cmd_recording;
         k=batched?p->batch:p->level;
-        if(s->cl.clSetKernelArg(k,1,sizeof(upper),&upper)!=CL_SUCCESS ||
-           s->cl.clSetKernelArg(k,2,sizeof(t->order),&t->order)!=CL_SUCCESS ||
-           s->cl.clSetKernelArg(k,3,sizeof(t->ptr),&t->ptr)!=CL_SUCCESS ||
-           s->cl.clSetKernelArg(k,4,sizeof(t->idx),&t->idx)!=CL_SUCCESS ||
-           s->cl.clSetKernelArg(k,5,sizeof(t->val),&t->val)!=CL_SUCCESS ||
-           s->cl.clSetKernelArg(k,6,sizeof(p->diag),&p->diag)!=CL_SUCCESS ||
-           s->cl.clSetKernelArg(k,7,sizeof(x),&x)!=CL_SUCCESS ||
-           s->cl.clSetKernelArg(k,8,sizeof(mode),&mode)!=CL_SUCCESS ||
-           s->cl.clSetKernelArg(k,9,sizeof(t->scale),&t->scale)!=CL_SUCCESS) return 0;
+        if(!lis_opencl_ilu_factor_args(s,k,t,upper,x)) return 0;
         if(batched) {
-            size_t local=t->batch_local;
+            if(t->batch_hybrid && !lis_opencl_ilu_factor_args(s,p->level,t,upper,x)) return 0;
             if(s->cl.clSetKernelArg(k,11,sizeof(t->batch_offset),&t->batch_offset)!=CL_SUCCESS) return 0;
-            for(l=0;l<t->levels;) {
-                cl_int end=l+(t->levels-l>LIS_OPENCL_ILU_BATCH_CHUNK?
+        }
+        for(l=0;l<t->levels;) {
+            size_t local=t->batch_local;
+            cl_int end=l;
+            if(batched) {
+                if(t->batch_hybrid) end=lis_opencl_ilu_batch_end(t,l,&local);
+                else end=l+(t->levels-l>LIS_OPENCL_ILU_BATCH_CHUNK?
                     LIS_OPENCL_ILU_BATCH_CHUNK:t->levels-l);
+            }
+            if(end>l) {
                 first=l;
-                if(s->cl.clSetKernelArg(k,0,sizeof(first),&first)!=CL_SUCCESS ||
-                   s->cl.clSetKernelArg(k,10,sizeof(end),&end)!=CL_SUCCESS ||
-                   s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&local,&local,0,NULL,NULL)!=CL_SUCCESS)
-                    return 0; /* partial application: reject the transactional trial */
+                if(s->cl.clSetKernelArg(p->batch,0,sizeof(first),&first)!=CL_SUCCESS ||
+                   s->cl.clSetKernelArg(p->batch,10,sizeof(end),&end)!=CL_SUCCESS ||
+                   s->cl.clEnqueueNDRangeKernel(s->queue,p->batch,1,NULL,&local,&local,0,NULL,NULL)!=CL_SUCCESS)
+                    return 0;
                 ++p->direct_batch_launches;
                 p->direct_batched_levels+=(size_t)(end-l);
                 l=end;
+                continue;
             }
-            continue;
-        }
-        for(l=0;l<t->levels;++l) {
             first=t->offset[l];
             global=(size_t)(t->offset[l+1]-t->offset[l]);
+            ++l;
             if(!global) continue;
-            if(s->cl.clSetKernelArg(k,0,sizeof(first),&first)!=CL_SUCCESS ||
-               lis_opencl_ilu_enqueue(s,k,&global)!=CL_SUCCESS)
-                return 0;
+            if(s->cl.clSetKernelArg(p->level,0,sizeof(first),&first)!=CL_SUCCESS ||
+               lis_opencl_ilu_enqueue(s,p->level,&global)!=CL_SUCCESS) return 0;
             if(!p->cmd_recording) ++p->direct_level_launches;
         }
     }
@@ -2753,7 +2935,7 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
     cl_mem v[NV] = {0}, d = NULL;
     double *candidate = NULL;
     double rho = 0, old = 1, pq, alpha = 1, beta, omega = 1;
-    double norm, certified, ts, tt;
+    double norm, certified, ts, tt,deadline;
     size_t sizes[3], bytes;
     cl_int err;
     int i,j,iter,ok=0, count=bicgstab ? NV : Z+1;
@@ -2790,7 +2972,8 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
                           (!bicgstab && diagonal[i]<0)))) return 0;
     for (j=0;j<nnz;++j)
         if (idx[j]<0 || idx[j]>=n || !isfinite(val[j])) return 0;
-    if (!lis_opencl_state_init(s)) goto done;
+    deadline=lis_opencl_trial_deadline(getenv("LIS_OPENCL_TRIAL_MAX_SECONDS"),lis_opencl_spmv_tune_now());
+    if(deadline<0 || !lis_opencl_state_init(s)) goto done;
     sizes[0]=((size_t)n+1)*sizeof(cl_int);
     sizes[1]=(size_t)nnz*sizeof(cl_int);
     sizes[2]=(size_t)nnz*sizeof(cl_double);
@@ -2820,9 +3003,9 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
     scaled_nrm2=fused && fast_nrm2 && !strcmp(fast_nrm2,"1");
     scaled_start=s->dot_norm_scaled_calls;
     bicg_fused=bicgstab && bicg_fusion && !strcmp(bicg_fusion,"1");
-    fused_spmv=!bicgstab && !lis_opencl_spmv_wants_group(s,n) &&
+    fused_spmv=!bicgstab && lis_opencl_spmv_allows_fusion(s,n) &&
                spmv_fusion && !strcmp(spmv_fusion,"1");
-    bicg_spmv_fused=bicgstab && !lis_opencl_spmv_wants_group(s,n) &&
+    bicg_spmv_fused=bicgstab && lis_opencl_spmv_allows_fusion(s,n) &&
                     bicg_spmv && !strcmp(bicg_spmv,"1");
     bicg_spmv_start=s->bicg_spmv_dots_calls;
     bicg_jacobi_fused=bicgstab && d && !s->ilu.ready && !s->amg.ready &&
@@ -2851,6 +3034,7 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
             &s->bicg_spmv_dots_local,128,2,n,1)) bicg_spmv_fused=0;
 
     for (iter=1;iter<=maxiter;++iter) {
+        if(lis_opencl_trial_expired(deadline)) goto done;
         if (!bicgstab) {
             if ((!fused || iter==1) &&
                 (!lis_opencl_apply_diag(s,n,d,v[R],v[Z]) ||
@@ -3149,7 +3333,7 @@ static inline int lis_opencl_gmres_trial(lis_opencl_state *s,int n,int nnz,
     int fused=fusion && !strcmp(fusion,"1");
     size_t fused_calls=0;
     cl_int err;
-    double norm,t,a,f,rot,certified;
+    double norm,t,a,f,rot,certified,deadline;
     if (!s || s->disabled || n<=0 || nnz<=0 || maxiter<=0 ||
         maxiter==INT_MAX || restart<=0 || restart>LIMIT ||
         !ptr || !idx || !val || !b || !r0 || !x || !iterations || !residual ||
@@ -3175,7 +3359,8 @@ static inline int lis_opencl_gmres_trial(lis_opencl_state *s,int n,int nnz,
     c=malloc((size_t)m*sizeof(*c));
     sn=malloc((size_t)m*sizeof(*sn));
     candidate=malloc(bytes);
-    if (!h || !g || !c || !sn || !candidate ||
+    deadline=lis_opencl_trial_deadline(getenv("LIS_OPENCL_TRIAL_MAX_SECONDS"),lis_opencl_spmv_tune_now());
+    if (!h || !g || !c || !sn || !candidate || deadline<0 ||
         !lis_opencl_state_init(s)) goto done;
     sizes[0]=((size_t)n+1)*sizeof(cl_int);
     sizes[1]=(size_t)nnz*sizeof(cl_int);
@@ -3216,6 +3401,7 @@ static inline int lis_opencl_gmres_trial(lis_opencl_state *s,int n,int nnz,
     cgs2_start=s->cgs2_reads;
     update_start=s->gmres_update_launches;
     while (iter<maxiter) {
+        if(lis_opencl_trial_expired(deadline)) goto done;
         if (!lis_opencl_vec_nrm2(s,n,v[0],&norm) ||
             !isfinite(norm) || !isfinite(norm*bnrm)) goto done;
         if (norm*bnrm<=tol) goto certify;
@@ -3226,6 +3412,7 @@ static inline int lis_opencl_gmres_trial(lis_opencl_state *s,int n,int nnz,
         used=0;
         for (j=0;j<m && iter<maxiter;++j) {
             double *col=h+(size_t)j*ld;
+            if(lis_opencl_trial_expired(deadline)) goto done;
             if (!lis_opencl_apply_diag(s,n,d,v[j],z[j]) ||
                 !lis_opencl_spmv_device(s,n,z[j],v[j+1])) goto done;
             if(cgs2 && j>=3) {
