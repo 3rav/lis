@@ -140,6 +140,9 @@ static int test_resident_krylov(lis_opencl_state *s)
 
 /* A level-scheduled LU solve, with and without row/column permutations
  * and equilibration. Compare against an independent serial reference. */
+static cl_int CL_API_CALL test_reject_command(cl_uint,cl_command_queue *,
+    lis_cl_command_buffer,cl_uint,const cl_event *,cl_event *);
+
 static int test_ilu_levels(lis_opencl_state *s)
 {
     int lc[]={0,1,2}, uc[]={2,1,0};
@@ -154,16 +157,20 @@ static int test_ilu_levels(lis_opencl_state *s)
     double d[]={0.25,0.5,1.0/3.0};
     int perm[]={2,0,1}, colperm[]={1,2,0};
     double rs[]={2,3,4}, cs[]={0.5,2,1.5};
-    double b[]={3,-1,2}, ref[3],tmp[3],got[3];
-    cl_mem db=NULL,dx=NULL;
+    double b[]={3,-1,2}, b2[]={6,-2,4},ref[3],ref2[3],tmp[3],got[3];
+    cl_mem db=NULL,dx=NULL,db2=NULL,dx2=NULL;
     cl_int err;
-    int mode,packed,i,j,k,ok=0;
+    int mode,packed,cmdmode,i,j,k,ok=0,recorded=0;
     db=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,
                             sizeof(b),b,&err);
     if(err!=CL_SUCCESS || !db) goto done;
     dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(b),NULL,&err);
     if(err!=CL_SUCCESS || !dx) goto done;
-    for(mode=0;mode<2;++mode) for(packed=0;packed<3;++packed) {
+    db2=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,sizeof(b2),b2,&err);
+    if(err!=CL_SUCCESS || !db2) goto done;
+    dx2=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(b2),NULL,&err);
+    if(err!=CL_SUCCESS || !dx2) goto done;
+    for(cmdmode=0;cmdmode<2;++cmdmode) for(mode=0;mode<2;++mode) for(packed=0;packed<3;++packed) {
         for(i=0;i<3;++i) tmp[i]=mode?rs[i]*b[perm[i]]:b[i];
         for(i=0;i<3;++i)
             for(j=0;j<lc[i];++j) tmp[i]-=lv[i][j]*tmp[li[i][j]];
@@ -175,19 +182,41 @@ static int test_ilu_levels(lis_opencl_state *s)
             k=mode?colperm[i]:i;
             ref[mode?perm[k]:i]=tmp[i]*(mode?cs[k]:1);
         }
+        for(i=0;i<3;++i) ref2[i]=2*ref[i];
         if(!lis_opencl_ilu_setup_packed(s,3,lc,li,packed?NULL:lv,uc,ui,packed?NULL:uv,d,
                  mode?perm:NULL,mode?colperm:NULL,mode?rs:NULL,mode?cs:NULL,
                  packed==1?fl:NULL,packed==1?fu:NULL,packed==2?hl:NULL,packed==2?hu:NULL,
                  packed==2?sl:NULL,packed==2?su:NULL) ||
            s->ilu.tri[0].mode!=packed || s->ilu.tri[1].mode!=packed ||
            s->ilu.tri[0].coeff_bytes!=(size_t)3*(packed==2?2:packed==1?4:8) ||
-           s->ilu.tri[1].coeff_bytes!=(size_t)3*(packed==2?2:packed==1?4:8) ||
-           !lis_opencl_ilu_apply(s,3,db,dx) ||
+           s->ilu.tri[1].coeff_bytes!=(size_t)3*(packed==2?2:packed==1?4:8)) goto done;
+        s->ilu.cmd_policy=cmdmode;
+        if(!lis_opencl_ilu_apply(s,3,db,dx) ||
+           lis_cl_command_event(&s->cl,&s->ilu.cmd_event,1)!=1 ||
            s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,sizeof(got),
                                        got,0,NULL,NULL)!=CL_SUCCESS ||
            !matches(got,ref,3)) goto done;
+        if(cmdmode) {
+            if(!lis_opencl_ilu_apply(s,3,db2,dx2) ||
+               lis_cl_command_event(&s->cl,&s->ilu.cmd_event,1)!=1 ||
+               s->cl.clEnqueueReadBuffer(s->queue,dx2,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+               !matches(got,ref2,3)) goto done;
+            if(s->ilu.cmd_records) {
+                ++recorded;
+                if(s->ilu.cmd_records!=1 || s->ilu.cmd_replays!=2 ||
+                   s->ilu.cmd_kernels!=(size_t)(6+2*mode) || s->ilu.cmd_fallbacks ||
+                   !!s->ilu.cmd_in!=!!mode) goto done;
+                s->ilu.cmd_api.enqueue=test_reject_command;
+                if(!lis_opencl_ilu_apply(s,3,db,dx) || s->ilu.cmd ||
+                   s->ilu.cmd_fallbacks!=1 || s->ilu.cmd_replays!=2 ||
+                   s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+                   !matches(got,ref,3)) goto done;
+            } else if(s->ilu.cmd_fallbacks!=1 || s->ilu.cmd_replays) goto done;
+        } else if(s->ilu.cmd_records || s->ilu.cmd_replays || s->ilu.cmd_fallbacks) goto done;
         lis_opencl_ilu_destroy(s);
     }
+    if(recorded) printf("PASS: actual ILU command-buffer replay in %d/6 factor configurations\\n",recorded);
+    else puts("SKIP: ILU command-buffer 1.0 unavailable; direct fallback verified");
     /* Nonfinite packed values, missing paired factor and invalid row scaling. */
     h1[0]=0x7c00;
     if(lis_opencl_ilu_setup_packed(s,3,lc,li,NULL,uc,ui,NULL,d,NULL,NULL,NULL,NULL,
@@ -204,6 +233,8 @@ done:
     lis_opencl_ilu_destroy(s);
     if(db) s->cl.clReleaseMemObject(db);
     if(dx) s->cl.clReleaseMemObject(dx);
+    if(db2) s->cl.clReleaseMemObject(db2);
+    if(dx2) s->cl.clReleaseMemObject(dx2);
     return ok;
 }
 
