@@ -534,8 +534,11 @@ OMP_NUM_THREADS=1 LIS_OPENCL=1 LIS_OPENCL_CG=1 LIS_OPENCL_VERBOSE=1 \
   ./test/bench_opencl_native K.mtx f.mtx cg jacobi 1e-10 > gpu.csv 2> gpu.log
 ```
 
-The CSV records requested mode, dimensions, solver status, iteration
-count, relative residual, wall and LIS timing. Check gpu.log for actual
+The CSV records requested mode, dimensions, actual solver status (not
+just the API return code), iteration count, LIS residual, independent
+CPU relative residual against a snapshot of the original CSR and RHS,
+wall and LIS timing. Snapshot and verification are outside the timed
+solve. Both residuals must meet tolerance. Check gpu.log for actual
 resident completion. Run multiple independent samples, record GPU model,
 driver, FP64 capability, thread count and matrix structure, and compare
 against both single-worker and tuned OpenMP CPU baselines. Do not compare
@@ -567,6 +570,40 @@ measurement. The CI fixture emulates the native triplet format; it is
 not an actual CalculiX solve. The separate CalculiX repository is not
 modified; direct linked solver integration and actual models are still
 qualification work.
+
+## Hardware qualification (real GPU, fail closed)
+
+Build the current source normally with OpenCL enabled (optionally
+`--enable-half`), then run the test binaries on a GPU-equipped system.
+The following optional standard-library Python runner does not install
+dependencies, change the build or submit anything to a server:
+
+```sh
+python3 tools/qualify_opencl.py --test-dir test --device 0 --out qualification-gpu0
+# For a --enable-half build and an OpenCL 3.1 device with required capabilities:
+python3 tools/qualify_opencl.py --test-dir test --device 0 --half \
+  --require-cl31 --require-subgroups --require-command-buffer --out qualification-cl31
+```
+
+Add `--require-multigpu` on a machine with two compatible devices or
+`--spirv /path/to/trusted.lisspv` to require actual offline IL selection.
+Default qualification checks the no-runtime policy suite, native CPU
+reference, actual device primitives, and every native solver/preconditioner
+case with scalar and cooperative CSR kernels. A CPU test device, missing
+GPU diagnostics, any fallback, nonzero process status or missing required
+capability rejects the qualification. The expected case count is 20
+without half and 23 with half. Logs include the selected GPU vendor,
+device, driver and compiler version, and summary.json includes executable
+SHA-256 digests, configuration and failure reasons. Use a fresh output
+directory per device/driver combination. This runner does not cover MPI,
+real CalculiX models, or distributed preconditioner qualification.
+
+The runtime now checks binary64/int32 host representation and matching
+device byte order before uploading raw buffer data. A failed solve-scope
+allocation disables offload for that invocation and any nested invocation;
+it cannot borrow the parent scope. CI includes a test-only injection of
+this failure and policy-only UBSan tests. No production failure-injection
+knob is exposed.
 
 ## Open qualification gates
 
