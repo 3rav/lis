@@ -19,6 +19,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <math.h>
+#include <limits.h>
 #include "lis_opencl_loader.h"
 
 static const char lis_opencl_csr_source[] =
@@ -646,5 +648,112 @@ static inline int lis_opencl_vec_nrm2(lis_opencl_state *s, int n, cl_mem x,
                                       double *result)
 {
     return lis_opencl_vec_reduce(s, n, 1, x, x, result);
+}
+/* Transactional unpreconditioned CG. The initial residual and solution
+ * are supplied by LIS. Commit x/iteration/residual only after host-side
+ * certification against the original CSR and b. A failed trial must be
+ * discarded by the caller, including all device state.
+ * Assumes an SPD matrix and no concurrent mutation of host arrays.
+ */
+static inline int lis_opencl_cg_trial(lis_opencl_state *s, int n, int nnz,
+    const int *ptr, const int *idx, const double *val, const double *b,
+    const double *r0, double *x, double bnrm, double tol, int maxiter,
+    int *iterations, double *residual)
+{
+    cl_mem v[4] = {NULL, NULL, NULL, NULL}; /* x, r, p, q */
+    double *candidate = NULL;
+    double rho, next, pq, alpha, beta, norm, certified;
+    size_t sizes[3], bytes;
+    cl_int err;
+    int i, j, iter, ok = 0;
+    if (!s || s->disabled || n <= 0 || nnz <= 0 || maxiter <= 0 ||
+        maxiter == INT_MAX || !ptr || !idx || !val || !b || !r0 || !x ||
+        !iterations || !residual || !isfinite(bnrm) || bnrm <= 0 ||
+        !isfinite(tol) || tol < 0 ||
+        sizeof(int) != sizeof(cl_int) || sizeof(double) != sizeof(cl_double) ||
+        (size_t)n >= (size_t)-1 / sizeof(cl_int) ||
+        (size_t)n > (size_t)-1 / sizeof(cl_double) ||
+        (size_t)nnz > (size_t)-1 / sizeof(cl_int) ||
+        (size_t)nnz > (size_t)-1 / sizeof(cl_double))
+        return 0;
+    /* Check CSR bounds once, before passing data to kernels. */
+    if (ptr[0] != 0 || ptr[n] != nnz) return 0;
+    for (i = 0; i < n; ++i)
+        if (ptr[i] < 0 || ptr[i] > ptr[i+1] || ptr[i+1] > nnz ||
+            !isfinite(x[i]) || !isfinite(r0[i]) || !isfinite(b[i])) return 0;
+    for (j = 0; j < nnz; ++j)
+        if (idx[j] < 0 || idx[j] >= n || !isfinite(val[j])) return 0;
+    if (!lis_opencl_state_init(s)) goto done;
+    sizes[0] = ((size_t)n + 1) * sizeof(cl_int);
+    sizes[1] = (size_t)nnz * sizeof(cl_int);
+    sizes[2] = (size_t)nnz * sizeof(cl_double);
+    bytes = (size_t)n * sizeof(cl_double);
+    candidate = malloc(bytes);
+    if (!candidate) goto done;
+    for (i = 0; i < 3; ++i)
+        if (!lis_opencl_reserve(s, i, sizes[i])) goto done;
+    if (!lis_opencl_upload_matrix(s, 0, ptr) ||
+        !lis_opencl_upload_matrix(s, 1, idx) ||
+        !lis_opencl_upload_matrix(s, 2, val)) goto done;
+
+    for (i = 0; i < 4; ++i) {
+        v[i] = s->cl.clCreateBuffer(s->context, CL_MEM_READ_WRITE, bytes, NULL, &err);
+        if (err != CL_SUCCESS || !v[i]) goto done;
+    }
+    if (s->cl.clEnqueueWriteBuffer(s->queue, v[0], CL_TRUE, 0, bytes,
+                                   x, 0, NULL, NULL) != CL_SUCCESS ||
+        s->cl.clEnqueueWriteBuffer(s->queue, v[1], CL_TRUE, 0, bytes,
+                                   r0, 0, NULL, NULL) != CL_SUCCESS ||
+        !lis_opencl_vec_copy(s, n, v[1], v[2]) ||
+        !lis_opencl_vec_dot(s, n, v[1], v[1], &rho) ||
+        !isfinite(rho) || rho <= 0) goto done;
+
+    for (iter = 1; iter <= maxiter; ++iter) {
+        if (!lis_opencl_spmv_device(s, n, v[2], v[3]) ||
+            !lis_opencl_vec_dot(s, n, v[2], v[3], &pq) ||
+            !isfinite(pq) || pq <= 0) goto done;
+        alpha = rho / pq;
+        if (!isfinite(alpha) ||
+            !lis_opencl_vec_axpy(s, n, alpha, v[2], v[0]) ||
+            !lis_opencl_vec_axpy(s, n, -alpha, v[3], v[1]) ||
+            !lis_opencl_vec_nrm2(s, n, v[1], &norm) ||
+            !isfinite(norm) || !isfinite(norm * bnrm)) goto done;
+        if (norm * bnrm <= tol) {
+            if (s->cl.clEnqueueReadBuffer(s->queue, v[0], CL_TRUE, 0, bytes,
+                                           candidate, 0, NULL, NULL) != CL_SUCCESS)
+                goto done;
+            /* Independent CPU certification, without routing through GPU SpMV. */
+            certified = 0.0;
+            for (i = 0; i < n; ++i) {
+                double ax = 0.0;
+                if (!isfinite(candidate[i])) goto done;
+                for (j = ptr[i]; j < ptr[i+1]; ++j)
+                    ax += val[j] * candidate[idx[j]];
+                if (!isfinite(ax)) goto done;
+                certified = hypot(certified, b[i] - ax);
+            }
+            certified *= bnrm;
+            if (!isfinite(certified) || certified > tol) goto done;
+            memcpy(x, candidate, bytes);
+            *iterations = iter;
+            *residual = certified;
+            ok = 1;
+            break;
+        }
+        if (iter == maxiter ||
+            !lis_opencl_vec_dot(s, n, v[1], v[1], &next) ||
+            !isfinite(next) || next <= 0) goto done;
+        beta = next / rho;
+        if (!isfinite(beta) ||
+            !lis_opencl_vec_scale(s, n, beta, v[2]) ||
+            !lis_opencl_vec_axpy(s, n, 1.0, v[1], v[2])) goto done;
+        rho = next;
+    }
+done:
+    if (s->queue) s->cl.clFinish(s->queue);
+    for (i = 0; i < 4; ++i)
+        if (v[i]) s->cl.clReleaseMemObject(v[i]);
+    free(candidate);
+    return ok;
 }
 #endif
