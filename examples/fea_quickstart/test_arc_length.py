@@ -103,3 +103,44 @@ run("--ds","nan",expected=2)
 run("--min-ds","0.2",expected=2)
 run("--constraint","unknown",expected=2)
 print("ARC_LENGTH failure and input contracts PASS")
+
+# Independent assembly certificate and exact Schur callback on a growing
+# arrowhead graph. Two configurations use the same block-FGMRES recurrence.
+def array_rows(*args, expected=0):
+    return run(*args,expected=expected)
+for method in ("spherical","plane"):
+    common=["--model","truss-array","--constraint",method,"--size","64",
+            "--steps","24","--ds","0.06","--max-ds","0.08"]
+    plain,_=array_rows(*common,"--precon","none")
+    bordered,_=array_rows(*common,"--precon","arrowhead")
+    certify(plain,method=="plane",True)
+    certify(bordered,method=="plane",True)
+    for a,b in zip(plain,bordered):
+        assert abs(float(a["displacement"])-float(b["displacement"]))<1e-8
+        assert abs(float(a["load_factor"])-float(b["load_factor"]))<1e-8
+        assert int(b["nnz"])==5*64-1 and int(b["dof"])==65
+        assert int(a["pc_applications"])==0 and int(b["pc_applications"])>0
+        assert int(b["linear_iterations"])<=2*int(b["linear_calls"])
+        assert float(b["element_residual"])<=1e-8 and float(b["tangent_fd"])<=1e-7,b
+    assert sum(int(r["linear_iterations"]) for r in bordered)<sum(int(r["linear_iterations"]) for r in plain)
+    print(f"ARC_LENGTH {method} identical array path, arrowhead callback PASS")
+    folded,_=array_rows("--model","truss-array","--constraint",method,"--precon","arrowhead",
+                       "--start-fold","--size","8192","--steps","4","--ds","0.04","--max-ds","0.06")
+    certify(folded,method=="plane",True,start_fold=True)
+    assert abs(float(folded[0]["tangent_load"]))<1e-8
+    assert all(int(r["dof"])==8193 and int(r["nnz"])==40959 for r in folded)
+    print(f"ARC_LENGTH {method} 8193 DOF exact fold PASS")
+for method in ("spherical","plane"):
+    imperfect,_=array_rows("--model","truss-array-imperfect","--constraint",method,
+                           "--precon","arrowhead","--size","256","--steps","24","--ds","0.06","--max-ds","0.08")
+    assert len(imperfect)==24
+    assert max(float(r["max_u"])-float(r["min_u"]) for r in imperfect)>1e-4
+    slopes=[float(r["tangent_load"]) for r in imperfect]
+    k=next(i for i,s in enumerate(slopes) if s<-1e-8)
+    assert any(s>1e-8 for s in slopes[k+1:]),imperfect
+    for r in imperfect:
+        assert float(r["equilibrium"])<=1e-10 and float(r["constraint_error"])<=1e-10
+        assert float(r["element_residual"])<=1e-8 and float(r["tangent_fd"])<=1e-7,r
+    print(f"ARC_LENGTH {method} imperfect nonuniform array PASS")
+run("--model","truss-array-imperfect","--start-fold",expected=2)
+run("--precon","invalid",expected=2)

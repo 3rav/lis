@@ -56,3 +56,44 @@ python3 examples/fea_quickstart/test_arc_length.py
 Only accepted points are written to CSV; rejected steps and completion are
 reported on stderr. Exit 0=accepted requested steps, 10=numerical failure,
 2=invalid argument/hard API failure, 77=unsupported configuration.
+
+## Larger assembled arrays and a bordered preconditioner
+
+The separate scalable qualification branch adds `truss-array` and
+`truss-array-imperfect`. Each guided apex belongs to its own two elastic
+bars; positive vertical springs link leaves to the master apex. Axial EA
+and reference loads vary together, so the perfect array has the same
+uniform analytical equilibrium branch. The imperfect array varies initial
+rise by 0.015 sin(0.37 i); its response is nonuniform, with no supplied
+analytic branch. Its independent certificate sums the actual bar axial
+forces projected vertically plus coupling forces, and a central directional
+finite difference checks the consistent assembled tangent including the
+load column. The model still has guided apex DOFs and an arrowhead graph,
+not an unconstrained truss network or shell FE model.
+
+With `--precon arrowhead` the solver uses native block FGMRES with one RHS
+and a user preconditioner callback. Only leaf diagonal pivots are
+eliminated; a 2x2 Schur system retains the master and load-factor unknowns.
+This is an exact factorization for the fixture's graph, not a general
+Schur preconditioner or production sparse direct solver. It remains valid
+at a simple fold when the leaf pivots and bordered Schur determinant
+are nonzero. A small/invalid pivot is a numerical failure, not silently
+regularized. The `none` array baseline uses the same block FGMRES API
+without a callback. Large arrays accept 4..32768 guided apex DOFs;
+the augmented system has n+1 DOFs and 5n-1 stored CSR entries. Old
+single-cell fixtures retain their 512-DOF cap. In the imperfect case
+`branch_error` is not an analytic certificate; inspect element_residual,
+tangent_fd and the physical/constraint certificates instead.
+
+The additional CSV columns report the callback, explicit linear calls,
+callback applications, setup-only time, finite-difference tangent error,
+element residual, extremal displacements, DOFs and stored nnz. Wall time
+includes the extra independent certificate. Exact-fold start is not
+defined for the imperfect model. Example:
+
+```sh
+fea_arc_length arc-length --model truss-array --precon arrowhead \
+  --start-fold --size 8192 --steps 4 --ds 0.04 --max-ds 0.06
+fea_arc_length arc-length --model truss-array-imperfect --precon arrowhead \
+  --size 256 --steps 24 --ds 0.06 --max-ds 0.08
+```
