@@ -164,7 +164,7 @@ explicit resident solver modes. The verbose "resident METHOD certified"
 message distinguishes actual OpenCL completion from a CPU fallback.
 Passing a native integration test alone does not establish GPU execution.
 
-## Optional MFAMG command buffers
+## Optional MFAMG and ILU command buffers
 
 Set `LIS_OPENCL_COMMAND_BUFFER=1` (or `auto`) to prefer recording a
 device-only MFAMG V-cycle. The default is off. This path requires the
@@ -202,6 +202,36 @@ mock test checks three chained sync points and pending/error/completed
 event handling without an OpenCL runtime. CI
 requests this path explicitly; an older software-runtime draft
 extension does not establish support for the final 1.0 ABI.
+
+### ILU / ILUT / ILUTP
+
+The same preference enables an immutable command buffer for the native
+ILU forward preconditioner application, including FP64, packed binary32
+and row-scaled binary16 factors. It records all nonempty lower and upper
+triangular dependency levels with explicit sync points, plus input/output
+permutation and scaling kernels when present. The unmapped case performs
+the recorded substitution in place on one fixed device staging vector;
+the mapped case uses two staging vectors and the existing ordered work
+buffer. Each replay makes two device-only copies and one command-buffer
+enqueue. For example, three lower and three upper levels with ordering
+require eight recorded kernels rather than eight individual submissions,
+plus the two staging copies on the replay path. These counts do not
+measure speedup and the staging copies may dominate short solves.
+
+The shared event helper guards against simultaneous replay; busy plans
+use the ordinary queue, rejected recording/finalization/enqueue uses
+the direct path, and a negative event status rejects the resident
+trial. Both BiCGSTAB and (F)GMRES certify outstanding ILU events before
+committing the candidate. A command buffer is released before its
+factors. No adjoint, new factorization, or distributed ILU is added.
+
+Regression tests exercise all six combinations of factor format and
+ordering, compare two changing input/output buffer pairs against native
+arithmetic, count the recorded levels and inject replay rejection when
+supported. A runtime without final command-buffer 1.0 tests fallback
+only. CI also runs the 23 solver/preconditioner cases with the preference
+enabled. Verbose diagnostics report actual recording/replay/fallback
+and busy counts.
 
 ## Optional subgroup reductions
 
