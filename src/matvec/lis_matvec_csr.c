@@ -222,6 +222,8 @@ static int lis_opencl_dispatch_csr(LIS_MATRIX A, const LIS_SCALAR *x,
     state = lis_opencl_current_scope ? &lis_opencl_current_scope->state : &temporary;
     ok = lis_opencl_csr_spmv_local(state, A->n, A->np, A->nnz, A->ptr,
                                      A->index, A->value, x, y);
+    if (ok && lis_opencl_verbose() && !lis_opencl_current_scope)
+        fprintf(stderr,"LIS OpenCL: local CSR SpMV completed\n");
     if (!lis_opencl_current_scope) lis_opencl_state_destroy(&temporary);
     return ok;
 }
