@@ -43,11 +43,11 @@ jobs:
       - name: Build with test-only CPU device selection
         run: |
           autoreconf -fi
-          CPPFLAGS=-DLIS_OPENCL_TEST_CPU_DEVICE ./configure --enable-opencl --enable-omp --disable-shared
+          CPPFLAGS=-DLIS_OPENCL_TEST_CPU_DEVICE ./configure --enable-opencl --enable-omp --enable-half --disable-shared
           make -C src -j2
           cc -std=c11 -O2 -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/opencl-csr
           cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/test_opencl_cg.c src/.libs/liblis.a -ldl -lm -o /tmp/opencl-cg
-      - name: Require actual kernel execution and all seventeen resident solves
+      - name: Require actual kernel execution and all twenty-three resident solves
         env:
           LIS_OPENCL: "1"
           LIS_OPENCL_CG: "1"
@@ -61,9 +61,11 @@ jobs:
           /tmp/opencl-cg > /tmp/opencl-cg.log 2>&1 || { cat /tmp/opencl-cg.log; exit 1; }
           cat /tmp/opencl-cg.log
           test "$(grep -c 'resident CG certified' /tmp/opencl-cg.log)" = 2
-          test "$(grep -c 'resident BiCGSTAB certified' /tmp/opencl-cg.log)" = 5
-          test "$(grep -c 'resident GMRES certified' /tmp/opencl-cg.log)" = 5
-          test "$(grep -c 'resident FGMRES certified' /tmp/opencl-cg.log)" = 5
+          test "$(grep -c 'resident BiCGSTAB certified' /tmp/opencl-cg.log)" = 7
+          test "$(grep -c 'resident GMRES certified' /tmp/opencl-cg.log)" = 7
+          test "$(grep -c 'resident FGMRES certified' /tmp/opencl-cg.log)" = 7
+          test "$(grep -c 'ILU storage fp32' /tmp/opencl-cg.log)" = 3
+          test "$(grep -c 'ILU storage fp16' /tmp/opencl-cg.log)" = 3
       - name: Require cooperative SpMV in native solver integration
         env:
           LIS_OPENCL: "1"
@@ -76,8 +78,10 @@ jobs:
         run: |
           /tmp/opencl-cg > /tmp/opencl-group.log 2>&1 || { cat /tmp/opencl-group.log; exit 1; }
           cat /tmp/opencl-group.log
-          test "$(grep -c 'resident .* certified' /tmp/opencl-group.log)" = 17
-          test "$(grep -Ec 'SpMV launches scalar=0 group=[1-9][0-9]*' /tmp/opencl-group.log)" = 17
+          test "$(grep -c 'resident .* certified' /tmp/opencl-group.log)" = 23
+          test "$(grep -Ec 'SpMV launches scalar=0 group=[1-9][0-9]*' /tmp/opencl-group.log)" = 23
+          test "$(grep -c 'ILU storage fp32' /tmp/opencl-group.log)" = 3
+          test "$(grep -c 'ILU storage fp16' /tmp/opencl-group.log)" = 3
 
   cpu-only:
     runs-on: ubuntu-latest
