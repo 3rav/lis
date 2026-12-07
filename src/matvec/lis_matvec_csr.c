@@ -57,6 +57,57 @@
     !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
 #define LIS_OPENCL_CSR_ENABLED
 #include "lis_matvec_opencl.h"
+
+/* A solve owns one thread-local scope; nested solves restore their parent.
+ * No global cache, public LIS ABI change, or borrowed matrix pointer.
+ */
+typedef struct lis_opencl_scope {
+    lis_opencl_state state;
+    struct lis_opencl_scope *previous;
+} lis_opencl_scope;
+
+static _Thread_local lis_opencl_scope *lis_opencl_current_scope;
+
+static int lis_opencl_requested(void)
+{
+    const char *enabled = getenv("LIS_OPENCL");
+    return enabled && strcmp(enabled, "1") == 0;
+}
+
+void *lis_opencl_solve_begin(void)
+{
+    lis_opencl_scope *scope;
+    if (!lis_opencl_requested()) return NULL;
+    scope = calloc(1, sizeof(*scope));
+    if (!scope) return NULL;
+    scope->previous = lis_opencl_current_scope;
+    lis_opencl_current_scope = scope;
+    return scope;
+}
+
+void lis_opencl_solve_end(void *token)
+{
+    lis_opencl_scope *scope = token;
+    if (!scope || scope != lis_opencl_current_scope) return;
+    lis_opencl_current_scope = scope->previous;
+    lis_opencl_state_destroy(&scope->state);
+    free(scope);
+}
+
+static int lis_opencl_dispatch_csr(LIS_MATRIX A, const LIS_SCALAR *x,
+                                   LIS_SCALAR *y)
+{
+    lis_opencl_state temporary = {0};
+    lis_opencl_state *state;
+    int ok;
+    if (!lis_opencl_requested() || A->is_splited || A->np != A->n)
+        return 0;
+    state = lis_opencl_current_scope ? &lis_opencl_current_scope->state : &temporary;
+    ok = lis_opencl_csr_spmv_cached(state, A->n, A->nnz, A->ptr,
+                                     A->index, A->value, x, y);
+    if (!lis_opencl_current_scope) lis_opencl_state_destroy(&temporary);
+    return ok;
+}
 #endif
 
 void lis_matvec_csr(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
@@ -71,14 +122,8 @@ void lis_matvec_csr(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
 
 	n     = A->n;
 #ifdef LIS_OPENCL_CSR_ENABLED
-	/* Opt-in only. A failed offload leaves y untouched for the CPU path. */
-	{
-		const char *enabled = getenv("LIS_OPENCL");
-		if( enabled && strcmp(enabled,"1")==0 && !A->is_splited &&
-		    A->np==n && lis_opencl_csr_spmv(n,A->nnz,A->ptr,
-		                                 A->index,A->value,x,y) )
-			return;
-	}
+	/* A failed offload leaves y untouched for the CPU path. */
+	if (lis_opencl_dispatch_csr(A, x, y)) return;
 #endif
 	if( A->is_splited )
 	{
