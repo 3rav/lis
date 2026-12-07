@@ -1,0 +1,20 @@
+name: Export local private benchmark build
+on:
+  push:
+    branches: [bench/private-local-build]
+permissions:
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - run: |
+          mkdir -p local-source
+          git archive HEAD | tar -x -C local-source
+          tar -czf lis-local-source.tar.gz -C local-source .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lis-local-source
+          path: lis-local-source.tar.gz
+          retention-days: 7
