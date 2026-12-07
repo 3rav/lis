@@ -27,4 +27,10 @@ LTCOMPILE = $(LIBTOOL) --mode=compile --tag=CC $(CC) $(AMDEFS) $(DEFS) \
 	$(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) \
 	$(AM_CFLAGS) $(CFLAGS)
 
-noinst_HEADERS = lis_matvec_opencl.h
+noinst_HEADERS = lis_matvec_opencl.h lis_opencl_loader.h
+if ENABLE_OPENCL
+AM_CPPFLAGS = -I$(srcdir)/opencl_headers
+endif
+EXTRA_DIST = opencl_headers/CL/cl.h opencl_headers/CL/cl_platform.h \
+             opencl_headers/CL/cl_version.h opencl_headers/CL/cl_function_types.h \
+             opencl_headers/LICENSE
