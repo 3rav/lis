@@ -282,7 +282,7 @@ static lis_opencl_device lis_opencl_select_gpu(const lis_cl_api *cl)
     long ordinal, seen=0;
     if (!cl->handle) return selected;
     if (!lis_opencl_device_ordinal(&ordinal)) {
-        if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: invalid device selection\\n");
+        if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: invalid device selection\n");
         return selected;
     }
     if (!minimum) {
