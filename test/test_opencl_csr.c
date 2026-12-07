@@ -196,7 +196,7 @@ done:
  * The terminal solve intentionally uses the host callback. */
 static int test_amg_coarse(void *ctx,const double *b,double *x)
 {
-    x[0]=b[0]/*(const double *)ctx;
+    x[0]=b[0] / *(const double *)ctx;
     return 1;
 }
 
