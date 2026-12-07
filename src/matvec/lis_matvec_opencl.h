@@ -412,6 +412,37 @@ static int lis_opencl_upload_matrix(lis_opencl_state *s, int slot,
     return 1;
 }
 
+/* Enqueue SpMV directly between device vectors. The caller has already
+ * uploaded a valid CSR matrix into slots 0..2. Vectors are distinct buffers
+ * in this context, each containing at least n doubles. No host transfer.
+ */
+static inline int lis_opencl_spmv_device(lis_opencl_state *s, int n,
+                                         cl_mem x, cl_mem y)
+{
+    cl_int rows = (cl_int)n;
+    size_t global;
+    int i;
+    if (!s || s->disabled || n <= 0 || !x || !y || x == y ||
+        !s->kernel || !s->queue ||
+        (size_t)n >= (size_t)-1 / sizeof(cl_int) ||
+        s->sizes[0] != ((size_t)n + 1) * sizeof(cl_int))
+        return 0;
+    for (i = 0; i < 3; ++i)
+        if (!s->buffers[i] || !s->valid[i]) return 0;
+    if (s->cl.clSetKernelArg(s->kernel, 0, sizeof(rows), &rows) != CL_SUCCESS)
+        return 0;
+    for (i = 0; i < 3; ++i)
+        if (s->cl.clSetKernelArg(s->kernel, (cl_uint)i + 1,
+                                 sizeof(cl_mem), &s->buffers[i]) != CL_SUCCESS)
+            return 0;
+    if (s->cl.clSetKernelArg(s->kernel, 4, sizeof(x), &x) != CL_SUCCESS ||
+        s->cl.clSetKernelArg(s->kernel, 5, sizeof(y), &y) != CL_SUCCESS)
+        return 0;
+    global = (size_t)n;
+    return s->cl.clEnqueueNDRangeKernel(s->queue, s->kernel, 1, NULL, &global,
+                                        NULL, 0, NULL, NULL) == CL_SUCCESS;
+}
+
 /* Requires valid, unsplit, square CSR (zero-based indices).
  * The host int and double representations must match OpenCL int/double.
  * An OpenCL failure disables this state until destroyed, leaving y intact.
@@ -421,8 +452,7 @@ static int lis_opencl_csr_spmv_cached(lis_opencl_state *s, int n, int nnz,
                                      const double *val, const double *x,
                                      double *y)
 {
-    cl_int rows;
-    size_t sizes[5], global;
+    size_t sizes[5];
     int i;
     if (s->disabled || n <= 0 || nnz <= 0 ||
         !ptr || !idx || !val || !x || !y ||
@@ -449,16 +479,7 @@ static int lis_opencl_csr_spmv_cached(lis_opencl_state *s, int n, int nnz,
     if (s->cl.clEnqueueWriteBuffer(s->queue, s->buffers[3], CL_TRUE,
                             0, sizes[3], x, 0, NULL, NULL) != CL_SUCCESS)
         goto fail;
-    rows = (cl_int)n;
-    if (s->cl.clSetKernelArg(s->kernel, 0, sizeof(rows), &rows) != CL_SUCCESS)
-        goto fail;
-    for (i = 0; i < 5; ++i)
-        if (s->cl.clSetKernelArg(s->kernel, (cl_uint)i + 1, sizeof(cl_mem),
-                           &s->buffers[i]) != CL_SUCCESS)
-            goto fail;
-    global = (size_t)n;
-    if (s->cl.clEnqueueNDRangeKernel(s->queue, s->kernel, 1, NULL, &global,
-                               NULL, 0, NULL, NULL) != CL_SUCCESS)
+    if (!lis_opencl_spmv_device(s, n, s->buffers[3], s->buffers[4]))
         goto fail;
     if (s->cl.clEnqueueReadBuffer(s->queue, s->buffers[4], CL_TRUE, 0, sizes[4],
                             s->result, 0, NULL, NULL) != CL_SUCCESS)
