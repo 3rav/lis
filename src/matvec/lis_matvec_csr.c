@@ -74,6 +74,15 @@ typedef struct lis_opencl_scope {
 } lis_opencl_scope;
 
 static _Thread_local lis_opencl_scope *lis_opencl_current_scope;
+#ifndef USE_MPI
+/* Private per-thread witness for the strict integration test. Increment
+ * only after a resident candidate has actually passed certification. */
+static _Thread_local unsigned long lis_opencl_certifications;
+unsigned long lis_opencl_certified_count(void)
+{
+    return lis_opencl_certifications;
+}
+#endif
 /* A failed nested allocation must never borrow the parent's resources.
  * Suspension tokens require no heap allocation and nest in LIFO order. */
 static _Thread_local size_t lis_opencl_suspended;
@@ -282,6 +291,7 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     solver->iter = iter;
     solver->resid = resid;
     solver->ptime = 0.0;
+    ++lis_opencl_certifications;
     if (lis_opencl_verbose())
         fprintf(stderr,"LIS OpenCL: resident %s certified in %d iterations\n",name,iter);
     return 1;
