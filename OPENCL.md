@@ -70,7 +70,28 @@ back to CPU. These settings are per process, not per thread.
   scalar recurrence and independent native CSR residual certification.
   Host x and metadata are committed only after certification.
   A failed or exhausted trial restarts the CPU method from the original
-  state, potentially repeating the full iteration budget.
+  state. The speculative trial is limited independently of the CPU budget.
+
+### Limit speculative GPU work
+
+`LIS_OPENCL_TRIAL_MAXITER` limits the resident GPU trial, not the native
+CPU solver. When unset the cap is 256 iterations, bounded by the native
+maxiter. Set a positive decimal integer for another cap, or `0` to allow
+the full native budget. Malformed or overflowing values disable the
+resident trial. MPI ranks agree on the minimum effective cap and reject
+invalid settings collectively. The native maxiter and original initial
+guess are unchanged on fallback. This bounds extra iteration count,
+not elapsed time: initialization, device compilation and driver stalls
+can still dominate. The default 256 is a conservative experimental
+policy, not a hardware-tuned crossover.
+
+CG still reads rho, pq and a stable residual norm on each iteration;
+BiCGSTAB and (F)GMRES can require additional scalar synchronization.
+The generic SpMV path still validates O(nnz) input and compares snapshots
+on every call to detect in-place changes. It also transfers host vectors.
+Neither path is assumed faster than CPU, especially for small systems.
+Do not enable it as a production performance default without measured,
+certified CPU/GPU timings.
 
 ## SpMV and fused vector tuning
 
