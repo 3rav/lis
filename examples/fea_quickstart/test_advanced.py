@@ -54,8 +54,17 @@ for profile in sorted(profiles):
                 assert {int(r["nnz"]) for r in data} == {190,192}
                 if reuse is None:
                     assert {"0","1"} <= {r["action"] for r in data}
-        if profile == "multi-load-recycle" and reuse is None:
+        if profile == "multi-load-recycle":
             assert max(int(r["recycle_dim"]) for r in data) > 0, data
+            if reuse is None:
+                assert int(data[0]["recycle_before"]) == 0
+                assert max(int(r["recycle_before"]) for r in data[1:]) > 0, data
+            else:
+                assert all(int(r["recycle_before"]) == 0 for r in data), data
+        if profile == "elasticity-adaptive":
+            ages = [int(r["precon_age"]) for r in data]
+            assert all(0 <= age <= 2 for age in ages), data
+            assert (max(ages) == 0 if reuse else max(ages) > 0), data
         if profile == "elasticity-grouped":
             assert [int(r["rebuilds"]) for r in data] == ([1,1,1,1] if reuse else [1,0,0,0])
         if profile == "fea-auto-native":

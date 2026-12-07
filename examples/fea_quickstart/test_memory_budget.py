@@ -25,5 +25,9 @@ with tempfile.TemporaryDirectory() as work:
                            capture_output=True, text=True, timeout=40)
         assert p.returncode == 0, (p.returncode, p.stdout, p.stderr)
         assert f'"profile": "{first}"' in p.stderr, p.stderr
-        assert first in p.stdout, p.stdout
+        lines = [line for line in p.stdout.splitlines()
+                 if line and not __import__("re").fullmatch(r"matrix size = \d+ x \d+ \(\d+ nonzero entries\)", line)]
+        data = list(csv.DictReader(io.StringIO("\n".join(lines))))
+        assert len(data) == 1 and data[0]["profile"] == first, data
+        assert data[0]["certified"] == "1" and float(data[0]["relative_residual"]) <= 1e-8, data
         print(f"ADVANCED fea-memory-budget {operator} PASS")

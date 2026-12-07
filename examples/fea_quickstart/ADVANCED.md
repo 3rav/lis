@@ -41,14 +41,24 @@ The forcing rule is a simple safeguarded residual-ratio heuristic, not
 a reproduction of the Eisenstat–Walker algorithm.
 
 `--reuse fresh` resets the native sequence before every linear solve,
-providing a cold comparison with the same operator and method.
-Reported sequence rebuild/attempt counts are LIS diagnostics for the
-most recent sequence call (structural retry may involve another call).
-The iterations column is the final native solve iteration count, not
-the sum across all retries. Wall time includes the solve and independent
-linear certificate; time and Newton examples additionally include
-matrix update and state/load construction (and line search for Newton).
-Do not compare them as equivalent kernel timings. No speedup is claimed.
+providing a cold comparison with the same operator and method, except
+for the block profile, whose fresh reference uses four independent scalar
+PCG solves. All linear initial guesses are zero, so the sequence experiments
+do not conflate preconditioner/recycle reuse with previous-solution guesses.
+Reported sequence rebuild/attempt counts are LIS diagnostics for the most
+recent sequence call (structural retry may involve another call). Grouped
+MFAMG reports actual application-side setup counts. The precon_age column
+is native snapshot age where the sequence supports it. Recycle_before and
+recycle_dim record the recycle dimension before and after the call; action
+is the native recycle diagnostic. The iterations column is the final
+native solve iteration count, not the sum across all retries, except
+the portfolio, which sums reported iterations of its wrapper attempts.
+State errors and nonlinear/time equilibrium use norm / max(1, reference norm);
+Newmark checks displacement, velocity and acceleration. Wall time includes
+the solve and independent linear certificate; time and Newton examples
+additionally include matrix update and state/load construction (and line
+search for Newton). Do not compare them as equivalent kernel timings.
+No speedup is claimed.
 
 ## Build and run
 
@@ -117,6 +127,16 @@ Allocation/unsupported/crash failures stop rather than trigger another
 attempt. Linux RLIMIT_AS caps child virtual address space, not RSS; it is
 not an aggregate physical-memory guarantee. Existing launcher defaults
 and exit codes are unchanged.
+
+## Repeatable workflow baseline
+
+Run `python3 examples/fea_quickstart/benchmark_advanced.py --out results`
+after compiling the driver. This records raw CSV, three process-isolated
+repetitions per profile/variant, host/compiler/git metadata, exact commands
+and per-process wall time, without performance thresholds. The fixture
+sizes are modest; results are correctness/diagnostic baselines, not
+large-scale performance evidence. The block call's shared work is repeated
+in each RHS row; use the process-level summary rather than summing its rows.
 
 Next: real FE matrix sequences. Compare with PETSc/hypre/Belos on identical
 operators, RHS and tolerances in a separate validation layer. No

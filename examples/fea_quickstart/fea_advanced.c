@@ -34,8 +34,8 @@ static const struct profile profiles[]={
     {"multi-load-block","fixed K","block PCG","jacobi","block",BLOCK_LOADS,BLOCK},
     {"fea-auto-native","row-scaled K","fgmres","Ruiz or fallback","portfolio",AUTO_NATIVE,PORTFOLIO}
 };
-struct session {LIS_SOLVER solver; LIS_STRUCTURAL_REUSE structural; enum policy policy;};
-struct report {LIS_INT iterations,attempts,rebuilds,action,recycle_dim,reserved,scalar_steps; double residual,wall;};
+struct session {LIS_SOLVER solver; LIS_STRUCTURAL_REUSE structural; enum policy policy; int recycle;};
+struct report {LIS_INT iterations,attempts,rebuilds,action,recycle_dim,reserved,scalar_steps,precon_age,recycle_before,recycle_action; double residual,wall;};
 static double norm(const double *x,LIS_INT n)
 {
     double s=0;LIS_INT i;for(i=0;i<n;i++)s=hypot(s,x[i]);return s;
@@ -86,7 +86,7 @@ static void session_close(struct session *s)
 static LIS_INT session_open(struct session *s,const struct profile *p,enum policy policy,LIS_INT n,int maxiter)
 {
     LIS_INT rc;char options[256];
-    s->policy=policy;
+    s->policy=policy;s->recycle=p->model==LOADS;
     if(policy==STRUCTURAL){
         TRY(lis_structural_reuse_create(2,3*n,&s->structural));
         TRY(lis_structural_reuse_get_solver(s->structural,&s->solver));
@@ -124,6 +124,7 @@ static LIS_INT solve(struct session *s,LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR x,do
     snprintf(option,sizeof(option),"-tol %.17g",tol);
     TRY(lis_solver_set_option(option,s->solver));
     if(s->policy==FRESH)TRY(lis_solver_reset_sequence(s->solver));
+    if(s->recycle)TRY(lis_solver_get_fgcrodr_recycle(s->solver,&r->recycle_before,NULL,NULL,NULL));
     TRY(lis_vector_set_all(0,x));
     if(s->structural)TRY(lis_structural_reuse_solve(s->structural,A,b,x,&action,&rel));
     else TRY(lis_solve_sequence(A,b,x,s->solver));
@@ -132,7 +133,8 @@ static LIS_INT solve(struct session *s,LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR x,do
     TRY(lis_solver_get_iter(s->solver,&r->iterations));
     TRY(lis_solver_get_sequence_diagnostics(s->solver,&d));
     r->attempts=d.attempts;r->rebuilds=d.precon_rebuilds;r->action=action;
-    if(s->policy==RECYCLE)TRY(lis_solver_get_fgcrodr_recycle(s->solver,&r->recycle_dim,NULL,NULL,NULL));
+    TRY(lis_solver_get_sequence_precon_age(s->solver,&r->precon_age));
+    if(s->recycle)TRY(lis_solver_get_fgcrodr_recycle(s->solver,&r->recycle_dim,&r->recycle_action,NULL,NULL));
     r->residual=physical(A,b,x);r->wall=lis_wtime()-start;
     if(!isfinite(r->residual)||r->residual>tol*1.01){rc=LIS_MAXITER;goto done;}
 done:
@@ -140,14 +142,15 @@ done:
 }
 static void header(void)
 {
-    puts("profile,step,outer,nnz,action,iterations,attempts,rebuilds,recycle_dim,reserved_iterations,scalar_steps,linear_tol,linear_residual,state_error,equilibrium,wall_s");
+    puts("profile,step,outer,nnz,action,iterations,attempts,rebuilds,recycle_dim,reserved_iterations,scalar_steps,precon_age,recycle_before,recycle_action,linear_tol,linear_residual,state_error,equilibrium,wall_s");
 }
 static void row(const struct profile *p,int step,int outer,LIS_MATRIX A,const struct report *r,double tol,double error,double equilibrium)
 {
-    printf("%s,%d,%d,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%.12g,%.12g,%.12g,%.12g,%.9g\n",
+    printf("%s,%d,%d,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%.12g,%.12g,%.12g,%.12g,%.9g\n",
         p->name,step,outer,(long long)A->nnz,(long long)r->action,(long long)r->iterations,
         (long long)r->attempts,(long long)r->rebuilds,(long long)r->recycle_dim,
-        (long long)r->reserved,(long long)r->scalar_steps,tol,r->residual,error,equilibrium,r->wall);
+        (long long)r->reserved,(long long)r->scalar_steps,(long long)r->precon_age,
+        (long long)r->recycle_before,(long long)r->recycle_action,tol,r->residual,error,equilibrium,r->wall);
 }
 static double exact(LIS_INT i,double t,int dynamic)
 {
@@ -194,6 +197,17 @@ static LIS_INT time_demo(const struct profile *p,LIS_INT n,enum policy policy,in
         for(i=0;i<n;i++)eq[i]=krow(u,n,i)+mass(i)*(dynamic?a[i]:v[i])+
             (dynamic?damping(i)*v[i]:0)-force[i];
         double e=norm(err,n)/fmax(1,norm(ref,n)),f=norm(eq,n)/fmax(1,norm(force,n));
+        /* Check the integrated velocity and acceleration independently
+         * of the discrete equilibrium and displacement certificate. */
+        for(i=0;i<n;i++){
+            ref[i]=0.2+0.1*sin(0.17*i)+(dynamic?t*(0.1+0.02*cos(0.19*i)):0);
+            err[i]=v[i]-ref[i];
+        }
+        e=fmax(e,norm(err,n)/fmax(1,norm(ref,n)));
+        if(dynamic){
+            for(i=0;i<n;i++){ref[i]=0.1+0.02*cos(0.19*i);err[i]=a[i]-ref[i];}
+            e=fmax(e,norm(err,n)/fmax(1,norm(ref,n)));
+        }
         if(!isfinite(e)||!isfinite(f)||e>1e-8||f>1e-8){rc=LIS_MAXITER;goto done;}
         row(p,step,0,A,&rep,1e-12,e,f);
     }

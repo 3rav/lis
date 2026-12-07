@@ -10,6 +10,30 @@ on:
       - 'examples/fea_quickstart/fea_auto.py'
       - 'examples/fea_quickstart/test_auto.py'
       - 'examples/fea_quickstart/test_memory_budget.py'
+      - 'examples/fea_quickstart/benchmark_advanced.py'
+      - 'include/lis.h'
+      - 'src/matrix/lis_matrix_csr.c'
+      - 'src/solver/lis_solver.c'
+      - 'src/solver/lis_solver_fgcrodr.c'
+      - 'src/precon/lis_precon_mfamg.c'
+      - 'examples/fea_quickstart/ADVANCED.md'
+      - '.github/workflows/fea-advanced.yml'
+  pull_request:
+    paths:
+      - 'examples/fea_quickstart/fea_advanced.c'
+      - 'examples/fea_quickstart/fea_advanced_*.h'
+      - 'examples/fea_vector_amg/fea_q1.h'
+      - 'examples/fea_quickstart/fea_rbm.h'
+      - 'examples/fea_quickstart/test_advanced.py'
+      - 'examples/fea_quickstart/fea_auto.py'
+      - 'examples/fea_quickstart/test_auto.py'
+      - 'examples/fea_quickstart/test_memory_budget.py'
+      - 'examples/fea_quickstart/benchmark_advanced.py'
+      - 'include/lis.h'
+      - 'src/matrix/lis_matrix_csr.c'
+      - 'src/solver/lis_solver.c'
+      - 'src/solver/lis_solver_fgcrodr.c'
+      - 'src/precon/lis_precon_mfamg.c'
       - 'examples/fea_quickstart/ADVANCED.md'
       - '.github/workflows/fea-advanced.yml'
   workflow_dispatch:
@@ -63,3 +87,13 @@ jobs:
         env:
           OMP_NUM_THREADS: 4
         run: python3 examples/fea_quickstart/test_advanced.py
+      - name: Record repeatable workflow baseline
+        if: matrix.mode == 'serial'
+        run: python3 examples/fea_quickstart/benchmark_advanced.py --out advanced-results
+      - uses: actions/upload-artifact@v4
+        if: matrix.mode == 'serial' && always()
+        with:
+          name: fea-advanced-baseline
+          path: advanced-results/
+          if-no-files-found: warn
+          retention-days: 30
