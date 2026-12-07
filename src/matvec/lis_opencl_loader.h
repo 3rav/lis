@@ -95,6 +95,21 @@ fail:
     return 0;
 }
 
+/* A non-simultaneous command buffer can only be replayed after its
+ * previous event completes. A negative event status rejects the trial. */
+static inline int lis_cl_command_event(const lis_cl_api *api,cl_event *event,int wait)
+{
+    cl_int status;
+    if(!*event) return 1;
+    if(wait && api->clWaitForEvents(1,event)!=CL_SUCCESS) return 0;
+    if(api->clGetEventInfo(*event,CL_EVENT_COMMAND_EXECUTION_STATUS,
+                           sizeof(status),&status,NULL)!=CL_SUCCESS || status<0) return 0;
+    if(status!=CL_COMPLETE) return wait?0:2;
+    if(api->clReleaseEvent(*event)!=CL_SUCCESS) return 0;
+    *event=NULL;
+    return 1;
+}
+
 static void lis_cl_unload(lis_cl_api *api)
 {
     if (api->handle) {
