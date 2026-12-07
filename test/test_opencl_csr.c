@@ -52,6 +52,15 @@ static int test_device_blas(lis_opencl_state *s)
                                 y, 0, NULL, NULL) != CL_SUCCESS ||
         !matches(y, x, N)) goto done;
 
+    /* Chain resident CSR (last uploaded matrix: diag(5,6)) and DOT. */
+    extreme[0] = 2.0; extreme[1] = 3.0;
+    if (s->cl.clEnqueueWriteBuffer(s->queue, dx, CL_TRUE, 0, sizeof(extreme),
+                                  extreme, 0, NULL, NULL) != CL_SUCCESS ||
+        !lis_opencl_spmv_device(s, 2, dx, dy) ||
+        !lis_opencl_vec_dot(s, 2, dy, dy, &result) ||
+        !(fabs(result - 424.0) <= 1e-12) ||
+        lis_opencl_spmv_device(s, 2, dx, dx)) goto done;
+
     /* Scale-safe norm: direct squaring would overflow or underflow. */
     extreme[0] = 3e200; extreme[1] = -4e200;
     if (s->cl.clEnqueueWriteBuffer(s->queue, dx, CL_TRUE, 0, sizeof(extreme),
@@ -76,7 +85,7 @@ done:
     return ok;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     int ptr[] = {0, 2, 2, 4, 5};
     int idx[] = {0, 2, 1, 3, 3};
@@ -119,15 +128,20 @@ int main(void)
     CHECK(strcmp(lis_opencl_build_option(120), "-cl-std=CL1.2") == 0);
     CHECK(lis_opencl_build_option(312) == NULL);
     puts("PASS: OpenCL language selection policy");
+    if (argc == 2 && !strcmp(argv[1], "--policy-only")) { rc = 0; goto done; }
 
     if (!lis_cl_load(&s.cl)) {
-        puts("SKIP: OpenCL runtime unavailable");
+        CHECK(!lis_opencl_csr_spmv_cached(&s, 4, 5, ptr, idx, val, x, y));
+        CHECK(s.disabled && !s.cl.handle && y[0] == 99);
+        puts("SKIP: OpenCL runtime unavailable; CPU fallback contract checked");
         rc = 77;
         goto done;
     }
     selected = lis_opencl_select_gpu(&s.cl);
     if (!selected.device) {
-        puts("SKIP: no available OpenCL GPU with FP64, compiler and requested version");
+        CHECK(!lis_opencl_csr_spmv_cached(&s, 4, 5, ptr, idx, val, x, y));
+        CHECK(s.disabled && !s.cl.handle && y[0] == 99);
+        puts("SKIP: no compatible GPU; CPU fallback contract checked");
         rc = 77;
         goto done;
     }
