@@ -147,32 +147,72 @@ static const char lis_opencl_csr_source[] =
     "    if(scatter) y[map[i]]=scale[i]*x[i];\n"
     "    else y[i]=scale[i]*x[map[i]];\n"
     "}\n"
+    "/* IEEE binary16 storage, FP64 arithmetic, no cl_khr_fp16 required. */\n"
+    "inline double lis_amg_coeff(__global const uchar *p,int packed,size_t i) {\n"
+    "    if(!packed) return ((__global const double *)p)[i];\n"
+    "    ushort h=((__global const ushort *)p)[i];\n"
+    "    uint e=(h>>10)&31u,m=h&1023u;\n"
+    "    double v=e==31u?(m?NAN:INFINITY):(e?ldexp((double)(1024u+m),(int)e-25):ldexp((double)m,-24));\n"
+    "    return (h&0x8000u)?-v:v;\n"
+    "}\n"
     "__kernel void lis_amg_smooth(const int n,const int initial,const double w,\n"
-    "    __global const double *d,__global const double *b,\n"
-    "    __global const double *ax,__global double *x) {\n"
+    "    __global const uchar *d,__global const double *b,\n"
+    "    __global const double *ax,__global double *x,const int packed) {\n"
     "    size_t i=get_global_id(0);\n"
     "    if(i>=(size_t)n) return;\n"
-    "    if(initial) x[i]=w*b[i]/d[i];\n"
-    "    else x[i]+=w*(b[i]-ax[i])/d[i];\n"
+    "    double diag=lis_amg_coeff(d,packed,i);\n"
+    "    if(initial) x[i]=w*b[i]/diag;\n"
+    "    else x[i]+=w*(b[i]-ax[i])/diag;\n"
+    "}\n"
+    "/* One independent work-item per native diagonal block. LU factors and\n"
+    " * pivot sequence are taken from the CPU setup, never recomputed. */\n"
+    "__kernel void lis_amg_block(const int n,const int bs,const int initial,\n"
+    "    const double w,__global const uchar *d,__global const double *b,\n"
+    "    __global const double *ax,__global double *x,\n"
+    "    __global const uchar *lu,__global const int *piv,__global const int *valid,\n"
+    "    const int dp,const int lp) {\n"
+    "    size_t block=get_global_id(0),start=block*(size_t)bs;\n"
+    "    if(start>=(size_t)n) return;\n"
+    "    int width=(int)min((size_t)bs,(size_t)n-start);\n"
+    "    size_t base=block*(size_t)bs*(size_t)bs, pb=block*(size_t)bs;\n"
+    "    double work[16];\n"
+    "    for(int i=0;i<width;++i) work[i]=initial?b[start+i]:b[start+i]-ax[start+i];\n"
+    "    if(valid[block]) {\n"
+    "        for(int i=0;i<width;++i) {\n"
+    "            int p=piv[pb+i];double t=work[i];work[i]=work[p];work[p]=t;\n"
+    "        }\n"
+    "        for(int i=1;i<width;++i)\n"
+    "            for(int j=0;j<i;++j) work[i]-=lis_amg_coeff(lu,lp,base+i*bs+j)*work[j];\n"
+    "        for(int i=width-1;i>=0;--i) {\n"
+    "            for(int j=i+1;j<width;++j) work[i]-=lis_amg_coeff(lu,lp,base+i*bs+j)*work[j];\n"
+    "            work[i]/=lis_amg_coeff(lu,lp,base+i*bs+i);\n"
+    "        }\n"
+    "    }\n"
+    "    for(int i=0;i<width;++i) {\n"
+    "        double c=w*work[i];\n"
+    "        if(!valid[block]) c/=lis_amg_coeff(d,dp,start+i);\n"
+    "        if(initial) x[start+i]=c; else x[start+i]+=c;\n"
+    "    }\n"
     "}\n"
     "__kernel void lis_amg_restrict(const int nc,__global const int *ptr,\n"
-    "    __global const int *rows,__global const double *p,\n"
-    "    __global const double *b,__global const double *ax,__global double *bc) {\n"
+    "    __global const int *rows,__global const uchar *p,\n"
+    "    __global const double *b,__global const double *ax,__global double *bc,\n"
+    "    const int packed) {\n"
     "    size_t i=get_global_id(0);\n"
     "    if(i>=(size_t)nc) return;\n"
     "    double sum=0;\n"
     "    for(int j=ptr[i];j<ptr[i+1];++j) {\n"
-    "        int row=rows[j]; sum+=p[j]*(b[row]-ax[row]);\n"
+    "        int row=rows[j];sum+=lis_amg_coeff(p,packed,j)*(b[row]-ax[row]);\n"
     "    }\n"
     "    bc[i]=sum;\n"
     "}\n"
     "__kernel void lis_amg_prolong(const int n,__global const int *ptr,\n"
-    "    __global const int *cols,__global const double *p,\n"
-    "    __global const double *xc,__global double *x) {\n"
+    "    __global const int *cols,__global const uchar *p,\n"
+    "    __global const double *xc,__global double *x,const int packed) {\n"
     "    size_t i=get_global_id(0);\n"
     "    if(i>=(size_t)n) return;\n"
     "    double value=x[i];\n"
-    "    for(int j=ptr[i];j<ptr[i+1];++j) value+=p[j]*xc[cols[j]];\n"
+    "    for(int j=ptr[i];j<ptr[i+1];++j) value+=lis_amg_coeff(p,packed,j)*xc[cols[j]];\n"
     "    x[i]=value;\n"
     "}\n";
 
@@ -422,15 +462,17 @@ typedef struct {
 
 typedef struct {
     int n,nc;
+    int diag_packed,prolong_packed,block_packed,block_size,block_count;
+    size_t coeff_bytes;
     double omega;
     cl_mem ptr,idx,val,diag,prolong_ptr,prolong_cols,prolong;
     cl_mem restrict_ptr,restrict_rows,restrict_val;
-    cl_mem rhs,x,ax;
+    cl_mem rhs,x,ax,block_lu,block_pivots,block_valid;
 } lis_opencl_amg_level;
 typedef struct {
     int ready,nlevels,smooth_steps;
     lis_opencl_amg_level level[LIS_OPENCL_MFAMG_MAX_LEVELS];
-    cl_kernel smooth,restrict_kernel,prolong;
+    cl_kernel smooth,restrict_kernel,prolong,block;
     double *coarse_rhs,*coarse_x;
     void *context;
     lis_opencl_mfamg_coarse_fn coarse;
@@ -497,11 +539,13 @@ static void lis_opencl_amg_destroy(lis_opencl_state *s)
     for(i=0;i<p->nlevels;++i) {
         lis_opencl_amg_level *l=&p->level[i];
         cl_mem mem[]={l->ptr,l->idx,l->val,l->diag,l->prolong_ptr,l->prolong_cols,
-            l->prolong,l->restrict_ptr,l->restrict_rows,l->restrict_val,l->rhs,l->x,l->ax};
+            l->prolong,l->restrict_ptr,l->restrict_rows,l->restrict_val,l->rhs,l->x,l->ax,
+            l->block_lu,l->block_pivots,l->block_valid};
         for(j=0;j<(int)(sizeof(mem)/sizeof(mem[0]));++j)
             if(mem[j]) s->cl.clReleaseMemObject(mem[j]);
     }
     if(p->smooth) s->cl.clReleaseKernel(p->smooth);
+    if(p->block) s->cl.clReleaseKernel(p->block);
     if(p->restrict_kernel) s->cl.clReleaseKernel(p->restrict_kernel);
     if(p->prolong) s->cl.clReleaseKernel(p->prolong);
     free(p->coarse_rhs);free(p->coarse_x);
