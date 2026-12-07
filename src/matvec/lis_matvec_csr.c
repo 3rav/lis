@@ -288,7 +288,7 @@ static int lis_opencl_try_mpi_krylov(LIS_SOLVER solver,LIS_VECTOR r,int method)
     LIS_MATRIX A=solver->A;
     lis_opencl_state *state=lis_opencl_current_scope?&lis_opencl_current_scope->state:NULL;
     const double *diagonal=NULL;
-    int precon=solver->options[LIS_OPTIONS_PRECON],iter,ok,votes[2],all[2];
+    int precon=solver->options[LIS_OPTIONS_PRECON],iter,ok,votes[6],all[6];
     double resid;
     const char *name=method==0?"CG":method==1?"BiCGSTAB":method==2?"GMRES":"FGMRES";
     /* All ranks enter the eligibility vote even when their environment
@@ -314,9 +314,11 @@ static int lis_opencl_try_mpi_krylov(LIS_SOLVER solver,LIS_VECTOR r,int method)
         if(ok) diagonal=solver->precon->D->value;
     }
     votes[0]=!!ok;votes[1]=!lis_opencl_mpi_requested(method);
-    if(MPI_Allreduce(votes,all,2,MPI_INT,MPI_MIN,A->comm)!=MPI_SUCCESS) return 0;
+    votes[2]=method;votes[3]=-method;
+    votes[4]=ok?precon:0;votes[5]=ok?-precon:0;
+    if(MPI_Allreduce(votes,all,6,MPI_INT,MPI_MIN,A->comm)!=MPI_SUCCESS) return 0;
     if(!all[1] && lis_opencl_current_scope) lis_opencl_current_scope->cpu_only_spmv=1;
-    if(!all[0]) return 0;
+    if(!all[0] || all[2]!=-all[3] || all[4]!=-all[5]) return 0;
     if(!(method>=2?lis_opencl_mpi_gmres_trial(state,solver,r,method,diagonal,&iter,&resid):
         lis_opencl_mpi_krylov_trial(state,solver,r,method,diagonal,&iter,&resid))) {
         lis_opencl_state_destroy(state);state->disabled=1;
