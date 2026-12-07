@@ -23,6 +23,12 @@ classification or arbitrary option passthrough is implemented.
 | nonlinear-inexact | Cubic internal force, exact tangent, safeguarded forcing rule and backtracking | Jacobi numeric refresh |
 | contact-adaptive | Unilateral penalty between two nonadjacent equations, active edge enters/leaves CSR | bounded structural reuse |
 | multi-load-recycle | Four related loads on one fixed operator | FGCRO-DR recycle state |
+| nonlinear-structural | Staged spring activation between load steps, cubic material response | Structural snapshot reuse |
+| elasticity-grouped | Structured Q1 2D/3D, explicit nodal groups and geometry-derived RBM | Retain unchanged grouped preconditioner |
+| elasticity-adaptive | Q1 elasticity with changing diagonal foundation | Native MFAMG adaptive policy |
+| elasticity-robust | SPD congruence D*K*D, recover physical displacement | Symmetric Ruiz + CG/Jacobi |
+| multi-load-block | Four independent loads, block PCG and scalar comparison | Shared block Krylov recurrence |
+| fea-auto-native | Mild/severe row scaling, select Ruiz or bounded fallback | Reserved total iteration budget |
 
 All models are deterministic, small manufactured discrete fixtures.
 The time integration examples use known linear/quadratic trajectories and
@@ -71,8 +77,24 @@ Initial scope: non-MPI, real-double, int32 CSR.
 - Trilinos Belos: https://trilinos.github.io/belos.html
 - Ginkgo stopping criteria: https://ginkgo-project.github.io/ginkgo-generated-documentation/doc/main/namespacegko_1_1stop.html
 
-Next: explicit geometry/grouped elasticity, scaled robust fallback, adaptive
-AMG and block multi-load workflows, process-level memory/time policy,
-and real FE matrix sequences. Compare with PETSc/hypre/Belos on identical
+For elasticity profiles use `--dim 2|3 --side 4..20`, not `--size`.
+The shared Q1 fixture uses exact Gauss integration and a homogeneous
+Dirichlet face. The RBM helper receives explicit coordinates and constrained
+equation mapping. Grouped preconditioner reuse is limited to the identical
+operator; no grouped numerical refresh is attempted. For the robust
+profile the known SPD model is transformed by positive diagonal congruence;
+both the transformed residual and recovered physical equilibrium are checked.
+The staged-spring profile changes connectivity at load boundaries, unlike
+the unilateral active-set contact profile. Block PCG repeats shared block
+iterations/wall time on each RHS row (do not sum them); scalar rescue
+iterations are separate. The portfolio switches by row-norm ratio >1e6,
+not by assuming SPD. Action 10 = Ruiz, 20 = fallback, 21 = fallback after
+numerical Ruiz failure, 30 = block PCG; structural action 0/1/2 is native
+rebuild/retain/retry. Reserved iterations are populated for the portfolio
+and standalone Ruiz. Only the portfolio interprets maxiter as a total
+reservation. The Jacobi-first fallback is intentionally limited to one
+iteration to exercise escalation; this is a demonstrator, not tuned defaults.
+
+Next: process-level memory/time policy and real FE matrix sequences. Compare with PETSc/hypre/Belos on identical
 operators, RHS and tolerances in a separate validation layer. No
 external solver comparison has yet been performed.

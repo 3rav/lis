@@ -3,6 +3,9 @@ on:
   push:
     paths:
       - 'examples/fea_quickstart/fea_advanced.c'
+      - 'examples/fea_quickstart/fea_advanced_*.h'
+      - 'examples/fea_vector_amg/fea_q1.h'
+      - 'examples/fea_quickstart/fea_rbm.h'
       - 'examples/fea_quickstart/test_advanced.py'
       - 'examples/fea_quickstart/ADVANCED.md'
       - '.github/workflows/fea-advanced.yml'

@@ -11,8 +11,11 @@
 #include <errno.h>
 #if !defined(USE_MPI) && !defined(USE_COMPLEX) && !defined(_COMPLEX)
 #define TRY(e) do { rc=(e); if(rc) {fprintf(stderr,"%s: %lld\n",#e,(long long)rc);goto done;} } while(0)
-enum policy { FRESH, NUMERIC, STRUCTURAL, RECYCLE };
-enum model { THERMAL, NEWMARK, NEWTON, CONTACT, LOADS };
+#include "fea_rbm.h"
+#include "../fea_vector_amg/fea_q1.h"
+#include "lis_precon.h"
+enum policy { FRESH, NUMERIC, STRUCTURAL, RECYCLE, ADAPTIVE, FIXED, BLOCK, PORTFOLIO };
+enum model { THERMAL, NEWMARK, NEWTON, CONTACT, LOADS, STRUCT_NEWTON, GROUPED, ELASTIC_ADAPTIVE, ELASTIC_ROBUST, BLOCK_LOADS, AUTO_NATIVE };
 struct profile {
     const char *name,*operator_name,*method,*pc,*reuse;
     enum model model;
@@ -23,10 +26,16 @@ static const struct profile profiles[]={
     {"dynamic-newmark","K+a0*M+a1*C","fgmres","jacobi","numeric",NEWMARK,NUMERIC},
     {"nonlinear-inexact","K+diag(3*u^2)","fgmres","jacobi","numeric",NEWTON,NUMERIC},
     {"contact-adaptive","active-set tangent","fgmres","jacobi","structural",CONTACT,STRUCTURAL},
-    {"multi-load-recycle","fixed K","fgcrodr","jacobi","recycle",LOADS,RECYCLE}
+    {"multi-load-recycle","fixed K","fgcrodr","jacobi","recycle",LOADS,RECYCLE},
+    {"nonlinear-structural","staged spring tangent","fgmres","jacobi","structural",STRUCT_NEWTON,STRUCTURAL},
+    {"elasticity-grouped","Q1 elasticity K","fgmres","grouped MFAMG","fixed",GROUPED,FIXED},
+    {"elasticity-adaptive","Q1 K + variable foundation","fgmres","mfamg","adaptive",ELASTIC_ADAPTIVE,ADAPTIVE},
+    {"elasticity-robust","congruence-scaled Q1 K","cg","jacobi + Ruiz","fresh",ELASTIC_ROBUST,FRESH},
+    {"multi-load-block","fixed K","block PCG","jacobi","block",BLOCK_LOADS,BLOCK},
+    {"fea-auto-native","row-scaled K","fgmres","Ruiz or fallback","portfolio",AUTO_NATIVE,PORTFOLIO}
 };
 struct session {LIS_SOLVER solver; LIS_STRUCTURAL_REUSE structural; enum policy policy;};
-struct report {LIS_INT iterations,attempts,rebuilds,action,recycle_dim; double residual,wall;};
+struct report {LIS_INT iterations,attempts,rebuilds,action,recycle_dim,reserved,scalar_steps; double residual,wall;};
 static double norm(const double *x,LIS_INT n)
 {
     double s=0;LIS_INT i;for(i=0;i<n;i++)s=hypot(s,x[i]);return s;
@@ -87,6 +96,10 @@ static LIS_INT session_open(struct session *s,const struct profile *p,enum polic
     TRY(lis_solver_set_sequence_policy(s->solver,LIS_SEQUENCE_POLICY_AUTO));
     if(policy==NUMERIC)TRY(lis_solver_set_sequence_precon_refresh_policy(s->solver,LIS_SEQUENCE_PRECON_REFRESH_JACOBI_NUMERIC));
     if(p->model==LOADS)TRY(lis_solver_set_fgcrodr_recycle(s->solver,6,0.9,0.35));
+    if(p->model==ELASTIC_ADAPTIVE){
+        TRY(lis_solver_set_option("-mfamg_fine_agg_factor 3",s->solver));
+        if(policy==ADAPTIVE)TRY(lis_solver_set_sequence_mfamg_adaptive(s->solver,2,80));
+    }
 done:
     return rc;
 }
@@ -127,14 +140,14 @@ done:
 }
 static void header(void)
 {
-    puts("profile,step,outer,nnz,action,iterations,attempts,rebuilds,recycle_dim,linear_tol,linear_residual,state_error,equilibrium,wall_s");
+    puts("profile,step,outer,nnz,action,iterations,attempts,rebuilds,recycle_dim,reserved_iterations,scalar_steps,linear_tol,linear_residual,state_error,equilibrium,wall_s");
 }
 static void row(const struct profile *p,int step,int outer,LIS_MATRIX A,const struct report *r,double tol,double error,double equilibrium)
 {
-    printf("%s,%d,%d,%lld,%lld,%lld,%lld,%lld,%lld,%.12g,%.12g,%.12g,%.12g,%.9g\n",
+    printf("%s,%d,%d,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%.12g,%.12g,%.12g,%.12g,%.9g\n",
         p->name,step,outer,(long long)A->nnz,(long long)r->action,(long long)r->iterations,
         (long long)r->attempts,(long long)r->rebuilds,(long long)r->recycle_dim,
-        tol,r->residual,error,equilibrium,r->wall);
+        (long long)r->reserved,(long long)r->scalar_steps,tol,r->residual,error,equilibrium,r->wall);
 }
 static double exact(LIS_INT i,double t,int dynamic)
 {
@@ -191,7 +204,7 @@ done:
 }
 static void internal(const double *u,LIS_INT n,int contact,double *f)
 {
-    LIS_INT i;double g=contact?10*fmax(0,gap(u,n)):0;
+    LIS_INT i;double g=contact==1?10*fmax(0,gap(u,n)):contact==2?10*(u[0]-u[n-1]):0;
     for(i=0;i<n;i++)f[i]=krow(u,n,i)+u[i]*u[i]*u[i];
     f[0]+=g;f[n-1]-=g;
 }
@@ -207,20 +220,21 @@ static LIS_INT nonlinear_demo(const struct profile *p,LIS_INT n,enum policy poli
     LIS_MATRIX A=NULL,previous=NULL;LIS_VECTOR b=NULL,x=NULL;
     struct session s={0};struct report rep;
     double *mem=NULL,*u,*ref,*load,*f,*trial,*tf,*err,nr,old_nr,eta,lambda,den,st,e,eq;
-    LIS_INT rc,i,k;int step,it,ls,active,contact=p->model==CONTACT;
+    LIS_INT rc,i,k;int step,it,ls,active,mode,changing=p->model!=NEWTON,contact=p->model==CONTACT;
     mem=calloc((size_t)7*n,sizeof(double));if(!mem)return LIS_OUT_OF_MEMORY;
     u=mem;ref=u+n;load=ref+n;f=load+n;trial=f+n;tf=trial+n;err=tf+n;
     TRY(session_open(&s,p,policy,n,maxiter));header();
     for(step=0;step<4;step++){
         for(i=0;i<n;i++)ref[i]=0.15+0.08*sin(0.21*i)+0.05*step;
         if(contact){ref[0]=step%2?0.8:0.1;ref[n-1]=0.1;}
-        internal(ref,n,contact,load);den=fmax(1,norm(load,n));
+        mode=contact?1:(changing&&step%2?2:0);
+        internal(ref,n,mode,load);den=fmax(1,norm(load,n));
         old_nr=0;
         for(it=0;it<25;it++){
-            residual(u,n,contact,load,f);nr=norm(f,n);
+            residual(u,n,mode,load,f);nr=norm(f,n);
             if(nr/den<=1e-10)break;
-            st=lis_wtime();active=contact&&gap(u,n)>0;
-            if(contact||!A){
+            st=lis_wtime();active=mode==2||(mode==1&&gap(u,n)>0);
+            if(changing||!A){
                 if(A){previous=A;A=NULL;}
                 TRY(matrix(n,0,u,active,&A));
                 if(!b){TRY(lis_vector_duplicate(A,&b));TRY(lis_vector_duplicate(A,&x));}
@@ -231,7 +245,7 @@ static LIS_INT nonlinear_demo(const struct profile *p,LIS_INT n,enum policy poli
             }
             /* Safeguarded forcing rule inspired by inexact Newton;
              * not an implementation of PETSc's Eisenstat-Walker rule. */
-            eta=contact?1e-11:(old_nr>0?fmin(0.25,fmax(1e-11,0.8*pow(nr/old_nr,1.5))):0.2);
+            eta=changing?1e-11:(old_nr>0?fmin(0.25,fmax(1e-11,0.8*pow(nr/old_nr,1.5))):0.2);
             if(nr/den<1e-7)eta=fmin(eta,1e-4);
             for(i=0;i<n;i++)b->value[i]=-f[i];
             TRY(solve(&s,A,b,x,eta,&rep));
@@ -239,7 +253,7 @@ static LIS_INT nonlinear_demo(const struct profile *p,LIS_INT n,enum policy poli
             lambda=1;
             for(ls=0;ls<16;ls++,lambda*=0.5){
                 for(i=0;i<n;i++)trial[i]=u[i]+lambda*x->value[i];
-                residual(trial,n,contact,load,tf);
+                residual(trial,n,mode,load,tf);
                 if(norm(tf,n)<=(1-1e-4*lambda)*nr)break;
             }
             if(ls==16){rc=LIS_MAXITER;goto done;}
@@ -249,10 +263,10 @@ static LIS_INT nonlinear_demo(const struct profile *p,LIS_INT n,enum policy poli
             rep.wall=lis_wtime()-st;
             row(p,step,it,A,&rep,eta,e,eq);
         }
-        residual(u,n,contact,load,f);
+        residual(u,n,mode,load,f);
         for(i=0;i<n;i++)err[i]=u[i]-ref[i];
         if(norm(f,n)/den>1e-10||norm(err,n)/fmax(1,norm(ref,n))>1e-8){rc=LIS_MAXITER;goto done;}
-        fprintf(stderr,"FEA_STEP %s %d equilibrium=%.12g active=%d PASS\n",p->name,step,norm(f,n)/den,contact&&gap(u,n)>0);
+        fprintf(stderr,"FEA_STEP %s %d equilibrium=%.12g active=%d PASS\n",p->name,step,norm(f,n)/den,mode==2||(mode==1&&gap(u,n)>0));
     }
 done:
     session_close(&s);if(b)lis_vector_destroy(b);if(x)lis_vector_destroy(x);
@@ -280,6 +294,9 @@ done:
     session_close(&s);if(b)lis_vector_destroy(b);if(x)lis_vector_destroy(x);if(A)lis_matrix_destroy(A);
     free(u);return rc;
 }
+#include "fea_advanced_elasticity.h"
+#include "fea_advanced_portfolio.h"
+
 static int integer(const char *s,int min,int max,int *v)
 {
     char *end;long z;errno=0;z=strtol(s,&end,10);
@@ -288,7 +305,7 @@ static int integer(const char *s,int min,int max,int *v)
 }
 int main(int argc,char **argv)
 {
-    size_t i;const struct profile *p=NULL;int n=64,maxiter=300,j,ac=1;LIS_INT rc;
+    size_t i;const struct profile *p=NULL;int n=64,maxiter=300,dim=2,side=8,j,ac=1,size_set=0,geometry_set=0;LIS_INT rc;
     enum policy policy;char *av[]={argv[0],NULL},**args=av;
     if(sizeof(LIS_INT)!=4||sizeof(LIS_SCALAR)!=8)return 77;
     if(argc==2&&(!strcmp(argv[1],"--list")||!strcmp(argv[1],"--describe"))){
@@ -305,7 +322,9 @@ int main(int argc,char **argv)
     policy=p->policy;
     for(j=2;j<argc;j+=2){
         if(j+1>=argc)goto usage;
-        if(!strcmp(argv[j],"--size")){if(!integer(argv[j+1],16,4096,&n))goto usage;}
+        if(!strcmp(argv[j],"--size")){if(!integer(argv[j+1],16,4096,&n))goto usage;size_set=1;}
+        else if(!strcmp(argv[j],"--dim")){if(!integer(argv[j+1],2,3,&dim))goto usage;geometry_set=1;}
+        else if(!strcmp(argv[j],"--side")){if(!integer(argv[j+1],4,20,&side))goto usage;geometry_set=1;}
         else if(!strcmp(argv[j],"--maxiter")){if(!integer(argv[j+1],1,10000,&maxiter))goto usage;}
         else if(!strcmp(argv[j],"--reuse")){
             if(!strcmp(argv[j+1],"fresh"))policy=FRESH;
@@ -313,14 +332,20 @@ int main(int argc,char **argv)
             else goto usage;
         }else goto usage;
     }
+    if((p->model==GROUPED||p->model==ELASTIC_ADAPTIVE||p->model==ELASTIC_ROBUST)?size_set:geometry_set)goto usage;
+    if(p->model==AUTO_NATIVE&&policy!=PORTFOLIO)goto usage;
     if(lis_initialize(&ac,&args))return 2;
     if(p->model==THERMAL||p->model==NEWMARK)rc=time_demo(p,n,policy,maxiter);
-    else if(p->model==NEWTON||p->model==CONTACT)rc=nonlinear_demo(p,n,policy,maxiter);
+    else if(p->model==NEWTON||p->model==CONTACT||p->model==STRUCT_NEWTON)rc=nonlinear_demo(p,n,policy,maxiter);
+    else if(p->model==GROUPED||p->model==ELASTIC_ADAPTIVE||p->model==ELASTIC_ROBUST)
+        rc=elasticity_demo(p,dim,side,policy,maxiter);
+    else if(p->model==BLOCK_LOADS)rc=block_demo(p,n,policy,maxiter);
+    else if(p->model==AUTO_NATIVE)rc=portfolio_demo(p,n,maxiter);
     else rc=loads_demo(p,n,policy,maxiter);
     if(lis_finalize())return 2;
     return rc==LIS_SUCCESS?0:(rc==LIS_MAXITER||rc==LIS_BREAKDOWN)?10:2;
 usage:
-    fprintf(stderr,"usage: %s --list|--describe|PROFILE [--size 16..4096] [--maxiter N] [--reuse fresh|PROFILE_DEFAULT]\n",argv[0]);
+    fprintf(stderr,"usage: %s --list|--describe|PROFILE [--size 16..4096 | --dim 2|3 --side 4..20] [--maxiter N] [--reuse fresh|PROFILE_DEFAULT]\n",argv[0]);
     return 2;
 }
 #else
