@@ -37,9 +37,11 @@ def read_result(stdout, stderr, requested, method, tol, returncode):
         raise ValueError("unexpected solver or requested mode")
     wall = float(row["wall_s"])
     residual = float(row["relative_residual"])
+    independent = float(row["independent_relative_residual"])
     valid = (returncode == 0 and int(row["status"]) == 0 and
              math.isfinite(wall) and wall > 0 and
-             math.isfinite(residual) and 0 <= residual <= tol)
+             math.isfinite(residual) and 0 <= residual <= tol and
+             math.isfinite(independent) and 0 <= independent <= tol)
     label = {"cg": "CG", "bicgstab": "BiCGSTAB", "gmres": "GMRES", "fgmres": "FGMRES"}[method]
     resident = bool(re.search(r"LIS OpenCL: resident " + label +
                              r" certified in [0-9]+ iterations", stderr))
