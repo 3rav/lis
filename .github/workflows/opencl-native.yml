@@ -23,11 +23,12 @@ jobs:
           cc -std=c11 -O2 -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/opencl-csr
           cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/test_opencl_cg.c src/.libs/liblis.a -ldl -lm -o /tmp/opencl-cg
           if readelf -d /tmp/opencl-csr /tmp/opencl-cg | grep -i 'NEEDED.*OpenCL'; then exit 1; fi
+          cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/bench_opencl_native.c src/.libs/liblis.a -ldl -lm -o /tmp/opencl-bench
           /tmp/opencl-csr --policy-only
-          OMP_NUM_THREADS=2 LIS_OPENCL=0 /tmp/opencl-cg
+          OMP_NUM_THREADS=1 LIS_OPENCL=0 /tmp/opencl-cg
           mkdir -p /tmp/lis-empty-icd
           export OCL_ICD_VENDORS=/tmp/lis-empty-icd
-          export LIS_OPENCL=1 LIS_OPENCL_CG=1 LIS_OPENCL_BICGSTAB=1 LIS_OPENCL_GMRES=1 OMP_NUM_THREADS=2
+          export LIS_OPENCL=1 LIS_OPENCL_CG=1 LIS_OPENCL_BICGSTAB=1 LIS_OPENCL_GMRES=1 OMP_NUM_THREADS=1
           rc=0; /tmp/opencl-csr || rc=$?
           test "$rc" = 77
           /tmp/opencl-cg
@@ -46,7 +47,7 @@ jobs:
           make -C src -j2
           cc -std=c11 -O2 -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/opencl-csr
           cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/test_opencl_cg.c src/.libs/liblis.a -ldl -lm -o /tmp/opencl-cg
-      - name: Require actual kernel execution and all eight resident solves
+      - name: Require actual kernel execution and all seventeen resident solves
         env:
           LIS_OPENCL: "1"
           LIS_OPENCL_CG: "1"
@@ -54,12 +55,45 @@ jobs:
           LIS_OPENCL_GMRES: "1"
           LIS_OPENCL_MIN_VERSION: auto
           LIS_OPENCL_VERBOSE: "1"
-          OMP_NUM_THREADS: "2"
+          OMP_NUM_THREADS: "1"
         run: |
           /tmp/opencl-csr
           /tmp/opencl-cg > /tmp/opencl-cg.log 2>&1 || { cat /tmp/opencl-cg.log; exit 1; }
           cat /tmp/opencl-cg.log
           test "$(grep -c 'resident CG certified' /tmp/opencl-cg.log)" = 2
-          test "$(grep -c 'resident BiCGSTAB certified' /tmp/opencl-cg.log)" = 2
-          test "$(grep -c 'resident GMRES certified' /tmp/opencl-cg.log)" = 2
-          test "$(grep -c 'resident FGMRES certified' /tmp/opencl-cg.log)" = 2
+          test "$(grep -c 'resident BiCGSTAB certified' /tmp/opencl-cg.log)" = 5
+          test "$(grep -c 'resident GMRES certified' /tmp/opencl-cg.log)" = 5
+          test "$(grep -c 'resident FGMRES certified' /tmp/opencl-cg.log)" = 5
+  cpu-only:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify unchanged CPU build and native solver cases
+        run: |
+          autoreconf -fi
+          ./configure --disable-opencl --enable-omp --disable-shared
+          make -C src -j2
+          cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/test_opencl_cg.c src/.libs/liblis.a -lm -o /tmp/lis-cpu
+          OMP_NUM_THREADS=1 LIS_OPENCL=0 /tmp/lis-cpu
+          if readelf -d /tmp/lis-cpu | grep -i 'NEEDED.*OpenCL'; then exit 1; fi
+  mpi-kernel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install MPI and software OpenCL runtime for CI only
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libopenmpi-dev openmpi-bin pocl-opencl-icd
+      - name: Build native MPI local CSR path
+        run: |
+          autoreconf -fi
+          CC=mpicc CPPFLAGS=-DLIS_OPENCL_TEST_CPU_DEVICE ./configure --enable-mpi --enable-opencl --disable-shared
+          make -C src -j2
+          mpicc -std=c11 -O2 -Iinclude -DHAVE_CONFIG_H test/test_opencl_mpi.c src/.libs/liblis.a -ldl -lm -o /tmp/opencl-mpi
+      - name: Compare CPU and actual two-rank OpenCL ghost SpMV
+        run: |
+          LIS_OPENCL=0 mpirun -n 2 /tmp/opencl-mpi
+          export LIS_OPENCL=1 LIS_OPENCL_DEVICE=0 LIS_OPENCL_VERBOSE=1 POCL_MAX_PTHREAD_COUNT=2
+          mpirun -n 2 /tmp/opencl-mpi > /tmp/opencl-mpi.log 2>&1 || { cat /tmp/opencl-mpi.log; exit 1; }
+          cat /tmp/opencl-mpi.log
+          test "$(grep -c 'local CSR SpMV completed' /tmp/opencl-mpi.log)" = 2
