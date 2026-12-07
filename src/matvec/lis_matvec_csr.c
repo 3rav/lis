@@ -63,6 +63,7 @@
  */
 typedef struct lis_opencl_scope {
     lis_opencl_state state;
+    int cpu_only_spmv;
     struct lis_opencl_scope *previous;
 } lis_opencl_scope;
 
@@ -92,6 +93,17 @@ void lis_opencl_solve_end(void *token)
     lis_opencl_current_scope = scope->previous;
     lis_opencl_state_destroy(&scope->state);
     free(scope);
+}
+
+/* Keep native initial and final residual certification on CPU for an
+ * explicitly requested resident CG solve, including rejected trials.
+ */
+void lis_opencl_cg_prepare(void)
+{
+    const char *enabled = getenv("LIS_OPENCL_CG");
+    if (lis_opencl_current_scope && lis_opencl_requested() &&
+        enabled && !strcmp(enabled, "1"))
+        lis_opencl_current_scope->cpu_only_spmv = 1;
 }
 
 /* Called only after the native CG initial-residual helper succeeded.
@@ -146,7 +158,8 @@ static int lis_opencl_dispatch_csr(LIS_MATRIX A, const LIS_SCALAR *x,
     lis_opencl_state temporary = {0};
     lis_opencl_state *state;
     int ok;
-    if (!lis_opencl_requested() || A->is_splited || A->np != A->n)
+    if (!lis_opencl_requested() || A->is_splited || A->np != A->n ||
+        (lis_opencl_current_scope && lis_opencl_current_scope->cpu_only_spmv))
         return 0;
     state = lis_opencl_current_scope ? &lis_opencl_current_scope->state : &temporary;
     ok = lis_opencl_csr_spmv_cached(state, A->n, A->nnz, A->ptr,
