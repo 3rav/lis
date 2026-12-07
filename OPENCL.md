@@ -164,6 +164,39 @@ explicit resident solver modes. The verbose "resident METHOD certified"
 message distinguishes actual OpenCL completion from a CPU fallback.
 Passing a native integration test alone does not establish GPU execution.
 
+## Optional subgroup reductions
+
+`LIS_OPENCL_REDUCE=portable` is the default (also used for invalid
+policy strings). Set `LIS_OPENCL_REDUCE=subgroup` or `auto` to opt in
+to subgroup DOT and paired DOT on selected OpenCL C 3.0/3.1 compilers.
+Both opt-in names currently express the same preference, not a measured
+autotuner or a strict subgroup requirement. The separate optional
+program is built lazily once per solve, guarded by the standard
+`__opencl_c_subgroups` feature, `cl_khr_subgroups` extension, or
+OpenCL C 3.1. A failure to compile/create kernels or select legal local
+sizes leaves the main program usable. A failed optional reduction
+disables this program and restarts the reduction from its original
+device input vectors using the portable kernel; a subsequent portable
+failure retains the existing CPU fallback.
+
+The kernels use FP64 subgroup sums, one local-memory partial per subgroup,
+one work-group barrier and a leader sum of subgroup partials. They do
+not hard-code subgroup width, number of subgroups, or vendor warp
+size. Local memory is conservatively allocated for the full work-group;
+multi-pass scratch and scalar readback remain unchanged. Stable NRM2
+always uses the portable hypot reduction; subgroup reductions do not
+replace it with an unsafe sum of squares. Floating-point addition order
+can differ, so independent final residual certification still applies.
+
+Verbose counters distinguish successful subgroup DOT/paired DOT and
+fallbacks. The standalone runtime test compares both paths on 1027
+elements and a single element, checks stable NRM2, and injects a missing
+optional kernel to exercise retry when the feature is available.
+CI also runs native solver cases with the subgroup preference enabled.
+A software runtime lacking subgroup support tests fallback, not actual
+subgroup execution. Hardware timings and validation remain necessary.
+No additional SDK, extension library, or mandatory compiler is needed.
+
 ## ILU compressed factor storage
 
 The existing native CPU factorization and compression policy remain
@@ -347,7 +380,7 @@ benchmark results are not supplied by this draft.
 - Complete MFAMG/AMG variants beyond the supported scalar/block and terminal subsets and additional parallel ILUTP modes, distributed
   resident Krylov and single-process multi-GPU scheduling.
 - Benchmark and tune the provisional SpMV strategy on representative matrices.
-- Optional subgroup reductions, SPIR-V and command buffers only when
+- Qualify subgroup reductions on physical hardware; optional SPIR-V and command buffers only when
   runtime support and measured benefit justify them; no additional
   mandatory toolchain or library.
 - Integration with actual CalculiX exports, realistic scale and repeatable
