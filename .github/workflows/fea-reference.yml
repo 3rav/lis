@@ -1,0 +1,47 @@
+name: Optional PETSc and Belos reference comparison
+on:
+  push:
+    branches: [fea/reference-petsc-belos]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      OMP_NUM_THREADS: 1
+      OPENBLAS_NUM_THREADS: 1
+      MKL_NUM_THREADS: 1
+      OMP_DYNAMIC: 'FALSE'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Install external reference development packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libpetsc-real-dev trilinos-all-dev
+      - name: Build native LIS and optional independent reference executables
+        run: |
+          ./configure --disable-mpi --disable-fortran --disable-f90 --disable-saamg CFLAGS="-O2 -g"
+          make -j2
+          mkdir -p reference-bin
+          ./libtool --tag=CXX --mode=link c++ -std=c++17 -O2 -g -DHAVE_CONFIG_H -I. -Iinclude -DREFERENCE_LIS examples/fea_reference/reference.cpp src/liblis.la -lm -o reference-bin/reference_lis
+          mpicxx -std=c++17 -O2 -g -DREFERENCE_PETSC examples/fea_reference/reference.cpp $(pkg-config --cflags --libs PETSc) -o reference-bin/reference_petsc
+          cmake -S examples/fea_reference -B reference-build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=mpicxx
+          cmake --build reference-build -j2
+          cp reference-build/reference_belos reference-bin/
+      - name: Exact fixture comparison
+        run: |
+          mkdir -p reference-results
+          git rev-parse HEAD > reference-results/git-sha.txt
+          lscpu > reference-results/cpu.txt
+          dpkg-query -W 'libpetsc*' 'libtrilinos*' > reference-results/packages.txt
+          cc --version > reference-results/compiler.txt
+          python3 examples/fea_reference/run.py --bin-dir reference-bin --out reference-results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fea-reference-comparison
+          path: reference-results/
+          if-no-files-found: warn
+          retention-days: 30
