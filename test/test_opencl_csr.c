@@ -248,6 +248,49 @@ done:
 }
 
 /* A failed GPU trial is transactional, including its reported metadata. */
+/* One group, tail, multi-pass, and overflow-safe norms after AXPY. */
+static int test_axpy_norm(lis_opencl_state *s)
+{
+    enum { N=513 };
+    const int lengths[]={1,127,128,129,255,256,257,513};
+    double x[N],y[N],ref[N],got[N],norm,want,scale;
+    cl_mem dx=NULL,dy=NULL;
+    cl_int err;
+    int i,j,k,ok=0,n;
+    size_t before=s->axpy_norm_calls;
+    dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(x),NULL,&err);
+    CHECK(err==CL_SUCCESS && dx);
+    dy=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(y),NULL,&err);
+    CHECK(err==CL_SUCCESS && dy);
+    for(k=0;k<3;++k) {
+        scale=k==0?1.0:k==1?1e200:1e-200;
+        for(i=0;i<N;++i) { x[i]=(i%7-3)*scale; y[i]=(i%11-5)*scale; }
+        CHECK(s->cl.clEnqueueWriteBuffer(s->queue,dx,CL_TRUE,0,sizeof(x),x,0,NULL,NULL)==CL_SUCCESS);
+        for(j=0;j<(int)(sizeof(lengths)/sizeof(lengths[0]));++j) {
+            n=lengths[j]; want=0;
+            for(i=0;i<n;++i) { ref[i]=y[i]-0.5*x[i]; want=hypot(want,ref[i]); }
+            CHECK(s->cl.clEnqueueWriteBuffer(s->queue,dy,CL_TRUE,0,sizeof(y),y,0,NULL,NULL)==CL_SUCCESS);
+            CHECK(lis_opencl_vec_axpy_norm(s,n,-0.5,dx,dy,&norm));
+            CHECK(isfinite(norm) && fabs(norm/want-1.0)<1e-12);
+            CHECK(s->cl.clEnqueueReadBuffer(s->queue,dy,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)==CL_SUCCESS);
+            for(i=0;i<n;++i) CHECK(fabs((got[i]-ref[i])/scale)<1e-12);
+            for(i=n;i<N;++i) CHECK(got[i]==y[i]);
+        }
+    }
+    CHECK(!lis_opencl_vec_axpy_norm(s,N,1,dx,dx,&norm));
+    CHECK(!lis_opencl_vec_axpy_norm(s,-1,1,dx,dy,&norm));
+    CHECK(!lis_opencl_vec_axpy_norm(s,N,NAN,dx,dy,&norm));
+    CHECK(lis_opencl_vec_axpy_norm(s,0,1,NULL,NULL,&norm) && norm==0);
+    CHECK(s->axpy_norm_calls-before==24);
+    puts("PASS: fused AXPY/NRM2 stable norm, tail and invalid arguments (24 cases)");
+    ok=1;
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    if(dx) s->cl.clReleaseMemObject(dx);
+    if(dy) s->cl.clReleaseMemObject(dy);
+    return ok;
+}
+
 static int test_resident_krylov(lis_opencl_state *s)
 {
     const int ptr[] = {0, 2, 5, 7};
@@ -331,9 +374,14 @@ static int test_resident_krylov(lis_opencl_state *s)
         if (lis_opencl_gmres_trial(s,3,7,ptr,idx,nonsym,b2,r2,d,x,
                 bnrm,1e-12,1,2,&iter,&residual) ||
             memcmp(x,initial,sizeof(x)) || iter!=-1 || residual!=99) return 0;
-        if (!lis_opencl_gmres_trial(s,3,7,ptr,idx,nonsym,b2,r2,d,x,
-                bnrm,1e-12,100,2,&iter,&residual) ||
-            iter<=2 || !(residual<=1e-12) || !matches(x,exact,3)) return 0;
+        {
+            const char *opt=getenv("LIS_OPENCL_GMRES_FUSED_NORM");
+            size_t before=s->axpy_norm_calls;
+            if (!lis_opencl_gmres_trial(s,3,7,ptr,idx,nonsym,b2,r2,d,x,
+                    bnrm,1e-12,100,2,&iter,&residual) ||
+                iter<=2 || !(residual<=1e-12) || !matches(x,exact,3) ||
+                s->axpy_norm_calls-before!=(size_t)(opt && !strcmp(opt,"1")?iter:0)) return 0;
+        }
     }
     memcpy(x,initial,sizeof(x));
     iter=-1; residual=99;
@@ -1369,6 +1417,7 @@ int main(int argc, char **argv)
     CHECK(s.matrix_uploads == 9);
     CHECK(test_device_blas(&s));
     CHECK(test_scaled_dot_norm(&s));
+    CHECK(test_axpy_norm(&s));
     CHECK(test_resident_krylov(&s));
     CHECK(test_ilu_levels(&s));
     CHECK(test_amg_cycle(&s));

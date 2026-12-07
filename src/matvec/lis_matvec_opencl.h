@@ -234,6 +234,24 @@ static const char lis_opencl_csr_source[] =
     "    }\n"
     "    if (lid == 0) out[get_group_id(0)] = tmp[0];\n"
     "}\n"
+    "/* Last MGS projection and the stable first norm pass. */\n"
+    "__kernel void lis_axpy_norm(const int n,const double alpha,\n"
+    "    __global const double *x,__global double *y,\n"
+    "    __global double *out,__local double *tmp) {\n"
+    "    size_t lid=get_local_id(0),width=get_local_size(0);\n"
+    "    size_t i=get_group_id(0)*(2*width)+lid;\n"
+    "    double a=0.0,b=0.0;\n"
+    "    if(i<(size_t)n) { a=y[i]+alpha*x[i]; y[i]=a; }\n"
+    "    i+=width;\n"
+    "    if(i<(size_t)n) { b=y[i]+alpha*x[i]; y[i]=b; }\n"
+    "    tmp[lid]=hypot(a,b);\n"
+    "    barrier(CLK_LOCAL_MEM_FENCE);\n"
+    "    for(size_t step=width/2;step>0;step/=2) {\n"
+    "        if(lid<step) tmp[lid]=hypot(tmp[lid],tmp[lid+step]);\n"
+    "        barrier(CLK_LOCAL_MEM_FENCE);\n"
+    "    }\n"
+    "    if(lid==0) out[get_group_id(0)]=tmp[0];\n"
+    "}\n"
     "__kernel void lis_dot_pair(const int n,const int partial,\n"
     "    __global const double *x,__global const double *y,\n"
     "    __global const double *z,__global const double2 *in,\n"
@@ -900,6 +918,8 @@ typedef struct {
     size_t bicg_spmv_dots_local,bicg_spmv_dots_calls;
     cl_mem reduction[2];
     size_t reduction_bytes, reduction_local;
+    cl_kernel axpy_norm;
+    size_t axpy_norm_local,axpy_norm_calls;
     cl_kernel dot_pair;
     size_t dot_pair_local, dot_pair_calls;
     cl_kernel dot_norm;
@@ -1029,6 +1049,7 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
     if (s->dot_pair) s->cl.clReleaseKernel(s->dot_pair);
     if (s->dot_norm) s->cl.clReleaseKernel(s->dot_norm);
     if (s->dot_norm_scaled) s->cl.clReleaseKernel(s->dot_norm_scaled);
+    if (s->axpy_norm) s->cl.clReleaseKernel(s->axpy_norm);
     if (s->vec_reduce) s->cl.clReleaseKernel(s->vec_reduce);
     if (s->spmv_group) s->cl.clReleaseKernel(s->spmv_group);
     if (s->kernel) s->cl.clReleaseKernel(s->kernel);
@@ -1069,6 +1090,7 @@ static cl_program lis_opencl_try_il(lis_opencl_state *s,const char *path)
         {"lis_bicg_direction",6},
         {"lis_bicg_direction_jacobi",9},
         {"lis_vec_reduce",6},
+        {"lis_axpy_norm",6},
         {"lis_dot_pair",8},
         {"lis_dot_norm",8},
         {"lis_dot_norm_scaled",8},
@@ -1789,6 +1811,47 @@ static inline int lis_opencl_vec_nrm2(lis_opencl_state *s, int n, cl_mem x,
 {
     return lis_opencl_vec_reduce(s, n, 1, x, x, result);
 }
+/* Fused update and norm. After enqueueing an update, any failure must
+ * reject the enclosing transactional trial; never replay the update. */
+static inline int lis_opencl_vec_axpy_norm(lis_opencl_state *s,int n,double alpha,
+    cl_mem x,cl_mem y,double *norm)
+{
+    cl_int count=n,err;
+    cl_double a=alpha,scalar;
+    cl_mem out;
+    size_t local,block,groups,global;
+    if(!s || s->disabled || n<0 || !norm || !isfinite(alpha)) return 0;
+    if(!n) { *norm=0; return 1; }
+    if(!x || !y || x==y || !lis_opencl_state_init(s) ||
+       !lis_opencl_reduction_init(s)) return 0;
+    if(!s->axpy_norm) {
+        s->axpy_norm=s->cl.clCreateKernel(s->program,"lis_axpy_norm",&err);
+        if(err!=CL_SUCCESS || !s->axpy_norm) return 0;
+    }
+    if(!s->axpy_norm_local)
+        s->axpy_norm_local=lis_opencl_local_width(s,s->axpy_norm,s->reduction_local,sizeof(cl_double));
+    local=s->axpy_norm_local;
+    if(!local) return 0;
+    block=2*local; groups=((size_t)n+block-1)/block; global=groups*local;
+    if(!lis_opencl_reduction_reserve(s,groups)) return 0;
+    /* Existing reduction starts in slot zero, so first pass writes slot one. */
+    out=s->reduction[1];
+    if(s->cl.clSetKernelArg(s->axpy_norm,0,sizeof(count),&count)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(s->axpy_norm,1,sizeof(a),&a)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(s->axpy_norm,2,sizeof(x),&x)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(s->axpy_norm,3,sizeof(y),&y)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(s->axpy_norm,4,sizeof(out),&out)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(s->axpy_norm,5,local*sizeof(cl_double),NULL)!=CL_SUCCESS ||
+       s->cl.clEnqueueNDRangeKernel(s->queue,s->axpy_norm,1,NULL,&global,&local,0,NULL,NULL)!=CL_SUCCESS) return 0;
+    if(groups==1) {
+        if(s->cl.clEnqueueReadBuffer(s->queue,out,CL_TRUE,0,sizeof(scalar),&scalar,0,NULL,NULL)!=CL_SUCCESS) return 0;
+        *norm=scalar;
+    } else if(!lis_opencl_vec_reduce_impl(s,(int)groups,1,out,out,norm,
+                                          s->vec_reduce,s->reduction_local)) return 0;
+    ++s->axpy_norm_calls;
+    return 1;
+}
+
 /* Two or four components, one device traversal and one blocking read. */
 static inline int lis_opencl_vec_pair_reduce_impl(lis_opencl_state *s,int n,
     cl_mem x,cl_mem y,cl_mem z,cl_double *scalar,cl_kernel kernel,size_t local,size_t components)
@@ -2665,6 +2728,9 @@ static inline int lis_opencl_gmres_trial(lis_opencl_state *s,int n,int nnz,
     double *h=NULL,*g=NULL,*c=NULL,*sn=NULL,*candidate=NULL;
     size_t sizes[3],bytes,ld;
     int i,j,k,m,iter=0,used,ok=0;
+    const char *fusion=getenv("LIS_OPENCL_GMRES_FUSED_NORM");
+    int fused=fusion && !strcmp(fusion,"1");
+    size_t fused_calls=0;
     cl_int err;
     double norm,t,a,f,rot,certified;
     if (!s || s->disabled || n<=0 || nnz<=0 || maxiter<=0 ||
@@ -2735,13 +2801,14 @@ static inline int lis_opencl_gmres_trial(lis_opencl_state *s,int n,int nnz,
             if (!lis_opencl_apply_diag(s,n,d,v[j],z[j]) ||
                 !lis_opencl_spmv_device(s,n,z[j],v[j+1])) goto done;
             for (k=0;k<=j;++k) {
-                if (!lis_opencl_vec_dot(s,n,v[k],v[j+1],&t) ||
-                    !isfinite(t) || !lis_opencl_vec_axpy(s,n,-t,v[k],v[j+1]))
-                    goto done;
+                if (!lis_opencl_vec_dot(s,n,v[k],v[j+1],&t) || !isfinite(t)) goto done;
+                if(fused && k==j) {
+                    if(!lis_opencl_vec_axpy_norm(s,n,-t,v[k],v[j+1],&norm)) goto done;
+                    ++fused_calls;
+                } else if(!lis_opencl_vec_axpy(s,n,-t,v[k],v[j+1])) goto done;
                 col[k]=t;
             }
-            if (!lis_opencl_vec_nrm2(s,n,v[j+1],&norm) || !isfinite(norm))
-                goto done;
+            if ((!fused && !lis_opencl_vec_nrm2(s,n,v[j+1],&norm)) || !isfinite(norm)) goto done;
             col[j+1]=norm;
             if (norm>0 && (!isfinite(1.0/norm) ||
                 !lis_opencl_vec_scale(s,n,1.0/norm,v[j+1]))) goto done;
@@ -2795,6 +2862,8 @@ certify:
     if (!isfinite(certified) || certified>tol) goto done;
     memcpy(x,candidate,bytes);
     *iterations=iter; *residual=certified; ok=1;
+    if(fused && lis_opencl_verbose())
+        fprintf(stderr,"LIS OpenCL: GMRES/FGMRES fused AXPY/NRM2 reads=%zu\n",fused_calls);
 done:
     if (s->queue) s->cl.clFinish(s->queue);
     if (dx) s->cl.clReleaseMemObject(dx);
