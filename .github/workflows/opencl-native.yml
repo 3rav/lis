@@ -32,6 +32,10 @@ jobs:
           cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/bench_opencl_native.c src/.libs/liblis.a -ldl -lm -o /tmp/opencl-bench
           /tmp/opencl-csr --policy-only
           python3 test/test_opencl_tools.py
+          python3 tools/build_opencl_spirv.py /tmp/lis-kernels.cl --source-only
+          for lang in CL1.2 CL2.0 CL3.0; do
+            clang -x cl -cl-std=$lang -Xclang -finclude-default-header -fsyntax-only -Werror /tmp/lis-kernels.cl
+          done
           cc -std=c11 -O1 -g -fsanitize=undefined -fno-sanitize-recover=all -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/opencl-policy-ubsan
           /tmp/opencl-policy-ubsan --policy-only
           OMP_NUM_THREADS=1 LIS_OPENCL=0 /tmp/opencl-cg
