@@ -164,6 +164,43 @@ explicit resident solver modes. The verbose "resident METHOD certified"
 message distinguishes actual OpenCL completion from a CPU fallback.
 Passing a native integration test alone does not establish GPU execution.
 
+## Optional MFAMG command buffers
+
+Set `LIS_OPENCL_COMMAND_BUFFER=1` (or `auto`) to prefer recording a
+device-only MFAMG V-cycle. The default is off. This path requires the
+advertised final `cl_khr_command_buffer` version 1.0.0, an OpenCL 3.x
+device and compatibility with the existing in-order queue. Older draft
+extension ABIs are deliberately not called. The five entry points are
+resolved per platform at runtime using the ABI subset from the pinned
+Khronos cl_ext.h; no external extension header or link is required.
+
+A single immutable plan records the full sequence of smoothing, SpMV,
+restriction, dense/sparse/Star terminal and prolongation commands.
+Each recorded command explicitly depends on the preceding sync point.
+The plan owns two fixed FP64 staging vectors, so FGMRES can change its
+input/output handles without mutable dispatch. Each replay uses two
+device-to-device vector copies (no new host transfer) and one command
+buffer enqueue instead of one enqueue per recorded kernel. A two-level
+cycle with one smoothing pass on each side and a dense terminal records
+seven kernels: after setup it uses three host submission calls instead
+of seven, not counting argument setup or event queries. This is a
+theoretical API-call reduction, not a measured speedup.
+
+Recording, finalization or enqueue rejection falls back to the existing
+ordinary queue. No simultaneous-use extension is required: if an event
+is still pending, the next cycle uses ordinary in-order submissions.
+A negative event status rejects the resident trial. Final certification
+checks the outstanding event and the existing coarse failure flag.
+Singular dense terminals requiring a host solve are never recorded.
+Command buffers and staging buffers are released before the hierarchy.
+
+The regression uses two distinct input/output buffer pairs, compares
+against CPU arithmetic, checks one recording/two replays, and injects
+an enqueue failure to test direct retry on capable runtimes. Otherwise
+it verifies fallback and reports a skip for actual recording. CI
+requests this path explicitly; an older software-runtime draft
+extension does not establish support for the final 1.0 ABI.
+
 ## Optional subgroup reductions
 
 `LIS_OPENCL_REDUCE=portable` is the default (also used for invalid
@@ -380,7 +417,7 @@ benchmark results are not supplied by this draft.
 - Complete MFAMG/AMG variants beyond the supported scalar/block and terminal subsets and additional parallel ILUTP modes, distributed
   resident Krylov and single-process multi-GPU scheduling.
 - Benchmark and tune the provisional SpMV strategy on representative matrices.
-- Qualify subgroup reductions on physical hardware; optional SPIR-V and command buffers only when
+- Qualify subgroup reductions on physical hardware; optional SPIR-V and further command-buffer coverage only when
   runtime support and measured benefit justify them; no additional
   mandatory toolchain or library.
 - Integration with actual CalculiX exports, realistic scale and repeatable
