@@ -301,6 +301,15 @@ int main(int argc, char **argv)
     CHECK(test_device_blas(&s));
     CHECK(test_resident_krylov(&s));
     CHECK(test_ilu_levels(&s));
+    /* Local row count differs from ghost-extended input length. */
+    {
+        const int lp[]={0,2,4}, li[]={0,2,1,3};
+        const double lv[]={2,-1,3,4}, lx[]={1,2,3,4}, expected[]={-1,22};
+        CHECK(lis_opencl_csr_spmv_local(&s,2,4,4,lp,li,lv,lx,y));
+        CHECK(matches(y,expected,2));
+        CHECK(!lis_opencl_csr_spmv_local(&s,2,3,4,lp,li,lv,lx,y));
+        CHECK(matches(y,expected,2));
+    }
     rc = 0;
     puts("PASS: OpenCL CSR SpMV, matrix transfer reuse and native FP64 BLAS");
 done:
