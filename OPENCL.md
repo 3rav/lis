@@ -2,18 +2,30 @@
 
 Base: upstream LIS develop (2.1.26), commit 43c4466c175bcff4841440fcb24e3cc0d91c1e38.
 
-Phase 3: an OpenCL 3.1 (specification revision 3.1.2), solve-scoped, correctness-first CSR sparse matrix-vector multiplication (SpMV)
+Phase 4: a dependency-minimized OpenCL 3.1 (specification revision 3.1.2), solve-scoped, correctness-first CSR sparse matrix-vector multiplication (SpMV)
 backend for real double precision and 32-bit indices in non-MPI builds.
 Existing CPU behavior remains the default. OpenMP CPU fallback is unchanged.
 
 ## Build and run (Linux)
 
-Install Khronos OpenCL 3.1 headers, a modern ICD loader (exporting
-clCreateCommandQueueWithProperties), and the GPU vendor's OpenCL runtime.
-The host compiler must support C11 thread-local storage. The host API target
-is CL_TARGET_OPENCL_VERSION=310; 3.1.2 is a specification revision, not a
-kernel compiler language version. See https://registry.khronos.org/OpenCL/.
-A compatible GPU must support FP64 and source compilation.
+No OpenCL SDK, installed OpenCL development headers, linker import library,
+CLBlast, clBLAS, CUDA, or other numerical library is required to build LIS.
+Four original Khronos OpenCL headers are bundled in
+`src/matvec/opencl_headers/CL`, with their Apache-2.0 license, from
+https://github.com/KhronosGroup/OpenCL-Headers/tree/669be0b6da0d23988025586045d9514d5a893bcd.
+The host compiler must support C11 thread-local storage.
+The host API target is CL_TARGET_OPENCL_VERSION=310; 3.1.2 is a specification
+revision, not a kernel compiler language version.
+
+When offload is requested, LIS opens the system OpenCL runtime dynamically
+and resolves its functions without linking libOpenCL. It uses POSIX dlopen
+(libdl only where needed) or Windows LoadLibraryEx/GetProcAddress. A compatible
+vendor GPU driver/runtime with FP64 and source compilation is still necessary
+to actually run GPU work; without it LIS uses CPU. The default CPU-only build
+adds no dependencies. The optional GPU-enabled build can run on a CPU-only
+system with no OpenCL library installed. The Apple system framework can be
+loaded dynamically for its supported legacy language; Windows/macOS have not
+been validated in this prototype.
 
 ```sh
 sh reconfigure.sh
@@ -63,14 +75,16 @@ configurations are not supported by this initial OpenCL build option.
 ## Correctness and transfer-reuse regression
 
 ```sh
-cc -std=c11 -O2 test/test_opencl_csr.c -lOpenCL -lm -o test_opencl_csr
+cc -std=c11 -O2 -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o test_opencl_csr
+./test_opencl_csr --policy-only
 ./test_opencl_csr
 ```
 
-Exit 0 = success; 1 = failure; 77 = no suitable GPU. The test is also registered in the optional OpenCL build's make check suite. It checks language version policy even without a GPU, plus actual selected version, reuse, changes to values/indices/row offsets, and buffer resizing on a GPU.
-The legacy Apple system OpenCL framework alone does not satisfy the modern
-header/loader requirement; macOS needs a suitable separately installed loader
-and headers. Configure with CPPFLAGS/LDFLAGS if they are outside default paths. The smoke test explicitly checks offload rather than silently
+Exit 0 = success; 1 = failure; 77 = no suitable GPU. The test is also registered in the optional OpenCL build's make check suite. It checks language version policy even without a GPU, plus actual selected version, reuse, changes to values/indices/row offsets, buffer resizing, and device BLAS on a GPU.
+On platforms where dlopen is part of libc, omit -ldl if necessary.
+The test checks the fallback contract when the loader or a GPU is missing,
+and the policy-only mode returns success without requiring any runtime.
+The smoke test explicitly checks offload rather than silently
 accepting CPU fallback. Also compare complete LIS solver residuals and
 iteration counts with LIS_OPENCL unset and set to 1 before production use.
 
@@ -90,6 +104,22 @@ results downloaded on every call. An OpenCL failure releases the resources and
 disables further offload in that solve, leaving the CPU path available.
 Calls outside a solver scope use a temporary state.
 
+## Native device-resident FP64 BLAS
+
+Private kernels are compiled from the same embedded OpenCL C source as CSR
+SpMV. COPY, SCALE and AXPY enqueue operations on caller-owned device vectors.
+DOT and NRM2 use a portable multi-pass work-group reduction with reusable
+scratch buffers; intermediate partials stay on GPU and only the final scalar
+is read. NRM2 combines values with hypot to avoid the overflow/underflow
+of naive sum-of-squares. Device-to-device SpMV accepts the uploaded CSR
+matrix and distinct device vectors, without intermediate host transfers.
+A future GPU solver must own its device vectors and abandon its GPU attempt
+on error before resuming the CPU solver. These primitives are not yet wired
+into the production CPU Krylov loops.
+
+Tests cover a non-power-of-two length, chained vector operations, extreme
+norms, resident SpMV/DOT, invalid inputs and the empty reduction.
+
 ## Known limitations and next phases
 
 - Bytewise CSR comparisons cost host memory bandwidth and require an
@@ -97,11 +127,11 @@ Calls outside a solver scope use a temporary state.
   zero-overhead matrix generation cache. Do not mutate arrays concurrently
   with SpMV.
 - Reuse lasts for one solve kernel invocation, not across independent solves.
-  Vectors remain host-authoritative; vector updates and reductions are still
-  CPU operations.
+  Existing LIS solver loops remain host-authoritative; private device BLAS
+  primitives are available but not yet used by those loops.
 - The highest supported compiler version is preferred; ties use the API version
   and then enumeration order. Explicit device selection, SPIR-V, subgroups
   and command-buffer optimizations are not yet implemented.
-- Next: GPU-resident vector operations and reductions, CG and BiCGSTAB,
+- Next: a complete GPU-resident CG path with CPU fallback, BiCGSTAB,
   Jacobi preconditioning, integration tests and performance benchmarks.
 - Do not use this experimental backend for production without validation.
