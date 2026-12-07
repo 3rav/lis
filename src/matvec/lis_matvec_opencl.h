@@ -620,6 +620,13 @@ typedef struct {
     cl_mem diag, in_map, out_map, in_scale, out_scale, work;
     cl_kernel level, map;
     int n, ready;
+    lis_cl_command_api cmd_api;
+    lis_cl_command_buffer cmd;
+    lis_cl_sync_point cmd_last;
+    cl_event cmd_event;
+    cl_mem cmd_in,cmd_out;
+    int cmd_policy,cmd_checked,cmd_recording,cmd_has_sync;
+    size_t cmd_records,cmd_replays,cmd_fallbacks,cmd_busy,cmd_kernels;
 } lis_opencl_ilu;
 
 typedef struct {
@@ -690,10 +697,22 @@ typedef struct {
     size_t matrix_uploads;
 } lis_opencl_state;
 
+static void lis_opencl_ilu_cmd_release(lis_opencl_state *s)
+{
+    lis_opencl_ilu *p=&s->ilu;
+    if(p->cmd_event) s->cl.clReleaseEvent(p->cmd_event);
+    if(p->cmd) p->cmd_api.release(p->cmd);
+    if(p->cmd_in) s->cl.clReleaseMemObject(p->cmd_in);
+    if(p->cmd_out) s->cl.clReleaseMemObject(p->cmd_out);
+    p->cmd_event=NULL;p->cmd=NULL;p->cmd_in=p->cmd_out=NULL;
+    p->cmd_recording=p->cmd_has_sync=0;
+}
+
 static void lis_opencl_ilu_destroy(lis_opencl_state *s)
 {
     lis_opencl_ilu *p=&s->ilu;
     int k;
+    lis_opencl_ilu_cmd_release(s);
     for(k=0;k<2;++k) {
         lis_opencl_tri *t=&p->tri[k];
         if(t->ptr) s->cl.clReleaseMemObject(t->ptr);
@@ -1529,6 +1548,10 @@ static inline int lis_opencl_ilu_setup_packed(lis_opencl_state *s,int n,
         if(err!=CL_SUCCESS || !p->map || !p->in_map || !p->in_scale ||
            !p->out_map || !p->out_scale) goto done;
     }
+    {
+        const char *cmd=getenv("LIS_OPENCL_COMMAND_BUFFER");
+        p->cmd_policy=cmd && (!strcmp(cmd,"1") || !strcmp(cmd,"auto"));
+    }
     p->n=n; p->ready=1; ok=1;
 done:
     free(map);free(seen);free(scale);
@@ -1545,6 +1568,21 @@ static inline int lis_opencl_ilu_setup(lis_opencl_state *s,int n,
                                       row_scale,col_scale,NULL,NULL,NULL,NULL,NULL,NULL);
 }
 
+static inline cl_int lis_opencl_ilu_enqueue(lis_opencl_state *s,cl_kernel k,const size_t *global)
+{
+    lis_opencl_ilu *p=&s->ilu;
+    lis_cl_sync_point next;
+    cl_int err;
+    if(!p->cmd_recording)
+        return s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,global,NULL,0,NULL,NULL);
+    err=p->cmd_api.ndrange(p->cmd,NULL,NULL,k,1,NULL,global,NULL,
+        p->cmd_has_sync?1:0,p->cmd_has_sync?&p->cmd_last:NULL,&next,NULL);
+    if(err==CL_SUCCESS) {
+        p->cmd_last=next;p->cmd_has_sync=1;++p->cmd_kernels;
+    }
+    return err;
+}
+
 static inline int lis_opencl_ilu_map(lis_opencl_state *s,int n,int scatter,
     cl_mem map,cl_mem scale,cl_mem x,cl_mem y)
 {
@@ -1557,10 +1595,10 @@ static inline int lis_opencl_ilu_map(lis_opencl_state *s,int n,int scatter,
         s->cl.clSetKernelArg(k,3,sizeof(scale),&scale)==CL_SUCCESS &&
         s->cl.clSetKernelArg(k,4,sizeof(x),&x)==CL_SUCCESS &&
         s->cl.clSetKernelArg(k,5,sizeof(y),&y)==CL_SUCCESS &&
-        s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&global,NULL,0,NULL,NULL)==CL_SUCCESS;
+        lis_opencl_ilu_enqueue(s,k,&global)==CL_SUCCESS;
 }
 
-static inline int lis_opencl_ilu_apply(lis_opencl_state *s,int n,cl_mem r,cl_mem z)
+static inline int lis_opencl_ilu_apply_direct(lis_opencl_state *s,int n,cl_mem r,cl_mem z)
 {
     lis_opencl_ilu *p=&s->ilu;
     cl_mem x=p->work?p->work:z;
@@ -1571,7 +1609,7 @@ static inline int lis_opencl_ilu_apply(lis_opencl_state *s,int n,cl_mem r,cl_mem
     if(!p->ready || p->n!=n || !r || !z) return 0;
     if(p->work) {
         if(!lis_opencl_ilu_map(s,n,0,p->in_map,p->in_scale,r,x)) return 0;
-    } else if(!lis_opencl_vec_copy(s,n,r,x)) return 0;
+    } else if(r!=x && !lis_opencl_vec_copy(s,n,r,x)) return 0;
     for(upper=0;upper<2;++upper) {
         lis_opencl_tri *t=&p->tri[upper];
         cl_int mode=t->mode;
@@ -1589,11 +1627,69 @@ static inline int lis_opencl_ilu_apply(lis_opencl_state *s,int n,cl_mem r,cl_mem
             global=(size_t)(t->offset[l+1]-t->offset[l]);
             if(!global) continue;
             if(s->cl.clSetKernelArg(k,0,sizeof(first),&first)!=CL_SUCCESS ||
-               s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&global,NULL,0,NULL,NULL)!=CL_SUCCESS)
+               lis_opencl_ilu_enqueue(s,k,&global)!=CL_SUCCESS)
                 return 0;
         }
     }
     return !p->work || lis_opencl_ilu_map(s,n,1,p->out_map,p->out_scale,x,z);
+}
+
+/* Fixed input/output staging avoids mutable dispatch. Unordered ILU
+ * substitutes in place, so only one staging vector is needed there.
+ * Each dependency level is recorded once, with explicit sync points. */
+static inline int lis_opencl_ilu_cmd_prepare(lis_opencl_state *s,int n)
+{
+    lis_opencl_ilu *p=&s->ilu;
+    cl_int err;
+    size_t bytes=(size_t)n*sizeof(double);
+    int ok;
+    if(p->cmd_checked) return p->cmd!=NULL;
+    p->cmd_checked=1;
+    if(!p->cmd_policy) return 0;
+    if(s->api_version<300 || !lis_cl_command_load(&s->cl,s->device,&p->cmd_api)) goto fail;
+    p->cmd_out=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
+    if(err!=CL_SUCCESS || !p->cmd_out) goto fail;
+    if(p->work) {
+        p->cmd_in=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
+        if(err!=CL_SUCCESS || !p->cmd_in) goto fail;
+    }
+    p->cmd=p->cmd_api.create(1,&s->queue,NULL,&err);
+    if(err!=CL_SUCCESS || !p->cmd) goto fail;
+    p->cmd_recording=1;p->cmd_has_sync=0;p->cmd_kernels=0;
+    ok=lis_opencl_ilu_apply_direct(s,n,p->work?p->cmd_in:p->cmd_out,p->cmd_out);
+    p->cmd_recording=0;
+    if(!ok || !p->cmd_kernels || p->cmd_api.finalize(p->cmd)!=CL_SUCCESS) goto fail;
+    ++p->cmd_records;
+    return 1;
+fail:
+    lis_opencl_ilu_cmd_release(s);
+    ++p->cmd_fallbacks;
+    return 0;
+}
+
+static inline int lis_opencl_ilu_apply(lis_opencl_state *s,int n,cl_mem r,cl_mem z)
+{
+    lis_opencl_ilu *p=&s->ilu;
+    int event;
+    if(!p->ready || p->n!=n || !r || !z) return 0;
+    if(!lis_opencl_ilu_cmd_prepare(s,n))
+        return lis_opencl_ilu_apply_direct(s,n,r,z);
+    event=lis_cl_command_event(&s->cl,&p->cmd_event,0);
+    if(!event) return 0;
+    if(event==2) {
+        ++p->cmd_busy;
+        return lis_opencl_ilu_apply_direct(s,n,r,z);
+    }
+    if(!lis_opencl_vec_copy(s,n,r,p->work?p->cmd_in:p->cmd_out)) return 0;
+    if(p->cmd_api.enqueue(0,NULL,p->cmd,0,NULL,&p->cmd_event)!=CL_SUCCESS) {
+        /* A rejected enqueue does not modify the caller vectors. */
+        lis_opencl_ilu_cmd_release(s);
+        ++p->cmd_fallbacks;
+        return lis_opencl_ilu_apply_direct(s,n,r,z);
+    }
+    if(!p->cmd_event) return 0;
+    ++p->cmd_replays;
+    return lis_opencl_vec_copy(s,n,p->cmd_out,z);
 }
 
 #include "lis_opencl_mfamg.h"
@@ -1731,6 +1827,7 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
     goto done;
 
 certify:
+    if (lis_cl_command_event(&s->cl,&s->ilu.cmd_event,1)!=1) goto done;
     if (s->cl.clEnqueueReadBuffer(s->queue,v[X],CL_TRUE,0,bytes,
                                   candidate,0,NULL,NULL)!=CL_SUCCESS) goto done;
     certified=0;
@@ -1892,7 +1989,8 @@ static inline int lis_opencl_gmres_trial(lis_opencl_state *s,int n,int nnz,
     }
     goto done;
 certify:
-    if (!lis_opencl_amg_coarse_ok(s)) goto done;
+    if (lis_cl_command_event(&s->cl,&s->ilu.cmd_event,1)!=1 ||
+        !lis_opencl_amg_coarse_ok(s)) goto done;
     if (s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,bytes,candidate,0,NULL,NULL)!=CL_SUCCESS)
         goto done;
     certified=0;
