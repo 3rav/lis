@@ -563,3 +563,11 @@ check-fea-ilutp: test_ilutp_tri_levels$(EXEEXT)
 test_ilutp_tri_levels$(EXEEXT):
 	$(COMPILE) -c $(srcdir)/../examples/fea_quickstart/test_ilutp_tri_levels.c -o test_ilutp_tri_levels.$(OBJEXT)
 	$(LINK) test_ilutp_tri_levels.$(OBJEXT) $(LDADD) $(LIBS)
+
+# Opt-in GPU correctness and matrix-residency regression; 77 means SKIP.
+if ENABLE_OPENCL
+  test_PROGRAMS += test_opencl_csr
+  test_opencl_csr_SOURCES = test_opencl_csr.c
+  test_opencl_csr_LDADD =
+  TESTS += test_opencl_csr$(EXEEXT)
+endif
