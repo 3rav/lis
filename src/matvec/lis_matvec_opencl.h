@@ -66,6 +66,22 @@ static const char lis_opencl_csr_source[] =
     "    else if (mode == 1) y[i] = a * y[i];\n"
     "    else y[i] += a * x[i];\n"
     "}\n"
+    "__kernel void lis_vec_xpay(const int n,const double beta,\n"
+    "  __global const double *x,__global double *y) {\n"
+    "  size_t i=get_global_id(0);\n"
+    "  if(i<(size_t)n) y[i]=x[i]+beta*y[i];\n"
+    "}\n"
+    "__kernel void lis_vec_pair(const int n,const double alpha,\n"
+    "  __global const double *p,__global const double *q,\n"
+    "  __global double *x,__global double *r) {\n"
+    "  size_t i=get_global_id(0);\n"
+    "  if(i<(size_t)n) { x[i]+=alpha*p[i]; r[i]-=alpha*q[i]; }\n"
+    "}\n"
+    "__kernel void lis_bicg_direction(const int n,const double beta,const double omega,\n"
+    "  __global const double *r,__global const double *q,__global double *p) {\n"
+    "  size_t i=get_global_id(0);\n"
+    "  if(i<(size_t)n) p[i]=r[i]+beta*(p[i]-omega*q[i]);\n"
+    "}\n"
     "/* mode 0: dot products; 1: norm inputs; 2: sum partials; 3: norm partials.\n"
     " * hypot avoids overflow/underflow from squaring large or tiny values.\n"
     " */\n"
@@ -413,7 +429,7 @@ typedef struct {
     size_t spmv_local;
     int spmv_policy, spmv_group_checked;
     size_t spmv_scalar_calls, spmv_group_calls;
-    cl_kernel vec_update, vec_reduce, jacobi;
+    cl_kernel vec_update, vec_reduce, jacobi, vec_xpay, vec_pair, bicg_direction;
     cl_mem reduction[2];
     size_t reduction_bytes, reduction_local;
     cl_mem buffers[5];
@@ -478,6 +494,9 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
     for (i = 0; i < 2; ++i)
         if (s->reduction[i]) s->cl.clReleaseMemObject(s->reduction[i]);
     if (s->jacobi) s->cl.clReleaseKernel(s->jacobi);
+    if (s->vec_xpay) s->cl.clReleaseKernel(s->vec_xpay);
+    if (s->vec_pair) s->cl.clReleaseKernel(s->vec_pair);
+    if (s->bicg_direction) s->cl.clReleaseKernel(s->bicg_direction);
     if (s->vec_update) s->cl.clReleaseKernel(s->vec_update);
     if (s->vec_reduce) s->cl.clReleaseKernel(s->vec_reduce);
     if (s->spmv_group) s->cl.clReleaseKernel(s->spmv_group);
@@ -798,6 +817,72 @@ static inline int lis_opencl_vec_axpy(lis_opencl_state *s, int n, double a,
                                       cl_mem x, cl_mem y)
 {
     return lis_opencl_vec_update(s, n, 2, a, x, y);
+}
+
+/* Fused device-only updates reduce global-memory passes and queue launches.
+ * Only used with disjoint solver-owned vectors. */
+static inline int lis_opencl_vec_xpay(lis_opencl_state *s,int n,double beta,cl_mem x,cl_mem y)
+{
+    cl_int rows=n,err;
+    cl_double b=beta;
+    size_t global=(size_t)n;
+    if(!s || s->disabled || n<0 || !isfinite(beta)) return 0;
+    if(!n) return 1;
+    if(!x || !y || x==y || !lis_opencl_state_init(s)) return 0;
+    if(!s->vec_xpay) {
+        s->vec_xpay=s->cl.clCreateKernel(s->program,"lis_vec_xpay",&err);
+        if(err!=CL_SUCCESS || !s->vec_xpay) return 0;
+    }
+    return s->cl.clSetKernelArg(s->vec_xpay,0,sizeof(rows),&rows)==CL_SUCCESS &&
+        s->cl.clSetKernelArg(s->vec_xpay,1,sizeof(b),&b)==CL_SUCCESS &&
+        s->cl.clSetKernelArg(s->vec_xpay,2,sizeof(x),&x)==CL_SUCCESS &&
+        s->cl.clSetKernelArg(s->vec_xpay,3,sizeof(y),&y)==CL_SUCCESS &&
+        s->cl.clEnqueueNDRangeKernel(s->queue,s->vec_xpay,1,NULL,&global,NULL,0,NULL,NULL)==CL_SUCCESS;
+}
+
+static inline int lis_opencl_vec_pair(lis_opencl_state *s,int n,double alpha,
+                                     cl_mem p,cl_mem q,cl_mem x,cl_mem r)
+{
+    cl_int rows=n,err;
+    cl_double a=alpha;
+    size_t global=(size_t)n;
+    if(!s || s->disabled || n<0 || !isfinite(alpha)) return 0;
+    if(!n) return 1;
+    if(!p || !q || !x || !r || p==q || p==x || p==r || q==x || q==r ||
+       x==r || !lis_opencl_state_init(s)) return 0;
+    if(!s->vec_pair) {
+        s->vec_pair=s->cl.clCreateKernel(s->program,"lis_vec_pair",&err);
+        if(err!=CL_SUCCESS || !s->vec_pair) return 0;
+    }
+    return s->cl.clSetKernelArg(s->vec_pair,0,sizeof(rows),&rows)==CL_SUCCESS &&
+        s->cl.clSetKernelArg(s->vec_pair,1,sizeof(a),&a)==CL_SUCCESS &&
+        s->cl.clSetKernelArg(s->vec_pair,2,sizeof(p),&p)==CL_SUCCESS &&
+        s->cl.clSetKernelArg(s->vec_pair,3,sizeof(q),&q)==CL_SUCCESS &&
+        s->cl.clSetKernelArg(s->vec_pair,4,sizeof(x),&x)==CL_SUCCESS &&
+        s->cl.clSetKernelArg(s->vec_pair,5,sizeof(r),&r)==CL_SUCCESS &&
+        s->cl.clEnqueueNDRangeKernel(s->queue,s->vec_pair,1,NULL,&global,NULL,0,NULL,NULL)==CL_SUCCESS;
+}
+
+static inline int lis_opencl_bicg_direction(lis_opencl_state *s,int n,
+    double beta,double omega,cl_mem r,cl_mem q,cl_mem p)
+{
+    cl_int rows=n,err;
+    cl_double b=beta,w=omega;
+    size_t global=(size_t)n;
+    if(!s || s->disabled || n<0 || !isfinite(beta) || !isfinite(omega)) return 0;
+    if(!n) return 1;
+    if(!r || !q || !p || r==q || r==p || q==p || !lis_opencl_state_init(s)) return 0;
+    if(!s->bicg_direction) {
+        s->bicg_direction=s->cl.clCreateKernel(s->program,"lis_bicg_direction",&err);
+        if(err!=CL_SUCCESS || !s->bicg_direction) return 0;
+    }
+    return s->cl.clSetKernelArg(s->bicg_direction,0,sizeof(rows),&rows)==CL_SUCCESS &&
+        s->cl.clSetKernelArg(s->bicg_direction,1,sizeof(b),&b)==CL_SUCCESS &&
+        s->cl.clSetKernelArg(s->bicg_direction,2,sizeof(w),&w)==CL_SUCCESS &&
+        s->cl.clSetKernelArg(s->bicg_direction,3,sizeof(r),&r)==CL_SUCCESS &&
+        s->cl.clSetKernelArg(s->bicg_direction,4,sizeof(q),&q)==CL_SUCCESS &&
+        s->cl.clSetKernelArg(s->bicg_direction,5,sizeof(p),&p)==CL_SUCCESS &&
+        s->cl.clEnqueueNDRangeKernel(s->queue,s->bicg_direction,1,NULL,&global,NULL,0,NULL,NULL)==CL_SUCCESS;
 }
 
 static inline int lis_opencl_reduction_init(lis_opencl_state *s)
@@ -1170,16 +1255,13 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
                 if (!lis_opencl_vec_copy(s,n,v[Z],v[P])) goto done;
             } else {
                 beta=rho/old;
-                if (!isfinite(beta) || !lis_opencl_vec_scale(s,n,beta,v[P]) ||
-                    !lis_opencl_vec_axpy(s,n,1,v[Z],v[P])) goto done;
+                if (!lis_opencl_vec_xpay(s,n,beta,v[Z],v[P])) goto done;
             }
             if (!lis_opencl_spmv_device(s,n,v[P],v[Q]) ||
                 !lis_opencl_vec_dot(s,n,v[P],v[Q],&pq) ||
                 !isfinite(pq) || pq<=0) goto done;
             alpha=rho/pq;
-            if (!isfinite(alpha) ||
-                !lis_opencl_vec_axpy(s,n,alpha,v[P],v[X]) ||
-                !lis_opencl_vec_axpy(s,n,-alpha,v[Q],v[R])) goto done;
+            if (!lis_opencl_vec_pair(s,n,alpha,v[P],v[Q],v[X],v[R])) goto done;
         } else {
             if (!lis_opencl_vec_dot(s,n,v[SHADOW],v[R],&rho) ||
                 !isfinite(rho) || rho==0) goto done;
@@ -1187,19 +1269,14 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
                 if (!lis_opencl_vec_copy(s,n,v[R],v[P])) goto done;
             } else {
                 beta=(rho/old)*(alpha/omega);
-                if (!isfinite(beta) ||
-                    !lis_opencl_vec_axpy(s,n,-omega,v[Q],v[P]) ||
-                    !lis_opencl_vec_scale(s,n,beta,v[P]) ||
-                    !lis_opencl_vec_axpy(s,n,1,v[R],v[P])) goto done;
+                if (!lis_opencl_bicg_direction(s,n,beta,omega,v[R],v[Q],v[P])) goto done;
             }
             if (!lis_opencl_apply_diag(s,n,d,v[P],v[Z]) ||
                 !lis_opencl_spmv_device(s,n,v[Z],v[Q]) ||
                 !lis_opencl_vec_dot(s,n,v[SHADOW],v[Q],&pq) ||
                 !isfinite(pq) || pq==0) goto done;
             alpha=rho/pq;
-            if (!isfinite(alpha) ||
-                !lis_opencl_vec_axpy(s,n,-alpha,v[Q],v[R]) ||
-                !lis_opencl_vec_axpy(s,n,alpha,v[Z],v[X]) ||
+            if (!lis_opencl_vec_pair(s,n,alpha,v[Z],v[Q],v[X],v[R]) ||
                 !lis_opencl_vec_nrm2(s,n,v[R],&norm) ||
                 !isfinite(norm) || !isfinite(norm*bnrm)) goto done;
             if (norm*bnrm<=tol) goto certify;
@@ -1209,9 +1286,7 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
                 !lis_opencl_vec_dot(s,n,v[T],v[T],&tt) ||
                 !isfinite(ts) || !isfinite(tt) || ts==0 || tt<=0) goto done;
             omega=ts/tt;
-            if (!isfinite(omega) || omega==0 ||
-                !lis_opencl_vec_axpy(s,n,omega,v[H],v[X]) ||
-                !lis_opencl_vec_axpy(s,n,-omega,v[T],v[R])) goto done;
+            if (omega==0 || !lis_opencl_vec_pair(s,n,omega,v[H],v[T],v[X],v[R])) goto done;
         }
         if (!lis_opencl_vec_nrm2(s,n,v[R],&norm) ||
             !isfinite(norm) || !isfinite(norm*bnrm)) goto done;
@@ -1375,8 +1450,7 @@ static inline int lis_opencl_gmres_trial(lis_opencl_state *s,int n,int nnz,
             if (!lis_opencl_vec_axpy(s,n,g[i],z[i],dx)) goto done;
         /* Recompute true residual on GPU after every restart. */
         if (!lis_opencl_spmv_device(s,n,dx,v[0]) ||
-            !lis_opencl_vec_scale(s,n,-1,v[0]) ||
-            !lis_opencl_vec_axpy(s,n,1,db,v[0]) ||
+            !lis_opencl_vec_xpay(s,n,-1,db,v[0]) ||
             !lis_opencl_vec_nrm2(s,n,v[0],&norm) ||
             !isfinite(norm) || !isfinite(norm*bnrm)) goto done;
         if (norm*bnrm<=tol) goto certify;
