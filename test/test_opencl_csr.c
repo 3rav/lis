@@ -30,7 +30,7 @@ static int test_device_blas(lis_opencl_state *s)
     double x[N], y[N], want = 0.0, result, paired, extreme[2];
     cl_mem dx = NULL, dy = NULL;
     cl_int err;
-    int i, ok = 0;
+    int i, ok = 0, mode, previous=s->spmv_policy;
     for (i = 0; i < N; ++i) {
         x[i] = (double)(i % 19 - 9);
         want += x[i] * x[i];
@@ -63,13 +63,21 @@ static int test_device_blas(lis_opencl_state *s)
         !lis_opencl_vec_dot(s, 2, dy, dy, &result) ||
         !(fabs(result - 424.0) <= 1e-12) ||
         lis_opencl_spmv_device(s, 2, dx, dx)) goto done;
-    if(s->spmv_policy==0) {
+    for(mode=0;mode<3;++mode) {
         const double aq[]={10.0,18.0};
-        if(!lis_opencl_cg_spmv_dot(s,2,dx,dy,&result) ||
-           !(fabs(result-74.0)<=1e-12) ||
-           s->cl.clEnqueueReadBuffer(s->queue,dy,CL_TRUE,0,sizeof(aq),y,0,NULL,NULL)!=CL_SUCCESS ||
-           !matches(y,aq,2)) goto done;
+        size_t calls=s->spmv_scalar_calls;
+        s->spmv_policy=mode;
+        if(mode==1) {
+            if(lis_opencl_cg_spmv_dot(s,2,dx,dy,&result) ||
+               s->spmv_scalar_calls!=calls) goto done;
+        } else if(!lis_opencl_cg_spmv_dot(s,2,dx,dy,&result) ||
+                  s->spmv_scalar_calls!=calls+1 ||
+                  !(fabs(result-74.0)<=1e-12) ||
+                  s->cl.clEnqueueReadBuffer(s->queue,dy,CL_TRUE,0,sizeof(aq),y,0,NULL,NULL)!=CL_SUCCESS ||
+                  !matches(y,aq,2)) goto done;
     }
+    s->spmv_policy=previous;
+    puts("PASS: scalar and auto short-row fused SpMV/DOT; group excluded");
 
     /* Scale-safe norm: direct squaring would overflow or underflow. */
     extreme[0] = 3e200; extreme[1] = -4e200;
@@ -99,6 +107,7 @@ static int test_device_blas(lis_opencl_state *s)
         lis_opencl_vec_axpy(s, -1, 1.0, dx, dy)) goto done;
     ok = 1;
 done:
+    s->spmv_policy=previous;
     if (s->queue) s->cl.clFinish(s->queue);
     if (dy) s->cl.clReleaseMemObject(dy);
     if (dx) s->cl.clReleaseMemObject(dx);
@@ -1060,6 +1069,23 @@ int main(int argc, char **argv)
 
     CHECK(!lis_opencl_csr_spmv_cached(&s, 0, 0, ptr, idx, val, x, y));
     CHECK(y[0] == 99);
+    /* Pure policy tests, including the exact auto threshold. */
+    {
+        lis_opencl_state policy={0};
+        policy.sizes[1]=127*sizeof(cl_int);
+        CHECK(!lis_opencl_spmv_wants_group(&policy,2));
+        policy.spmv_policy=2;
+        CHECK(!lis_opencl_spmv_wants_group(&policy,2));
+        policy.sizes[1]=128*sizeof(cl_int);
+        CHECK(lis_opencl_spmv_wants_group(&policy,2));
+        policy.spmv_policy=0;
+        CHECK(!lis_opencl_spmv_wants_group(&policy,2));
+        policy.spmv_policy=1;
+        CHECK(lis_opencl_spmv_wants_group(&policy,2));
+        CHECK(!lis_opencl_spmv_wants_group(&policy,0));
+        CHECK(!lis_opencl_spmv_wants_group(NULL,2));
+        puts("PASS: adaptive SpMV policy boundaries");
+    }
     /* Version policy regressions run even without a GPU. */
     {
         cl_bool little;

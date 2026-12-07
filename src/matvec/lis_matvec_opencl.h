@@ -1310,6 +1310,14 @@ static inline int lis_opencl_spmv_group_init(lis_opencl_state *s)
     return s->spmv_local>=2;
 }
 
+/* Single policy decision shared by the standalone SpMV and fused CG path.
+ * Auto retains the existing conservative mean-row-length threshold. */
+static inline int lis_opencl_spmv_wants_group(const lis_opencl_state *s,int n)
+{
+    return s && n>0 && (s->spmv_policy==1 || (s->spmv_policy==2 &&
+           s->sizes[1]/sizeof(cl_int)/(size_t)n>=64));
+}
+
 static inline int lis_opencl_spmv_device(lis_opencl_state *s, int n,
                                          cl_mem x, cl_mem y)
 {
@@ -1325,8 +1333,7 @@ static inline int lis_opencl_spmv_device(lis_opencl_state *s, int n,
     for (i = 0; i < 3; ++i)
         if (!s->buffers[i] || !s->valid[i]) return 0;
     /* In auto mode use a conservative mean-row-length threshold; no speedup is assumed. */
-    if(s->spmv_policy==1 || (s->spmv_policy==2 &&
-       s->sizes[1]/sizeof(cl_int)/(size_t)n>=64)) {
+    if(lis_opencl_spmv_wants_group(s,n)) {
         if(lis_opencl_spmv_group_init(s) && (size_t)n<=(size_t)-1/s->spmv_local) {
             group=1; local=s->spmv_local;
         } else if(s->spmv_policy==1) return 0;
@@ -1781,7 +1788,7 @@ static inline int lis_opencl_cg_spmv_dot(lis_opencl_state *s,int n,
     size_t local,block,groups,global;
     int i,slot=0;
     if(!s || s->disabled || n<=0 || !p || !q || p==q || !result ||
-       !s->kernel || !s->queue || s->spmv_policy!=0 ||
+       !s->kernel || !s->queue || lis_opencl_spmv_wants_group(s,n) ||
        (size_t)n>=(size_t)-1/sizeof(cl_int) ||
        s->sizes[0]!=((size_t)n+1)*sizeof(cl_int)) return 0;
     for(i=0;i<3;++i) if(!s->buffers[i] || !s->valid[i]) return 0;
@@ -2241,7 +2248,8 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
     fused_jacobi=fused && d && jacobi_fusion && !strcmp(jacobi_fusion,"1");
     scaled_nrm2=fused && fast_nrm2 && !strcmp(fast_nrm2,"1");
     scaled_start=s->dot_norm_scaled_calls;
-    fused_spmv=!bicgstab && s->spmv_policy==0 && spmv_fusion && !strcmp(spmv_fusion,"1");
+    fused_spmv=!bicgstab && !lis_opencl_spmv_wants_group(s,n) &&
+               spmv_fusion && !strcmp(spmv_fusion,"1");
 
     for (iter=1;iter<=maxiter;++iter) {
         if (!bicgstab) {
