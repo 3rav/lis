@@ -9,6 +9,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <stdint.h>
+#include <limits.h>
 
 int main(int argc,char **argv)
 {
@@ -16,8 +18,11 @@ int main(int argc,char **argv)
     LIS_VECTOR b=NULL,x=NULL;
     LIS_SOLVER solver=NULL;
     LIS_REAL residual=0;
-    LIS_INT i,j,iter=0,status;
+    LIS_INT i,j,iter=0,status=LIS_SUCCESS,call_status;
+    LIS_INT *ptr=NULL,*idx=NULL,n,nnz;
+    double *val=NULL,*rhs=NULL;
     double elapsed,begin,time,itime,ptime,pc,pi,tol=1e-10;
+    double bnorm=0,actual=0;
     char options[256],*end;
     int rc=1;
     const char *enabled=getenv("LIS_OPENCL");
@@ -39,7 +44,8 @@ int main(int argc,char **argv)
            lis_matrix_convert(A,csr)) goto done;
         lis_matrix_destroy(A); A=csr; csr=NULL;
     }
-    if(A->is_splited || A->n!=A->np || !A->ptr) goto done;
+    if(A->is_splited || A->n!=A->np || !A->ptr || !A->index || !A->value ||
+       A->n<=0 || A->nnz<=0) goto done;
     lis_vector_destroy(b);b=NULL;
     lis_vector_destroy(x);x=NULL;
     if(lis_vector_duplicate(A,&x)) goto done;
@@ -54,23 +60,53 @@ int main(int argc,char **argv)
         if(lis_vector_create(LIS_COMM_WORLD,&b) || lis_input_vector(b,argv[2])) goto done;
     }
     if(b->n!=A->n || lis_vector_set_all(0,x) || lis_solver_create(&solver)) goto done;
+    /* Preserve the original operator and RHS outside the timed interval.
+     * Solver-side storage conversion or scaling must not alter the reference. */
+    n=A->n;nnz=A->nnz;
+    if((uintmax_t)n>=SIZE_MAX/sizeof(*ptr) || (uintmax_t)n>SIZE_MAX/sizeof(*rhs) ||
+       (uintmax_t)nnz>SIZE_MAX/sizeof(*idx) || (uintmax_t)nnz>SIZE_MAX/sizeof(*val) ||
+       A->ptr[0]!=0 || A->ptr[n]!=nnz) goto done;
+    for(i=0;i<n;++i)
+        if(A->ptr[i]<0 || A->ptr[i]>A->ptr[i+1] || A->ptr[i+1]>nnz || !isfinite(b->value[i])) goto done;
+    for(j=0;j<nnz;++j)
+        if(A->index[j]<0 || A->index[j]>=n || !isfinite(A->value[j])) goto done;
+    ptr=malloc(((size_t)n+1)*sizeof(*ptr));idx=malloc((size_t)nnz*sizeof(*idx));
+    val=malloc((size_t)nnz*sizeof(*val));rhs=malloc((size_t)n*sizeof(*rhs));
+    if(!ptr || !idx || !val || !rhs) goto done;
+    memcpy(ptr,A->ptr,((size_t)n+1)*sizeof(*ptr));
+    memcpy(idx,A->index,(size_t)nnz*sizeof(*idx));
+    for(j=0;j<nnz;++j) val[j]=(double)A->value[j];
+    for(i=0;i<n;++i) { rhs[i]=(double)b->value[i];bnorm=hypot(bnorm,rhs[i]); }
+    if(!isfinite(bnorm)) goto done;
     if(snprintf(options,sizeof(options),"-i %s -p %s -scale none -print none "
         "-maxiter_noimp 0 -maxiter 10000 -restart 40 -tol %.17g",
         argv[3],argv[4],tol)>=(int)sizeof(options)) goto done;
     if(lis_solver_set_option(options,solver)) goto done;
     begin=lis_wtime();
-    status=lis_solve(A,b,x,solver);
+    call_status=lis_solve(A,b,x,solver);
     elapsed=lis_wtime()-begin;
-    if(lis_solver_get_iter(solver,&iter) ||
+    /* lis_solve may return success while solver->retcode is non-success. */
+    if(lis_solver_get_status(solver,&status) || lis_solver_get_iter(solver,&iter) ||
        lis_solver_get_residualnorm(solver,&residual) ||
        lis_solver_get_timeex(solver,&time,&itime,&ptime,&pc,&pi)) goto done;
-    puts("requested,solver,precon,rows,nnz,status,iterations,relative_residual,wall_s,lis_s,iteration_s,precon_s");
-    printf("%s,%s,%s,%lld,%lld,%lld,%lld,%.17g,%.9g,%.9g,%.9g,%.9g\n",
+    if(call_status!=LIS_SUCCESS) status=call_status;
+    for(i=0;i<n;++i) {
+        double ax=0;
+        if(!isfinite(x->value[i])) { actual=NAN;break; }
+        for(j=ptr[i];j<ptr[i+1];++j) ax+=val[j]*(double)x->value[idx[j]];
+        if(!isfinite(ax)) { actual=NAN;break; }
+        actual=hypot(actual,rhs[i]-ax);
+    }
+    actual=bnorm>0?actual/bnorm:actual;
+    puts("requested,solver,precon,rows,nnz,status,iterations,relative_residual,independent_relative_residual,wall_s,lis_s,iteration_s,precon_s");
+    printf("%s,%s,%s,%lld,%lld,%lld,%lld,%.17g,%.17g,%.9g,%.9g,%.9g,%.9g\n",
            enabled&&!strcmp(enabled,"1")?"opencl":"cpu",argv[3],argv[4],
-           (long long)A->n,(long long)A->nnz,(long long)status,(long long)iter,
-           (double)residual,elapsed,time,itime,ptime);
-    rc=(status!=LIS_SUCCESS || !isfinite((double)residual) || residual>tol);
+           (long long)n,(long long)nnz,(long long)status,(long long)iter,
+           (double)residual,actual,elapsed,time,itime,ptime);
+    rc=(status!=LIS_SUCCESS || !isfinite((double)residual) || residual<0 || residual>tol ||
+        !isfinite(actual) || actual>tol);
 done:
+    free(ptr);free(idx);free(val);free(rhs);
     if(solver) lis_solver_destroy(solver);
     if(x) lis_vector_destroy(x);
     if(b) lis_vector_destroy(b);
