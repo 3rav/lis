@@ -220,6 +220,14 @@ static int lis_opencl_mpi_cg_trial(lis_opencl_state *s,LIS_SOLVER solver,LIS_VEC
 
     for(iter=1;iter<=maxiter;++iter) {
         ok=lis_opencl_apply_diag(s,n,d,v[R],v[Z]);
+#ifdef LIS_OPENCL_TEST_CPU_DEVICE
+        /* CI-only rank-local failure after successful setup and one
+         * complete iteration; never enabled in production builds. */
+        if(iter==2) {
+            const char *fail=getenv("LIS_OPENCL_TEST_MPI_FAIL_ITER");
+            if(fail && !strcmp(fail,"2")) ok=0;
+        }
+#endif
         if(!lis_opencl_mpi_vote(h.comm,ok) ||
            !lis_opencl_mpi_dot(s,h.comm,n,v[R],v[Z],&rho) || rho<=0) goto done;
         beta=rho/old;
