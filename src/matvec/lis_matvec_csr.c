@@ -96,6 +96,7 @@ void lis_opencl_solve_end(void *token)
 }
 
 #ifndef USE_MPI /* Fully resident Krylov is serial only. */
+extern int lis_opencl_mfamg_export(LIS_SOLVER,lis_opencl_mfamg_view *);
 static int lis_opencl_krylov_requested(int method)
 {
     const char *enabled = getenv(method == 0 ? "LIS_OPENCL_CG" :
@@ -122,7 +123,7 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     const double *diagonal = NULL;
     const char *name = method == 0 ? "CG" : method == 1 ? "BiCGSTAB" :
         method == 2 ? "GMRES" : "FGMRES";
-    int iter, precon, accepted, ilu;
+    int iter, precon, accepted, ilu, amg;
     double resid;
     if (!lis_opencl_krylov_requested(method) ||
         !lis_opencl_current_scope || !A || !r || !solver->x || !solver->b ||
@@ -141,10 +142,11 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
         return 0;
     precon = solver->options[LIS_OPTIONS_PRECON];
     ilu = precon == LIS_PRECON_TYPE_ILU || precon == LIS_PRECON_TYPE_ILUT;
+    amg = precon == LIS_PRECON_TYPE_MFAMG;
     if (precon != solver->precon->precon_type ||
-        (precon != LIS_PRECON_TYPE_NONE && precon != LIS_PRECON_TYPE_JACOBI && !ilu) ||
+        (precon != LIS_PRECON_TYPE_NONE && precon != LIS_PRECON_TYPE_JACOBI && !ilu && !amg) ||
         (precon != LIS_PRECON_TYPE_NONE && solver->options[LIS_OPTIONS_ADDS]) ||
-        (ilu && method == 0)) return 0;
+        (ilu && method == 0) || (amg && method != 3)) return 0;
     if (precon == LIS_PRECON_TYPE_JACOBI) {
         if (!solver->precon->D || solver->precon->D->n != A->n ||
             !solver->precon->D->value) return 0;
@@ -169,6 +171,15 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
             pc->L->nnz,pc->L->index,pc->L->value,
             pc->U->nnz,pc->U->index,pc->U->value,pc->D->value,
             pc->ilut_perm,pc->ilutp_colperm,pc->ilut_row_scale,pc->ilut_col_scale)) {
+            lis_opencl_state_destroy(state);
+            state->disabled=1;
+            return 0;
+        }
+    }
+    if (amg) {
+        lis_opencl_mfamg_view view;
+        if (!lis_opencl_mfamg_export(solver,&view)) return 0;
+        if (!lis_opencl_amg_setup(state,&view)) {
             lis_opencl_state_destroy(state);
             state->disabled=1;
             return 0;
