@@ -132,7 +132,7 @@ Use ordinary LIS options:
 | Jacobi | Exact reciprocal diagonal from native LIS preconditioner |
 | ILU(k)/ILUT | Native FP64 scalar factors built on CPU, GPU dependency-level forward/backward triangular solves |
 | ILUTP | Ordered native FP64 factors, row/column permutations and equilibration on GPU |
-| MFAMG | Scalar/multivector aggregate CSR hierarchy, weighted or block Jacobi, GPU restriction/prolongation and smoothing, native dense coarse solve on CPU (<=64 unknowns) |
+| MFAMG | Scalar/multivector aggregate CSR hierarchy, weighted or block Jacobi, GPU restriction/prolongation and smoothing, native dense coarse LU on GPU (<=64 unknowns), singular fallback on CPU |
 | MPI | Host-staged ghost exchange and local CSR SpMV on GPU, per-process device selection; not resident distributed Krylov |
 
 The resident paths require unsplit square CSR, real FP64, 32-bit indices,
@@ -153,12 +153,36 @@ Block Jacobi uses native pivoted LU (sizes 2..16), one work-item per block,
 including a shortened final block and native scalar fallback for invalid
 blocks. The setup checks valid-factor pivots and finite nonzero U diagonals.
 Other unsupported contact-specific variants and SA-AMG remain CPU paths.
-MFAMG setup and dense coarse solve stay CPU.
+MFAMG hierarchy and LU factor construction stay CPU. Nonsingular dense
+terminal solves are resident on GPU by default; singular terminals preserve
+the native rank-revealing CPU path.
 
 Ordinary initial and final residual certification remain on CPU for
 explicit resident solver modes. The verbose "resident METHOD certified"
 message distinguishes actual OpenCL completion from a CPU fallback.
 Passing a native integration test alone does not establish GPU execution.
+
+## MFAMG resident dense terminal
+
+The existing native LU factors and pivot sequence are uploaded once.
+One work-item performs pivoting and forward/back substitution for up to
+64 unknowns, with FP64 arithmetic. No coarse RHS/solution host transfer
+is needed during a nonsingular V-cycle. The small serial kernel is a
+latency-oriented baseline, not a claim of faster dense arithmetic.
+
+`LIS_OPENCL_MFAMG_COARSE=auto` (default) uses GPU for finite nonsingular
+LU and retains the native CPU rank-revealing path for zero U diagonals.
+`cpu` forces the reference host solve, and `gpu` rejects any terminal
+that cannot use device LU. An invalid policy/factor or allocation error
+rejects the resident trial. Native star/sparse terminals remain CPU.
+A device numerical error poisons the coarse vector and sets a sticky
+flag checked before final Krylov certification; no per-cycle flag read
+is needed. Existing transactional fallback and true residual certification
+remain mandatory. Verbose teardown reports GPU/CPU coarse launch counts.
+
+For a nonsingular MFAMG hierarchy this removes two blocking coarse-vector
+transfers per V-cycle, while the outer Krylov algorithm still uses CPU
+scalar control and final residual certification.
 
 ## MFAMG compressed storage
 
@@ -204,6 +228,10 @@ against CPU arithmetic, including packed inputs and invalid row rank.
 Block smoothing tests cover all combinations of packed/unpacked diagonal
 and LU, pivoting, singular-block scalar fallback, shortened final blocks,
 invalid pivot rejection and coefficient-buffer byte accounting.
+Dense terminal tests include sizes 1, 2 and 64, pivoting, singular factor
+rejection, nonfinite RHS and a sticky device error after a subsequent
+successful kernel. CPU/GPU V-cycle references and launch counters distinguish
+actual device LU from the native callback.
 
 ```sh
 OMP_NUM_THREADS=1 LIS_OPENCL=0 ./test/test_opencl_cg
