@@ -1338,6 +1338,12 @@ AS_IF([test "x$enable_opencl" = xyes], [
   AS_IF([test "x$enable_mpi" = xyes || test "x$enable_complex" = xyes ||
          test "x$enable_longdouble" = xyes || test "x$enable_longlong" = xyes],
     [AC_MSG_ERROR([OpenCL currently requires a non-MPI, real double, 32-bit index build])])
+  AC_MSG_CHECKING([for C11 thread-local storage])
+  AC_LINK_IFELSE([AC_LANG_PROGRAM([[static _Thread_local int lis_tls;]],
+    [[lis_tls = 1; return lis_tls - 1;]])],
+    [AC_MSG_RESULT([yes])],
+    [AC_MSG_RESULT([no])
+     AC_MSG_ERROR([OpenCL solve scopes require C11 thread-local storage])])
   case "$host_os" in
     darwin*)
       AC_CHECK_HEADER([OpenCL/opencl.h], [], [AC_MSG_ERROR([OpenCL headers not found])])
@@ -1354,6 +1360,7 @@ AS_IF([test "x$enable_opencl" = xyes], [
   esac
   AC_DEFINE([LIS_ENABLE_OPENCL], [1], [Enable experimental OpenCL CSR backend])
 ])
+AM_CONDITIONAL([ENABLE_OPENCL], [test "x$enable_opencl" = xyes])
 
 LIBS="-lm $LIBS"
 
