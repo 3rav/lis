@@ -1,4 +1,4 @@
-/* End-to-end native LIS CG/PCG/BiCGSTAB/GMRES/FGMRES contract; both identity and Jacobi.
+/* End-to-end native LIS CG/PCG/BiCGSTAB/GMRES/FGMRES contract; native preconditioners.
  * A compatible GPU is not required: the CPU fallback must also pass.
  */
 #ifdef HAVE_CONFIG_H
@@ -19,6 +19,7 @@ static int solve_case(int method,int jacobi)
     const double rhs1[]={2,4,7}, rhs2[]={0,6,7};
     const double *val=method?nonsym:spd, *rhs=method?rhs2:rhs1;
     const char *names[]={"cg","bicgstab","gmres","fgmres"};
+    const char *precons[]={"none","jacobi","ilu","ilut","ilut"};
     char options[256];
     LIS_INT i,j;
     int rc=1;
@@ -34,8 +35,8 @@ static int solve_case(int method,int jacobi)
     for (i=0;i<3;++i)
         if (lis_vector_set_value(LIS_INS_VALUE,i,rhs[i],b)) goto done;
     snprintf(options,sizeof(options),"-i %s -p %s -scale none -print none "
-        "-restart 2 -maxiter 100 -maxiter_noimp 0 -tol 1e-12",
-        names[method],jacobi?"jacobi":"none");
+        "-restart 2 -maxiter 100 -maxiter_noimp 0 -tol 1e-12%s",
+        names[method],precons[jacobi],jacobi==4?" -ilutp 1 -ilutp_full 1 -ilutp_threshold 0":"");
     if (lis_vector_set_all(0.0,x) || lis_solver_set_option(options,solver) ||
         lis_solve(A,b,x,solver)) goto done;
     if (solver->retcode!=LIS_SUCCESS || !isfinite(solver->resid) ||
@@ -48,7 +49,7 @@ done:
     if (x) lis_vector_destroy(x);
     if (b) lis_vector_destroy(b);
     if (A) lis_matrix_destroy(A);
-    if (rc) fprintf(stderr,"FAIL: %s/%s\n",names[method],jacobi?"Jacobi":"identity");
+    if (rc) fprintf(stderr,"FAIL: %s/%s\n",names[method],jacobi==4?"ilutp":precons[jacobi]);
     return rc;
 }
 
@@ -57,7 +58,7 @@ int main(int argc,char **argv)
     int method,pc,rc=0;
     if (lis_initialize(&argc,&argv)) return 1;
     for (method=0;method<4;++method)
-        for (pc=0;pc<2;++pc) rc |= solve_case(method,pc);
+        for (pc=0;pc<(method?5:2);++pc) rc |= solve_case(method,pc);
     lis_finalize();
     if (!rc) puts("PASS: native LIS CG/PCG/BiCGSTAB/GMRES/FGMRES and certified residuals");
     return rc;
