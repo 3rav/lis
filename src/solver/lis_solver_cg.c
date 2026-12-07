@@ -53,6 +53,13 @@
 #endif
 #include "lislib.h"
 
+#if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI) && \
+    !defined(_COMPLEX) && !defined(USE_COMPLEX) && \
+    !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
+#define LIS_OPENCL_CG_ENABLED
+extern int lis_opencl_try_cg(LIS_SOLVER solver, LIS_VECTOR r);
+#endif
+
 /***************************************
  * Preconditioned Conjugate Gradient   *
  ***************************************
@@ -175,6 +182,14 @@ LIS_INT lis_cg(LIS_SOLVER solver)
 		return LIS_SUCCESS;
 	}
 	tol     = solver->tol;
+
+#ifdef LIS_OPENCL_CG_ENABLED
+	if (lis_opencl_try_cg(solver,r))
+	{
+		LIS_DEBUG_FUNC_OUT;
+		return LIS_SUCCESS;
+	}
+#endif
 
 	lis_vector_set_all(0.0,p);
 	
