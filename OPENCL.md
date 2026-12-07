@@ -130,8 +130,8 @@ Use ordinary LIS options:
 | GMRES | Restarted Arnoldi basis, fixed native precon, restart <= 128 |
 | FGMRES | Stored preconditioned basis, fixed native precon or supported MFAMG V-cycle; no application stop hook |
 | Jacobi | Exact reciprocal diagonal from native LIS preconditioner |
-| ILU(k)/ILUT | Native FP64 scalar factors built on CPU, GPU dependency-level forward/backward triangular solves |
-| ILUTP | Ordered native FP64 factors, row/column permutations and equilibration on GPU |
+| ILU(k)/ILUT | Native FP64 or row-scaled binary16 scalar factors built on CPU, GPU dependency-level forward/backward triangular solves |
+| ILUTP | Ordered native FP64 or packed FP32 factors, eligible native scaled FP16 factors, row/column permutations and equilibration on GPU |
 | MFAMG | Scalar/multivector aggregate CSR hierarchy, weighted or block Jacobi, GPU restriction/prolongation and smoothing, native dense LU, sparse terminal smoother and eligible Star/Schur on GPU; singular dense fallback on CPU |
 | MPI | Host-staged ghost exchange and local CSR SpMV on GPU, per-process device selection; not resident distributed Krylov |
 
@@ -140,8 +140,10 @@ one rank, NRM2 convergence, no scaling, no output/history or stagnation
 policy, no application monitor/convergence callbacks or nullspace handling.
 CG must be used only with SPD matrices. ILU/ILUT(P) is restricted to
 nonsymmetric Krylov methods and one OpenMP worker to preserve native
-triangular semantics. Packed FP16/FP32 factors, RAS, Schur, unsupported
-symbolic state, non-CSR formats and other modes stay on CPU. MFAMG adapter
+triangular semantics. Native packed FP32 and scaled binary16 factors are
+supported when the native forward apply uses the corresponding packed
+representation. RAS, Schur, FP16 with symbolic ILUTP, unsupported symbolic
+state, non-CSR formats and other modes stay on CPU. MFAMG adapter
 requires an assembled CSR hierarchy, scalar or multivector prolongation,
 weighted or block Jacobi, and supported dense, sparse or Star/Schur terminal.
 Native packed binary16 diagonal, prolongation and block LU coefficients
@@ -161,6 +163,41 @@ Ordinary initial and final residual certification remain on CPU for
 explicit resident solver modes. The verbose "resident METHOD certified"
 message distinguishes actual OpenCL completion from a CPU fallback.
 Passing a native integration test alone does not establish GPU execution.
+
+## ILU compressed factor storage
+
+The existing native CPU factorization and compression policy remain
+authoritative. The adapter borrows the half representation only during
+setup and validates that its symbolic pattern matches the current L/U.
+It never expands half or FP32 factors to FP64 in device memory. GPU
+triangular kernels use integer IEEE decoding to FP64, including native
+row-wise binary16 exponents and binary32 subnormal values, without
+requiring half hardware or single-precision denormal arithmetic.
+FP64 reciprocal diagonal, ordering and scaling remain unchanged.
+
+```text
+# Ordinary native ordered ILUTP packed binary32
+-i fgmres -p ilut -ilutp 2 -ilutp_full 1 -ilutp_threshold 0
+# Native binary16 storage (optional --enable-half build)
+-i fgmres -p ilut -precon_half 1
+```
+
+The above are LIS solver option strings, used with the existing
+LIS_OPENCL=1 and LIS_OPENCL_GMRES=1 environment variables and resident
+path eligibility options. Half mode 1 retains the native quality probe;
+mode 2 skips that probe only if explicitly requested. The GPU does not
+choose a new compression policy or refactor the matrix. Off-diagonal
+values occupy 8/4/2 bytes for FP64/FP32/FP16, respectively; FP16 also
+requires 2 bytes per row per factor for its exponent. Index, level
+scheduling and diagonal memory are not compressed. These are storage
+savings, not measured speedup. Nonfinite restored coefficients, invalid
+triangular dependencies or incomplete packed factors reject the trial.
+
+Verbose diagnostics report the actual ILU format and L/U value-buffer
+bytes. The standalone regression checks all three formats with and
+without row/column permutations; CI integration exercises native FP32
+ILUTP and FP16 ILUT explicitly. The code only implements forward
+preconditioner apply, not a new adjoint, RAS, Schur or distributed solve.
 
 ## MFAMG resident dense terminal
 
@@ -269,7 +306,10 @@ OMP_NUM_THREADS=1 LIS_OPENCL=1 LIS_OPENCL_CG=1 LIS_OPENCL_BICGSTAB=1 \
   LIS_OPENCL_GMRES=1 LIS_OPENCL_VERBOSE=1 ./test/test_opencl_cg
 ```
 
-The native integration test exercises 17 solver/preconditioner combinations.
+The native integration test exercises 20 solver/preconditioner combinations
+without half support, and 23 with the existing optional --enable-half
+configure flag. Software-runtime CI requires successful resident solves
+and actual FP16/FP32 format diagnostics in both CSR kernel modes.
 The OpenCL native validation workflow includes CPU-only and no-SDK builds,
 readelf dependency inspection, a software OpenCL runtime (PoCL) for actual
 kernel execution, and a two-rank MPI ghost-column test. PoCL and MPI
@@ -304,7 +344,7 @@ benchmark results are not supplied by this draft.
   independent residual comparisons; no speedup is claimed.
 - Broader LIS semantics (history, custom convergence, scaling, nullspace,
   mixed precision, block formats and non-CSR paths).
-- Complete MFAMG/AMG variants beyond the supported scalar/block and terminal subsets and packed or parallel ILUTP, distributed
+- Complete MFAMG/AMG variants beyond the supported scalar/block and terminal subsets and additional parallel ILUTP modes, distributed
   resident Krylov and single-process multi-GPU scheduling.
 - Benchmark and tune the provisional SpMV strategy on representative matrices.
 - Optional subgroup reductions, SPIR-V and command buffers only when
