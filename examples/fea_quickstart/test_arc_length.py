@@ -144,3 +144,30 @@ for method in ("spherical","plane"):
     print(f"ARC_LENGTH {method} imperfect nonuniform array PASS")
 run("--model","truss-array-imperfect","--start-fold",expected=2)
 run("--precon","invalid",expected=2)
+
+# Add a non-arrowhead graph. The callback omits complete leaf-to-leaf
+# springs, so this is a genuinely approximate preconditioner.
+for method in ("spherical","plane"):
+    common=["--model","truss-array-network","--constraint",method,"--size","64",
+            "--steps","24","--ds","0.06","--max-ds","0.08"]
+    plain,_=run(*common,"--precon","none")
+    approx,_=run(*common,"--precon","arrowhead")
+    assert len(plain)==len(approx)==24
+    for a,b in zip(plain,approx):
+        assert abs(float(a["displacement"])-float(b["displacement"]))<1e-8
+        assert abs(float(a["load_factor"])-float(b["load_factor"]))<1e-8
+        assert int(b["nnz"])==7*64-5
+        assert float(b["equilibrium"])<=1e-10 and float(b["constraint_error"])<=1e-10
+        assert float(b["element_residual"])<=1e-8 and float(b["tangent_fd"])<=1e-7,b
+    assert sum(int(r["linear_iterations"]) for r in approx)<sum(int(r["linear_iterations"]) for r in plain)
+    assert any(int(r["linear_iterations"])>2*int(r["linear_calls"]) for r in approx),approx
+    print(f"ARC_LENGTH {method} approximate network Schur PASS")
+large,_=run("--model","truss-array-network","--precon","arrowhead","--size","8192",
+            "--steps","24","--ds","0.06","--max-ds","0.08")
+assert len(large)==24 and all(int(r["nnz"])==7*8192-5 for r in large)
+assert max(float(r["max_u"])-float(r["min_u"]) for r in large)>1e-4
+slopes=[float(r["tangent_load"]) for r in large]
+k=next(i for i,s in enumerate(slopes) if s<-1e-8)
+assert any(s>1e-8 for s in slopes[k+1:])
+assert all(float(r["equilibrium"])<=1e-10 and float(r["element_residual"])<=1e-8 for r in large)
+print("ARC_LENGTH 8193 DOF non-arrowhead network PASS")

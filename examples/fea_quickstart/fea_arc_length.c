@@ -16,7 +16,9 @@
 struct config {int n,steps,maxiter,correctors,plane,start_fold,truss,precon;double ds,min_ds,max_ds,alpha;};
 struct work {LIS_MATRIX A;LIS_VECTOR b,x;LIS_SOLVER s;long long calls,applications;double pc_time;};
 static int array_model(const struct config *c){return c->truss>=2;}
-static double height(const struct config *c,int i){return c->truss==3?0.5+0.015*sin(0.37*i):0.5;}
+static double height(const struct config *c,int i){return c->truss>=3?0.5+0.015*sin(0.37*i):0.5;}
+static int network(const struct config *c){return c->truss==4;}
+static double edge_stiffness(int i){return 1.5+0.2*cos(0.13*i);}
 static double stiffness(int i){return 1+0.2*sin(0.17*i);}
 static double pattern(const struct config *c,int i){return array_model(c)?stiffness(i):i==0?1:0;}
 static double cell_load(const struct config *c,int i,double u){
@@ -68,6 +70,10 @@ static void force(const double *z,double *f,const struct config *c)
         f[i]=v+(array_model(c)?cell_load(c,i,z[i])-pattern(c,i)*z[n]:0);
     }
     f[0]=(double)master;
+    if(network(c))for(i=1;i<n;i++){
+        if(i>1)f[i]+=edge_stiffness(i-1)*(z[i]-z[i-1]);
+        if(i+1<n)f[i]+=edge_stiffness(i)*(z[i]-z[i+1]);
+    }
 }
 static void close_work(struct work *w)
 {
@@ -81,10 +87,16 @@ static LIS_INT open_work(struct work *w,const struct config *c)
     LIS_INT rc,*ptr=NULL,*idx=NULL,k=0;LIS_SCALAR *v=NULL;
     int n=c->n,i,j;char options[160];
     TRY(lis_matrix_create(LIS_COMM_WORLD,&w->A));TRY(lis_matrix_set_size(w->A,0,n+1));
-    TRY(lis_matrix_malloc_csr(n+1,array_model(c)?5*n-1:4*n,&ptr,&idx,&v));
+    TRY(lis_matrix_malloc_csr(n+1,network(c)?7*n-5:array_model(c)?5*n-1:4*n,&ptr,&idx,&v));
     ptr[0]=0;
     for(j=0;j<=n;j++){idx[k]=j;v[k++]=0;}
-    for(i=1;i<n;i++){ptr[i]=k;idx[k]=0;v[k++]=0;idx[k]=i;v[k++]=0;if(array_model(c)){idx[k]=n;v[k++]=0;}}
+    for(i=1;i<n;i++){
+        ptr[i]=k;idx[k]=0;v[k++]=0;
+        if(network(c)&&i>1){idx[k]=i-1;v[k++]=0;}
+        idx[k]=i;v[k++]=0;
+        if(network(c)&&i+1<n){idx[k]=i+1;v[k++]=0;}
+        if(array_model(c)){idx[k]=n;v[k++]=0;}
+    }
     ptr[n]=k;for(j=0;j<=n;j++){idx[k]=j;v[k++]=0;}ptr[n+1]=k;
     TRY(lis_matrix_set_csr(k,ptr,idx,v,w->A));ptr=NULL;idx=NULL;v=NULL;
     TRY(lis_matrix_assemble(w->A));w->A->is_sorted=LIS_TRUE;
@@ -99,18 +111,31 @@ done:
     if(v)lis_free(v);
     return rc;
 }
-/* The fixture has arrowhead sparsity. Eliminate only the well-conditioned
- * leaf diagonals, not K. The remaining 2x2 couples master and load.
- * Long-double accumulation limits cancellation in large Schur sums.
- * This is exact for this graph, NOT a general sparse FE preconditioner. */
+/* Eliminate only the leaf diagonals, not K. The remaining 2x2
+ * couples master and load. On the network the leaf-to-leaf springs
+ * are omitted from P (including their diagonal contributions).
+ * Long-double accumulation limits cancellation in the Schur sums. */
 struct border_pc {LIS_MATRIX A;long double a,b,c,d,det;long long *applications;};
+/* Read a leaf row, dropping each inter-leaf spring's complete
+ * Laplacian contribution from P. No reliance on a fixed row length. */
+static void leaf(const LIS_MATRIX A,int i,long double *diag,long double *load)
+{
+    int k,j,n=A->n-1;long double d=0,drop=0;
+    *load=0;
+    for(k=A->ptr[i];k<A->ptr[i+1];k++){
+        j=A->index[k];
+        if(j==i)d=A->value[k];
+        else if(j==n)*load=A->value[k];
+        else if(j!=0)drop+=A->value[k];
+    }
+    *diag=d+drop;
+}
 static LIS_INT pc_setup(struct border_pc *pc,LIS_MATRIX A,long long *applications)
 {
     int i,n=A->n-1,k;long double a=A->value[0],b=A->value[n],c=A->value[A->ptr[n]],d=A->value[A->ptr[n]+n];
     long double di,s,t,g,scale0,scale1;
     for(i=1;i<n;i++){
-        k=A->ptr[i];di=A->value[k+1];s=A->value[i];
-        t=A->ptr[i+1]-k==3?A->value[k+2]:0;g=A->value[A->ptr[n]+i];
+        k=A->ptr[i];leaf(A,i,&di,&t);s=A->value[i];g=A->value[A->ptr[n]+i];
         if(!isfinite((double)di)||fabsl(di)<1e-12L)return LIS_BREAKDOWN;
         a-=s*A->value[k]/di;b-=s*t/di;c-=g*A->value[k]/di;d-=g*t/di;
     }
@@ -126,14 +151,14 @@ static LIS_INT pc_apply(LIS_INT direction,LIS_VECTOR v,LIS_VECTOR z,void *arg)
     struct border_pc *pc=arg;LIS_MATRIX A=pc->A;int i,n=A->n-1,k;long double r=v->value[0],q=v->value[n],di,g,t,x,y;
     (void)direction;
     for(i=1;i<n;i++){
-        k=A->ptr[i];di=A->value[k+1];g=A->value[A->ptr[n]+i];t=(long double)v->value[i]/di;
+        k=A->ptr[i];leaf(A,i,&di,&t);g=A->value[A->ptr[n]+i];t=(long double)v->value[i]/di;
         r-=A->value[i]*t;q-=g*t;
     }
     x=(pc->d*r-pc->b*q)/pc->det;y=(pc->a*q-pc->c*r)/pc->det;
     z->value[0]=(double)x;z->value[n]=(double)y;
     for(i=1;i<n;i++){
-        k=A->ptr[i];t=A->ptr[i+1]-k==3?A->value[k+2]:0;
-        z->value[i]=(double)(((long double)v->value[i]-A->value[k]*x-t*y)/A->value[k+1]);
+        k=A->ptr[i];leaf(A,i,&di,&t);
+        z->value[i]=(double)(((long double)v->value[i]-A->value[k]*x-t*y)/di);
     }
     for(i=0;i<=n;i++)if(!isfinite((double)z->value[i]))return LIS_BREAKDOWN;
     (*pc->applications)++;
@@ -148,8 +173,11 @@ static void fill_tangent(LIS_MATRIX A,const struct config *c,const double *z,con
     for(i=1;i<n;i++)A->value[k++]=-spring(c,i)*scale0;
     A->value[k++]=-pattern(c,0)*scale0;
     for(i=1;i<n;i++){
+        double dl=network(c)&&i>1?edge_stiffness(i-1):0,dr=network(c)&&i+1<n?edge_stiffness(i):0;
         A->value[k++]=-spring(c,i);
-        A->value[k++]=spring(c,i)+(array_model(c)?cell_tangent(c,i,z[i]):0);
+        if(dl>0)A->value[k++]=-dl;
+        A->value[k++]=spring(c,i)+(array_model(c)?cell_tangent(c,i,z[i]):0)+dl+dr;
+        if(dr>0)A->value[k++]=-dr;
         if(array_model(c))A->value[k++]=-pattern(c,i);
     }
     for(i=0;i<n;i++)A->value[k++]=factor*normal[i]/n;
@@ -170,6 +198,9 @@ static double element_certificate(const struct config *c,const double *z,double 
         if(i){v=spring(c,i)*(z[i]-z[0]);scratch[i]+=v;master-=v;}
     }
     scratch[0]+=(double)master;
+    if(network(c))for(i=1;i+1<n;i++){
+        v=edge_stiffness(i)*(z[i+1]-z[i]);scratch[i]-=v;scratch[i+1]+=v;
+    }
     for(i=0;i<n;i++)rr=fmax(rr,fabs(scratch[i]));
     return rr/fmax(1,fabs(z[n]));
 }
@@ -293,7 +324,7 @@ static LIS_INT run(const struct config *c)
         /* The analytical branch is a test oracle only, never used in
          * computing predictor/corrector updates. */
         oracle=0;min_u=max_u=z[0];
-        if(c->truss!=3){
+        if(c->truss<3){
             oracle=fabs(z[n]-load_curve(c,z[0]));
             for(i=1;i<n;i++)oracle=fmax(oracle,fabs(z[i]-z[0]));
         }
@@ -307,7 +338,7 @@ static LIS_INT run(const struct config *c)
         arc=sqrt(dot(inc,inc,c));
         if(!isfinite(oracle)||oracle>1e-8||!isfinite(arc)||arc<=0){rc=LIS_MAXITER;goto done;}
         printf("arc-length,%s,%s,%d,%.17g,%.17g,%.17g,%.17g,%.12g,%.12g,%.12g,%.12g,%.12g,%d,%d,%lld,%.12g,%.9g,%s,%lld,%lld,%.9g,%.12g,%.12g,%.17g,%.17g,%d,%d\n",
-            c->truss==3?"truss-array-imperfect":c->truss==2?"truss-array":c->truss?"shallow-truss":"softening",
+            network(c)?"truss-array-network":c->truss==3?"truss-array-imperfect":c->truss==2?"truss-array":c->truss?"shallow-truss":"softening",
             c->plane?"plane":"spherical",step,z[0],z[n],used,arc,eq,gres,oracle,projection,t[n],cor,cuts,iterations,worst,lis_wtime()-st,
             c->precon?"arrowhead":"none",w.calls,w.applications,w.pc_time,fd,element,min_u,max_u,n+1,(int)w.A->nnz);
         /* Publish only now; failed attempts leave old and orient unchanged. */
@@ -349,6 +380,7 @@ int main(int argc,char **argv)
             ++i;if(!strcmp(argv[i],"shallow-truss"))c.truss=1;
             else if(!strcmp(argv[i],"truss-array"))c.truss=2;
             else if(!strcmp(argv[i],"truss-array-imperfect"))c.truss=3;
+            else if(!strcmp(argv[i],"truss-array-network"))c.truss=4;
             else if(!strcmp(argv[i],"softening"))c.truss=0;else goto usage;
         }
         else if(!strcmp(argv[i],"--precon")){
@@ -360,13 +392,13 @@ int main(int argc,char **argv)
             else if(!strcmp(argv[i],"spherical"))c.plane=0;else goto usage;
         }else goto usage;
     }
-    if(c.min_ds>c.ds||c.ds>c.max_ds||(!array_model(&c)&&c.n>512)||(c.truss==3&&c.start_fold))goto usage;
+    if(c.min_ds>c.ds||c.ds>c.max_ds||(!array_model(&c)&&c.n>512)||(c.truss>=3&&c.start_fold))goto usage;
     if(lis_initialize(&ac,&args))return 2;
     rc=run(&c);lis_finalize();
     if(rc)fprintf(stderr,"ARC_FAILED code=%d\n",(int)rc);
     return rc==LIS_SUCCESS?0:(rc==LIS_MAXITER||rc==LIS_BREAKDOWN)?10:2;
 usage:
-    fprintf(stderr,"usage: %s arc-length [--model softening|shallow-truss|truss-array|truss-array-imperfect] [--precon none|arrowhead] [--constraint spherical|plane] [--size N] [--steps N] [--ds X] [--min-ds X] [--max-ds X] [--alpha X] [--corrector-max N] [--maxiter N] [--start-fold]\n",argv[0]);
+    fprintf(stderr,"usage: %s arc-length [--model softening|shallow-truss|truss-array|truss-array-imperfect|truss-array-network] [--precon none|arrowhead] [--constraint spherical|plane] [--size N] [--steps N] [--ds X] [--min-ds X] [--max-ds X] [--alpha X] [--corrector-max N] [--maxiter N] [--start-fold]\n",argv[0]);
     return 2;
 }
 #else

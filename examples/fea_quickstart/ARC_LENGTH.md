@@ -107,3 +107,16 @@ remain on the unscaled physical equations. Master sums use long-double
 accumulation. The array Krylov request is 5e-11 rather than 1e-12 to avoid exhausting
 iterations at floating-point stagnation; the independent linear certificate
 remains <=1e-10 and all nonlinear acceptance tolerances remain unchanged.
+
+### Non-arrowhead network
+
+`truss-array-network` adds actual nearest-neighbor springs between
+successive leaf apexes of the imperfect array. Each edge contributes
+a full symmetric local stiffness [[k,-k],[-k,k]], changing the graph
+to 7n-5 entries. The preconditioner discards these edges and their
+complete diagonal contributions; it is now an approximation rather
+than an exact factorization of the augmented operator. Tests compare
+against the identical unpreconditioned block FGMRES path, check
+finite-difference tangents and element equilibrium, and traverse both
+folds on the 8193-DOF network. The mesh remains a deliberately
+constructed guided-apex network, not an arbitrary unstructured FE model.

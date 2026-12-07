@@ -93,6 +93,9 @@ jobs:
           examples/fea_quickstart/fea_arc_length arc-length --model truss-array-imperfect --precon arrowhead --size 256 --steps 24 --ds 0.06 --max-ds 0.08 > p2-results/arc-array-imperfect.csv
           examples/fea_quickstart/fea_arc_length arc-length --model truss-array --precon arrowhead --start-fold --size 8192 --steps 4 --ds 0.04 --max-ds 0.06 > p2-results/arc-array-8193-fold.csv
           examples/fea_quickstart/fea_arc_length arc-length --model truss-array --precon arrowhead --start-fold --size 32768 --steps 4 --ds 0.04 --max-ds 0.06 > p2-results/arc-array-32769-fold.csv
+          examples/fea_quickstart/fea_arc_length arc-length --model truss-array-network --precon none --size 64 --steps 24 --ds 0.06 --max-ds 0.08 > p2-results/arc-network-none.csv
+          examples/fea_quickstart/fea_arc_length arc-length --model truss-array-network --precon arrowhead --size 64 --steps 24 --ds 0.06 --max-ds 0.08 > p2-results/arc-network-arrowhead.csv
+          examples/fea_quickstart/fea_arc_length arc-length --model truss-array-network --precon arrowhead --size 8192 --steps 24 --ds 0.06 --max-ds 0.08 > p2-results/arc-network-8193.csv
       - uses: actions/upload-artifact@v4
         if: matrix.mode == 'serial' && always()
         with:
