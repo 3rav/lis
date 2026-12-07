@@ -202,17 +202,124 @@ static inline int lis_opencl_amg_coarse_apply(lis_opencl_state *s,lis_opencl_amg
     return 1;
 }
 
+/* Upload native Star/Schur factors, preserving the original row ordering.
+ * The terminal is accepted only with a nonsingular small Schur core. */
+static inline int lis_opencl_star_setup(lis_opencl_state *s,
+    const lis_opencl_mfamg_view *v,int n)
+{
+    lis_opencl_amg *p=&s->amg;
+    int c=v->star_core,l=v->star_leaves,i,j,ok=0;
+    int *seen=NULL;
+    size_t cl;
+    cl_int err;
+    const char *policy=getenv("LIS_OPENCL_MFAMG_COARSE");
+    if(policy && strcmp(policy,"auto") && strcmp(policy,"gpu")) return 0;
+    if(c<=0 || c>64 || l<=0 || n>8192 || c>=n || l!=n-c ||
+       !v->star_core_rows || !v->star_leaf_rows || !v->star_partner ||
+       !v->star_d_inv || !v->star_d_cross || !v->star_f || !v->star_g ||
+       !v->coarse_lu || !v->coarse_pivots) return 0;
+    cl=(size_t)c*l;
+    for(i=0;i<c;++i) if(v->coarse_lu[i*c+i]==0) return 0;
+    seen=calloc((size_t)n,sizeof(int));
+    if(!seen) return 0;
+    for(i=0;i<c;++i) {
+        j=v->star_core_rows[i];
+        if(j<0 || j>=n || seen[j]++) goto done;
+    }
+    for(i=0;i<l;++i) {
+        j=v->star_leaf_rows[i];
+        if(j<0 || j>=n || seen[j]++) goto done;
+        j=v->star_partner[i];
+        if(j< -1 || j>=l || j==i || (j>=0 && v->star_partner[j]!=i) ||
+           !isfinite(v->star_d_inv[i]) || !isfinite(v->star_d_cross[i])) goto done;
+    }
+    for(size_t k=0;k<cl;++k)
+        if(!isfinite(v->star_f[k]) || !isfinite(v->star_g[k])) goto done;
+    if(!lis_opencl_amg_coarse_setup(s,v,c) || !p->coarse_kernel) goto done;
+#define STAR_UPLOAD(field,src,count,type) do { \
+    p->field=lis_opencl_const_buffer(s,(size_t)(count)*sizeof(type),v->src); \
+    if(!p->field) goto done; \
+} while(0)
+    STAR_UPLOAD(star_core_rows,star_core_rows,c,int);
+    STAR_UPLOAD(star_leaf_rows,star_leaf_rows,l,int);
+    STAR_UPLOAD(star_partner,star_partner,l,int);
+    STAR_UPLOAD(star_di,star_d_inv,l,double);
+    STAR_UPLOAD(star_dc,star_d_cross,l,double);
+    STAR_UPLOAD(star_f,star_f,cl,double);
+    STAR_UPLOAD(star_g,star_g,cl,double);
+#undef STAR_UPLOAD
+#define STAR_ALLOC(field,count) do { \
+    p->field=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,(size_t)(count)*sizeof(double),NULL,&err); \
+    if(err!=CL_SUCCESS || !p->field) goto done; \
+} while(0)
+    STAR_ALLOC(star_work,l);STAR_ALLOC(star_rhs,c);STAR_ALLOC(star_sol,c);
+#undef STAR_ALLOC
+#define STAR_KERNEL(field,name) do { \
+    p->field=s->cl.clCreateKernel(s->program,name,&err); \
+    if(err!=CL_SUCCESS || !p->field) goto done; \
+} while(0)
+    STAR_KERNEL(star_leaf,"lis_star_leaf");
+    STAR_KERNEL(star_core_rhs,"lis_star_core_rhs");
+    STAR_KERNEL(star_leaf_rhs,"lis_star_leaf_rhs");
+    STAR_KERNEL(star_scatter,"lis_star_scatter");
+    STAR_KERNEL(star_check,"lis_star_check");
+#undef STAR_KERNEL
+    p->star_core=c;p->star_leaves=l;ok=1;
+done:
+    free(seen);return ok;
+}
+
+static inline int lis_opencl_star_apply(lis_opencl_state *s,lis_opencl_amg_level *a)
+{
+    lis_opencl_amg *p=&s->amg;
+    cl_int c=p->star_core,l=p->star_leaves,n=a->n,inv=0;
+    size_t global;
+    cl_kernel k;
+    /* Distinct valid dummy input in the first leaf pass. */
+    cl_mem dummy=p->star_rhs,out=p->star_work;
+    lis_opencl_amg_level core={0};
+#define ARG(i,v) (s->cl.clSetKernelArg(k,i,sizeof(v),&(v))==CL_SUCCESS)
+#define RUN(count) (global=(size_t)(count),s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&global,NULL,0,NULL,NULL)==CL_SUCCESS)
+    k=p->star_leaf;
+    if(!ARG(0,l)||!ARG(1,inv)||!ARG(2,p->star_leaf_rows)||!ARG(3,p->star_partner)||
+       !ARG(4,p->star_di)||!ARG(5,p->star_dc)||!ARG(6,a->rhs)||!ARG(7,dummy)||
+       !ARG(8,out)||!RUN(l)) return 0;
+    k=p->star_core_rhs;
+    if(!ARG(0,c)||!ARG(1,l)||!ARG(2,p->star_core_rows)||!ARG(3,p->star_f)||
+       !ARG(4,a->rhs)||!ARG(5,p->star_work)||!ARG(6,p->star_rhs)||!RUN(c)) return 0;
+    core.n=c;core.rhs=p->star_rhs;core.x=p->star_sol;
+    if(!lis_opencl_amg_coarse_apply(s,&core)) return 0;
+    k=p->star_leaf_rhs;
+    if(!ARG(0,l)||!ARG(1,c)||!ARG(2,p->star_leaf_rows)||!ARG(3,p->star_g)||
+       !ARG(4,a->rhs)||!ARG(5,p->star_sol)||!ARG(6,p->star_work)||!RUN(l)) return 0;
+    inv=1;k=p->star_leaf;
+    if(!ARG(1,inv)||!ARG(7,p->star_work)||!ARG(8,a->x)||!RUN(l)) return 0;
+    k=p->star_scatter;
+    if(!ARG(0,c)||!ARG(1,p->star_core_rows)||!ARG(2,p->star_sol)||!ARG(3,a->x)||!RUN(c)) return 0;
+    k=p->star_check;
+    if(!ARG(0,n)||!ARG(1,a->ptr)||!ARG(2,a->idx)||!ARG(3,a->val)||
+       !ARG(4,a->rhs)||!ARG(5,a->x)||!ARG(6,p->coarse_failed)||!RUN(n)) return 0;
+#undef ARG
+#undef RUN
+    ++p->star_calls;return 1;
+}
+
 static inline int lis_opencl_amg_setup(lis_opencl_state *s,
                                       const lis_opencl_mfamg_view *v)
 {
     lis_opencl_amg *p=&s->amg;
     cl_int err;
-    int i,k,ok=0;
+    int i,k,ok=0,terminal;
     size_t bytes;
+    const char *policy=getenv("LIS_OPENCL_MFAMG_COARSE");
     if(!v || v->nlevels<2 || v->nlevels>LIS_OPENCL_MFAMG_MAX_LEVELS ||
        v->smooth_steps<1 || v->smooth_steps>3 || p->ready ||
+       v->sparse_passes<0 || v->sparse_passes>32 ||
+       (v->sparse_passes && v->star_core) ||
+       (policy && strcmp(policy,"auto") && strcmp(policy,"gpu") && strcmp(policy,"cpu")) ||
+       ((v->sparse_passes || v->star_core) && policy && !strcmp(policy,"cpu")) ||
        !lis_opencl_state_init(s)) return 0;
-    p->nlevels=v->nlevels; p->smooth_steps=v->smooth_steps;
+    p->nlevels=v->nlevels; p->smooth_steps=v->smooth_steps;p->sparse_passes=v->sparse_passes;
     p->coarse=v->coarse; p->context=v->context;
     p->smooth=s->cl.clCreateKernel(s->program,"lis_amg_smooth",&err);
     if(err!=CL_SUCCESS || !p->smooth) goto done;
@@ -233,16 +340,17 @@ static inline int lis_opencl_amg_setup(lis_opencl_state *s,
             l->x=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
             if(err!=CL_SUCCESS || !l->x) goto done;
         }
-        if(k==v->nlevels-1) {
+        terminal=k==v->nlevels-1;
+        if(terminal && !v->sparse_passes && !v->star_core) {
             if(!lis_opencl_amg_coarse_setup(s,v,a->n)) goto done;
             break;
         }
-        if(a->nc<=0 || a->nc>=a->n || a->nc!=v->level[k+1].n ||
+        if((!terminal && (a->nc<=0 || a->nc>=a->n || a->nc!=v->level[k+1].n)) ||
            a->nnz<=0 || (size_t)a->nnz>(size_t)-1/sizeof(double) ||
            (size_t)a->nnz>(size_t)-1/sizeof(int) ||
-           !a->ptr || !a->idx || !a->val || (!a->diagonal && !a->diagonal_half) ||
-           !a->aggregate || (!a->prolong && !a->prolong_half) ||
-           !isfinite(a->omega) || a->ptr[0]!=0 ||
+           !a->ptr || !a->idx || !a->val ||
+           ((!terminal || !v->star_core) && ((!a->diagonal && !a->diagonal_half) || !isfinite(a->omega))) ||
+           (!terminal && (!a->aggregate || (!a->prolong && !a->prolong_half))) || a->ptr[0]!=0 ||
            a->ptr[a->n]!=a->nnz) goto done;
         l->nc=a->nc;l->omega=a->omega;
         for(i=0;i<a->n;++i)
@@ -252,8 +360,22 @@ static inline int lis_opencl_amg_setup(lis_opencl_state *s,
         l->ptr=lis_opencl_const_buffer(s,((size_t)a->n+1)*sizeof(int),a->ptr);
         l->idx=lis_opencl_const_buffer(s,(size_t)a->nnz*sizeof(int),a->idx);
         l->val=lis_opencl_const_buffer(s,(size_t)a->nnz*sizeof(double),a->val);
-        if(!l->ptr || !l->idx || !l->val || !lis_opencl_amg_transfer_setup(s,l,a) ||
-           !lis_opencl_amg_block_setup(s,l,a)) goto done;
+        if(!l->ptr || !l->idx || !l->val) goto done;
+        if(terminal && v->star_core) {
+            if(!lis_opencl_star_setup(s,v,a->n)) goto done;
+            break;
+        }
+        if(terminal) {
+            size_t ds=a->diagonal_half?sizeof(uint16_t):sizeof(double);
+            for(i=0;i<a->n;++i) {
+                double d=a->diagonal_half?lis_opencl_half_value(a->diagonal_half[i]):a->diagonal[i];
+                if(!isfinite(d) || d==0) goto done;
+            }
+            l->diag_packed=!!a->diagonal_half;l->coeff_bytes=(size_t)a->n*ds;
+            l->diag=lis_opencl_const_buffer(s,l->coeff_bytes,a->diagonal_half?(const void *)a->diagonal_half:(const void *)a->diagonal);
+            if(!l->diag) goto done;
+        } else if(!lis_opencl_amg_transfer_setup(s,l,a)) goto done;
+        if(!lis_opencl_amg_block_setup(s,l,a)) goto done;
         if(l->block_size && !p->block) {
             p->block=s->cl.clCreateKernel(s->program,"lis_amg_block",&err);
             if(err!=CL_SUCCESS || !p->block) goto done;
@@ -346,7 +468,14 @@ static inline int lis_opencl_amg_apply(lis_opencl_state *s,int n,cl_mem input,cl
            s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&global,NULL,0,NULL,NULL)!=CL_SUCCESS)
             return 0;
     }
-    if(!lis_opencl_amg_coarse_apply(s,&p->level[p->nlevels-1])) return 0;
+    l=&p->level[p->nlevels-1];
+    if(p->star_core) {
+        if(!lis_opencl_star_apply(s,l)) return 0;
+    } else if(p->sparse_passes) {
+        for(j=0;j<p->sparse_passes;++j)
+            if(!lis_opencl_amg_smooth(s,l,l->rhs,l->x,j==0)) return 0;
+        ++p->sparse_calls;
+    } else if(!lis_opencl_amg_coarse_apply(s,l)) return 0;
     for(i=p->nlevels-2;i>=0;--i) {
         l=&p->level[i];next=&p->level[i+1];
         b=i?l->rhs:input;x=i?l->x:output;
