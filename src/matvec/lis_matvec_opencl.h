@@ -542,6 +542,29 @@ static int lis_opencl_device_ordinal(long *ordinal)
     return !errno && !*end && *ordinal>=0;
 }
 
+/* Buffer uploads copy native scalar/index bytes. Reject unsupported host
+ * layouts and devices of opposite endianness instead of silently
+ * interpreting CSR indices or packed factors incorrectly. */
+static inline int lis_opencl_host_layout(cl_bool *little)
+{
+    uint32_t marker=UINT32_C(0x01020304);
+    uint64_t bits=0;
+    double one=1.0;
+    unsigned char bytes[4];
+    if(CHAR_BIT!=8 || sizeof(int)!=sizeof(cl_int) || sizeof(int)!=4 ||
+       sizeof(double)!=sizeof(cl_double) || sizeof(double)!=8 ||
+       FLT_RADIX!=2 || DBL_MANT_DIG!=53 || DBL_MAX_EXP!=1024) return 0;
+    memcpy(bytes,&marker,sizeof(bytes));
+    memcpy(&bits,&one,sizeof(bits));
+    if(bits!=UINT64_C(0x3ff0000000000000)) return 0;
+    if(bytes[0]==4 && bytes[1]==3 && bytes[2]==2 && bytes[3]==1)
+        *little=CL_TRUE;
+    else if(bytes[0]==1 && bytes[1]==2 && bytes[2]==3 && bytes[3]==4)
+        *little=CL_FALSE;
+    else return 0;
+    return 1;
+}
+
 static lis_opencl_device lis_opencl_select_gpu_ordinal(const lis_cl_api *cl,long requested)
 {
     cl_uint np = 0, nd = 0, i, j;
@@ -556,10 +579,10 @@ static lis_opencl_device lis_opencl_select_gpu_ordinal(const lis_cl_api *cl,long
     const cl_device_type device_type = CL_DEVICE_TYPE_GPU;
 #endif
     cl_device_fp_config fp64;
-    cl_bool available, compiler;
+    cl_bool available, compiler, host_little, device_little;
     int minimum = lis_opencl_minimum(), api, language;
     long ordinal, seen=0;
-    if (!cl->handle) return selected;
+    if (!cl->handle || !lis_opencl_host_layout(&host_little)) return selected;
     ordinal=requested;
     if (requested==-2 && !lis_opencl_device_ordinal(&ordinal)) {
         if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: invalid device selection\n");
@@ -599,7 +622,10 @@ static lis_opencl_device lis_opencl_select_gpu_ordinal(const lis_cl_api *cl,long
                                     sizeof(compiler), &compiler, NULL) != CL_SUCCESS ||
                     !compiler ||
                     cl->clGetDeviceInfo(devices[j], CL_DEVICE_DOUBLE_FP_CONFIG,
-                                    sizeof(fp64), &fp64, NULL) != CL_SUCCESS || !fp64)
+                                    sizeof(fp64), &fp64, NULL) != CL_SUCCESS || !fp64 ||
+                    cl->clGetDeviceInfo(devices[j], CL_DEVICE_ENDIAN_LITTLE,
+                                    sizeof(device_little), &device_little, NULL) != CL_SUCCESS ||
+                    device_little!=host_little)
                     continue;
                 api = lis_opencl_api_version(cl, devices[j]);
                 if (api < minimum) continue;
