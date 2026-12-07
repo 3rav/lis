@@ -95,6 +95,9 @@ static void lis_opencl_report_spmv(const lis_opencl_state *state)
     if(lis_opencl_verbose() && (state->amg.coarse_gpu_calls || state->amg.coarse_cpu_calls))
         fprintf(stderr,"LIS OpenCL: MFAMG coarse launches gpu=%zu cpu=%zu\n",
             state->amg.coarse_gpu_calls,state->amg.coarse_cpu_calls);
+    if(lis_opencl_verbose() && (state->amg.star_calls || state->amg.sparse_calls))
+        fprintf(stderr,"LIS OpenCL: MFAMG terminal star=%zu sparse=%zu\n",
+            state->amg.star_calls,state->amg.sparse_calls);
 }
 
 void lis_opencl_solve_end(void *token)
