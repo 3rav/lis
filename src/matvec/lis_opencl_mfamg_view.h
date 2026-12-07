@@ -1,0 +1,21 @@
+/* Internal borrowed view of the native MFAMG hierarchy.
+ * No OpenCL declarations or public ABI exposure. The caller copies data
+ * into device buffers within a solve; views must not survive that solve.
+ */
+#ifndef LIS_OPENCL_MFAMG_VIEW_H
+#define LIS_OPENCL_MFAMG_VIEW_H
+#define LIS_OPENCL_MFAMG_MAX_LEVELS 32
+typedef struct {
+    int n, nnz, nc;
+    const int *ptr, *idx, *aggregate;
+    const double *val, *diagonal, *prolong;
+    double omega;
+} lis_opencl_mfamg_level_view;
+typedef int (*lis_opencl_mfamg_coarse_fn)(void *,const double *,double *);
+typedef struct {
+    int nlevels, smooth_steps;
+    lis_opencl_mfamg_level_view level[LIS_OPENCL_MFAMG_MAX_LEVELS];
+    void *context;
+    lis_opencl_mfamg_coarse_fn coarse;
+} lis_opencl_mfamg_view;
+#endif
