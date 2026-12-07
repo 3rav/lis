@@ -21,6 +21,7 @@
 #include <stdio.h>
 #include <math.h>
 #include <limits.h>
+#include <errno.h>
 #include "lis_opencl_loader.h"
 
 static const char lis_opencl_csr_source[] =
@@ -218,6 +219,25 @@ static unsigned lis_opencl_languages(const lis_cl_api *cl, cl_device_id device, 
     return mask;
 }
 
+/* Explicit ordinal among compatible devices in ICD enumeration order.
+ * No MPI calls or collectives: ranks can set this independently. */
+static int lis_opencl_device_ordinal(long *ordinal)
+{
+    const char *v=getenv("LIS_OPENCL_DEVICE");
+    char *end;
+    *ordinal=-1;
+    if(!v || !strcmp(v,"auto")) return 1;
+    if(!strcmp(v,"local-rank")) {
+        v=getenv("OMPI_COMM_WORLD_LOCAL_RANK");
+        if(!v) v=getenv("MPI_LOCALRANKID");
+        if(!v) v=getenv("SLURM_LOCALID");
+    }
+    if(!v || *v<'0' || *v>'9') return 0;
+    errno=0;
+    *ordinal=strtol(v,&end,10);
+    return !errno && !*end && *ordinal>=0;
+}
+
 static lis_opencl_device lis_opencl_select_gpu(const lis_cl_api *cl)
 {
     cl_uint np = 0, nd = 0, i, j;
@@ -234,7 +254,12 @@ static lis_opencl_device lis_opencl_select_gpu(const lis_cl_api *cl)
     cl_device_fp_config fp64;
     cl_bool available, compiler;
     int minimum = lis_opencl_minimum(), api, language;
+    long ordinal, seen=0;
     if (!cl->handle) return selected;
+    if (!lis_opencl_device_ordinal(&ordinal)) {
+        if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: invalid device selection\\n");
+        return selected;
+    }
     if (!minimum) {
         if (lis_opencl_verbose())
             fprintf(stderr, "LIS OpenCL: invalid LIS_OPENCL_MIN_VERSION\n");
@@ -276,6 +301,18 @@ static lis_opencl_device lis_opencl_select_gpu(const lis_cl_api *cl)
                 language = lis_opencl_choose_language(
                     lis_opencl_languages(cl, devices[j], api), minimum);
                 if (!language) continue;
+                if (ordinal>=0) {
+                    if (seen==ordinal) {
+                        selected.device=devices[j];
+                        selected.api_version=api;
+                        selected.c_version=language;
+                        free(devices);
+                        devices=NULL;
+                        goto done;
+                    }
+                    if(seen<LONG_MAX) ++seen;
+                    continue;
+                }
                 if (language > selected.c_version ||
                     (language == selected.c_version && api > selected.api_version)) {
                     selected.device = devices[j];
