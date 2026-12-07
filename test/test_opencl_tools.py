@@ -17,6 +17,7 @@ def load(name):
 spv = load("build_opencl_spirv")
 ccx = load("calculix_matrixstorage_to_mtx")
 bench = load("benchmark_opencl")
+qualify = load("qualify_opencl")
 
 
 class OfflineTools(unittest.TestCase):
@@ -41,6 +42,16 @@ class OfflineTools(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     ccx.convert(src, dst)
                 self.assertEqual(dst.read_bytes(), original)
+
+    def test_hardware_device_diagnostics(self):
+        gpu = "LIS OpenCL: device type=GPU vendor=test name=GPU driver=test\n"
+        cpu = "LIS OpenCL: device type=CPU vendor=test name=CPU driver=test\n"
+        self.assertTrue(qualify.gpu_only(gpu))
+        self.assertTrue(qualify.gpu_only(gpu + gpu))
+        self.assertFalse(qualify.gpu_only(""))
+        self.assertFalse(qualify.gpu_only(cpu))
+        self.assertFalse(qualify.gpu_only(gpu + cpu))
+        self.assertFalse(qualify.gpu_only("prefix " + gpu))
 
     def test_benchmark(self):
         header = "requested,solver,precon,rows,nnz,status,iterations,relative_residual,independent_relative_residual,wall_s\n"
