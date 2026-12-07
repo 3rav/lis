@@ -14,8 +14,9 @@ typedef struct {
     const int *si,*ri;
     double *send,*recv;
     cl_mem si_dev,ri_dev,send_dev,recv_dev;
-    cl_kernel gather,scatter;
-    size_t exchanges;
+    cl_kernel gather,scatter,split;
+    int overlap;
+    size_t exchanges,overlapped;
 } lis_opencl_halo;
 
 static int lis_opencl_mpi_vote(MPI_Comm comm,int local)
@@ -28,6 +29,7 @@ static void lis_opencl_halo_destroy(lis_opencl_state *s,lis_opencl_halo *h)
 {
     if(h->gather) s->cl.clReleaseKernel(h->gather);
     if(h->scatter) s->cl.clReleaseKernel(h->scatter);
+    if(h->split) s->cl.clReleaseKernel(h->split);
     if(h->si_dev) s->cl.clReleaseMemObject(h->si_dev);
     if(h->ri_dev) s->cl.clReleaseMemObject(h->ri_dev);
     if(h->send_dev) s->cl.clReleaseMemObject(h->send_dev);
@@ -98,6 +100,40 @@ static int lis_opencl_halo_setup(lis_opencl_state *s,lis_opencl_halo *h,LIS_MATR
     return 1;
 }
 
+/* Enable overlap only if every rank requests it and can create the
+ * split kernel. An optional optimization failure retains blocking halo. */
+static int lis_opencl_halo_overlap_setup(lis_opencl_state *s,lis_opencl_halo *h)
+{
+    int local=0,all=0;
+#if MPI_VERSION >= 3
+    const char *opt=getenv("LIS_OPENCL_MPI_OVERLAP");
+    cl_int err;
+    if(opt && !strcmp(opt,"1") && s->cl.clFlush) {
+        h->split=s->cl.clCreateKernel(s->program,"lis_halo_spmv",&err);
+        local=err==CL_SUCCESS && h->split;
+    }
+#endif
+    if(MPI_Allreduce(&local,&all,1,MPI_INT,MPI_MIN,h->comm)!=MPI_SUCCESS) return 0;
+    h->overlap=all;
+    return 1;
+}
+
+static int lis_opencl_halo_split(lis_opencl_state *s,lis_opencl_halo *h,int remote,cl_mem x,cl_mem y)
+{
+    cl_int n=h->n,owned=h->n,mode=remote;
+    cl_kernel k=h->split;
+    size_t global=(size_t)n;
+    int i;
+    if(s->cl.clSetKernelArg(k,0,sizeof(n),&n)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,1,sizeof(owned),&owned)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,2,sizeof(mode),&mode)!=CL_SUCCESS) return 0;
+    for(i=0;i<3;++i)
+        if(s->cl.clSetKernelArg(k,3+i,sizeof(cl_mem),&s->buffers[i])!=CL_SUCCESS) return 0;
+    return s->cl.clSetKernelArg(k,6,sizeof(x),&x)==CL_SUCCESS &&
+        s->cl.clSetKernelArg(k,7,sizeof(y),&y)==CL_SUCCESS &&
+        s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&global,NULL,0,NULL,NULL)==CL_SUCCESS;
+}
+
 static int lis_opencl_halo_kernel(lis_opencl_state *s,cl_kernel k,int n,
     cl_mem map,cl_mem x,cl_mem y)
 {
@@ -124,13 +160,26 @@ static int lis_opencl_mpi_spmv(lis_opencl_state *s,lis_opencl_halo *h,cl_mem x,c
     if(h->ns) ok=lis_opencl_halo_kernel(s,h->gather,h->ns,h->si_dev,x,h->send_dev) &&
         s->cl.clEnqueueReadBuffer(s->queue,h->send_dev,CL_TRUE,0,
           (size_t)h->ns*sizeof(double),h->send,0,NULL,NULL)==CL_SUCCESS;
-    if(!lis_opencl_mpi_vote(h->comm,ok) || !lis_opencl_halo_exchange(h)) return 0;
+    if(!lis_opencl_mpi_vote(h->comm,ok)) return 0;
+#if MPI_VERSION >= 3
+    if(h->overlap) {
+        MPI_Request request;
+        if(MPI_Ialltoallv(h->send,h->sc,h->sd,MPI_DOUBLE,h->recv,h->rc,h->rd,MPI_DOUBLE,
+                          h->comm,&request)!=MPI_SUCCESS) return 0;
+        ok=lis_opencl_halo_split(s,h,0,x,y) && s->cl.clFlush(s->queue)==CL_SUCCESS;
+        /* Complete the request even when the local device submission failed. */
+        if(MPI_Wait(&request,MPI_STATUS_IGNORE)!=MPI_SUCCESS) ok=0;
+        if(!lis_opencl_mpi_vote(h->comm,ok)) return 0;
+    } else
+#endif
+    if(!lis_opencl_halo_exchange(h)) return 0;
     if(h->nr) ok=s->cl.clEnqueueWriteBuffer(s->queue,h->recv_dev,CL_TRUE,0,
         (size_t)h->nr*sizeof(double),h->recv,0,NULL,NULL)==CL_SUCCESS &&
         lis_opencl_halo_kernel(s,h->scatter,h->nr,h->ri_dev,h->recv_dev,x);
-    ok=ok && lis_opencl_spmv_device(s,h->n,x,y);
+    ok=ok && (h->overlap?lis_opencl_halo_split(s,h,1,x,y):lis_opencl_spmv_device(s,h->n,x,y));
     if(!lis_opencl_mpi_vote(h->comm,ok)) return 0;
     ++h->exchanges;
+    if(h->overlap) ++h->overlapped;
     return 1;
 }
 
@@ -217,7 +266,7 @@ static int lis_opencl_mpi_krylov_trial(lis_opencl_state *s,LIS_SOLVER solver,LIS
     /* Verify cross-rank message counts before using Alltoallv. */
     ok=MPI_Alltoall(h.sc,1,MPI_INT,h.check,1,MPI_INT,h.comm)==MPI_SUCCESS;
     for(i=0;ok && i<h.size;++i) if(h.check[i]!=h.rc[i]) ok=0;
-    if(!lis_opencl_mpi_vote(h.comm,ok)) goto done;
+    if(!lis_opencl_mpi_vote(h.comm,ok) || !lis_opencl_halo_overlap_setup(s,&h)) goto done;
 
     if(method && !lis_opencl_mpi_vote(h.comm,lis_opencl_vec_copy(s,n,v[R],v[SHADOW]))) goto done;
     for(iter=1;iter<=maxiter;++iter) {
@@ -297,8 +346,8 @@ static int lis_opencl_mpi_krylov_trial(lis_opencl_state *s,LIS_SOLVER solver,LIS
     memcpy(solver->x->value,candidate,bytes);
     *iterations=iter;*residual=norm*bnrm;accepted=1;
     if(lis_opencl_verbose())
-        fprintf(stderr,"LIS OpenCL: MPI resident %s certified rank=%d iterations=%d halo=%zu exports=%d imports=%d\n",
-            method?"BiCGSTAB":"CG",(int)A->my_rank,iter,h.exchanges,h.ns,h.nr);
+        fprintf(stderr,"LIS OpenCL: MPI resident %s certified rank=%d iterations=%d halo=%zu exports=%d imports=%d overlap=%zu\n",
+            method?"BiCGSTAB":"CG",(int)A->my_rank,iter,h.exchanges,h.ns,h.nr,h.overlapped);
 done:
     if(s->queue) s->cl.clFinish(s->queue);
     lis_opencl_halo_destroy(s,&h);
@@ -384,7 +433,7 @@ static int lis_opencl_mpi_gmres_trial(lis_opencl_state *s,LIS_SOLVER solver,LIS_
     if(!lis_opencl_mpi_vote(h.comm,ok)) goto done;
     ok=MPI_Alltoall(h.sc,1,MPI_INT,h.check,1,MPI_INT,h.comm)==MPI_SUCCESS;
     for(i=0;ok && i<h.size;++i) if(h.check[i]!=h.rc[i]) ok=0;
-    if(!lis_opencl_mpi_vote(h.comm,ok)) goto done;
+    if(!lis_opencl_mpi_vote(h.comm,ok) || !lis_opencl_halo_overlap_setup(s,&h)) goto done;
     while(iter<maxiter) {
         ok=lis_opencl_vec_nrm2(s,n,v[0],&local);
         if(!lis_opencl_mpi_norm(h.comm,ok,local,&norm) || !isfinite(norm*bnrm)) goto done;
@@ -466,8 +515,8 @@ certify:
     memcpy(solver->x->value,candidate,bytes);
     *iterations=iter;*residual=norm*bnrm;accepted=1;
     if(lis_opencl_verbose())
-        fprintf(stderr,"LIS OpenCL: MPI resident %s certified rank=%d iterations=%d halo=%zu exports=%d imports=%d\n",
-            method==3?"FGMRES":"GMRES",(int)A->my_rank,iter,h.exchanges,h.ns,h.nr);
+        fprintf(stderr,"LIS OpenCL: MPI resident %s certified rank=%d iterations=%d halo=%zu exports=%d imports=%d overlap=%zu\n",
+            method==3?"FGMRES":"GMRES",(int)A->my_rank,iter,h.exchanges,h.ns,h.nr,h.overlapped);
 done:
     if(s->queue) s->cl.clFinish(s->queue);
     lis_opencl_halo_destroy(s,&h);
