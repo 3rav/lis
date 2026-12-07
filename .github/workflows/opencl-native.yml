@@ -3,6 +3,11 @@ on:
   push:
     branches: [feature/opencl-gpu-develop]
   workflow_dispatch:
+    inputs:
+      build_spirv:
+        description: Build and validate optional offline SPIR-V module
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -222,3 +227,23 @@ jobs:
           cat /tmp/mpi-krylov-fail.log
           test "$(grep -c 'collective CPU fallback' /tmp/mpi-krylov-fail.log)" = 12
           if grep -q 'MPI resident .* certified' /tmp/mpi-krylov-fail.log; then exit 1; fi
+
+  spirv-offline:
+    if: github.event_name == 'workflow_dispatch' && inputs.build_spirv
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install optional matched offline toolchain (CI only)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-18 llvm-spirv-18 spirv-tools pocl-opencl-icd
+      - name: Generate and validate SPIR-V 1.0 from the exact current kernel source
+        run: |
+          python3 tools/build_opencl_spirv.py /tmp/lis.lisspv --clang clang-18 --translator llvm-spirv-18
+          python3 test/test_opencl_tools.py
+      - name: Test generated module selection or source fallback
+        run: |
+          cc -std=c11 -O2 -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/opencl-csr
+          LIS_OPENCL_SPIRV=/tmp/lis.lisspv LIS_OPENCL_VERBOSE=1 /tmp/opencl-csr > /tmp/spirv.log 2>&1 || { cat /tmp/spirv.log; exit 1; }
+          cat /tmp/spirv.log
+          grep -E 'trusted offline SPIR-V module selected|SPIR-V unavailable or rejected; building source' /tmp/spirv.log
