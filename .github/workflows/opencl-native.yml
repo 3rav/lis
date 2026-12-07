@@ -25,6 +25,7 @@ jobs:
           if readelf -d /tmp/opencl-csr /tmp/opencl-cg | grep -i 'NEEDED.*OpenCL'; then exit 1; fi
           cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/bench_opencl_native.c src/.libs/liblis.a -ldl -lm -o /tmp/opencl-bench
           /tmp/opencl-csr --policy-only
+          python3 test/test_opencl_tools.py
           OMP_NUM_THREADS=1 LIS_OPENCL=0 /tmp/opencl-cg
           mkdir -p /tmp/lis-empty-icd
           export OCL_ICD_VENDORS=/tmp/lis-empty-icd
@@ -117,6 +118,25 @@ jobs:
           test "$(grep -c 'resident .* certified' /tmp/opencl-ilu-command.log)" = 23
           grep -E 'ILU command buffer records=[0-9]+ replays=[0-9]+ kernels=[0-9]+ fallback=[0-9]+ busy=[0-9]+' /tmp/opencl-ilu-command.log
 
+      - name: Check optional SPIR-V rejection and CalculiX export benchmark
+        env:
+          LIS_OPENCL: "1"
+          LIS_OPENCL_CG: "1"
+          LIS_OPENCL_BICGSTAB: "1"
+          LIS_OPENCL_GMRES: "1"
+          LIS_OPENCL_VERBOSE: "1"
+          OMP_NUM_THREADS: "1"
+        run: |
+          printf 'invalid module' >/tmp/bad.lisspv
+          LIS_OPENCL_SPIRV=/tmp/bad.lisspv /tmp/opencl-cg > /tmp/il-fallback.log 2>&1 || { cat /tmp/il-fallback.log; exit 1; }
+          cat /tmp/il-fallback.log
+          test "$(grep -c 'resident .* certified' /tmp/il-fallback.log)" = 23
+          grep -q 'SPIR-V unavailable or rejected; building source' /tmp/il-fallback.log
+          cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/bench_opencl_native.c src/.libs/liblis.a -ldl -lm -o /tmp/opencl-bench
+          printf '1 1 4\n1 2 -1\n2 2 3\n2 3 -2\n3 3 5\n' >/tmp/model.sti
+          python3 tools/calculix_matrixstorage_to_mtx.py /tmp/model.sti /tmp/K.mtx
+          python3 tools/benchmark_opencl.py /tmp/opencl-bench /tmp/K.mtx known --repeats 2 --out /tmp/ccx-benchmark
+          python3 test/test_opencl_tools.py
   cpu-only:
     runs-on: ubuntu-latest
     steps:
