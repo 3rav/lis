@@ -27,7 +27,7 @@ jobs:
           OMP_NUM_THREADS=2 LIS_OPENCL=0 /tmp/opencl-cg
           mkdir -p /tmp/lis-empty-icd
           export OCL_ICD_VENDORS=/tmp/lis-empty-icd
-          export LIS_OPENCL=1 LIS_OPENCL_CG=1 LIS_OPENCL_BICGSTAB=1 OMP_NUM_THREADS=2
+          export LIS_OPENCL=1 LIS_OPENCL_CG=1 LIS_OPENCL_BICGSTAB=1 LIS_OPENCL_GMRES=1 OMP_NUM_THREADS=2
           rc=0; /tmp/opencl-csr || rc=$?
           test "$rc" = 77
           /tmp/opencl-cg
@@ -46,11 +46,12 @@ jobs:
           make -C src -j2
           cc -std=c11 -O2 -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/opencl-csr
           cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/test_opencl_cg.c src/.libs/liblis.a -ldl -lm -o /tmp/opencl-cg
-      - name: Require actual kernel execution and all four resident solves
+      - name: Require actual kernel execution and all eight resident solves
         env:
           LIS_OPENCL: "1"
           LIS_OPENCL_CG: "1"
           LIS_OPENCL_BICGSTAB: "1"
+          LIS_OPENCL_GMRES: "1"
           LIS_OPENCL_MIN_VERSION: auto
           LIS_OPENCL_VERBOSE: "1"
           OMP_NUM_THREADS: "2"
@@ -60,3 +61,5 @@ jobs:
           cat /tmp/opencl-cg.log
           test "$(grep -c 'resident CG certified' /tmp/opencl-cg.log)" = 2
           test "$(grep -c 'resident BiCGSTAB certified' /tmp/opencl-cg.log)" = 2
+          test "$(grep -c 'resident GMRES certified' /tmp/opencl-cg.log)" = 2
+          test "$(grep -c 'resident FGMRES certified' /tmp/opencl-cg.log)" = 2
