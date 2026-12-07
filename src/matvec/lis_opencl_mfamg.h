@@ -186,16 +186,7 @@ static inline cl_int lis_opencl_amg_enqueue(lis_opencl_state *s,cl_kernel k,
  * Never submit the same non-simultaneous command buffer while pending. */
 static inline int lis_opencl_amg_event(lis_opencl_state *s,int wait)
 {
-    lis_opencl_amg *p=&s->amg;
-    cl_int status;
-    if(!p->cmd_event) return 1;
-    if(wait && s->cl.clWaitForEvents(1,&p->cmd_event)!=CL_SUCCESS) return 0;
-    if(s->cl.clGetEventInfo(p->cmd_event,CL_EVENT_COMMAND_EXECUTION_STATUS,
-                           sizeof(status),&status,NULL)!=CL_SUCCESS || status<0) return 0;
-    if(status!=CL_COMPLETE) return wait?0:2;
-    if(s->cl.clReleaseEvent(p->cmd_event)!=CL_SUCCESS) return 0;
-    p->cmd_event=NULL;
-    return 1;
+    return lis_cl_command_event(&s->cl,&s->amg.cmd_event,wait);
 }
 
 static inline int lis_opencl_amg_coarse_ok(lis_opencl_state *s)
