@@ -57,12 +57,18 @@
     !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
 #define LIS_OPENCL_CSR_ENABLED
 #include "lis_matvec_opencl.h"
+#ifndef USE_MPI
+#include "lis_opencl_multigpu.h"
+#endif
 
 /* A solve owns one thread-local scope; nested solves restore their parent.
  * No global cache, public LIS ABI change, or borrowed matrix pointer.
  */
 typedef struct lis_opencl_scope {
     lis_opencl_state state;
+#ifndef USE_MPI
+    lis_opencl_multi multi;
+#endif
     int cpu_only_spmv;
     struct lis_opencl_scope *previous;
 } lis_opencl_scope;
@@ -123,6 +129,9 @@ void lis_opencl_solve_end(void *token)
     lis_opencl_current_scope = scope->previous;
     lis_opencl_report_spmv(&scope->state);
     lis_opencl_state_destroy(&scope->state);
+#ifndef USE_MPI
+    lis_opencl_multi_destroy(&scope->multi);
+#endif
     free(scope);
 }
 
@@ -134,7 +143,7 @@ static int lis_opencl_krylov_requested(int method)
 {
     const char *enabled = getenv(method == 0 ? "LIS_OPENCL_CG" :
         method == 1 ? "LIS_OPENCL_BICGSTAB" : "LIS_OPENCL_GMRES");
-    return lis_opencl_requested() && enabled && !strcmp(enabled,"1");
+    return lis_opencl_requested() && !getenv("LIS_OPENCL_DEVICES") && enabled && !strcmp(enabled,"1");
 }
 
 /* Keep native initial/final certification and rejected trials on CPU. */
@@ -340,6 +349,19 @@ static int lis_opencl_dispatch_csr(LIS_MATRIX A, const LIS_SCALAR *x,
     /* A failed scope allocation must not start a new device during a CG trial. */
     if (!lis_opencl_current_scope && (lis_opencl_mpi_requested(0) || lis_opencl_mpi_requested(1) || lis_opencl_mpi_requested(2))) return 0;
 #endif
+    #ifndef USE_MPI
+    {
+        const char *devices=getenv("LIS_OPENCL_DEVICES");
+        if(devices) {
+            lis_opencl_multi temp={0};
+            lis_opencl_multi *multi=lis_opencl_current_scope?&lis_opencl_current_scope->multi:&temp;
+            if(A->np!=A->n) return 0;
+            ok=lis_opencl_multi_spmv(multi,A->n,A->nnz,A->ptr,A->index,A->value,x,y,devices);
+            if(!lis_opencl_current_scope) lis_opencl_multi_destroy(&temp);
+            return ok;
+        }
+    }
+    #endif
     state = lis_opencl_current_scope ? &lis_opencl_current_scope->state : &temporary;
     ok = lis_opencl_csr_spmv_local(state, A->n, A->np, A->nnz, A->ptr,
                                      A->index, A->value, x, y);
