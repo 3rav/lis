@@ -26,3 +26,4 @@ can be required with `--require-device`. The test-only build flag
 PoCL and its loader are installed in the hosted CI runtime test only,
 not by LIS or its build system.
 
+The scalar backend may retain one idle context and compiled program between solves; mutable buffers, kernels and queues are never shared. The idle entry is cleared by `lis_finalize()`.

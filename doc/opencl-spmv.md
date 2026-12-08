@@ -7,9 +7,14 @@ inside a solve. Default CPU builds remain unchanged. MPI and OpenCL cannot be en
 No external numerical libraries, installed SDK or OpenCL link dependency
 are added. A system GPU OpenCL runtime is needed only for actual offload.
 
-Each solve owns its context, queue and buffers. Exact byte comparisons
-invalidate cached CSR arrays after in-place mutations; input vectors are
-uploaded for every call. Invalid CSR or unavailable resources reject
+Each solve exclusively owns its queue, kernels and buffers. A bounded idle
+cache retains one successfully used context, program and loader handle
+across solves, keyed by runtime, selected device and language version.
+`LIS_OPENCL_CONTEXT_CACHE=0` disables reuse; `lis_finalize()` releases the
+idle entry after all solves have stopped. Exact byte comparisons invalidate
+cached CSR arrays after in-place mutations; unchanged structural arrays
+need not be validated again when their dimensions match. Input vectors
+are uploaded for every call. Invalid CSR or unavailable resources reject
 offload. The output is copied back only after successful blocking read and a completed kernel event. A runtime failure disables offload for the remainder of the solve; verbose diagnostics preserve successful launch and upload counts.
 Nested scope failures suspend offload rather than borrowing a parent scope.
 
