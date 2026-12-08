@@ -12,3 +12,14 @@ This follow-up addresses the static audit of the optimization branch through cbe
 - A10/A11: shared GMRES restart limit and distinct internal ILU chunk name; existing environment variable names remain compatible.
 
 Host compilation, kernel syntax checks, CPU emulation and mock tests are not physical GPU validation. The new alternatives need hardware correctness and performance measurements. The audit's additional optimization hypotheses remain open research items; no vendor-specific policy or automatic performance improvement is claimed.
+
+## Follow-up on build dependencies and discovery
+
+The OpenCL-enabled matvec libtool object explicitly depends on the internal
+OpenCL headers and bundled API headers, even when Automake dependency tracking
+is disabled. Regenerate the build files (the existing configure-opencl.sh does
+this). Missing runtime or unsuccessful device discovery disables only the
+current OpenCL state and releases its loader reference. Independent device
+slots and new solve scopes still probe normally; there is no process-wide or
+persistent negative cache. The existing CPU fallback and certification rules
+are unchanged. No performance benefit across separate solves is claimed.

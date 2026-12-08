@@ -1553,6 +1553,50 @@ static int test_optional_failure(void)
         optional_builds==1 && optional_releases==1;
 }
 
+/* Inject both a missing loader and a successful loader with no eligible
+ * device. Never fabricate a dynamic-library handle for dlclose/FreeLibrary. */
+static int discovery_loads,discovery_selects,discovery_load_ok;
+static long discovery_ordinal;
+static int test_discovery_load(lis_cl_api *api)
+{
+    (void)api;
+    ++discovery_loads;
+    return discovery_load_ok;
+}
+static lis_opencl_device test_discovery_select(const lis_cl_api *api,long requested)
+{
+    lis_opencl_device none={0};
+    (void)api;
+    ++discovery_selects;
+    discovery_ordinal=requested;
+    return none;
+}
+static int test_discovery_failure(void)
+{
+    lis_opencl_state s={0},other={0};
+    int ok=0;
+    discovery_loads=discovery_selects=discovery_load_ok=0;
+    if(lis_opencl_state_init_ordinal_impl(&s,-2,test_discovery_load,test_discovery_select) ||
+       !s.disabled || s.cl.handle || discovery_loads!=1 || discovery_selects!=0) goto done;
+    discovery_load_ok=1;
+    if(lis_opencl_state_init_ordinal_impl(&s,-2,test_discovery_load,test_discovery_select) ||
+       lis_opencl_state_init(&s) || discovery_loads!=1 || discovery_selects!=0) goto done;
+    /* An independent device state is not poisoned by the first failure. */
+    if(lis_opencl_state_init_ordinal_impl(&other,3,test_discovery_load,test_discovery_select) ||
+       !other.disabled || other.cl.handle || discovery_loads!=2 || discovery_selects!=1 ||
+       discovery_ordinal!=3) goto done;
+    if(lis_opencl_state_init_ordinal_impl(&other,3,test_discovery_load,test_discovery_select) ||
+       discovery_loads!=2 || discovery_selects!=1) goto done;
+    lis_opencl_state_destroy(&s);
+    if(s.disabled || lis_opencl_state_init_ordinal_impl(&s,0,test_discovery_load,test_discovery_select) ||
+       !s.disabled || discovery_loads!=3 || discovery_selects!=2 || discovery_ordinal!=0) goto done;
+    ok=1;
+done:
+    lis_opencl_state_destroy(&other);
+    lis_opencl_state_destroy(&s);
+    return ok;
+}
+
 static int optional_args_fail,optional_enqueue_fail,optional_enqueues;
 static cl_int CL_API_CALL test_optional_arg(cl_kernel k,cl_uint i,size_t n,const void *a)
 {
@@ -1973,6 +2017,8 @@ int main(int argc, char **argv)
     CHECK(!lis_opencl_trial_budget(INT_MAX,NULL));
     CHECK(test_command_policy());
     CHECK(test_multi_policy());
+    CHECK(test_discovery_failure());
+    puts("PASS: failed OpenCL discovery cached only within its state (mock)");
     CHECK(test_optional_failure());
     CHECK(test_optional_enqueue_boundary());
     puts("PASS: optional enqueue fallback boundary (mock)");

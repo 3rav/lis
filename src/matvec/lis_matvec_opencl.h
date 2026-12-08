@@ -1343,7 +1343,12 @@ static void lis_opencl_report_device(lis_opencl_state *s)
             vendor,name,driver);
 }
 
-static int lis_opencl_state_init_ordinal(lis_opencl_state *s,long requested)
+/* Keep failed discovery local to this state. A new solve or device slot
+ * can still retry, so no process-wide negative cache is needed. The two
+ * discovery callbacks also allow tests without an installed runtime. */
+static int lis_opencl_state_init_ordinal_impl(lis_opencl_state *s,long requested,
+    int (*load)(lis_cl_api *),
+    lis_opencl_device (*select_device)(const lis_cl_api *,long))
 {
     lis_opencl_device selected;
     cl_device_id device;
@@ -1370,13 +1375,13 @@ static int lis_opencl_state_init_ordinal(lis_opencl_state *s,long requested)
             return 0;
         }
     }
-    if (!lis_cl_load(&s->cl)) {
+    if (!load(&s->cl)) {
         if (lis_opencl_verbose()) fprintf(stderr, "LIS OpenCL: runtime unavailable\n");
-        return 0;
+        goto unavailable;
     }
-    selected = lis_opencl_select_gpu_ordinal(&s->cl,requested);
+    selected = select_device(&s->cl,requested);
     device = selected.device;
-    if (!device) return 0;
+    if (!device) goto unavailable;
     s->device = device;
     s->api_version = selected.api_version;
     s->c_version = selected.c_version;
@@ -1439,6 +1444,19 @@ static int lis_opencl_state_init_ordinal(lis_opencl_state *s,long requested)
     }
     s->kernel = s->cl.clCreateKernel(s->program, "csr_spmv", &err);
     return err == CL_SUCCESS && s->kernel != NULL;
+
+unavailable:
+    /* No context or queue has been created. Drop the loader reference
+     * now; the normal state destructor remains safe and resets disabled. */
+    lis_cl_unload(&s->cl);
+    s->disabled=1;
+    return 0;
+}
+
+static int lis_opencl_state_init_ordinal(lis_opencl_state *s,long requested)
+{
+    return lis_opencl_state_init_ordinal_impl(s,requested,lis_cl_load,
+                                              lis_opencl_select_gpu_ordinal);
 }
 
 static int lis_opencl_state_init(lis_opencl_state *s)
