@@ -3,14 +3,14 @@
 This stacked change adds only serial real FP64 / 32-bit-index scalar CSR
 offload. Regenerate the configuration with `sh configure-opencl.sh`.
 Use `LIS_OPENCL=1 LIS_OPENCL_GENERIC_SPMV=1` to opt in to host-staged SpMV
-inside a solve. Default CPU builds and MPI paths remain native CPU.
+inside a solve. Default CPU builds remain unchanged. MPI and OpenCL cannot be enabled together in this baseline.
 No external numerical libraries, installed SDK or OpenCL link dependency
 are added. A system GPU OpenCL runtime is needed only for actual offload.
 
 Each solve owns its context, queue and buffers. Exact byte comparisons
 invalidate cached CSR arrays after in-place mutations; input vectors are
 uploaded for every call. Invalid CSR or unavailable resources reject
-offload. The output is copied back only after successful blocking read.
+offload. The output is copied back only after successful blocking read and a completed kernel event. A runtime failure disables offload for the remainder of the solve; verbose diagnostics preserve successful launch and upload counts.
 Nested scope failures suspend offload rather than borrowing a parent scope.
 
 This is a scalar baseline. Resident Krylov, preconditioners, MPI offload,
@@ -24,3 +24,5 @@ calling `./configure --enable-opencl`, or use `sh configure-opencl.sh`.
 The ordinary CPU build remains the default. The baseline intentionally
 contains only scalar FP64 CSR offload, not resident Krylov methods,
 mixed precision, preconditioners or multi-device support.
+
+The exact byte cache is intentionally conservative about in-place CSR changes. It adds host memory traffic on every SpMV. This baseline does not promise a speedup over CPU; cold-start and repeated-solve timings on physical GPUs are required before recommending it for performance.

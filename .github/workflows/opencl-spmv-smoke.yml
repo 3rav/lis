@@ -1,7 +1,7 @@
 name: OpenCL scalar CSR
 on:
   push:
-    branches: [opencl-upstream-pr2-spmv, opencl-review-r2-02-spmv, opencl-upstream-v2.1.27-spmv]
+    branches: [develop, opencl-upstream-v2.1.27-spmv, opencl-pr301-review-fixes]
   pull_request:
     paths:
       - 'src/matvec/**'
@@ -18,6 +18,15 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: Reject MPI and OpenCL together
+        run: |
+          autoreconf -fi
+          if ./configure --enable-mpi --enable-opencl > /tmp/mpi-opencl.log 2>&1; then cat /tmp/mpi-opencl.log; exit 1; fi
+          cat /tmp/mpi-opencl.log
+          grep -F 'OpenCL scalar CSR backend does not support MPI builds' /tmp/mpi-opencl.log
+      - name: Verify tracked OpenCL distribution files
+        run: |
+          git diff --exit-code -- Makefile.in src/matvec/Makefile.in test/Makefile.in
       - name: Build without an SDK or OpenCL import library
         run: |
           CPPFLAGS=-DLIS_OPENCL_TEST_CPU_DEVICE sh configure-opencl.sh --enable-omp --disable-shared
@@ -37,6 +46,7 @@ jobs:
           LIS_OPENCL_DEVICE=0 /tmp/spmv --require-device
           OMP_NUM_THREADS=1 LIS_OPENCL=1 LIS_OPENCL_GENERIC_SPMV=1 LIS_OPENCL_DEVICE=0 LIS_OPENCL_VERBOSE=1 /tmp/native > /tmp/native.log 2>&1 || { cat /tmp/native.log; exit 1; }
           cat /tmp/native.log
+          OMP_NUM_THREADS=4 LIS_OPENCL=1 LIS_OPENCL_GENERIC_SPMV=1 LIS_OPENCL_DEVICE=0 /tmp/native
           grep -E 'scalar CSR SpMV launches=[1-9][0-9]*' /tmp/native.log
           OMP_NUM_THREADS=1 LIS_OPENCL=1 LIS_OPENCL_GENERIC_SPMV=1 LIS_OPENCL_TEST_SCOPE_FAIL=1 LIS_OPENCL_VERBOSE=1 /tmp/native > /tmp/fallback.log 2>&1 || { cat /tmp/fallback.log; exit 1; }
           if grep -q 'scalar CSR SpMV launches=' /tmp/fallback.log; then exit 1; fi

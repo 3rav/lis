@@ -1,14 +1,10 @@
 # Optional OpenCL runtime infrastructure
 
-This preparatory change introduces only private runtime discovery and the
-bundled Khronos OpenCL API declarations, with their original Apache-2.0
-license. No existing LIS compilation unit calls the loader yet. No public
-API, ABI, solver algorithm, configuration option, or default build behavior
-changes in this step.
+This change introduces private runtime discovery and the bundled Khronos OpenCL API declarations, with their original Apache-2.0 license. The opt-in scalar CSR backend uses the loader; see [opencl-spmv.md](opencl-spmv.md). No public API or ABI changes. Default builds remain CPU-only.
 
 No SDK, installed OpenCL headers, OpenCL link library, external numerical
-library or vendor-specific toolkit is required to build LIS. A future
-opt-in GPU backend may use the system OpenCL runtime via dynamic loading;
+library or vendor-specific toolkit is required to build LIS. The
+opt-in GPU backend uses the system OpenCL runtime via dynamic loading;
 the runtime is not a mandatory dependency. The platform dynamic loader
 (`dlopen` on POSIX or `LoadLibraryExA` on Windows) is used instead of direct
 OpenCL linkage. CPU execution must remain available when the runtime or
@@ -30,6 +26,3 @@ can be required with `--require-device`. The test-only build flag
 PoCL and its loader are installed in the hosted CI runtime test only,
 not by LIS or its build system.
 
-The next integration step will connect CSR SpMV to the private loader.
-This step deliberately does not enable GPU acceleration or introduce
-solver changes.
