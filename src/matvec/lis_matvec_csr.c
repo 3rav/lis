@@ -222,7 +222,7 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     const char *name = method == 0 ? "CG" : method == 1 ? "BiCGSTAB" :
         method == 2 ? "GMRES" : "FGMRES";
     int iter, precon, accepted, ilu, amg, budget;
-    double resid;
+    double resid,profile_started;
     if (!lis_opencl_krylov_requested(method) ||
         !lis_opencl_current_scope || !A || !r || !solver->x || !solver->b ||
         !solver->precon ||
@@ -276,11 +276,15 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
             (pc->ilutp_symbolic_factor && !pc->ilutp_symbolic_valid))
             return 0;
         if (pc->half && !lis_opencl_half_ilu_export(pc,&hl,&hu,&sl,&su)) return 0;
-        if (!lis_opencl_ilu_setup_packed(state,A->n,
+        lis_opencl_profile_begin(&state->profile);
+        profile_started=lis_opencl_profile_now(&state->profile);
+        accepted=lis_opencl_ilu_setup_packed(state,A->n,
             pc->L->nnz,pc->L->index,pc->L->value,
             pc->U->nnz,pc->U->index,pc->U->value,pc->D->value,
             pc->ilut_perm,pc->ilutp_colperm,pc->ilut_row_scale,pc->ilut_col_scale,
-            pc->ilutp_fp32_l,pc->ilutp_fp32_u,hl,hu,sl,su)) {
+            pc->ilutp_fp32_l,pc->ilutp_fp32_u,hl,hu,sl,su);
+        lis_opencl_profile_stop(&state->profile,LIS_CL_PROF_PRECON,profile_started);
+        if (!accepted) {
             lis_opencl_state_destroy(state);
             state->disabled=1;
             return 0;
@@ -289,12 +293,18 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     if (amg) {
         lis_opencl_mfamg_view view;
         if (!lis_opencl_mfamg_export(solver,&view)) return 0;
-        if (!lis_opencl_amg_setup(state,&view)) {
+        lis_opencl_profile_begin(&state->profile);
+        profile_started=lis_opencl_profile_now(&state->profile);
+        accepted=lis_opencl_amg_setup(state,&view);
+        lis_opencl_profile_stop(&state->profile,LIS_CL_PROF_PRECON,profile_started);
+        if (!accepted) {
             lis_opencl_state_destroy(state);
             state->disabled=1;
             return 0;
         }
     }
+    lis_opencl_profile_begin(&state->profile);
+    profile_started=lis_opencl_profile_now(&state->profile);
     if (method >= 2)
         accepted = lis_opencl_gmres_trial(state,A->n,A->nnz,A->ptr,A->index,A->value,
             solver->b->value,r->value,diagonal,solver->x->value,solver->bnrm,
@@ -304,6 +314,8 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
         accepted = lis_opencl_krylov_trial(state,method,A->n,A->nnz,A->ptr,A->index,A->value,
             solver->b->value,r->value,diagonal,solver->x->value,solver->bnrm,
             solver->tol,budget,&iter,&resid);
+    lis_opencl_profile_stop(&state->profile,LIS_CL_PROF_TRIAL,profile_started);
+    state->profile.accepted=accepted;
     if (!accepted) {
         lis_opencl_state_destroy(state);
         state->disabled = 1;

@@ -152,6 +152,50 @@ CSR scalar/group enqueue counts, local width and CSR upload count at
 scope teardown. A rejected trial discards its counters along with its
 device state. These counts are not device execution times.
 
+## Resident OpenCL phase profiling (opt-in)
+
+Set `LIS_OPENCL_PROFILE=1` to emit one `LIS OpenCL: profile` line on
+stderr for each eligible serial resident CG, BiCGSTAB, GMRES or FGMRES
+attempt, including rejected attempts. Profiling is off by default and
+independent of `LIS_OPENCL_VERBOSE`. It uses the existing host elapsed-time
+clock (Windows performance counter, POSIX monotonic clock where available,
+otherwise C11 UTC clock), with no new OpenCL events or synchronization.
+It does not change the selected kernels, tolerances, solver timing fields,
+or certification/fallback policy. MPI and standalone/multi-device SpMV
+are not instrumented by this option.
+
+All durations are seconds. `total_s` covers the resident attempt through
+state teardown, not the whole `lis_solve` call. `status=accepted` means the
+resident candidate passed CPU certification; `rejected` means the attempt
+was not accepted. The phases are:
+
+| Field | Host elapsed interval |
+| --- | --- |
+| `discovery_s` | Loader and compatible device selection |
+| `context_queue_s` | Context and queue creation |
+| `base_program_s` | Source or trusted offline program preparation, including initial kernel creation |
+| `optional_program_s` | On-demand optional source program creation/build |
+| `gpu_precon_setup_s` | Device-side ILU/ILUT or MFAMG setup, including any nested initialization |
+| `trial_s` | Resident solver trial, including validation, setup, iterations, certification and trial cleanup |
+| `buffers_s` | Trial buffer allocation and initial data transfer |
+| `optional_prepare_s` | Trial optional kernel and scratch preparation |
+| `iterations_s` | Solver loop, including blocking reads, lazy setup and tuning |
+| `tune_s` | CG SpMV tuning inside the solver loop |
+| `readback_s` | Final event/coarse-status checks and solution readback |
+| `cpu_certify_s` | Independent CPU residual check, acceptance and trial diagnostics |
+| `trial_cleanup_s` | Existing trial completion and resource release |
+| `destroy_s` | Existing state teardown, including queue completion |
+
+These intervals are **inclusive** and can overlap: do not sum them.
+In particular, program creation can occur inside preconditioner setup,
+optional preparation or iterations. Asynchronous operations may complete
+in a later phase; these are not device execution times. Zero means no
+measured elapsed time (including phases not reached), and -1 indicates an
+invalid clock interval. Native CPU factorization/hierarchy construction
+before the resident attempt is outside these timers. Compare `total_s`
+with the benchmark's `wall_s` for the overall cost. Existing
+`solver->ptime` accounting is intentionally unchanged.
+
 ## Solver and preconditioner coverage
 
 ```sh

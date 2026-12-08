@@ -1054,12 +1054,88 @@ typedef struct {
     lis_opencl_mfamg_coarse_fn coarse;
 } lis_opencl_amg;
 
+/* Host elapsed times, not device event times. Inclusive nested phases are
+ * intentionally reported separately; no extra queue synchronization. */
+static inline double lis_opencl_spmv_tune_now(void);
+enum {
+    LIS_CL_PROF_DISCOVERY, LIS_CL_PROF_CONTEXT, LIS_CL_PROF_BASE_PROGRAM,
+    LIS_CL_PROF_OPTIONAL_PROGRAM, LIS_CL_PROF_PRECON, LIS_CL_PROF_TRIAL,
+    LIS_CL_PROF_BUFFERS, LIS_CL_PROF_PREPARE, LIS_CL_PROF_ITERATIONS,
+    LIS_CL_PROF_TUNE, LIS_CL_PROF_READBACK, LIS_CL_PROF_CERTIFY,
+    LIS_CL_PROF_TRIAL_CLEANUP, LIS_CL_PROF_DESTROY, LIS_CL_PROF_COUNT
+};
+typedef struct {
+    int enabled, accepted, init_phase;
+    double started, init_started, seconds[LIS_CL_PROF_COUNT];
+    unsigned char invalid[LIS_CL_PROF_COUNT];
+} lis_opencl_profile;
+
+static inline double lis_opencl_profile_now(const lis_opencl_profile *p)
+{
+    return p->enabled ? lis_opencl_spmv_tune_now() : -1.0;
+}
+
+static inline void lis_opencl_profile_add(lis_opencl_profile *p,int phase,
+                                         double start,double end)
+{
+    if(!p->enabled) return;
+    if(!isfinite(start) || !isfinite(end) || start<0 || end<start ||
+       !isfinite(p->seconds[phase]+(end-start))) p->invalid[phase]=1;
+    else p->seconds[phase]+=end-start;
+}
+
+static inline void lis_opencl_profile_stop(lis_opencl_profile *p,int phase,double start)
+{
+    if(p->enabled) lis_opencl_profile_add(p,phase,start,lis_opencl_profile_now(p));
+}
+
+static inline void lis_opencl_profile_begin(lis_opencl_profile *p)
+{
+    const char *enabled;
+    if(p->enabled) return;
+    enabled=getenv("LIS_OPENCL_PROFILE");
+    if(!enabled || strcmp(enabled,"1")) return;
+    p->enabled=1;p->init_phase=-1;
+    p->started=lis_opencl_profile_now(p);
+}
+
+static inline void lis_opencl_profile_switch(lis_opencl_profile *p,int *phase,
+                                              double *start,int next)
+{
+    double now;
+    if(!p->enabled) return;
+    now=lis_opencl_profile_now(p);
+    if(*phase>=0) lis_opencl_profile_add(p,*phase,*start,now);
+    *phase=next;*start=now;
+}
+
+static inline void lis_opencl_profile_report(const lis_opencl_profile *p,double end)
+{
+    static const char *names[LIS_CL_PROF_COUNT]={
+        "discovery_s","context_queue_s","base_program_s","optional_program_s",
+        "gpu_precon_setup_s","trial_s","buffers_s","optional_prepare_s",
+        "iterations_s","tune_s","readback_s","cpu_certify_s",
+        "trial_cleanup_s","destroy_s"
+    };
+    int i;
+    double total;
+    if(!p->enabled) return;
+    total=isfinite(p->started) && isfinite(end) && p->started>=0 && end>=p->started?
+          end-p->started:-1.0;
+    fprintf(stderr,"LIS OpenCL: profile status=%s total_s=%.9g",
+            p->accepted?"accepted":"rejected",total);
+    for(i=0;i<LIS_CL_PROF_COUNT;++i)
+        fprintf(stderr," %s=%.9g",names[i],p->invalid[i]?-1.0:p->seconds[i]);
+    fputc('\n',stderr);
+}
+
 /* Zero-initialize before first use; destroy once at end of the scope.
  * Each state belongs to one calling thread. No borrowed host pointers are
  * retained: byte-for-byte snapshots allow safe reuse even with mutable CSR.
  */
 typedef struct {
     lis_cl_api cl;
+    lis_opencl_profile profile;
     lis_opencl_ilu ilu;
     lis_opencl_amg amg;
     cl_device_id device;
@@ -1198,6 +1274,7 @@ static void lis_opencl_amg_destroy(lis_opencl_state *s)
 static void lis_opencl_state_destroy(lis_opencl_state *s)
 {
     int i;
+    double started=lis_opencl_profile_now(&s->profile);
     if (s->queue) s->cl.clFinish(s->queue);
     lis_opencl_ilu_destroy(s);
     lis_opencl_amg_destroy(s);
@@ -1235,6 +1312,11 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
     for (i = 0; i < 3; ++i) free(s->shadow[i]);
     free(s->result);
     lis_cl_unload(&s->cl);
+    if(s->profile.enabled) {
+        double end=lis_opencl_profile_now(&s->profile);
+        lis_opencl_profile_add(&s->profile,LIS_CL_PROF_DESTROY,started,end);
+        lis_opencl_profile_report(&s->profile,end);
+    }
     memset(s, 0, sizeof(*s));
 }
 
@@ -1385,6 +1467,8 @@ static int lis_opencl_state_init_ordinal_impl(lis_opencl_state *s,long requested
             return 0;
         }
     }
+    lis_opencl_profile_switch(&s->profile,&s->profile.init_phase,
+        &s->profile.init_started,LIS_CL_PROF_DISCOVERY);
     if (!load(&s->cl)) {
         if (lis_opencl_verbose()) fprintf(stderr, "LIS OpenCL: runtime unavailable\n");
         goto unavailable;
@@ -1402,6 +1486,8 @@ static int lis_opencl_state_init_ordinal_impl(lis_opencl_state *s,long requested
                 s->api_version / 100, (s->api_version % 100) / 10, option);
         lis_opencl_report_device(s);
     }
+    lis_opencl_profile_switch(&s->profile,&s->profile.init_phase,
+        &s->profile.init_started,LIS_CL_PROF_CONTEXT);
     s->context = s->cl.clCreateContext(NULL, 1, &device, NULL, NULL, &err);
     if (err != CL_SUCCESS || !s->context) return 0;
     if (s->api_version >= 200) {
@@ -1412,6 +1498,8 @@ static int lis_opencl_state_init_ordinal_impl(lis_opencl_state *s,long requested
     else
         s->queue = s->cl.clCreateCommandQueue(s->context, device, 0, &err);
     if (err != CL_SUCCESS || !s->queue) return 0;
+    lis_opencl_profile_switch(&s->profile,&s->profile.init_phase,
+        &s->profile.init_started,LIS_CL_PROF_BASE_PROGRAM);
     {
         const char *il=getenv("LIS_OPENCL_SPIRV");
         if(il && *il) {
@@ -1465,8 +1553,12 @@ unavailable:
 
 static int lis_opencl_state_init_ordinal(lis_opencl_state *s,long requested)
 {
-    return lis_opencl_state_init_ordinal_impl(s,requested,lis_cl_load,
+    int ok=lis_opencl_state_init_ordinal_impl(s,requested,lis_cl_load,
                                               lis_opencl_select_gpu_ordinal);
+    if(s->profile.enabled && s->profile.init_phase>=0)
+        lis_opencl_profile_switch(&s->profile,&s->profile.init_phase,
+            &s->profile.init_started,-1);
+    return ok;
 }
 
 static int lis_opencl_state_init(lis_opencl_state *s)
@@ -1484,19 +1576,23 @@ static inline int lis_opencl_optional_init(lis_opencl_state *s)
     char options[96];
     cl_program p;
     cl_int err;
+    double started;
     if(s->optional_checked) return s->optional_program!=NULL;
     s->optional_checked=1;
     standard=lis_opencl_build_option(s->c_version);
     if(!s->context || !standard || !s->cl.clCreateProgramWithSource ||
        !s->cl.clBuildProgram || !s->cl.clReleaseProgram) return 0;
     if(snprintf(options,sizeof(options),"%s -DLIS_OPENCL_OPTIONAL_KERNELS=1",standard)>=(int)sizeof(options)) return 0;
+    started=lis_opencl_profile_now(&s->profile);
     p=s->cl.clCreateProgramWithSource(s->context,1,&source,NULL,&err);
     if(err==CL_SUCCESS && p &&
        s->cl.clBuildProgram(p,1,&s->device,options,NULL,NULL)==CL_SUCCESS) {
+        lis_opencl_profile_stop(&s->profile,LIS_CL_PROF_OPTIONAL_PROGRAM,started);
         s->optional_program=p;
         return 1;
     }
     if(p) s->cl.clReleaseProgram(p);
+    lis_opencl_profile_stop(&s->profile,LIS_CL_PROF_OPTIONAL_PROGRAM,started);
     if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: optional program unavailable; using baseline kernels\n");
     return 0;
 }
@@ -3003,6 +3099,8 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
     double norm, certified, ts, tt,deadline;
     size_t sizes[3], bytes;
     cl_int err;
+    int profile_phase=-1;
+    double profile_start=-1.0;
     int i,j,iter,ok=0, count=bicgstab ? NV : Z+1;
     const char *fusion=getenv("LIS_OPENCL_CG_FUSED");
     const char *jacobi_fusion=getenv("LIS_OPENCL_CG_FUSED_JACOBI");
@@ -3039,6 +3137,7 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
         if (idx[j]<0 || idx[j]>=n || !isfinite(val[j])) return 0;
     deadline=lis_opencl_trial_deadline(getenv("LIS_OPENCL_TRIAL_MAX_SECONDS"),lis_opencl_spmv_tune_now());
     if(deadline<0 || !lis_opencl_state_init(s)) goto done;
+    lis_opencl_profile_switch(&s->profile,&profile_phase,&profile_start,LIS_CL_PROF_BUFFERS);
     sizes[0]=((size_t)n+1)*sizeof(cl_int);
     sizes[1]=(size_t)nnz*sizeof(cl_int);
     sizes[2]=(size_t)nnz*sizeof(cl_double);
@@ -3063,6 +3162,7 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
         s->cl.clEnqueueWriteBuffer(s->queue,v[R],CL_TRUE,0,bytes,r0,0,NULL,NULL)!=CL_SUCCESS)
         goto done;
     if (bicgstab && !lis_opencl_vec_copy(s,n,v[R],v[SHADOW])) goto done;
+    lis_opencl_profile_switch(&s->profile,&profile_phase,&profile_start,LIS_CL_PROF_PREPARE);
     fused=!bicgstab && !s->ilu.ready && !s->amg.ready && fusion && !strcmp(fusion,"1");
     fused_jacobi=fused && d && jacobi_fusion && !strcmp(jacobi_fusion,"1");
     scaled_nrm2=fused && fast_nrm2 && !strcmp(fast_nrm2,"1");
@@ -3098,6 +3198,7 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
     if(bicg_spmv_fused && !lis_opencl_optional_prepare(s,&s->bicg_spmv_dots,"lis_bicg_spmv_dots",
             &s->bicg_spmv_dots_local,128,2,n,1)) bicg_spmv_fused=0;
 
+    lis_opencl_profile_switch(&s->profile,&profile_phase,&profile_start,LIS_CL_PROF_ITERATIONS);
     for (iter=1;iter<=maxiter;++iter) {
         if(lis_opencl_trial_expired(deadline)) goto done;
         if (!bicgstab) {
@@ -3113,8 +3214,13 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
             }
             if(tune && iter==1) {
                 previous_policy=s->spmv_policy;
-                if(!lis_opencl_cg_spmv_tune(s,n,v[P],v[Q],
-                        spmv_fusion && !strcmp(spmv_fusion,"1"),&tuned_mode)) goto done;
+                {
+                    double started=lis_opencl_profile_now(&s->profile);
+                    int tuned=lis_opencl_cg_spmv_tune(s,n,v[P],v[Q],
+                        spmv_fusion && !strcmp(spmv_fusion,"1"),&tuned_mode);
+                    lis_opencl_profile_stop(&s->profile,LIS_CL_PROF_TUNE,started);
+                    if(!tuned) goto done;
+                }
                 s->spmv_policy=tuned_mode==1?1:0;
                 fused_spmv=tuned_mode==2;
             }
@@ -3229,9 +3335,11 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
     goto done;
 
 certify:
+    lis_opencl_profile_switch(&s->profile,&profile_phase,&profile_start,LIS_CL_PROF_READBACK);
     if (lis_cl_command_event(&s->cl,&s->ilu.cmd_event,1)!=1) goto done;
     if (s->cl.clEnqueueReadBuffer(s->queue,v[X],CL_TRUE,0,bytes,
                                   candidate,0,NULL,NULL)!=CL_SUCCESS) goto done;
+    lis_opencl_profile_switch(&s->profile,&profile_phase,&profile_start,LIS_CL_PROF_CERTIFY);
     certified=0;
     for (i=0;i<n;++i) {
         double ax=0;
@@ -3261,11 +3369,13 @@ certify:
         fprintf(stderr,"LIS OpenCL: CG fused SpMV/DOT launches=%zu\n",fused_spmv_calls);
     ok=1;
 done:
+    lis_opencl_profile_switch(&s->profile,&profile_phase,&profile_start,LIS_CL_PROF_TRIAL_CLEANUP);
     if(previous_policy>=0) s->spmv_policy=previous_policy;
     if (s->queue) s->cl.clFinish(s->queue);
     if (d) s->cl.clReleaseMemObject(d);
     for (i=0;i<NV;++i) if (v[i]) s->cl.clReleaseMemObject(v[i]);
     free(candidate);
+    lis_opencl_profile_switch(&s->profile,&profile_phase,&profile_start,-1);
     return ok;
 }
 
@@ -3426,6 +3536,8 @@ static inline int lis_opencl_gmres_trial(lis_opencl_state *s,int n,int nnz,
     int fused=fusion && !strcmp(fusion,"1");
     size_t fused_calls=0;
     cl_int err;
+    int profile_phase=-1;
+    double profile_start=-1.0;
     double norm,t,a,f,rot,certified,deadline;
     if (!s || s->disabled || n<=0 || nnz<=0 || maxiter<=0 ||
         maxiter==INT_MAX || restart<=0 || restart>LIMIT ||
@@ -3455,6 +3567,7 @@ static inline int lis_opencl_gmres_trial(lis_opencl_state *s,int n,int nnz,
     deadline=lis_opencl_trial_deadline(getenv("LIS_OPENCL_TRIAL_MAX_SECONDS"),lis_opencl_spmv_tune_now());
     if (!h || !g || !c || !sn || !candidate || deadline<0 ||
         !lis_opencl_state_init(s)) goto done;
+    lis_opencl_profile_switch(&s->profile,&profile_phase,&profile_start,LIS_CL_PROF_BUFFERS);
     sizes[0]=((size_t)n+1)*sizeof(cl_int);
     sizes[1]=(size_t)nnz*sizeof(cl_int);
     sizes[2]=(size_t)nnz*sizeof(cl_double);
@@ -3482,6 +3595,7 @@ static inline int lis_opencl_gmres_trial(lis_opencl_state *s,int n,int nnz,
     }
     if (s->cl.clEnqueueWriteBuffer(s->queue,v[0],CL_TRUE,0,bytes,r0,0,NULL,NULL)!=CL_SUCCESS)
         goto done;
+    lis_opencl_profile_switch(&s->profile,&profile_phase,&profile_start,LIS_CL_PROF_PREPARE);
     if(fused && (!lis_opencl_reduction_init(s) ||
        !lis_opencl_optional_prepare(s,&s->axpy_norm,"lis_axpy_norm",&s->axpy_norm_local,
             s->reduction_local,1,n,1))) fused=0;
@@ -3493,6 +3607,7 @@ static inline int lis_opencl_gmres_trial(lis_opencl_state *s,int n,int nnz,
             128,4,1,1))) cgs2=0;
     cgs2_start=s->cgs2_reads;
     update_start=s->gmres_update_launches;
+    lis_opencl_profile_switch(&s->profile,&profile_phase,&profile_start,LIS_CL_PROF_ITERATIONS);
     while (iter<maxiter) {
         if(lis_opencl_trial_expired(deadline)) goto done;
         if (!lis_opencl_vec_nrm2(s,n,v[0],&norm) ||
@@ -3569,10 +3684,12 @@ static inline int lis_opencl_gmres_trial(lis_opencl_state *s,int n,int nnz,
     }
     goto done;
 certify:
+    lis_opencl_profile_switch(&s->profile,&profile_phase,&profile_start,LIS_CL_PROF_READBACK);
     if (lis_cl_command_event(&s->cl,&s->ilu.cmd_event,1)!=1 ||
         !lis_opencl_amg_coarse_ok(s)) goto done;
     if (s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,bytes,candidate,0,NULL,NULL)!=CL_SUCCESS)
         goto done;
+    lis_opencl_profile_switch(&s->profile,&profile_phase,&profile_start,LIS_CL_PROF_CERTIFY);
     certified=0;
     for (i=0;i<n;++i) {
         double ax=0;
@@ -3592,6 +3709,7 @@ certify:
     if((fused || fused_calls) && lis_opencl_verbose())
         fprintf(stderr,"LIS OpenCL: GMRES/FGMRES fused AXPY/NRM2 reads=%zu\n",fused_calls);
 done:
+    lis_opencl_profile_switch(&s->profile,&profile_phase,&profile_start,LIS_CL_PROF_TRIAL_CLEANUP);
     if (s->queue) s->cl.clFinish(s->queue);
     if (dx) s->cl.clReleaseMemObject(dx);
     if (db) s->cl.clReleaseMemObject(db);
@@ -3599,6 +3717,7 @@ done:
     for (i=0;i<=LIMIT;++i) if (v[i]) s->cl.clReleaseMemObject(v[i]);
     for (i=0;i<LIMIT;++i) if (z[i]) s->cl.clReleaseMemObject(z[i]);
     free(candidate); free(h); free(g); free(c); free(sn);
+    lis_opencl_profile_switch(&s->profile,&profile_phase,&profile_start,-1);
     return ok;
 }
 #endif

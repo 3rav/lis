@@ -1936,6 +1936,25 @@ done:
     return ok;
 }
 
+/* Deterministic host-time accounting, including disabled and invalid clocks. */
+static int test_profile_accounting(void)
+{
+    lis_opencl_profile p={0};
+    lis_opencl_profile_add(&p,LIS_CL_PROF_TRIAL,1,3);
+    if(p.seconds[LIS_CL_PROF_TRIAL]!=0 || p.invalid[LIS_CL_PROF_TRIAL]) return 0;
+    if(lis_opencl_profile_now(&p)!=-1.0) return 0;
+    p.enabled=1;
+    lis_opencl_profile_add(&p,LIS_CL_PROF_TRIAL,1,3);
+    lis_opencl_profile_add(&p,LIS_CL_PROF_TRIAL,4,4.5);
+    lis_opencl_profile_add(&p,LIS_CL_PROF_TUNE,4,4.25);
+    lis_opencl_profile_add(&p,LIS_CL_PROF_CONTEXT,3,2);
+    lis_opencl_profile_add(&p,LIS_CL_PROF_CERTIFY,-1,2);
+    lis_opencl_profile_add(&p,LIS_CL_PROF_BUFFERS,NAN,2);
+    return p.seconds[LIS_CL_PROF_TRIAL]==2.5 && p.seconds[LIS_CL_PROF_TUNE]==0.25 &&
+        !p.invalid[LIS_CL_PROF_TRIAL] && p.invalid[LIS_CL_PROF_CONTEXT] &&
+        p.invalid[LIS_CL_PROF_CERTIFY] && p.invalid[LIS_CL_PROF_BUFFERS];
+}
+
 int main(int argc, char **argv)
 {
     int ptr[] = {0, 2, 2, 4, 5};
@@ -2075,6 +2094,8 @@ int main(int argc, char **argv)
     CHECK(!lis_opencl_trial_budget(INT_MAX,NULL));
     CHECK(test_command_policy());
     CHECK(test_multi_policy());
+    CHECK(test_profile_accounting());
+    puts("PASS: optional host phase profiling accounting");
     CHECK(test_api_version_reports());
     puts("PASS: OpenCL API version reports (legacy and modern ICDs)");
     CHECK(test_discovery_failure());
