@@ -28,6 +28,11 @@ class OfflineTools(unittest.TestCase):
     def test_extract(self):
         source = spv.extract(spv.HEADER.read_text(encoding="utf-8"))
         self.assertIn(b"__kernel void lis_halo_spmv(", source)
+        fp32=spv.extract(spv.HEADER.with_name("lis_opencl_fp32.h").read_text(encoding="utf-8"),"fp32")
+        self.assertIn(b"__kernel void csr_spmv_group32(",fp32)
+        self.assertIn(b"__kernel void lis_amg_block32(",fp32)
+        self.assertNotIn(b"double",fp32)
+        self.assertNotEqual(spv.fingerprint(fp32),spv.fingerprint(source))
         self.assertNotIn(b"lis_dot_subgroup(", source)
         self.assertEqual(spv.fingerprint(b"hello"), 0x4f9f2cab)
         self.assertNotEqual(spv.fingerprint(source), spv.fingerprint(source + b"\n"))

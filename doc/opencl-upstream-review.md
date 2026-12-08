@@ -1,0 +1,79 @@
+# OpenCL upstream review plan
+
+## Scope and invariants
+
+The combined development branch is `opencl-upstream-integration-fp32`.
+The original `opencl-optimization`, `opencl-upstream-preparation`,
+`opencl-upstream-integration` and independently tested
+`opencl-upstream-pr3-fp32` branches remain separate. The combined branch
+retains the optimized FP64 backend, with an isolated FP32/mixed module.
+The default build, public scalar type and public headers remain unchanged.
+No SDK, external numerical library, or direct OpenCL linkage is required.
+MPI is still the existing optional LIS build configuration. Runtime OpenCL
+is required only for offload. Software CI and optional offline toolchain
+packages are test-only, not production dependencies.
+
+## Review sequence
+
+Use independently buildable commits and compare each proposed PR to its
+actual intended base, not only to the whole development branch.
+
+1. Private loader and API declarations: existing `opencl-upstream-pr1-loader`.
+2. CSR SpMV, scope and exact cache: existing `opencl-upstream-pr2-spmv`.
+3. Native resident Krylov and CPU certification: existing
+   `opencl-upstream-pr3-krylov`.
+4. Advanced native preconditioners (ILU/ILUTP/MFAMG).
+5. Distributed CSR, MPI and multi-device paths.
+6. Optional FP64 performance paths and offline tools.
+7. Precision-aware discovery, isolated FP32/mixed module, FP32
+   optimizations and qualification tools.
+
+The last four review branches are not yet extracted from the combined
+implementation. The existing first three review branches are historical
+stages and must be retested after any rebase. No official upstream PR is
+opened by this plan. The full integration branch is the reference for
+behavioral equivalence, not proof that each proposed review slice is
+independently ready.
+
+## Release gates
+
+- Complete full FP64 and FP32 CI on the exact candidate commit.
+- Verify CPU-only and no-SDK builds, source distribution and no direct
+  OpenCL import-library linkage.
+- Verify native residual certification, unchanged-iterate rejection,
+  rank-local collective fallback, and source/extension fallback.
+- Run the existing FP64 qualification script and the new
+  `tools/qualify_opencl_fp32.py` on actual GPU devices. Retain the logs,
+  device and driver information, binary hashes and exact commit.
+- Qualify FP32-only hardware, multiple physical GPUs, and disjoint
+  per-rank device lists; record untested hardware explicitly.
+- Require actual command-buffer replay or offline IL selection only
+  on drivers reporting the relevant capability. Do not equate fallback
+  success with feature execution. Subgroups and multi-device software
+  execution do not establish physical-device performance.
+- Use representative matrices and identical residual tolerances for
+  CPU/FP64/FP32/mixed benchmark comparisons.
+- Preserve unsupported native cases on CPU: arbitrary grouped MFAMG
+  maps, star/sparse terminals in FP32, advanced distributed
+  preconditioners, and unsupported layouts/precision.
+
+Do not claim production hardware qualification or speedup from hosted
+PoCL runs. Request review of the smallest validated slice first.
+
+## Current review stack (r2)
+
+Replayed on upstream `999e83655cf9efb9acfafc7ae8fb2badf6800bca`:
+
+1. `opencl-review-r2-01-loader`
+2. `opencl-review-r2-02-spmv`
+3. `opencl-review-r2-03-krylov`
+4. `opencl-review-r2-04-advanced-fp64` (consolidated preconditioners,
+   MPI, multi-device and optional FP64 optimizations)
+5. `opencl-review-r2-05-fp32` (complete FP32/mixed implementation)
+
+Each branch is based on the previous stage. Stage 4 deliberately uses
+an exact advanced FP64 snapshot rather than falsely claiming that coupled
+modules are already independent. Stage 5 uses the validated combined
+snapshot; only upstream distribution additions, CI triggers and this
+review note differ. All stages require fresh CI. No official upstream
+PR has been opened; physical GPU qualification remains a release gate.
