@@ -89,3 +89,14 @@ branch. Git checkout builds still require regenerated Autotools files
 for OpenCL (`sh configure-opencl.sh`). PR #301 is independent and is
 not expanded by this integration. Prior physical hardware benchmarks
 apply to the pre-merge head, not a new qualification of this merge.
+
+## Reviewed LIS 2.1.27 stack
+
+The active reviewed sequence is:
+
+1. PR #301 scalar CSR: `opencl-pr301-review-fixes` (086b6876).
+2. Resident FP64 Krylov: `opencl-upstream-v2.1.27-krylov-reviewed` (fcbccefd).
+3. Advanced FP64: `opencl-upstream-v2.1.27-advanced-fp64-reviewed` (54e88816).
+4. Full FP32/mixed: `opencl-upstream-v2.1.27-fp32-reviewed`.
+
+The first three candidates passed their fork CI before the next stage was prepared. The official PR #301 remains independent and draft. Stage 4 reuses the full reference `1e779c68` FP32 modules, including the reduction-event optimization, and retains the reviewed FP64 host-staged SpMV completion checks and failure diagnostics. Both precision workflows must pass on this exact candidate. Tracked generated Autotools files still require synchronization before upstream review; regenerate with configure-opencl.sh. Physical qualification is outstanding for this revision.

@@ -579,6 +579,7 @@ if ENABLE_OPENCL
   test_opencl_fp32_SOURCES = test_opencl_fp32.c
   test_opencl_fp32_CPPFLAGS = $(AM_CPPFLAGS) -I$(top_srcdir)/src/matvec/opencl_headers
   test_opencl_fp32_LDADD =
+  TESTS += test_opencl_fp32$(EXEEXT)
 if ENABLE_MPI
   test_PROGRAMS += test_opencl_mpi
   test_opencl_mpi_SOURCES = test_opencl_mpi.c
