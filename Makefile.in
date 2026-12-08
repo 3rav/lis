@@ -1655,3 +1655,5 @@ uninstall-man: uninstall-man1 uninstall-man3
 %:: RCS/%
 %:: s.%
 %:: SCCS/s.%
+
+EXTRA_DIST += doc/opencl-loader.md
