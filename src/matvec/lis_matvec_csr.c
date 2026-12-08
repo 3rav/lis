@@ -272,11 +272,11 @@ static int lis_opencl_ilu_cpu_preferred(lis_opencl_state *s,LIS_MATRIX A,
     if(!lis_opencl_upload_matrix(s,0,A->ptr) || !lis_opencl_upload_matrix(s,1,A->index) ||
        !lis_opencl_upload_matrix(s,2,A->value)) { decision=-1;goto done; }
     in=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,bytes,(void *)r,&err);
-    if(err!=CL_SUCCESS || !in) goto done;
+    if(err!=CL_SUCCESS || !in) { decision=-1;goto done; }
     out=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
-    if(err!=CL_SUCCESS || !out) goto done;
+    if(err!=CL_SUCCESS || !out) { decision=-1;goto done; }
     ax=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
-    if(err!=CL_SUCCESS || !ax) goto done;
+    if(err!=CL_SUCCESS || !ax) { decision=-1;goto done; }
     applies=s->ilu.direct_applies;levels=s->ilu.direct_level_launches;batches=s->ilu.direct_batch_launches;
     batched=s->ilu.direct_batched_levels;coop=s->ilu.cooperative_launches;
     scalar=s->spmv_scalar_calls;group=s->spmv_group_calls;vector=s->spmv_vector_calls;
@@ -515,39 +515,52 @@ int lis_opencl_try_gmres(LIS_SOLVER s,LIS_VECTOR r,int flexible) { return lis_op
 static int lis_opencl_dispatch_csr(LIS_MATRIX A, const LIS_SCALAR *x,
                                    LIS_SCALAR *y)
 {
-    lis_opencl_state temporary = {0};
-    lis_opencl_state *state;
-    int ok;
-    if (!lis_opencl_requested() || A->is_splited || A->np < A->n ||
-        (lis_opencl_current_scope && lis_opencl_current_scope->cpu_only_spmv))
-        return 0;
-#ifdef USE_MPI
-    /* A failed scope allocation must not start a new device during a CG trial. */
-    if (!lis_opencl_current_scope && (lis_opencl_mpi_requested(0) || lis_opencl_mpi_requested(1) || lis_opencl_mpi_requested(2))) return 0;
+    lis_opencl_scope *scope=lis_opencl_current_scope;
+#ifndef USE_MPI
+    const char *devices=getenv("LIS_OPENCL_DEVICES");
+    const int multi=devices!=NULL;
+#else
+    const int multi=0;
 #endif
-    #ifndef USE_MPI
-    {
-        const char *devices=getenv("LIS_OPENCL_DEVICES");
-        if(devices) {
-            lis_opencl_multi temp={0};
-            lis_opencl_multi *multi=lis_opencl_current_scope?&lis_opencl_current_scope->multi:&temp;
-            if(A->np!=A->n) return 0;
-            ok=lis_opencl_multi_spmv(multi,A->n,A->nnz,A->ptr,A->index,A->value,x,y,devices);
-            if(!lis_opencl_current_scope) lis_opencl_multi_destroy(&temp);
-            return ok;
-        }
-    }
-    #endif
-    state = lis_opencl_current_scope ? &lis_opencl_current_scope->state : &temporary;
-    ok = lis_opencl_csr_spmv_local(state, A->n, A->np, A->nnz, A->ptr,
-                                     A->index, A->value, x, y);
-    if (ok && lis_opencl_verbose() && !lis_opencl_current_scope)
-        fprintf(stderr,"LIS OpenCL: local CSR SpMV completed\n");
-    if (!lis_opencl_current_scope) {
+#ifdef LIS_OPENCL_TEST_CPU_DEVICE
+    const int software_test=1;
+#else
+    const int software_test=0;
+#endif
+    if (!lis_opencl_requested() || A->is_splited || A->np < A->n ||
+        !lis_opencl_generic_allowed(scope!=NULL,scope && scope->cpu_only_spmv,
+            getenv("LIS_OPENCL_GENERIC_SPMV"),multi,software_test)) return 0;
+#ifdef LIS_OPENCL_TEST_CPU_DEVICE
+    /* The existing software-device MPI probe deliberately calls matvec
+     * outside a solve. Production builds never allocate this state. */
+    if(!scope) {
+        lis_opencl_state temporary={0};
+        int ok;
+#ifdef USE_MPI
+        if(lis_opencl_mpi_requested(0) || lis_opencl_mpi_requested(1) ||
+           lis_opencl_mpi_requested(2)) return 0;
+#else
+        if(multi) return 0;
+#endif
+        ok=lis_opencl_csr_spmv_local(&temporary,A->n,A->np,A->nnz,A->ptr,
+                                    A->index,A->value,x,y);
+        if(ok && lis_opencl_verbose())
+            fprintf(stderr,"LIS OpenCL: local CSR SpMV completed\n");
         lis_opencl_report_spmv(&temporary);
         lis_opencl_state_destroy(&temporary);
+        return ok;
     }
-    return ok;
+#endif
+    if(!scope) return 0;
+#ifndef USE_MPI
+    if(multi) {
+        if(A->np!=A->n) return 0;
+        return lis_opencl_multi_spmv(&scope->multi,A->n,A->nnz,A->ptr,A->index,
+                                     A->value,x,y,devices);
+    }
+#endif
+    return lis_opencl_csr_spmv_local(&scope->state,A->n,A->np,A->nnz,A->ptr,
+                                     A->index,A->value,x,y);
 }
 #endif
 

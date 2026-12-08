@@ -23,3 +23,33 @@ current OpenCL state and releases its loader reference. Independent device
 slots and new solve scopes still probe normally; there is no process-wide or
 persistent negative cache. The existing CPU fallback and certification rules
 are unchanged. No performance benefit across separate solves is claimed.
+
+## Final pre-PR static review (base 0f863ffc)
+
+The static review is not a full build, runtime test or complete review of
+ILU/MFAMG/GMRES. Keep all resident and adaptive features experimental.
+
+- Production standalone CSR matvec now remains CPU. Generic host-staged
+  SpMV requires explicit opt-in inside a solve (or an explicit multi-GPU
+  list). The software-device CI probe retains its original standalone path.
+- Auto selection continues to require a compatible GPU and prefers
+  compiler/API capability, then reported compute units on a tie. This is
+  not a performance predictor. Explicit ordinal enumeration is unchanged.
+- Fix literal backslash-n diagnostics in the SPIR-V path and reject the
+  optional ILU device pilot on device buffer allocation failure.
+- Multi-device CSR already retains exact per-device slices and uploads
+  only changed arrays; the review's claim of unconditional matrix upload
+  is not supported by the code. Empty slices now return to CPU without
+  poisoning an existing device state or modifying the destination.
+- Finalization requires all solves to be complete, as before. The idle
+  cache's try-lock is uncontended under this contract; concurrent
+  lis_finalize and active solves are not a supported lifecycle. No claim
+  of safety for concurrent finalization is made.
+- Added a strict hardware qualification case for structural-cache reuse
+  and invalidation with different numeric values and column indices.
+- The current CI workflow is intentionally untouched. The checkout action
+  pinning and fresh Linux/MPI/PoCL run should be reviewed separately with
+  upstream maintainers. PoCL does not establish physical GPU performance.
+- The PR should be scoped/split and reviewed against the current upstream
+  target. Do not equate older NVIDIA results or a static diff review with
+  release qualification of the latest revision.

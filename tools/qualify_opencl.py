@@ -28,6 +28,21 @@ def gpu_only(log):
     return bool(types) and all(t == "GPU" for t in types)
 
 
+def structure_cache_ok(log):
+    """Require the actual ordered miss/hit/miss sequence, not just a hit count."""
+    parts = re.split(r"^structure-cache case=([012])$", log, flags=re.M)
+    if len(parts) != 7 or parts[1::2] != ["0", "1", "2"]:
+        return False
+    for i, part in enumerate(parts[2::2]):
+        if (len(re.findall(r"^LIS OpenCL: resident CG certified in [1-9]\d* iterations$", part, re.M)) != 1
+                or part.count("LIS OpenCL: profile status=accepted") != 1
+                or part.count("LIS OpenCL: context cache hit") != int(i > 0)
+                or part.count("LIS OpenCL: CG SpMV tune reused selected=") != int(i == 1)
+                or part.count("LIS OpenCL: CG SpMV tune baseline=") != int(i != 1)):
+            return False
+    return "PASS: changed-value and changed-pattern CSR solutions" in log
+
+
 def executable(directory, name):
     for suffix in ("", ".exe"):
         path = (directory / (name + suffix)).resolve()
@@ -155,6 +170,12 @@ def main():
                 errors.append(f"optimized-{mode}: context cache not exercised")
             if mode == "vector" and not re.search(r"SpMV vector launches=[1-9]\d*", log):
                 errors.append("optimized-vector: vector kernel not exercised")
+        if not args.spirv:
+            structural = run("structure-cache", native, more=("--require-resident", "--structure-cache"),
+                             settings=dict(flags, LIS_OPENCL_SPMV="auto", LIS_OPENCL_CG_SPMV_TUNE="1",
+                                           LIS_OPENCL_TUNE_CACHE="structure"), expect_gpu=True)
+            if not structure_cache_ok(structural):
+                errors.append("structure-cache: expected certified tune miss/hit/miss with changed CSR values/pattern")
     summary = dict(passed=not errors, errors=errors,
                    binary_sha256={str(csr): digest(csr), str(native): digest(native)},
                    settings={k: v for k, v in env.items() if k.startswith("LIS_OPENCL") or k == "OMP_NUM_THREADS"},

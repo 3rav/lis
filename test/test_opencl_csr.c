@@ -1994,6 +1994,15 @@ static int test_multi_policy(void)
         }
         if(lo!=n) return 0;
     }
+    {
+        const int ptr[]={0,0,0,1,1},idx[]={2};
+        const double val[]={1},x[]={1,2,3,4};
+        double y[]={-99,-99,-99,-99};
+        lis_opencl_multi p={0};
+        if(lis_opencl_multi_spmv(&p,4,1,ptr,idx,val,x,y,"0,1") ||
+           p.disabled || p.device || p.count ||
+           y[0]!=-99 || y[1]!=-99 || y[2]!=-99 || y[3]!=-99) return 0;
+    }
     return lis_opencl_multi_boundary(INT_MAX,16,16)==INT_MAX;
 }
 
@@ -2265,6 +2274,24 @@ int main(int argc, char **argv)
     CHECK(!lis_opencl_trial_budget(INT_MAX,NULL));
     CHECK(test_command_policy());
     CHECK(test_multi_policy());
+    CHECK(!lis_opencl_generic_allowed(0,0,NULL,0,0));
+    CHECK(!lis_opencl_generic_allowed(0,0,"1",1,0));
+    CHECK(!lis_opencl_generic_allowed(1,0,NULL,0,0));
+    CHECK(!lis_opencl_generic_allowed(1,0,"invalid",0,0));
+    CHECK(lis_opencl_generic_allowed(1,0,"1",0,0));
+    CHECK(lis_opencl_generic_allowed(1,0,NULL,1,0));
+    CHECK(!lis_opencl_generic_allowed(1,1,"1",1,0));
+    CHECK(lis_opencl_generic_allowed(0,0,NULL,0,1));
+    CHECK(!lis_opencl_generic_allowed(1,1,"1",1,1));
+    puts("PASS: generic SpMV opt-in, scope and CPU-only priority");
+    CHECK(lis_opencl_device_better(200,200,16,200,200,1));
+    CHECK(!lis_opencl_device_better(200,200,1,200,200,16));
+    CHECK(!lis_opencl_device_better(200,200,16,200,200,16));
+    CHECK(!lis_opencl_device_better(200,200,64,300,300,1));
+    CHECK(lis_opencl_device_better(120,300,1,120,200,64));
+    CHECK(lis_opencl_device_better(120,120,1,120,120,0));
+    CHECK(!lis_opencl_device_better(120,120,0,120,120,1));
+    puts("PASS: capability-first device ranking and CU tie-break");
     CHECK(test_profile_accounting());
 #ifdef LIS_CL_CONTEXT_CACHE
     CHECK(test_context_cache());

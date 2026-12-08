@@ -86,6 +86,19 @@ class OfflineTools(unittest.TestCase):
             path.touch()
             self.assertEqual(qualify.executable(Path(d),"test_opencl_csr"),path.resolve())
 
+    def test_structure_cache_sequence(self):
+        def case(i, hit):
+            return (f"structure-cache case={i}\n" + ("LIS OpenCL: context cache hit\n" if i else "")
+                    + ("LIS OpenCL: CG SpMV tune reused selected=2\n" if hit else
+                       "LIS OpenCL: CG SpMV tune baseline=2 selected=2 probes=12\n")
+                    + "LIS OpenCL: resident CG certified in 4 iterations\n"
+                    + "LIS OpenCL: profile status=accepted total_s=0.1\n")
+        passed = "PASS: changed-value and changed-pattern CSR solutions\n"
+        self.assertTrue(qualify.structure_cache_ok(case(0,False)+case(1,True)+case(2,False)+passed))
+        self.assertFalse(qualify.structure_cache_ok(case(0,False)+case(1,False)+case(2,True)+passed))
+        self.assertFalse(qualify.structure_cache_ok(case(0,False)+case(1,True)+passed))
+        self.assertFalse(qualify.structure_cache_ok(case(0,False)+case(1,True)+case(2,False)))
+
     def test_benchmark(self):
         header = "requested,solver,precon,rows,nnz,status,iterations,relative_residual,independent_relative_residual,wall_s\n"
         data = "opencl,cg,jacobi,3,7,0,3,1e-14,2e-14,0.2\n"

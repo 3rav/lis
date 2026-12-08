@@ -57,6 +57,11 @@ static int lis_opencl_multi_spmv(lis_opencl_multi *p,int n,int nnz,
        (size_t)nnz>SIZE_MAX/sizeof(double) || ptr[0]!=0 || ptr[n]!=nnz) return 0;
     for(i=0;i<n;++i) if(ptr[i]<0 || ptr[i]>ptr[i+1] || ptr[i+1]>nnz) return 0;
     for(i=0;i<nnz;++i) if(idx[i]<0 || idx[i]>=n) return 0;
+    /* Empty slices are a property of this matrix, not a device failure.
+     * Reject before touching the cached states so another matrix can retry. */
+    for(i=0;i<count;++i)
+        if(ptr[lis_opencl_multi_boundary(n,count,i)]==
+           ptr[lis_opencl_multi_boundary(n,count,i+1)]) return 0;
     if(!p->device) {
         p->device=calloc((size_t)count,sizeof(*p->device));
         if(!p->device) goto fail;
@@ -72,7 +77,7 @@ static int lis_opencl_multi_spmv(lis_opencl_multi *p,int n,int nnz,
         lo=lis_opencl_multi_boundary(n,count,i);
         hi=lis_opencl_multi_boundary(n,count,i+1);
         first=ptr[lo];last=ptr[hi];
-        if(last<=first || !lis_opencl_state_init_ordinal(s,ord[i])) goto fail;
+        if(!lis_opencl_state_init_ordinal(s,ord[i])) goto fail;
         for(j=0;j<i;++j) if(p->device[j].device==s->device) goto fail;
         for(j=lo;j<=hi;++j) row[j-lo]=ptr[j]-first;
         sizes[0]=((size_t)(hi-lo)+1)*sizeof(int);

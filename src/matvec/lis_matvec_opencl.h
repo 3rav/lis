@@ -793,6 +793,26 @@ static int lis_opencl_verbose(void)
     return v && !strcmp(v, "1");
 }
 
+/* Generic host-staged SpMV is not the resident solver. Keep the costly
+ * path explicitly opt-in, and never create a one-shot production context
+ * outside a solve. The software-device CI build retains its old probe. */
+static inline int lis_opencl_generic_allowed(int scoped,int cpu_only,
+    const char *policy,int multi,int software_test)
+{
+    if(cpu_only) return 0;
+    if(software_test) return 1;
+    return scoped && (multi || (policy && !strcmp(policy,"1")));
+}
+
+/* Capability first, then reported compute units only as a tie-breaker.
+ * CU counts are not comparable performance measurements across vendors. */
+static inline int lis_opencl_device_better(int language,int api,cl_uint cu,
+    int old_language,int old_api,cl_uint old_cu)
+{
+    return language>old_language || (language==old_language &&
+        (api>old_api || (api==old_api && cu>old_cu)));
+}
+
 static const char *lis_opencl_build_option(int version)
 {
     switch (version) {
@@ -929,7 +949,7 @@ static inline int lis_opencl_size_mul(uintmax_t count,size_t item_bytes,size_t *
 
 static lis_opencl_device lis_opencl_select_gpu_ordinal(const lis_cl_api *cl,long requested)
 {
-    cl_uint np = 0, nd = 0, i, j;
+    cl_uint np = 0, nd = 0, i, j, selected_cu=0;
     size_t bytes;
     cl_platform_id *platforms = NULL;
     cl_device_id *devices = NULL;
@@ -1007,11 +1027,17 @@ static lis_opencl_device lis_opencl_select_gpu_ordinal(const lis_cl_api *cl,long
                     if(seen<LONG_MAX) ++seen;
                     continue;
                 }
-                if (language > selected.c_version ||
-                    (language == selected.c_version && api > selected.api_version)) {
-                    selected.device = devices[j];
-                    selected.api_version = api;
-                    selected.c_version = language;
+                {
+                    cl_uint cu=0;
+                    if(cl->clGetDeviceInfo(devices[j],CL_DEVICE_MAX_COMPUTE_UNITS,
+                        sizeof(cu),&cu,NULL)!=CL_SUCCESS) cu=0;
+                    if(lis_opencl_device_better(language,api,cu,
+                        selected.c_version,selected.api_version,selected_cu)) {
+                        selected.device=devices[j];
+                        selected.api_version=api;
+                        selected.c_version=language;
+                        selected_cu=cu;
+                    }
                 }
             }
         }
@@ -1694,14 +1720,14 @@ static int lis_opencl_state_init_ordinal_impl(lis_opencl_state *s,long requested
             if(s->program) {
                 s->kernel=s->cl.clCreateKernel(s->program,"csr_spmv",&err);
                 if(err==CL_SUCCESS && s->kernel) {
-                    if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: trusted offline SPIR-V module selected\\n");
+                    if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: trusted offline SPIR-V module selected\n");
                     return 1;
                 }
                 if(s->kernel) s->cl.clReleaseKernel(s->kernel);
                 s->cl.clReleaseProgram(s->program);
                 s->kernel=NULL;s->program=NULL;
             }
-            if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: SPIR-V unavailable or rejected; building source\\n");
+            if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: SPIR-V unavailable or rejected; building source\n");
         }
     }
     s->program = s->cl.clCreateProgramWithSource(s->context, 1, &source, NULL, &err);

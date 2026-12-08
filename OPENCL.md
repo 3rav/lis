@@ -22,7 +22,9 @@ CUDA, rocBLAS, or third-party numerical library. The system loader uses
 dlopen (libdl only where necessary) or Windows LoadLibraryEx/GetProcAddress.
 Actual GPU execution requires a compatible vendor driver/runtime and FP64
 source compilation. Missing runtime or device falls back to CPU. Windows
-and macOS loading have not been qualified.
+UCRT64 loading and resident execution were qualified on AMD RX 9060 XT
+at revision 0f863ffc; see the hardware qualification section below.
+macOS loading has not been qualified.
 
 Git snapshots may contain an older generated configure that merely warns
 about an unknown --enable-opencl option and builds CPU-only. The wrapper
@@ -69,7 +71,11 @@ export LIS_OPENCL_MIN_VERSION=3.1
 CL_TARGET_OPENCL_VERSION=310 targets OpenCL API 3.1 (specification
 revision 3.1.2). Kernel compiler options are CL3.1, CL3.0, CL2.0, CL1.2.
 Default selects the highest supported compiler version on an available
-FP64 GPU, then API version. OpenCL 3.x compiler versions are queried
+FP64 GPU, then API version. With equal compiler and API versions, prefer
+more reported compute units; if tied, preserve enumeration order. This
+is not a measured performance ranking, especially across architectures.
+For systems with multiple GPUs, select an explicit compatible ordinal
+for predictable benchmarking and deployment. OpenCL 3.x compiler versions are queried
 explicitly; older runtimes use the legacy compiler-version query.
 Only the 1.2 API uses legacy queue creation. A build or runtime error
 falls back to CPU; an unsupported device is not silently accepted in
@@ -94,6 +100,12 @@ back to CPU. These settings are per process, not per thread.
 - Generic SpMV reuses unchanged CSR arrays via exact host snapshots.
   This costs additional host memory and comparisons; no borrowed mutable
   CSR pointers are retained. The generic path transfers x and y each time.
+  Production builds require `LIS_OPENCL_GENERIC_SPMV=1` in addition to
+  `LIS_OPENCL=1`, within an active solve scope. An explicit multi-device
+  list also opts into the generic path. Standalone `lis_matvec` outside a
+  solve uses CPU even with these flags; a software-device CI build retains
+  the legacy standalone probe solely for regression testing. The resident
+  solver and its CPU certification/fallback do not require this flag.
 - Resident Krylov trials keep working vectors on device, with CPU
   scalar recurrence and independent native CSR residual certification.
   Host x and metadata are committed only after certification.
@@ -115,11 +127,12 @@ policy, not a hardware-tuned crossover.
 
 CG still reads rho, pq and a stable residual norm on each iteration;
 BiCGSTAB and (F)GMRES can require additional scalar synchronization.
-The generic SpMV path still validates O(nnz) input and compares snapshots
-on every call to detect in-place changes. It also transfers host vectors.
-Neither path is assumed faster than CPU, especially for small systems.
-Do not enable it as a production performance default without measured,
-certified CPU/GPU timings.
+The explicitly enabled generic SpMV path still validates O(nnz) input and
+compares snapshots on every call to detect in-place changes. It also
+transfers host vectors and is not expected to accelerate typical host
+Krylov iterations. Resident trials avoid these repeated transfers.
+Do not enable experimental paths as production performance defaults
+without measured, certified CPU/GPU timings.
 
 ## SpMV and fused vector tuning
 
@@ -548,7 +561,9 @@ Diagnostics report star/sparse application counts. Tests cover a
 two-level sparse cycle with three passes, an invalid pass count, a
 single-level nonsymmetric Star/Schur case with noncontiguous core and
 paired/scalar leaves, and rejection against a deliberately altered CSR
-operator. No actual device execution or speedup has yet been confirmed.
+operator. The AMD RX 9060 XT primitive tests and thermal1 sparse-terminal
+FGMRES/MFAMG benchmark exercised device execution in earlier revisions;
+this is not qualification of all MFAMG variants or physical MPI support.
 
 ## MFAMG compressed storage
 
@@ -565,8 +580,14 @@ half-storage policy determines which native inputs are packed.
 ```sh
 ./configure --enable-mpi --enable-opencl
 make -j
-LIS_OPENCL=1 LIS_OPENCL_DEVICE=local-rank mpirun -n 2 ./test/test_opencl_mpi
+LIS_OPENCL=1 LIS_OPENCL_MPI_CG=1 LIS_OPENCL_DEVICE=local-rank \
+    mpirun -n 2 ./test/test_opencl_mpi --cg
 ```
+
+The standalone ghost-column test without `--cg` now uses CPU in production
+builds; the software-device CI build still exercises the standalone GPU
+code using PoCL. For experimental host-staged MPI SpMV within a solve,
+set `LIS_OPENCL_GENERIC_SPMV=1` in addition to the normal opt-in.
 
 For two physical GPUs on one node, local rank 0/1 can use compatible
 device 0/1 respectively. This is one GPU per MPI rank. A separate
@@ -627,7 +648,9 @@ once more for independent CPU CSR residual certification. All ranks
 commit only after the global residual passes. No intermediate full
 vector is read during successful iterations. Verbose diagnostics report
 rank, iteration count, halo exchanges and export/import counts.
-No measured speedup or physical multi-GPU verification is claimed.
+No measured distributed MPI speedup or physical MPI GPU qualification
+is claimed. The separate single-process row-partitioned multi-device
+primitive was exercised on two AMD GPUs in earlier revisions.
 
 The MPI CI job compares ordinary CPU CG/PCG and six nonsymmetric
 Krylov/preconditioner combinations with resident execution on two ranks,
@@ -639,13 +662,18 @@ dependency, not a production requirement.
 
 ### Single-process multi-device CSR SpMV
 
-Set `LIS_OPENCL=1 LIS_OPENCL_DEVICES=0,1` in a non-MPI build. Two
+Set `LIS_OPENCL=1 LIS_OPENCL_DEVICES=0,1` in a non-MPI build and invoke
+an ordinary LIS solve. This is an explicit opt-in to generic host-staged
+SpMV; standalone matvec remains CPU. Two
 to sixteen distinct compatible device ordinals are accepted. Each GPU
 owns a contiguous balanced row slice with separately cached CSR and
 a replicated full input vector. Kernels are submitted across queues
 before readback; results are staged and copied to the caller only when
-all slices succeed. Invalid selection, unavailable devices or an empty
-slice reject the offload. This is not a full resident multi-GPU Krylov
+all slices succeed. Unchanged CSR slices are compared with exact snapshots
+and not reuploaded; x is replicated and transferred each time. Invalid
+selection or unavailable devices reject the offload. An empty slice rejects
+only that matrix before modifying the device states or output; a later
+matrix with nonempty slices can retry. This is not a full resident multi-GPU Krylov
 solver: the native host solver controls vector operations, and no
 peer-to-peer communication is assumed. The explicit list takes precedence
 over resident serial Krylov options. The policy test checks balanced
@@ -800,11 +828,38 @@ it cannot borrow the parent scope. CI includes a test-only injection of
 this failure and policy-only UBSan tests. No production failure-injection
 knob is exposed.
 
+## Recorded hardware evidence (not a release qualification)
+
+- Revision `0f863ffc5506de236e43382bf310fbbd3e6e9447` passed strict
+  optimized qualification on Windows UCRT64, RX 9060 XT, OpenCL 2.0,
+  FP64, half storage enabled: 10/10 test groups, 138/138 resident
+  certifications. The same revision selected cooperative ILUT on sme3Da
+  twice (30.5095 s median, independently certified, versus 9.178 s CPU
+  in the same benchmark). The device-selection pilot chose CPU in that
+  case (10.334 s including the rejected GPU preparation/pilot).
+- Earlier revision `34cbf69a` measured combined context/tuning cache
+  warm-solve speedups of 1.13x to 3.24x on four CG/Jacobi matrices on
+  the same AMD device. These are repeated solves in one process, not
+  single cold solves or a claim of universal acceleration.
+- NVIDIA Quadro K1100M (OpenCL 1.2) measurements and resident tests
+  were obtained on earlier revisions only. Intel and macOS have not
+  been qualified. Latest review fixes require requalification; optional
+  extensions, physical distributed MPI and release status remain open.
+
+The optimized qualification also includes three fresh CG/Jacobi systems
+in one process (unless offline SPIR-V is requested, which disables the
+context cache). It requires a measured tuning miss, a cache hit with
+changed coefficients, and a miss with changed column indices but equal
+matrix dimensions/nnz. Each case must solve the current operator and RHS
+with independent CPU residual verification. This test is added for the
+review fixes and has not yet been run on a physical GPU.
+
 ## Open qualification gates
 
-- Full host compilation and CI results must be checked on the current head.
-- Physical AMD/NVIDIA/Intel GPU validation including OpenCL C 3.1 and
-  independent residual comparisons; no speedup is claimed.
+- Full checkout/build of the exact upstream target, current CI results,
+  and physical qualification of the review-fix revision.
+- Fresh NVIDIA and Intel hardware tests; OpenCL C 3.1 and optional
+  capabilities where supported. No unmeasured speedup is claimed.
 - Broader LIS semantics (history, custom convergence, scaling, nullspace,
   mixed precision, block formats and non-CSR paths).
 - Complete MFAMG/AMG variants beyond the supported scalar/block and terminal subsets and additional parallel ILUTP modes; distributed preconditioners,
