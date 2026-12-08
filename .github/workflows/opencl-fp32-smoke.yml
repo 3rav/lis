@@ -63,6 +63,9 @@ jobs:
           done
 
           cc -std=c11 -O2 -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_fp32.c -ldl -lm -o /tmp/fp32-multi
+          cc -std=c11 -O2 -fopenmp -DHAVE_CONFIG_H -Iinclude test/test_opencl_fp32_precon_native.c src/.libs/liblis.a -ldl -lm -o /tmp/fp32-precon
+          LIS_OPENCL_PRECISION=mixed /tmp/fp32-precon --require-resident
+          LIS_OPENCL_PRECISION=mixed LIS_OPENCL_DEVICE=999999 /tmp/fp32-precon
           POCL_DEVICES='pthread pthread' /tmp/fp32-multi --require-device > /tmp/multi-probe.log 2>&1 || { cat /tmp/multi-probe.log; exit 1; }
           cat /tmp/multi-probe.log
           if grep -q 'PASS: actual two-device FP32 CSR partition' /tmp/multi-probe.log; then
@@ -105,11 +108,19 @@ jobs:
           export OMP_NUM_THREADS=1 POCL_MAX_PTHREAD_COUNT=2 LIS_OPENCL=1 LIS_OPENCL_MPI_CG=1 LIS_OPENCL_MPI_BICGSTAB=1 LIS_OPENCL_MPI_GMRES=1 LIS_OPENCL_PRECISION=mixed LIS_OPENCL_VERBOSE=1
           cat >/tmp/rank-env <<'EOF'
           #!/bin/sh
-          if test "$OMPI_COMM_WORLD_RANK" = 0; then export LIS_OPENCL_DEVICE=0; else export LIS_OPENCL_DEVICE=999999; fi
-          exec /tmp/fp32-mpi "$1"
+          if test "$OMPI_COMM_WORLD_RANK" = 0; then value=$2; else value=$3; fi
+          export "$1=$value"
+          exec /tmp/fp32-mpi "$4"
           EOF
           chmod +x /tmp/rank-env
-          timeout 90s mpirun -n 2 /tmp/rank-env --cg > /tmp/mpi-fail.log 2>&1 || { cat /tmp/mpi-fail.log; exit 1; }
+          timeout 90s mpirun -n 2 /tmp/rank-env LIS_OPENCL_DEVICE 0 999999 --cg > /tmp/mpi-fail.log 2>&1 || { cat /tmp/mpi-fail.log; exit 1; }
           cat /tmp/mpi-fail.log
           test "$(grep -c 'collective CPU fallback' /tmp/mpi-fail.log)" = 4
           if grep -q 'MPI resident CG certified' /tmp/mpi-fail.log; then exit 1; fi
+          export LIS_OPENCL_DEVICE=0
+          timeout 90s mpirun -n 2 /tmp/rank-env LIS_OPENCL_TEST_MPI_FAIL_ITER 0 2 --krylov > /tmp/mpi-iter.log 2>&1 || { cat /tmp/mpi-iter.log; exit 1; }
+          cat /tmp/mpi-iter.log
+          test "$(grep -c 'collective CPU fallback' /tmp/mpi-iter.log)" = 12
+          if grep -q 'MPI resident .* certified' /tmp/mpi-iter.log; then exit 1; fi
+          timeout 90s mpirun -n 2 /tmp/rank-env LIS_OPENCL_PRECISION invalid mixed --cg > /tmp/mpi-mode.log 2>&1 || { cat /tmp/mpi-mode.log; exit 1; }
+          if grep -q 'MPI resident .* certified' /tmp/mpi-mode.log; then exit 1; fi

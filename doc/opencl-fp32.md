@@ -13,7 +13,7 @@ Invalid indices, nonfinite data, conversion overflow and conversion
 underflow to zero are rejected; original buffers remain untouched.
 Devices may flush subnormals. FP32 error is not equivalent to FP64 error.
 
-There is deliberately no public precision switch yet. Directly replacing
+At the foundation stage there was deliberately no public precision switch. Directly replacing
 SpMV in a native FP64 Krylov solver would contaminate its residual test.
 The next stage must implement native FP32 vector operations and resident
 trials with an independent FP64 CPU residual, and then iterative
@@ -46,8 +46,7 @@ Every correction is solved with FP32 vectors and coefficients, then
 applied to a private FP64 candidate. The original FP64 matrix and RHS
 are used to recompute the residual on CPU. Insufficient convergence,
 nonfinite values, invalid conversion or missing devices reject the entire
-trial without publishing a partial iterate. ILU/MFAMG, MPI and multi-GPU
-are not enabled by this change. Physical GPU qualification is outstanding.
+trial without publishing a partial iterate. ILU/MFAMG, MPI and multi-GPU were deferred to subsequent changes below. Physical GPU qualification is outstanding.
 
 ## FP32 preconditioner baseline
 
@@ -84,3 +83,9 @@ not peer copies. Speedup is not guaranteed. Invalid selection, a failed
 slice or failed original FP64 certification rejects the whole trial.
 MPI plus multiple devices per rank is not enabled. CI checks absent-device
 fallback and two software devices when exposed; physical GPU tests remain.
+
+Native integration tests require actual FP32/mixed ILU, ILUT and ordered
+ILUTP certifications (12 cases). Explicit rank-one transfer metadata is
+accepted only after verifying the exact one-entry-per-row layout. MPI
+regressions also cover rank-local failure during iteration and mismatched
+precision requests, preserving collective fallback.

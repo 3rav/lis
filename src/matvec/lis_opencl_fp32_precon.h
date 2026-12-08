@@ -184,23 +184,35 @@ static inline void lis_fp32_amg_drop(void *ctx,lis_opencl_fp32_state *owner)
 }
 static inline int lis_fp32_amg_transfer(lis_opencl_state *s,lis_fp32_amg_level *l,const lis_opencl_mfamg_level_view *a)
 {
-    int i,k,ag,ok=0,*pp=NULL,*rp=NULL,*ri=NULL,*next=NULL;float *rv=NULL,*pv=NULL;
+    int i,k,ag,col,ok=0,*pp=NULL,*rp=NULL,*ri=NULL,*next=NULL,*pc=NULL;float *rv=NULL,*pv=NULL;
     size_t ni,pi,ci,nf;
-    if(!a->aggregate || !a->prolong || a->prolong_row_ptr || a->aggregate_rank ||
+    if(!a->aggregate || !a->prolong ||
        a->diagonal_half || a->prolong_half || a->block_size || a->nc<=0 || a->nc>=a->n ||
        !lis_opencl_size_mul(a->n,sizeof(int),&ni) || !lis_opencl_size_mul((uintmax_t)a->n+1,sizeof(int),&pi) ||
        !lis_opencl_size_mul((uintmax_t)a->nc+1,sizeof(int),&ci) || !lis_opencl_size_mul(a->n,sizeof(float),&nf)) return 0;
-    pp=malloc(pi);rp=calloc(1,ci);ri=malloc(ni);next=malloc(ci);rv=malloc(nf);pv=malloc(nf);
-    if(!pp || !rp || !ri || !next || !rv || !pv || !lis_opencl_fp32_convert(a->prolong,pv,a->n)) goto done;
-    for(i=0;i<a->n;++i){ag=a->aggregate[i];if(ag<0 || ag>=a->nc) goto done;pp[i]=i;++rp[ag+1];}
+    pp=malloc(pi);rp=calloc(1,ci);ri=malloc(ni);next=malloc(ci);pc=malloc(ni);rv=malloc(nf);pv=malloc(nf);
+    if(!pp || !rp || !ri || !next || !pc || !rv || !pv)goto done;
+    if(a->prolong_row_ptr && (!a->aggregate_rank || !a->aggregate_offset || a->aggregate_count<=0 ||
+       a->prolong_row_ptr[0]!=0 || a->prolong_row_ptr[a->n]!=a->n))goto done;
+    for(i=0;i<a->n;++i){
+        ag=a->aggregate[i];col=ag;
+        if(a->prolong_row_ptr){
+            if(ag<0 || ag>=a->aggregate_count || a->aggregate_rank[ag]!=1 ||
+               a->prolong_row_ptr[i]!=i || a->prolong_row_ptr[i+1]!=i+1)goto done;
+            col=a->aggregate_offset[ag];
+        }
+        if(col<0 || col>=a->nc)goto done;
+        pp[i]=i;pc[i]=col;++rp[col+1];
+    }
+    if(!lis_opencl_fp32_convert(a->prolong,pv,a->n))goto done;
     pp[a->n]=a->n;
     for(i=0;i<a->nc;++i){rp[i+1]+=rp[i];next[i]=rp[i];}
-    for(i=0;i<a->n;++i){k=next[a->aggregate[i]]++;ri[k]=i;rv[k]=pv[i];}
-    l->pp=lis_fp32_buffer(s,pi,pp);l->pi=lis_fp32_buffer(s,ni,a->aggregate);l->pv=lis_fp32_buffer(s,nf,pv);
+    for(i=0;i<a->n;++i){k=next[pc[i]]++;ri[k]=i;rv[k]=pv[i];}
+    l->pp=lis_fp32_buffer(s,pi,pp);l->pi=lis_fp32_buffer(s,ni,pc);l->pv=lis_fp32_buffer(s,nf,pv);
     l->rp=lis_fp32_buffer(s,ci,rp);l->ri=lis_fp32_buffer(s,ni,ri);l->rv=lis_fp32_buffer(s,nf,rv);
     ok=l->pp && l->pi && l->pv && l->rp && l->ri && l->rv;
 done:
-    free(pp);free(rp);free(ri);free(next);free(rv);free(pv);return ok;
+    free(pp);free(rp);free(ri);free(next);free(pc);free(rv);free(pv);return ok;
 }
 static inline int lis_fp32_amg_setup(void *ctx,lis_opencl_fp32_state *owner)
 {
