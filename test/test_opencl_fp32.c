@@ -88,6 +88,27 @@ done:
 }
 
 static int coarse_one(void *ctx,const double *b,double *x) { (void)ctx;x[0]=b[0]/4;return 1; }
+static int test_fp32_multi(void)
+{
+    lis_opencl_fp32_multi m={0};lis_cl_api cl={0};
+    int p[]={0,2,2,4,5},j[]={0,2,1,3,3};
+    float a[]={2,-1,3,4,-2},x[]={1,2,3,4},y[]={99,99,99,99};
+    int rc=0,i,have_two=0;
+    CHECK(!lis_opencl_fp32_multi_spmv(&m,4,5,p,j,a,x,y,"0,0"));
+    for(i=0;i<4;++i)CHECK(y[i]==99);
+    CHECK(!lis_opencl_fp32_multi_spmv(&m,4,5,p,j,a,x,y,"0,999999"));
+    for(i=0;i<4;++i)CHECK(y[i]==99);
+    lis_opencl_fp32_multi_destroy(&m);
+    if(lis_cl_load(&cl))have_two=lis_opencl_select_gpu_precision(&cl,1,1).device!=NULL;
+    if(!have_two){puts("SKIP: second compatible FP32 device absent");goto done;}
+    CHECK(lis_opencl_fp32_multi_spmv(&m,4,5,p,j,a,x,y,"0,1"));
+    CHECK(y[0]==-1 && y[1]==0 && y[2]==22 && y[3]==-8);
+    x[0]=3;CHECK(lis_opencl_fp32_multi_spmv(&m,4,5,p,j,a,x,y,"0,1"));
+    CHECK(y[0]==3 && m.device[0].matrix_uploads==3 && m.device[1].matrix_uploads==3);
+    puts("PASS: actual two-device FP32 CSR partition and exact cache");
+done:
+    lis_cl_unload(&cl);lis_opencl_fp32_multi_destroy(&m);return !rc;
+}
 static int test_fp32_preconditioners(void)
 {
     int p[]={0,2,5,7},j[]={0,1,0,1,2,1,2};
@@ -187,6 +208,7 @@ int main(int argc,char **argv)
     CHECK(test_fp32_vectors(&f));
     CHECK(test_fp32_certified());
     CHECK(test_fp32_preconditioners());
+    CHECK(test_fp32_multi());
     /* Output overflow must reject the entire result, not publish partial rows. */
     val[0]=FLT_MAX; x[0]=2;
     CHECK(!lis_opencl_fp32_spmv_cached(&f,4,5,ptr,idx,val,x,y));

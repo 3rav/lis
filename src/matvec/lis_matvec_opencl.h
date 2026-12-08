@@ -144,7 +144,7 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
     memset(s, 0, sizeof(*s));
 }
 
-static int lis_opencl_state_init_precision(lis_opencl_state *s,int fp32,const char *source)
+static int lis_opencl_state_init_precision_ordinal(lis_opencl_state *s,int fp32,const char *source,long ordinal)
 {
     lis_opencl_device selected;
     cl_device_id device;
@@ -156,7 +156,7 @@ static int lis_opencl_state_init_precision(lis_opencl_state *s,int fp32,const ch
         if (lis_opencl_verbose()) fprintf(stderr, "LIS OpenCL: runtime unavailable\n");
         return 0;
     }
-    selected = fp32?lis_opencl_select_gpu_precision(&s->cl,-2,1):lis_opencl_select_gpu(&s->cl);
+    selected = fp32?lis_opencl_select_gpu_precision(&s->cl,ordinal,1):lis_opencl_select_gpu_ordinal(&s->cl,ordinal);
     device = selected.device;
     if (!device) return 0;
     s->device = device;
@@ -204,6 +204,9 @@ static int lis_opencl_state_init_precision(lis_opencl_state *s,int fp32,const ch
     s->kernel = s->cl.clCreateKernel(s->program, "csr_spmv", &err);
     return err == CL_SUCCESS && s->kernel != NULL;
 }
+
+static inline int lis_opencl_state_init_precision(lis_opencl_state *s,int fp32,const char *source)
+{ return lis_opencl_state_init_precision_ordinal(s,fp32,source,-2); }
 
 static int lis_opencl_state_init(lis_opencl_state *s)
 {

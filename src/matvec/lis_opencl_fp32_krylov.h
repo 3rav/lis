@@ -71,7 +71,7 @@ static inline int lis_opencl_fp32_krylov_trial(lis_opencl_fp32_state *owner, int
                 if (!isfinite(beta) || !lis_opencl_fp32_scale(owner,n,beta,v[P]) ||
                     !lis_opencl_fp32_axpy(owner,n,1,v[Z],v[P])) goto done;
             }
-            if (!lis_opencl_spmv_device(s,n,v[P],v[Q]) ||
+            if (!lis_opencl_fp32_multiply(owner,n,v[P],v[Q]) ||
                 !lis_opencl_fp32_dot(owner,n,v[P],v[Q],&pq) ||
                 !isfinite(pq) || pq<=0) goto done;
             alpha=rho/pq;
@@ -91,7 +91,7 @@ static inline int lis_opencl_fp32_krylov_trial(lis_opencl_fp32_state *owner, int
                     !lis_opencl_fp32_axpy(owner,n,1,v[R],v[P])) goto done;
             }
             if (!lis_opencl_fp32_apply_diag(owner,n,d,v[P],v[Z]) ||
-                !lis_opencl_spmv_device(s,n,v[Z],v[Q]) ||
+                !lis_opencl_fp32_multiply(owner,n,v[Z],v[Q]) ||
                 !lis_opencl_fp32_dot(owner,n,v[SHADOW],v[Q],&pq) ||
                 !isfinite(pq) || pq==0) goto done;
             alpha=rho/pq;
@@ -102,7 +102,7 @@ static inline int lis_opencl_fp32_krylov_trial(lis_opencl_fp32_state *owner, int
                 !isfinite(norm) || !isfinite(norm*bnrm)) goto done;
             if (norm*bnrm<=tol) goto certify;
             if (!lis_opencl_fp32_apply_diag(owner,n,d,v[R],v[H]) ||
-                !lis_opencl_spmv_device(s,n,v[H],v[T]) ||
+                !lis_opencl_fp32_multiply(owner,n,v[H],v[T]) ||
                 !lis_opencl_fp32_dot(owner,n,v[T],v[R],&ts) ||
                 !lis_opencl_fp32_dot(owner,n,v[T],v[T],&tt) ||
                 !isfinite(ts) || !isfinite(tt) || ts==0 || tt<=0) goto done;
@@ -224,7 +224,7 @@ static inline int lis_opencl_fp32_gmres_trial(lis_opencl_fp32_state *owner,int n
         for (j=0;j<m && iter<maxiter;++j) {
             double *col=h+(size_t)j*ld;
             if (!lis_opencl_fp32_apply_diag(owner,n,d,v[j],z[j]) ||
-                !lis_opencl_spmv_device(s,n,z[j],v[j+1])) goto done;
+                !lis_opencl_fp32_multiply(owner,n,z[j],v[j+1])) goto done;
             for (k=0;k<=j;++k) {
                 if (!lis_opencl_fp32_dot(owner,n,v[k],v[j+1],&t) ||
                     !isfinite(t) || !lis_opencl_fp32_axpy(owner,n,-t,v[k],v[j+1]))
@@ -262,7 +262,7 @@ static inline int lis_opencl_fp32_gmres_trial(lis_opencl_fp32_state *owner,int n
         for (i=0;i<used;++i)
             if (!lis_opencl_fp32_axpy(owner,n,g[i],z[i],dx)) goto done;
         /* Recompute true residual on GPU after every restart. */
-        if (!lis_opencl_spmv_device(s,n,dx,v[0]) ||
+        if (!lis_opencl_fp32_multiply(owner,n,dx,v[0]) ||
             !lis_opencl_fp32_scale(owner,n,-1,v[0]) ||
             !lis_opencl_fp32_axpy(owner,n,1,db,v[0]) ||
             !lis_opencl_fp32_nrm2(owner,n,v[0],&norm) ||
@@ -335,6 +335,8 @@ static inline int lis_opencl_fp32_certified_trial_ex(int mode,int method,int n,i
     int *iterations,double *residual,void *pc,lis_opencl_fp32_setup_fn setup,lis_opencl_fp32_apply_fn apply,lis_opencl_fp32_drop_fn drop)
 {
     lis_opencl_fp32_state owner={0};
+    lis_opencl_fp32_multi_adapter multi={0};
+    const char *devices=getenv("LIS_OPENCL_DEVICES");
     float *af=NULL,*df=NULL,*rhs=NULL,*dx=NULL;
     double *candidate=NULL,*r=NULL;
     size_t fb,db,ab;
@@ -359,6 +361,12 @@ static inline int lis_opencl_fp32_certified_trial_ex(int mode,int method,int n,i
        (diagonal && !lis_opencl_fp32_convert(diagonal,df,n))) goto done;
     if(setup && (!apply || !drop || diagonal || !setup(pc,&owner))) goto done;
     owner.precon=pc;owner.apply=apply;
+    if(devices) {
+        long ord[LIS_OPENCL_MULTI_LIMIT];
+        if(!lis_opencl_fp32_multi_parse(devices,ord))goto done;
+        multi.n=n;multi.nnz=nnz;multi.ptr=ptr;multi.idx=idx;multi.val=af;multi.selection=devices;
+        owner.multiply_ctx=&multi;owner.multiply=lis_opencl_fp32_multi_multiply;
+    }
     memcpy(candidate,x,db);
     if(!lis_opencl_fp32_host_residual(n,ptr,idx,val,b,candidate,r,&norm)) goto done;
     for(step=0;step<(mode==1?1:8) && used<budget;++step) {
@@ -405,6 +413,7 @@ static inline int lis_opencl_fp32_certified_trial_ex(int mode,int method,int n,i
         if(norm>=0.9*old) goto done;
     }
 done:
+    lis_opencl_fp32_multi_adapter_drop(&multi);
     if(drop) drop(pc,&owner);
     lis_opencl_fp32_destroy(&owner);
     free(af);free(df);free(rhs);free(dx);free(candidate);free(r);

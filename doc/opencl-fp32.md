@@ -73,3 +73,14 @@ Rank-local setup and device failures vote collectively. MPI default FP64
 in this staged branch is the native CPU path; the full FP64 MPI backend
 remains in the original integration branch. MPI preconditioners beyond
 identity/Jacobi are not enabled.
+
+## Single-process multi-GPU FP32
+
+Set LIS_OPENCL_DEVICES=0,1 in an explicit serial FP32/mixed trial.
+Contiguous CSR row slices have independent contexts and exact caches;
+input is replicated and all finite slices are staged before publication.
+The primary device retains vector recurrences; SpMV uses host staging,
+not peer copies. Speedup is not guaranteed. Invalid selection, a failed
+slice or failed original FP64 certification rejects the whole trial.
+MPI plus multiple devices per rank is not enabled. CI checks absent-device
+fallback and two software devices when exposed; physical GPU tests remain.

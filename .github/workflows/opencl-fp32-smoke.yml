@@ -62,6 +62,17 @@ jobs:
             LIS_OPENCL_PRECISION=$precision LIS_OPENCL_TRIAL_MAXITER=1 /tmp/krylov
           done
 
+          cc -std=c11 -O2 -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_fp32.c -ldl -lm -o /tmp/fp32-multi
+          POCL_DEVICES='pthread pthread' /tmp/fp32-multi --require-device > /tmp/multi-probe.log 2>&1 || { cat /tmp/multi-probe.log; exit 1; }
+          cat /tmp/multi-probe.log
+          if grep -q 'PASS: actual two-device FP32 CSR partition' /tmp/multi-probe.log; then
+            POCL_DEVICES='pthread pthread' LIS_OPENCL_PRECISION=mixed LIS_OPENCL_DEVICES=0,1 /tmp/krylov --require-resident > /tmp/multi-native.log 2>&1 || { cat /tmp/multi-native.log; exit 1; }
+            cat /tmp/multi-native.log
+            grep 'FP32 multi-device CSR SpMV completed' /tmp/multi-native.log
+          else
+            grep 'SKIP: second compatible FP32 device absent' /tmp/multi-probe.log
+          fi
+          LIS_OPENCL_PRECISION=mixed LIS_OPENCL_DEVICES=0,999999 /tmp/krylov
   mpi-fp32:
     runs-on: ubuntu-latest
     timeout-minutes: 30

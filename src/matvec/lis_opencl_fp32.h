@@ -81,6 +81,8 @@ struct lis_opencl_fp32_state {
     lis_opencl_state inner;
     void *precon;
     lis_opencl_fp32_apply_fn apply;
+    void *multiply_ctx;
+    lis_opencl_fp32_apply_fn multiply;
 };
 
 static inline void lis_opencl_fp32_destroy(lis_opencl_fp32_state *s)
@@ -262,6 +264,13 @@ static inline int lis_opencl_fp32_apply_diag(lis_opencl_fp32_state *owner,int n,
            s->cl.clSetKernelArg(s->jacobi,3,sizeof(z),&z)==CL_SUCCESS &&
            s->cl.clEnqueueNDRangeKernel(s->queue,s->jacobi,1,NULL,&global,NULL,0,NULL,NULL)==CL_SUCCESS;
 }
+static inline int lis_opencl_fp32_multiply(lis_opencl_fp32_state *owner,int n,cl_mem x,cl_mem y)
+{
+    if(!owner || !owner->inner.fp32)return 0;
+    if(owner->multiply)return owner->multiply(owner->multiply_ctx,owner,n,x,y);
+    return lis_opencl_spmv_device(&owner->inner,n,x,y);
+}
 #include "lis_opencl_fp32_precon.h"
+#include "lis_opencl_fp32_multigpu.h"
 #include "lis_opencl_fp32_krylov.h"
 #endif
