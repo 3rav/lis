@@ -764,6 +764,11 @@ static int test_ilu_cooperative(lis_opencl_state *s)
             s->ilu.full_local[i]=s->ilu.tri[i].batch_local;
             s->ilu.hybrid_local[i]=s->ilu.tri[i].batch_local;
         }
+        if(!lis_opencl_ilu_has_cooperative(&s->ilu,N)) goto done;
+        lis_opencl_ilu_select_mode(&s->ilu,2);
+        if(s->ilu.cooperative_enabled) goto done;
+        lis_opencl_ilu_select_mode(&s->ilu,3);
+        if(!s->ilu.cooperative_enabled) goto done;
         s->ilu.batch_auto=1;s->ilu.batch_decided=0;
         if(!lis_opencl_ilu_apply(s,N,db,dx) || !s->ilu.batch_decided || s->ilu.direct_applies!=2 ||
            s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
@@ -1821,6 +1826,34 @@ static int test_ilu_hybrid_plan(void)
     return 1;
 }
 
+static int test_ilu_adaptive_modes(void)
+{
+    lis_opencl_ilu p={0};
+    int offsets[]={0,2,4,12,16,20};
+    int k;
+    p.cooperative=(cl_kernel)(uintptr_t)1;p.cooperative_local=8;
+    for(k=0;k<2;++k) {
+        p.tri[k].offset=offsets;p.tri[k].levels=5;
+        p.tri[k].batch_offset=(cl_mem)(uintptr_t)1;
+        p.tri[k].coeff_bytes=20*8*sizeof(double);
+        p.hybrid_local[k]=4;p.full_local[k]=8;
+    }
+    if(!lis_opencl_ilu_has_cooperative(&p,20)) return 0;
+    for(k=0;k<4;++k) {
+        lis_opencl_ilu_select_mode(&p,k);
+        if(p.cooperative_enabled!=(k==3) || p.tri[0].batch_hybrid!=(k>=2) ||
+           p.tri[0].batch_local!=(size_t)(k==0?0:k==1?8:4)) return 0;
+    }
+    p.cooperative_local=1;
+    if(lis_opencl_ilu_has_cooperative(&p,20)) return 0;
+    p.cooperative_local=8;p.tri[0].coeff_bytes=p.tri[1].coeff_bytes=20*sizeof(double);
+    if(lis_opencl_ilu_has_cooperative(&p,20)) return 0;
+    return lis_opencl_ilu_cpu_choice(1,2.1) && !lis_opencl_ilu_cpu_choice(1,2) &&
+        !lis_opencl_ilu_cpu_choice(0,3) && !lis_opencl_ilu_cpu_choice(NAN,3) &&
+        !lis_opencl_ilu_cpu_choice(1,INFINITY) && lis_opencl_tune_key_mode("structure")==2 &&
+        lis_opencl_tune_key_mode("1")==1 && !lis_opencl_tune_key_mode("0") && !lis_opencl_tune_key_mode(NULL);
+}
+
 static int test_ilu_batch_dispatch(void)
 {
     lis_opencl_state s={0};
@@ -2025,7 +2058,7 @@ static cl_int CL_API_CALL mock_cache_release_program(cl_program p)
 { if(p) ++mock_cache_program_releases;return CL_SUCCESS; }
 static int test_context_cache(void)
 {
-    lis_opencl_state a={0},b={0};
+    lis_opencl_state a={0},b={0},c={0};
     int i,ok=0;
     lis_opencl_cache_clear();
     mock_cache_context_releases=mock_cache_program_releases=0;
@@ -2051,22 +2084,42 @@ static int test_context_cache(void)
         b.shadow[i]=malloc(4);if(!b.shadow[i]) goto done;
         memset(b.shadow[i],i,4);b.sizes[i]=4;b.valid[i]=1;
     }
-    if(!lis_opencl_tune_snapshot_match(&b,1) || lis_opencl_tune_snapshot_match(&b,0)) goto done;
+    if(!lis_opencl_tune_snapshot_match(&b,1,1) || lis_opencl_tune_snapshot_match(&b,0,1)) goto done;
     b.shadow[1][0]^=1;
-    if(lis_opencl_tune_snapshot_match(&b,1)) goto done;
+    if(lis_opencl_tune_snapshot_match(&b,1,1)) goto done;
     b.shadow[1][0]^=1;b.subgroup_policy=1;
-    if(lis_opencl_tune_snapshot_match(&b,1)) goto done;
+    if(lis_opencl_tune_snapshot_match(&b,1,1)) goto done;
     b.subgroup_policy=0;
-    if(!lis_opencl_tune_snapshot_match(&b,1)) goto done;
-    b.profile.accepted=1;
-    lis_opencl_cache_put_impl(&b,1,0);
+    if(!lis_opencl_tune_snapshot_match(&b,1,1)) goto done;
+    b.shadow[2][0]^=1;
+    if(lis_opencl_tune_snapshot_match(&b,1,1) || lis_opencl_tune_snapshot_match(&b,1,2)) goto done;
+    b.profile.accepted=1;b.tune_cached=1;b.tune_cached_mode=3;b.tune_cached_fused=1;
+    lis_opencl_cache_put_impl(&b,1,2);
+    if(b.shadow[0] || b.shadow[1] || !b.shadow[2] || lis_opencl_idle.tune.shadow[2]) goto done;
+    c.device=b.device;c.api_version=b.api_version;c.c_version=b.c_version;
+    if(!lis_opencl_cache_take_impl(&c,1)) goto done;
+    for(i=0;i<3;++i) {
+        c.shadow[i]=malloc(4);if(!c.shadow[i]) goto done;
+        memset(c.shadow[i],i,4);c.sizes[i]=4;c.valid[i]=1;
+    }
+    c.shadow[2][0]^=2;
+    if(!lis_opencl_tune_snapshot_match(&c,1,2) || lis_opencl_tune_snapshot_match(&c,1,1) ||
+       lis_opencl_tune_snapshot_match(&c,0,2)) goto done;
+    c.shadow[0][0]^=1;
+    if(lis_opencl_tune_snapshot_match(&c,1,2)) goto done;
+    c.shadow[0][0]^=1;c.sizes[2]=8;
+    if(lis_opencl_tune_snapshot_match(&c,1,2)) goto done;
+    c.sizes[2]=4;c.subgroup_policy=1;
+    if(lis_opencl_tune_snapshot_match(&c,1,2)) goto done;
+    c.profile.accepted=1;
+    lis_opencl_cache_put_impl(&c,1,0);
     lis_opencl_cache_clear();
     if(mock_cache_context_releases!=1 || mock_cache_program_releases!=2) goto done;
     ok=1;
 done:
     /* The mock never manufactures a dynamic-library handle. */
-    a.profile.accepted=b.profile.accepted=0;
-    lis_opencl_state_destroy(&a);lis_opencl_state_destroy(&b);lis_opencl_cache_clear();
+    a.profile.accepted=b.profile.accepted=c.profile.accepted=0;
+    lis_opencl_state_destroy(&a);lis_opencl_state_destroy(&b);lis_opencl_state_destroy(&c);lis_opencl_cache_clear();
     return ok;
 }
 #endif
@@ -2215,7 +2268,7 @@ int main(int argc, char **argv)
     CHECK(test_profile_accounting());
 #ifdef LIS_CL_CONTEXT_CACHE
     CHECK(test_context_cache());
-    puts("PASS: exclusive context ownership and exact tuning cache invalidation (mock)");
+    puts("PASS: exclusive context ownership and exact/structural tuning cache invalidation (mock)");
 #endif
     puts("PASS: optional host phase profiling accounting");
     CHECK(test_api_version_reports());
@@ -2227,6 +2280,8 @@ int main(int argc, char **argv)
     puts("PASS: optional enqueue fallback boundary (mock)");
     puts("PASS: optional program build failure isolated (mock)");
     CHECK(test_ilu_record_policy());
+    CHECK(test_ilu_adaptive_modes());
+    puts("PASS: four-way ILU eligibility, mode isolation and CPU proxy policy");
     CHECK(test_ilu_hybrid_plan());
     puts("PASS: hybrid ILU narrow/wide segmentation");
     CHECK(test_ilu_batch_dispatch());

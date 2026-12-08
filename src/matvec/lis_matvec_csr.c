@@ -218,30 +218,34 @@ void lis_opencl_cg_prepare(void) { lis_opencl_krylov_prepare(0); }
 void lis_opencl_bicgstab_prepare(void) { lis_opencl_krylov_prepare(1); }
 void lis_opencl_gmres_prepare(void) { lis_opencl_krylov_prepare(2); }
 
-/* Conservative opt-in measured rejection for serial, unpermuted FP64
- * ILU/ILUT only. Compare a resident triangular apply to a CPU proxy
- * (same factors, one SpMV and a stable norm). This is not a prediction
- * of total solve time. No LIS vectors/factors are modified by the pilot. */
+/* Opt-in measured rejection for serial, unpermuted FP64 ILU/ILUT.
+ * Measure comparable triangular apply + SpMV + norm on both devices.
+ * This is a per-step proxy, not a prediction of iteration count or
+ * total solve time. No LIS vectors/factors are modified by the pilot. */
 static int lis_opencl_ilu_cpu_preferred(lis_opencl_state *s,LIS_MATRIX A,
                                         LIS_PRECON pc,const double *r)
 {
     const char *opt=getenv("LIS_OPENCL_ADAPTIVE");
     int n=A->n,i,j,k,rep,decision=0;
     double *x=NULL,cpu[3],gpu[3],cpu_time,gpu_time;
-    size_t bytes,applies,levels,batches,batched,coop;
-    cl_mem in=NULL,out=NULL;
+    size_t bytes,sizes[3],applies,levels,batches,batched,coop,scalar,group,vector;
+    cl_mem in=NULL,out=NULL,ax=NULL;
     cl_int err;
     if(!opt || strcmp(opt,"1") || pc->half || pc->ilut_perm || pc->ilutp_colperm ||
        pc->ilutp_fp32_l || pc->ilutp_fp32_u || pc->ilut_row_scale || pc->ilut_col_scale ||
        s->ilu.cmd_policy || !r || n<=0 || !A->ptr || !A->index || !A->value ||
        A->nnz<=0 || A->ptr[0]!=0 || A->ptr[n]!=A->nnz ||
-       !lis_opencl_size_mul((uintmax_t)n,sizeof(double),&bytes)) return 0;
+       sizeof(int)!=sizeof(cl_int) || sizeof(double)!=sizeof(cl_double) ||
+       !lis_opencl_size_mul((uintmax_t)n,sizeof(double),&bytes) ||
+       !lis_opencl_size_mul((uintmax_t)n+1,sizeof(cl_int),&sizes[0]) ||
+       !lis_opencl_size_mul((uintmax_t)A->nnz,sizeof(cl_int),&sizes[1]) ||
+       !lis_opencl_size_mul((uintmax_t)A->nnz,sizeof(cl_double),&sizes[2])) return 0;
     for(i=0;i<n;++i) if(A->ptr[i]<0 || A->ptr[i]>A->ptr[i+1] || !isfinite(r[i])) return 0;
     for(j=0;j<A->nnz;++j) if(A->index[j]<0 || A->index[j]>=n || !isfinite(A->value[j])) return 0;
     x=malloc(bytes);
     if(!x) return 0;
-    for(rep=0;rep<3;++rep) {
-        double start=lis_opencl_spmv_tune_now(),end,norm=0;
+    for(rep=-1;rep<3;++rep) {
+        double start=lis_opencl_spmv_tune_now(),end,scale=0,ssq=1,norm;
         memcpy(x,r,bytes);
         for(i=0;i<n;++i)
             for(j=0;j<pc->L->nnz[i];++j) x[i]-=pc->L->value[i][j]*x[pc->L->index[i][j]];
@@ -250,23 +254,36 @@ static int lis_opencl_ilu_cpu_preferred(lis_opencl_state *s,LIS_MATRIX A,
             x[i]*=pc->D->value[i];
         }
         for(i=0;i<n;++i) {
-            double ax=0;
-            for(k=A->ptr[i];k<A->ptr[i+1];++k) ax+=A->value[k]*x[A->index[k]];
-            norm=hypot(norm,ax);
+            double a=0;
+            for(k=A->ptr[i];k<A->ptr[i+1];++k) a+=A->value[k]*x[A->index[k]];
+            a=fabs(a);
+            if(!isfinite(a)) goto done;
+            if(a>scale) { double q=scale/a;ssq=1+ssq*q*q;scale=a; }
+            else if(a>0) { double q=a/scale;ssq+=q*q; }
         }
+        norm=scale*sqrt(ssq);
         end=lis_opencl_spmv_tune_now();
         if(!isfinite(norm) || start<0 || end<=start) goto done;
-        cpu[rep]=end-start;
+        if(rep>=0) cpu[rep]=end-start;
     }
+    /* The uploaded CSR can be reused by the resident trial. Never cache
+     * or reuse the pilot output as the actual solution. */
+    for(i=0;i<3;++i) if(!lis_opencl_reserve(s,i,sizes[i])) { decision=-1;goto done; }
+    if(!lis_opencl_upload_matrix(s,0,A->ptr) || !lis_opencl_upload_matrix(s,1,A->index) ||
+       !lis_opencl_upload_matrix(s,2,A->value)) { decision=-1;goto done; }
     in=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,bytes,(void *)r,&err);
     if(err!=CL_SUCCESS || !in) goto done;
     out=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
     if(err!=CL_SUCCESS || !out) goto done;
+    ax=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
+    if(err!=CL_SUCCESS || !ax) goto done;
     applies=s->ilu.direct_applies;levels=s->ilu.direct_level_launches;batches=s->ilu.direct_batch_launches;
     batched=s->ilu.direct_batched_levels;coop=s->ilu.cooperative_launches;
+    scalar=s->spmv_scalar_calls;group=s->spmv_group_calls;vector=s->spmv_vector_calls;
     for(rep=-1;rep<3;++rep) {
-        double start=lis_opencl_spmv_tune_now(),end;
-        if(!lis_opencl_ilu_apply(s,n,in,out) || s->cl.clFinish(s->queue)!=CL_SUCCESS) {
+        double start=lis_opencl_spmv_tune_now(),end,norm;
+        if(!lis_opencl_ilu_apply(s,n,in,out) || !lis_opencl_spmv_device(s,n,out,ax) ||
+           !lis_opencl_vec_nrm2(s,n,ax,&norm) || !isfinite(norm) || s->cl.clFinish(s->queue)!=CL_SUCCESS) {
             decision=-1;break;
         }
         end=lis_opencl_spmv_tune_now();
@@ -274,17 +291,17 @@ static int lis_opencl_ilu_cpu_preferred(lis_opencl_state *s,LIS_MATRIX A,
     }
     s->ilu.direct_applies=applies;s->ilu.direct_level_launches=levels;s->ilu.direct_batch_launches=batches;
     s->ilu.direct_batched_levels=batched;s->ilu.cooperative_launches=coop;
+    s->spmv_scalar_calls=scalar;s->spmv_group_calls=group;s->spmv_vector_calls=vector;
     if(decision<0) goto done;
     cpu_time=lis_opencl_spmv_tune_median(cpu[0],cpu[1],cpu[2]);
     gpu_time=lis_opencl_spmv_tune_median(gpu[0],gpu[1],gpu[2]);
-    /* Large margin because CPU proxy omits orthogonalization and other
-     * vector work. An unknown or marginal result never rejects GPU. */
-    decision=cpu_time>0 && gpu_time>0 && gpu_time/cpu_time>4.0;
-    if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: adaptive ILU pilot cpu_proxy_s=%.9g gpu_apply_s=%.9g selected=%s\n",
+    decision=lis_opencl_ilu_cpu_choice(cpu_time,gpu_time);
+    if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: adaptive ILU pilot cpu_proxy_s=%.9g gpu_proxy_s=%.9g selected=%s\n",
         cpu_time,gpu_time,decision?"cpu":"gpu");
 done:
     if(in) s->cl.clReleaseMemObject(in);
     if(out) s->cl.clReleaseMemObject(out);
+    if(ax) s->cl.clReleaseMemObject(ax);
     free(x);
     return decision;
 }

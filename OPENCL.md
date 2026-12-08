@@ -185,13 +185,27 @@ qualified on the target hardware; the selections are not vendor profiles.
   One snapshot of at most 128 MiB is retained; larger matrices are not
   cached. Availability is rechecked, and failed or rejected solves do
   not supply cached results. There is no disk cache or hash-only key.
-- `LIS_OPENCL_ILU_BATCH_LEVELS=auto`: opt-in measured direct/full-batch/
-  hybrid selection on the first nonaliasing ILU apply. Three rotated
-  complete applies per available mode; original RHS is unchanged, and
-  probe counts are excluded. The direct path wins unless another median
-  is more than 5% faster. Aliasing uses direct; command-buffer policy has
-  precedence. As with other opt-in tuning, a driver failure rejects the
+  Alternatively `LIS_OPENCL_TUNE_CACHE=structure` retains only exact CSR
+  row pointers and column indices plus array sizes. A change of values
+  alone can reuse the performance choice; changing the sparsity pattern,
+  key mode or fused/reduction policy invalidates it. All current values
+  are still uploaded and used for every solve, with CPU certification.
+  Reusing a performance choice does not guarantee unchanged performance.
+- `LIS_OPENCL_ILU_BATCH_LEVELS=auto`: opt-in measured direct (0), full-batch
+  (1), hybrid (2), and cooperative hybrid (3) selection on the first
+  nonaliasing ILU apply. The cooperative candidate is eligible by default
+  in auto mode; `LIS_OPENCL_ILU_COOPERATIVE=0` excludes it. In auto mode
+  `1` enables it as a candidate, not as a forced choice. The ordinary
+  hybrid and full-batch probes never use the cooperative kernel. Warm-up
+  plus three rotated complete applies per available mode; original RHS
+  is unchanged, and probe counts are excluded. Direct wins unless another
+  complete median is more than 5% faster. Aliasing uses direct;
+  command-buffer policy has precedence. A driver failure rejects the
   whole resident trial. Selection overhead is included in solve time.
+- `LIS_OPENCL_ILU_TUNE_MAX_SECONDS`: optional elapsed-time budget for
+  ILU auto probes (zero/unset = unlimited). Checked between complete
+  applies, not an interrupt for a blocking driver call. Incomplete
+  samples cannot win; missing baseline measurement retains direct.
 - `LIS_OPENCL_ILU_COOPERATIVE=1`: for eligible batches use the optional
   cooperative row-dot kernel. Work-group and lane limits are queried,
   and lanes per row depend on factor density and dependency-level width.
@@ -202,13 +216,16 @@ qualified on the target hardware; the selections are not vendor profiles.
   assertion of speedup on deep/narrow triangular factors.
 - `LIS_OPENCL_ADAPTIVE=1`: conservative experimental CPU preference pilot
   for serial, unpermuted FP64 ILU/ILUT only. After device factor setup it
-  compares three GPU factor applies (after warm-up) against a host proxy
-  consisting of triangular apply, CSR SpMV and stable norm. If the GPU
-  apply alone is over four times slower, the resident attempt is rejected
-  and the unchanged CPU solver continues. Unknown/marginal results do
-  not reject GPU. This is a heuristic, not a general CPU/GPU performance
-  predictor; ordered/packed factors, other preconditioners and MPI are
-  deliberately excluded. Pilot cost is included in the solve.
+  measures the same proxy on CPU and GPU: triangular apply, CSR SpMV and
+  stable norm (warm-up then three samples each). If ILU auto is enabled,
+  its measured selection is completed during the GPU warm-up. If the GPU
+  proxy is more than twice as slow, the resident attempt is rejected and
+  the unchanged CPU solver continues. Unknown/marginal results do not
+  reject GPU. This is not a prediction of iteration count, full Krylov
+  cost or total solve time; ordered/packed factors, other preconditioners
+  and MPI are deliberately excluded. The pilot cost is included in the
+  solve; its production apply/SpMV counters are restored. The actual CSR
+  uploads are counted and may be reused by the resident trial.
 - `LIS_OPENCL_GMRES_REUSE_NORM=1`: retain the true residual norm already
   read at the end of a restart for the next cycle, eliminating one
   duplicate blocking norm reduction per continued restart. No residual
