@@ -268,3 +268,19 @@ work caches and structure tuning-cache policy unless explicitly overridden.
 manual semantics. MPI remains explicitly enabled. All numerical acceptance
 checks remain unchanged. The profile is opt-in and thresholds/heuristics
 require physical hardware tuning; no performance gain is asserted.
+
+## Performance audit and repeatable benchmarks
+
+Host proxy normalization is outside the timed interval. Cache publication
+holds no lock during driver resource release. MPI verifies final queue
+completion collectively before committing the original FP64 iterate and
+uses stable scaled FP64 host norms. CI adds a rank-local final-completion
+failure test and address/undefined behavior sanitizers; the PoCL-backed
+ASan test disables third-party leak reporting (not a full driver audit).
+The existing `benchmark_opencl_reuse.py` accepts `--precision fp64|fp32|mixed`
+and `--compare-cpu --threads N`; it requires every resident certification,
+matching iteration counts and correct precision. `--allow-software` is for
+CI only. The cold and warm medians and cache hit counts are separate.
+The ordinary `benchmark_opencl.py` accepts explicit `--devices 0,1` and
+`--weights 3,1` or `auto`; fallback cannot be counted as speedup.
+Hardware retesting of this optimization branch is still required.

@@ -186,32 +186,30 @@ static inline int lis_fp32_cache_take(lis_opencl_state *s)
 static inline void lis_fp32_cache_put(lis_opencl_state *s,int finished)
 {
     lis_fp32_idle_entry old,e={0};size_t bytes=0,workbytes=0;int i,csr,work;
-    if(!finished || !s->cache_accepted || !lis_fp32_cache_enabled(s) ||
-       !s->context || !s->program || !lis_fp32_lock())return;
+    if(!finished || !s->cache_accepted || !lis_fp32_cache_enabled(s) || !s->context || !s->program)return;
     csr=lis_fp32_env_on("LIS_OPENCL_FP32_CSR_CACHE");
-    /* Cap idle CSR at 64 MiB per host/device copy, 128 MiB combined. */
     for(i=0;i<3 && csr;++i){
         if(!s->valid[i] || !s->buffers[i] || !s->shadow[i] ||
            s->sizes[i]>64u*1024u*1024u-bytes)csr=0;
         else bytes+=s->sizes[i];
-    }
-    e.cl=s->cl;e.context=s->context;e.program=s->program;e.device=s->device;
-    e.api_version=s->api_version;e.c_version=s->c_version;
-    if(csr)for(i=0;i<3;++i){
-        e.buffers[i]=s->buffers[i];e.sizes[i]=s->sizes[i];e.shadow[i]=s->shadow[i];
-        s->buffers[i]=NULL;s->shadow[i]=NULL;
     }
     work=lis_fp32_env_on("LIS_OPENCL_FP32_WORK_CACHE");
     for(i=0;i<LIS_FP32_WORK_LIMIT && work;++i){
         if(s->work.size[i]>64u*1024u*1024u-workbytes)work=0;
         else workbytes+=s->work.size[i];
     }
-    if(work){e.work=s->work;memset(&s->work,0,sizeof(s->work));}
-    lis_fp32_work_release(&s->cl,&s->work);
-    /* Release uncached CSR with the still-owned loader before moving it. */
-    for(i=0;i<3;++i)if(s->buffers[i]){
+    if(!work)lis_fp32_work_release(&s->cl,&s->work);
+    if(!csr)for(i=0;i<3;++i)if(s->buffers[i]){
         s->cl.clReleaseMemObject(s->buffers[i]);s->buffers[i]=NULL;
     }
+    if(!lis_fp32_lock())return; /* normal destructor retains ownership */
+    e.cl=s->cl;e.context=s->context;e.program=s->program;e.device=s->device;
+    e.api_version=s->api_version;e.c_version=s->c_version;
+    if(csr)for(i=0;i<3;++i){
+        e.buffers[i]=s->buffers[i];e.sizes[i]=s->sizes[i];e.shadow[i]=s->shadow[i];
+        s->buffers[i]=NULL;s->shadow[i]=NULL;
+    }
+    if(work){e.work=s->work;memset(&s->work,0,sizeof(s->work));}
     old=lis_fp32_idle;lis_fp32_idle=e;
     memset(&s->cl,0,sizeof(s->cl));s->context=NULL;s->program=NULL;
     lis_fp32_unlock();lis_fp32_idle_release(&old);

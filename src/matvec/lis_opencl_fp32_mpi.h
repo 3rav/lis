@@ -245,7 +245,7 @@ static int lis_fp32_mpi_inner_cg(lis_opencl_fp32_state *owner,lis_opencl_halo *h
     *iterations=iter;accepted=1;
 
 done:
-    if(s->queue)s->cl.clFinish(s->queue);
+    if(s->queue && s->cl.clFinish(s->queue)!=CL_SUCCESS)accepted=0;
     lis_fp32_command_clear(s);
     for(i=0;i<NV;++i)if(v[i])s->cl.clReleaseMemObject(v[i]);
     return accepted;
@@ -339,7 +339,7 @@ certify:
     *iterations=iter;accepted=1;
 
 done:
-    if(s->queue)s->cl.clFinish(s->queue);
+    if(s->queue && s->cl.clFinish(s->queue)!=CL_SUCCESS)accepted=0;
     lis_fp32_command_clear(s);
     if(dx)s->cl.clReleaseMemObject(dx);if(db)s->cl.clReleaseMemObject(db);
     for(i=0;i<=LIMIT;++i)if(v[i])s->cl.clReleaseMemObject(v[i]);
@@ -352,7 +352,7 @@ done:
 static int lis_fp32_mpi_residual(lis_opencl_halo *h,LIS_MATRIX A,const double *b,
     double *x,double *r,double *send,double *recv,double *norm)
 {
-    int i,j,ok=1;double local=0;
+    int i,j,ok=1;double local;lis_fp32_norm_acc acc={0};
     for(i=0;i<h->ns;++i)send[i]=x[h->si[i]];
     ok=MPI_Alltoallv(send,h->sc,h->sd,MPI_DOUBLE,recv,h->rc,h->rd,MPI_DOUBLE,h->comm)==MPI_SUCCESS;
     if(!lis_opencl_mpi_vote(h->comm,ok))return 0;
@@ -360,8 +360,9 @@ static int lis_fp32_mpi_residual(lis_opencl_halo *h,LIS_MATRIX A,const double *b
     for(i=0;i<h->n;++i){
         double ax=0;
         for(j=A->ptr[i];j<A->ptr[i+1];++j)ax+=A->value[j]*x[A->index[j]];
-        r[i]=b[i]-ax;if(!isfinite(r[i])){ok=0;break;}local=hypot(local,r[i]);
+        r[i]=b[i]-ax;if(!lis_fp32_norm_add(&acc,r[i])){ok=0;break;}
     }
+    local=lis_fp32_norm_value(&acc);
     return lis_opencl_mpi_norm(h->comm,ok,local,norm);
 }
 static int lis_opencl_fp32_mpi_trial(LIS_SOLVER solver,int method,int mode,const double *diagonal,
@@ -415,8 +416,9 @@ static int lis_opencl_fp32_mpi_trial(LIS_SOLVER solver,int method,int mode,const
         old=norm;relative=norm*bnrm;if(!isfinite(relative) || relative<=tol || norm<=0)goto done;
         local=0;for(i=0;i<n;++i)if(fabs(r[i])>local)local=fabs(r[i]);
         if(MPI_Allreduce(&local,&scale,1,MPI_DOUBLE,MPI_MAX,h.comm)!=MPI_SUCCESS || !isfinite(scale) || scale<=0)goto done;
-        local=0;ok=1;
-        for(i=0;ok && i<n;++i){double q=r[i]/scale;ok=lis_opencl_fp32_convert(&q,&rhs[i],1);if(ok)local=hypot(local,(double)rhs[i]);}
+        { lis_fp32_norm_acc acc={0};ok=1;
+        for(i=0;ok && i<n;++i){double q=r[i]/scale;ok=lis_opencl_fp32_convert(&q,&rhs[i],1);if(ok)ok=lis_fp32_norm_add(&acc,(double)rhs[i]);}
+        local=lis_fp32_norm_value(&acc); }
         if(!lis_opencl_mpi_norm(h.comm,ok,local,&inner_norm) || inner_norm<=0)goto done;
         if(method>=2) {
             int m=restart;if(m>A->gn)m=A->gn;if(m>budget-used)m=budget-used;
@@ -428,6 +430,11 @@ static int lis_opencl_fp32_mpi_trial(LIS_SOLVER solver,int method,int mode,const
         if(!lis_opencl_mpi_vote(h.comm,ok) || !lis_fp32_mpi_residual(&h,A,solver->b->value,candidate,r,send,recv,&norm))goto done;
         relative=norm*bnrm;if(!isfinite(relative))goto done;
         if(relative<=tol){
+            ok=s->queue && s->cl.clFinish(s->queue)==CL_SUCCESS;
+#ifdef LIS_OPENCL_TEST_CPU_DEVICE
+            {const char *fail=getenv("LIS_OPENCL_TEST_MPI_FAIL_FINISH");if(fail && !strcmp(fail,"1"))ok=0;}
+#endif
+            if(!lis_opencl_mpi_vote(h.comm,ok))goto done;
             memcpy(solver->x->value,candidate,nb);*iterations=used;*residual=relative;accepted=1;
             if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: MPI resident %s certified rank=%d iterations=%d (%s) halo=%zu local_devices=%d\n",
                 method==0?"CG":method==1?"BiCGSTAB":method==2?"GMRES":"FGMRES",(int)A->my_rank,used,mode==1?"FP32":"mixed",h.exchanges,h.devices?h.multi.count:1);

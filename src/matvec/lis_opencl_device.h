@@ -385,19 +385,20 @@ static inline double lis_opencl_proxy_now(void)
 static inline double lis_opencl_cpu_proxy(int n,int nnz,const int *ptr,const int *idx,
     const double *val,const double *r,const double *diag,double scale)
 {
-    double *z=NULL,*ax=NULL,times[3],result=-1;size_t bytes;int i,j,rep;
+    double *z=NULL,*ax=NULL,*input=NULL,times[3],result=-1;size_t bytes;int i,j,rep;
     if(n<=0 || nnz<=0 || !ptr || !idx || !val || !r || !isfinite(scale) || scale<=0 ||
        ptr[0]!=0 || ptr[n]!=nnz || !lis_opencl_size_mul(n,sizeof(double),&bytes))return -1;
     for(i=0;i<n;++i)if(ptr[i]<0 || ptr[i]>ptr[i+1] || ptr[i+1]>nnz ||
         !isfinite(r[i]) || (diag && !isfinite(diag[i])))return -1;
     for(j=0;j<nnz;++j)if(idx[j]<0 || idx[j]>=n || !isfinite(val[j]))return -1;
-    z=malloc(bytes);ax=malloc(bytes);if(!z || !ax)goto done;
+    z=malloc(bytes);ax=malloc(bytes);input=malloc(bytes);if(!z || !ax || !input)goto done;
+    for(i=0;i<n;++i){input[i]=r[i]/scale;if(!isfinite(input[i]))goto done;}
     for(rep=-1;rep<3;++rep){
         double start=lis_opencl_proxy_now(),end,s=0,ssq=0;
 #ifdef _OPENMP
 #pragma omp parallel for
 #endif
-        for(i=0;i<n;++i)z[i]=(r[i]/scale)*(diag?diag[i]:1);
+        for(i=0;i<n;++i)z[i]=input[i]*(diag?diag[i]:1);
 #ifdef _OPENMP
 #pragma omp parallel for
 #endif
@@ -419,5 +420,5 @@ static inline double lis_opencl_cpu_proxy(int n,int nnz,const int *ptr,const int
     }
     result=lis_opencl_proxy_median(times[0],times[1],times[2]);
 done:
-    free(z);free(ax);return result;
+    free(z);free(ax);free(input);return result;
 }
