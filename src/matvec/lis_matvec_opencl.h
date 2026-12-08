@@ -873,9 +873,19 @@ static inline int lis_opencl_host_layout(cl_bool *little)
     return 1;
 }
 
+/* Check allocation sizes before multiplying, without assuming the width of
+ * size_t relative to cl_uint. Leave the output unchanged on overflow. */
+static inline int lis_opencl_size_mul(uintmax_t count,size_t item_bytes,size_t *bytes)
+{
+    if(!bytes || (item_bytes && count>SIZE_MAX/item_bytes)) return 0;
+    *bytes=item_bytes?(size_t)count*item_bytes:0;
+    return 1;
+}
+
 static lis_opencl_device lis_opencl_select_gpu_ordinal(const lis_cl_api *cl,long requested)
 {
     cl_uint np = 0, nd = 0, i, j;
+    size_t bytes;
     cl_platform_id *platforms = NULL;
     cl_device_id *devices = NULL;
     lis_opencl_device selected = {0};
@@ -903,9 +913,9 @@ static lis_opencl_device lis_opencl_select_gpu_ordinal(const lis_cl_api *cl,long
     }
     if (cl->clGetPlatformIDs(0, NULL, &np) != CL_SUCCESS || !np)
         return selected;
-    if ((size_t)np > (size_t)-1 / sizeof(*platforms))
+    if (!lis_opencl_size_mul(np,sizeof(*platforms),&bytes))
         return selected;
-    platforms = malloc((size_t)np * sizeof(*platforms));
+    platforms = malloc(bytes);
     if (!platforms)
         return selected;
     if (cl->clGetPlatformIDs(np, platforms, NULL) != CL_SUCCESS)
@@ -915,9 +925,9 @@ static lis_opencl_device lis_opencl_select_gpu_ordinal(const lis_cl_api *cl,long
         if (cl->clGetDeviceIDs(platforms[i], device_type, 0,
                            NULL, &nd) != CL_SUCCESS || !nd)
             continue;
-        if ((size_t)nd > (size_t)-1 / sizeof(*devices))
+        if (!lis_opencl_size_mul(nd,sizeof(*devices),&bytes))
             continue;
-        devices = malloc((size_t)nd * sizeof(*devices));
+        devices = malloc(bytes);
         if (!devices)
             break;
         if (cl->clGetDeviceIDs(platforms[i], device_type,
@@ -1544,7 +1554,7 @@ static int lis_opencl_upload_matrix(lis_opencl_state *s, int slot,
  * local-memory limits. No vendor-specific subgroup assumption. */
 static inline size_t lis_opencl_local_width(lis_opencl_state *s,cl_kernel kernel,size_t cap,size_t item_bytes)
 {
-    size_t maximum,local=1,*items=NULL;
+    size_t maximum,local=1,*items=NULL,bytes;
     cl_uint dims;
     cl_ulong memory,used;
     cl_int err;
@@ -1552,16 +1562,16 @@ static inline size_t lis_opencl_local_width(lis_opencl_state *s,cl_kernel kernel
           sizeof(maximum),&maximum,NULL)!=CL_SUCCESS || !maximum ||
        s->cl.clGetDeviceInfo(s->device,CL_DEVICE_MAX_WORK_ITEM_DIMENSIONS,
           sizeof(dims),&dims,NULL)!=CL_SUCCESS || !dims ||
-       (size_t)dims>(size_t)-1/sizeof(*items) ||
+       !lis_opencl_size_mul(dims,sizeof(*items),&bytes) ||
        s->cl.clGetDeviceInfo(s->device,CL_DEVICE_LOCAL_MEM_SIZE,
           sizeof(memory),&memory,NULL)!=CL_SUCCESS ||
        s->cl.clGetKernelWorkGroupInfo(kernel,s->device,CL_KERNEL_LOCAL_MEM_SIZE,
           sizeof(used),&used,NULL)!=CL_SUCCESS || used>=memory)
         return 0;
-    items=malloc((size_t)dims*sizeof(*items));
+    items=malloc(bytes);
     if(!items) return 0;
     err=s->cl.clGetDeviceInfo(s->device,CL_DEVICE_MAX_WORK_ITEM_SIZES,
-                                (size_t)dims*sizeof(*items),items,NULL);
+                                bytes,items,NULL);
     if(err==CL_SUCCESS && items[0]<maximum) maximum=items[0];
     free(items);
     if(err!=CL_SUCCESS || !maximum || !item_bytes || memory-used<item_bytes) return 0;

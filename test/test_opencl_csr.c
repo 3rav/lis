@@ -1896,6 +1896,29 @@ int main(int argc, char **argv)
             puts("PASS: measured SpMV tuning selection");
         }
     }
+    /* Allocation arithmetic must also work on 32-bit hosts. Exercise the
+     * actual size_t boundary without allocating large arrays. */
+    {
+        size_t bytes=123, item=sizeof(cl_device_id);
+        uintmax_t limit=SIZE_MAX/item;
+        CHECK(lis_opencl_size_mul(0,item,&bytes) && bytes==0);
+        CHECK(lis_opencl_size_mul(1,item,&bytes) && bytes==item);
+        CHECK(lis_opencl_size_mul(limit,item,&bytes) && bytes==(size_t)limit*item);
+        if(limit<UINTMAX_MAX) {
+            bytes=123;
+            CHECK(!lis_opencl_size_mul(limit+1,item,&bytes) && bytes==123);
+        }
+        CHECK(lis_opencl_size_mul(SIZE_MAX,1,&bytes) && bytes==SIZE_MAX);
+        bytes=123;
+        CHECK(!lis_opencl_size_mul(SIZE_MAX,2,&bytes) && bytes==123);
+        CHECK(lis_opencl_size_mul(UINTMAX_MAX,0,&bytes) && bytes==0);
+        CHECK(!lis_opencl_size_mul(1,item,NULL));
+        if((uintmax_t)UINT32_MAX<=limit)
+            CHECK(lis_opencl_size_mul(UINT32_MAX,item,&bytes) && bytes==(size_t)UINT32_MAX*item);
+        else
+            CHECK(!lis_opencl_size_mul(UINT32_MAX,item,&bytes));
+        puts("PASS: checked OpenCL allocation sizes");
+    }
     /* Version policy regressions run even without a GPU. */
     {
         cl_bool little;
