@@ -109,8 +109,8 @@ static inline int lis_opencl_spmv_allows_fusion(const lis_opencl_state *s,int n)
     return s && s->spmv_policy!=3 && !lis_opencl_spmv_wants_group(s,n);
 }
 
-static inline int lis_opencl_spmv_device(lis_opencl_state *s, int n,
-                                         cl_mem x, cl_mem y)
+static inline int lis_opencl_spmv_device_event(lis_opencl_state *s, int n,
+                                         cl_mem x, cl_mem y,cl_event *completion)
 {
     cl_int rows = (cl_int)n;
     size_t global, local=0;
@@ -153,12 +153,15 @@ static inline int lis_opencl_spmv_device(lis_opencl_state *s, int n,
     } else if(group && s->cl.clSetKernelArg(kernel,6,local*sizeof(cl_double),NULL)!=CL_SUCCESS)
         return 0;
     if(s->cl.clEnqueueNDRangeKernel(s->queue,kernel,1,NULL,&global,
-                      (group || vector)?&local:NULL,0,NULL,NULL)!=CL_SUCCESS) return 0;
+                      (group || vector)?&local:NULL,0,NULL,completion)!=CL_SUCCESS) return 0;
     if(vector) ++s->spmv_vector_calls;
     else if(group) ++s->spmv_group_calls;
     else ++s->spmv_scalar_calls;
     return 1;
 }
+
+static inline int lis_opencl_spmv_device(lis_opencl_state *s,int n,cl_mem x,cl_mem y)
+{ return lis_opencl_spmv_device_event(s,n,x,y,NULL); }
 
 /* Requires valid unsplit local CSR (zero-based indices, n rows, np columns).
  * The host int and double representations must match OpenCL int/double.
@@ -171,6 +174,8 @@ static int lis_opencl_csr_spmv_local(lis_opencl_state *s, int n, int np, int nnz
 {
     size_t sizes[5];
     int i;
+    cl_event event=NULL;
+    cl_int status,release_status;
     if (s->disabled || n <= 0 || np < n || nnz <= 0 ||
         !ptr || !idx || !val || !x || !y ||
         sizeof(int) != sizeof(cl_int) || sizeof(double) != sizeof(cl_double))
@@ -201,17 +206,30 @@ static int lis_opencl_csr_spmv_local(lis_opencl_state *s, int n, int np, int nnz
     if (s->cl.clEnqueueWriteBuffer(s->queue, s->buffers[3], CL_TRUE,
                             0, sizes[3], x, 0, NULL, NULL) != CL_SUCCESS)
         goto fail;
-    if (!lis_opencl_spmv_device(s, n, s->buffers[3], s->buffers[4]))
+    if (!lis_opencl_spmv_device_event(s,n,s->buffers[3],s->buffers[4],&event) || !event)
         goto fail;
-    if (s->cl.clEnqueueReadBuffer(s->queue, s->buffers[4], CL_TRUE, 0, sizes[4],
-                            s->result, 0, NULL, NULL) != CL_SUCCESS)
-        goto fail;
+    if (s->cl.clEnqueueReadBuffer(s->queue,s->buffers[4],CL_TRUE,0,sizes[4],
+                            s->result,1,&event,NULL)!=CL_SUCCESS ||
+        s->cl.clGetEventInfo(event,CL_EVENT_COMMAND_EXECUTION_STATUS,
+                             sizeof(status),&status,NULL)!=CL_SUCCESS ||
+        status!=CL_COMPLETE) goto fail;
+    release_status=s->cl.clReleaseEvent(event);event=NULL;
+    if(release_status!=CL_SUCCESS)goto fail;
     memcpy(y, s->result, sizes[4]);
     return 1;
 
 fail:
-    lis_opencl_state_destroy(s);
-    s->disabled = 1;
+    {
+        size_t uploads=s->matrix_uploads,scalar=s->spmv_scalar_calls,
+            group=s->spmv_group_calls,vector=s->spmv_vector_calls;
+        if(event)s->cl.clReleaseEvent(event);
+        s->profile.accepted=0;
+        if(lis_opencl_verbose())
+            fprintf(stderr,"LIS OpenCL: host-staged CSR failed; using CPU for the remainder of this solve\n");
+        lis_opencl_state_destroy(s);
+        s->matrix_uploads=uploads;s->spmv_scalar_calls=scalar;
+        s->spmv_group_calls=group;s->spmv_vector_calls=vector;s->disabled=1;
+    }
     return 0;
 }
 static inline int lis_opencl_csr_spmv_cached(lis_opencl_state *s,int n,int nnz,

@@ -769,4 +769,6 @@ EXTRA_DIST += tools/differential_schur_stdlib.py \
               test/test_native_nd.c test/test_native_nd_solver.c test/test_native_nd_alloc.c test/test_nd_unsplit.c test/test_native_nd_quality.c test/test_native_nd_guard_alloc.c
 
 EXTRA_DIST += configure-opencl.sh OPENCL.md tools/build_opencl_spirv.py tools/benchmark_opencl.py \
-              tools/calculix_matrixstorage_to_mtx.py tools/qualify_opencl.py test/test_opencl_tools.py
+              tools/calculix_matrixstorage_to_mtx.py tools/qualify_opencl.py test/test_opencl_tools.py \
+              OPENCL_AUDIT_FOLLOWUP.md tools/benchmark_opencl_reuse.py \
+              tools/benchmark_spmv_policy.py tools/benchmark_spmv_tune.py

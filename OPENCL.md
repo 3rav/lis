@@ -899,3 +899,7 @@ review fixes and has not yet been run on a physical GPU.
 - Qualify subgroup reductions, generated SPIR-V and command buffers on actual devices; no additional mandatory toolchain or library.
 - Integration with actual CalculiX exports, realistic scale and repeatable
   performance/memory benchmarks, code review and release qualification.
+
+## Reviewed LIS 2.1.27 FP64 stage
+
+This integration reuses the historical advanced FP64 snapshot (`947ecb8c`) and the newer device-resident CGS2 kernels and tests (`1e779c68`). It intentionally supersedes the earlier scalar/Krylov smoke suite with the existing full native suite. MPI is now supported by the advanced FP64 implementation; the earlier scalar-only MPI restriction no longer applies. Host-staged CSR validates kernel completion and preserves diagnostics on failure. FP32/mixed modules remain in the full reference branch for the next stage. Physical GPU qualification and regenerated distribution files remain release gates.

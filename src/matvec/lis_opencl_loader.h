@@ -21,7 +21,7 @@ typedef void *lis_cl_handle;
     X(clCreateCommandQueue) X(clReleaseCommandQueue) X(clFinish) \
     X(clCreateProgramWithSource) X(clBuildProgram) X(clGetProgramBuildInfo) \
     X(clReleaseProgram) X(clCreateKernel) X(clReleaseKernel) \
-    X(clSetKernelArg) X(clGetKernelWorkGroupInfo) \
+    X(clSetKernelArg) X(clGetKernelWorkGroupInfo) X(clGetEventInfo) X(clReleaseEvent) \
     X(clCreateBuffer) X(clReleaseMemObject) X(clEnqueueWriteBuffer) \
     X(clEnqueueReadBuffer) X(clEnqueueNDRangeKernel)
 
@@ -31,8 +31,6 @@ typedef struct {
     LIS_CL_REQUIRED(LIS_CL_MEMBER)
     LIS_CL_MEMBER(clCreateCommandQueueWithProperties)
     LIS_CL_MEMBER(clGetExtensionFunctionAddressForPlatform)
-    LIS_CL_MEMBER(clGetEventInfo)
-    LIS_CL_MEMBER(clReleaseEvent)
     LIS_CL_MEMBER(clWaitForEvents)
     LIS_CL_MEMBER(clFlush)
     LIS_CL_MEMBER(clCreateProgramWithIL)
@@ -153,8 +151,6 @@ static int lis_cl_load(lis_cl_api *api)
     /* Optional on a genuine OpenCL 1.2 loader. Never call it if absent. */
     api->clCreateCommandQueueWithProperties = LIS_CL_SYMBOL(clCreateCommandQueueWithProperties);
     api->clGetExtensionFunctionAddressForPlatform = LIS_CL_SYMBOL(clGetExtensionFunctionAddressForPlatform);
-    api->clGetEventInfo = LIS_CL_SYMBOL(clGetEventInfo);
-    api->clReleaseEvent = LIS_CL_SYMBOL(clReleaseEvent);
     api->clWaitForEvents = LIS_CL_SYMBOL(clWaitForEvents);
     api->clFlush = LIS_CL_SYMBOL(clFlush);
     api->clCreateProgramWithIL = LIS_CL_SYMBOL(clCreateProgramWithIL);

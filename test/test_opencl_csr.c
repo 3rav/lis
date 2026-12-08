@@ -2138,6 +2138,17 @@ done:
 }
 #endif
 
+static cl_int CL_API_CALL failed_spmv_event_status(cl_event event,cl_event_info key,
+    size_t bytes,void *value,size_t *written)
+{
+    (void)event;
+    if(key!=CL_EVENT_COMMAND_EXECUTION_STATUS || bytes!=sizeof(cl_int) || !value)
+        return CL_INVALID_VALUE;
+    *(cl_int *)value=-1;
+    if(written)*written=sizeof(cl_int);
+    return CL_SUCCESS;
+}
+
 int main(int argc, char **argv)
 {
     int ptr[] = {0, 2, 2, 4, 5};
@@ -2419,6 +2430,16 @@ int main(int argc, char **argv)
     CHECK(test_bicg_spmv_dots(&s));
     CHECK(test_gmres_update(&s));
     CHECK(test_cgs2(&s));
+    { double before[4];size_t uploads=s.matrix_uploads;
+      memcpy(before,y,sizeof(y));
+      s.cl.clGetEventInfo=failed_spmv_event_status;
+      CHECK(!lis_opencl_csr_spmv_cached(&s,4,5,ptr,idx,val,x,y));
+      CHECK(!memcmp(before,y,sizeof(y)) && s.disabled && !s.cl.handle);
+      CHECK(s.matrix_uploads>=uploads);
+      CHECK(!lis_opencl_csr_spmv_cached(&s,4,5,ptr,idx,val,x,y));
+      CHECK(!memcmp(before,y,sizeof(y)));
+      puts("PASS: failed staged SpMV event leaves output unchanged");
+    }
     rc = 0;
     puts("PASS: OpenCL CSR SpMV, matrix transfer reuse and native FP64 BLAS");
 done:

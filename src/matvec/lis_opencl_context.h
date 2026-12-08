@@ -238,6 +238,8 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
     if (s->cgs4_dot) s->cl.clReleaseKernel(s->cgs4_dot);
     if (s->cgs4_finish) s->cl.clReleaseKernel(s->cgs4_finish);
     if (s->cgs4_update) s->cl.clReleaseKernel(s->cgs4_update);
+    if (s->cgs4_finish_at) s->cl.clReleaseKernel(s->cgs4_finish_at);
+    if (s->cgs4_update_device) s->cl.clReleaseKernel(s->cgs4_update_device);
     if (s->vec_reduce) s->cl.clReleaseKernel(s->vec_reduce);
     if (s->spmv_vector) s->cl.clReleaseKernel(s->spmv_vector);
     if (s->spmv_group) s->cl.clReleaseKernel(s->spmv_group);
