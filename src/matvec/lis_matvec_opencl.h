@@ -792,11 +792,21 @@ static int lis_opencl_version_string(const lis_cl_api *cl, cl_device_id device, 
 static int lis_opencl_api_version(const lis_cl_api *cl, cl_device_id device)
 {
     cl_version version = 0;
+    int text = lis_opencl_version_string(cl, device, CL_DEVICE_VERSION);
+    /* The numeric query was introduced in 3.0 (or extended versioning).
+     * Legacy runtimes may return success with an unrelated integer.
+     * Prefer their required version string; never promote an inconsistent
+     * numeric report above the version advertised in that string. */
+    if (text > 0 && text < 300) return text;
     if (cl->clGetDeviceInfo(device, CL_DEVICE_NUMERIC_VERSION, sizeof(version),
-                        &version, NULL) == CL_SUCCESS)
-        return (int)(100 * CL_VERSION_MAJOR(version) +
-                     10 * CL_VERSION_MINOR(version));
-    return lis_opencl_version_string(cl, device, CL_DEVICE_VERSION);
+                        &version, NULL) == CL_SUCCESS) {
+        unsigned major=CL_VERSION_MAJOR(version), minor=CL_VERSION_MINOR(version);
+        if (major>=3 && major<=99 && minor<=9) {
+            int numeric=(int)(100*major+10*minor);
+            if (!text || numeric==text) return numeric;
+        }
+    }
+    return text;
 }
 
 static unsigned lis_opencl_languages(const lis_cl_api *cl, cl_device_id device, int api)

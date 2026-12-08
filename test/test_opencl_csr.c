@@ -1571,6 +1571,64 @@ static lis_opencl_device test_discovery_select(const lis_cl_api *api,long reques
     discovery_ordinal=requested;
     return none;
 }
+/* Exercise the exact version query path with both legacy and modern ICDs. */
+static const char *version_text;
+static cl_version version_numeric;
+static cl_int version_numeric_rc;
+static int version_numeric_calls;
+static cl_int CL_API_CALL test_version_info(cl_device_id d,cl_device_info key,
+    size_t bytes,void *out,size_t *actual)
+{
+    size_t n;
+    (void)d;
+    if(key==CL_DEVICE_NUMERIC_VERSION) {
+        ++version_numeric_calls;
+        if(version_numeric_rc!=CL_SUCCESS) return version_numeric_rc;
+        if(bytes<sizeof(version_numeric) || !out) return CL_INVALID_VALUE;
+        memcpy(out,&version_numeric,sizeof(version_numeric));
+        if(actual) *actual=sizeof(version_numeric);
+        return CL_SUCCESS;
+    }
+    if(key!=CL_DEVICE_VERSION || !version_text) return CL_INVALID_VALUE;
+    n=strlen(version_text)+1;
+    if(actual) *actual=n;
+    if(out) {
+        if(bytes<n) return CL_INVALID_VALUE;
+        memcpy(out,version_text,n);
+    }
+    return CL_SUCCESS;
+}
+static int test_api_version_reports(void)
+{
+    lis_cl_api cl={0};
+    cl.clGetDeviceInfo=test_version_info;
+    version_numeric_rc=CL_SUCCESS;
+    version_numeric_calls=0;
+    version_text="OpenCL 2.0 AMD-APP (3686.0)";
+    version_numeric=3686;
+    if(lis_opencl_api_version(&cl,NULL)!=200) return 0;
+    version_text="OpenCL 2.0 AMD-APP (3652.0)";
+    version_numeric=3652;
+    if(lis_opencl_api_version(&cl,NULL)!=200) return 0;
+    version_text="OpenCL 1.2 legacy";
+    version_numeric=CL_MAKE_VERSION(3,0,0);
+    if(lis_opencl_api_version(&cl,NULL)!=120 || version_numeric_calls) return 0;
+    version_text="OpenCL 3.0 modern";
+    if(lis_opencl_api_version(&cl,NULL)!=300 || version_numeric_calls!=1) return 0;
+    version_numeric=3686;
+    if(lis_opencl_api_version(&cl,NULL)!=300) return 0;
+    version_numeric=CL_MAKE_VERSION(3,1,0);
+    if(lis_opencl_api_version(&cl,NULL)!=300) return 0;
+    version_numeric_rc=CL_INVALID_VALUE;
+    if(lis_opencl_api_version(&cl,NULL)!=300) return 0;
+    version_text=NULL;
+    if(lis_opencl_api_version(&cl,NULL)!=0) return 0;
+    version_numeric_rc=CL_SUCCESS;
+    if(lis_opencl_api_version(&cl,NULL)!=310) return 0;
+    version_numeric=3652;
+    return lis_opencl_api_version(&cl,NULL)==0;
+}
+
 static int test_discovery_failure(void)
 {
     lis_opencl_state s={0},other={0};
@@ -2017,6 +2075,8 @@ int main(int argc, char **argv)
     CHECK(!lis_opencl_trial_budget(INT_MAX,NULL));
     CHECK(test_command_policy());
     CHECK(test_multi_policy());
+    CHECK(test_api_version_reports());
+    puts("PASS: OpenCL API version reports (legacy and modern ICDs)");
     CHECK(test_discovery_failure());
     puts("PASS: failed OpenCL discovery cached only within its state (mock)");
     CHECK(test_optional_failure());
