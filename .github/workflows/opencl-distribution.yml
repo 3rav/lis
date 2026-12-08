@@ -11,6 +11,14 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Generate configure using the tracked macro versions
+        run: |
+          set -euo pipefail
+          autoconf -f
+          printf 'MINIMAL_CONFIGURE %s\n' "$(git hash-object configure)"
+          git diff --binary -- configure > /tmp/opencl-configure-only.patch
+          git diff --no-ext-diff -- configure
+          git restore -- configure
       - name: Regenerate and report exact tracked changes
         run: |
           set -euo pipefail
@@ -29,10 +37,28 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: opencl-autotools-patch
-          path: /tmp/opencl-autotools.patch
+          path: |
+            /tmp/opencl-autotools.patch
+            /tmp/opencl-configure-only.patch
           if-no-files-found: error
-      - name: Require tracked generated files to match regeneration
-        run: git diff --exit-code --stat
+      - name: Require project-specific templates to match regeneration
+        run: git diff --exit-code -- Makefile.in ':(glob)**/Makefile.in' include/lis_config.h.in
+      - name: Require configure to match tracked macro versions
+        run: test ! -s /tmp/opencl-configure-only.patch
+      - name: Report independent toolchain refresh (not part of OpenCL)
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import subprocess
+          paths = subprocess.check_output(['git', 'diff', '--name-only', '-z']).decode().split('\0')
+          allowed = {'INSTALL','configure','config/config.guess','config/config.sub',
+                     'config/depcomp','config/install-sh','config/ltmain.sh',
+                     'config/missing','config/mkinstalldirs','m4/libtool.m4',
+                     'm4/ltoptions.m4','m4/ltsugar.m4','m4/ltversion.m4','m4/lt~obsolete.m4'}
+          extra = set(filter(None, paths)) - allowed
+          assert not extra, sorted(extra)
+          print('Full toolchain refresh remains a separate review:', sorted(set(filter(None, paths))))
+          PY
   archive:
     runs-on: ubuntu-latest
     timeout-minutes: 40
