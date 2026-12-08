@@ -212,3 +212,14 @@ original FP64 matrix is always used in final certification. Offline IL,
 MPI and explicit multi-device trials bypass idle caching. Both settings
 are opt-in; no global public ABI or new dependencies. Timing gains must
 be measured on physical devices.
+
+## FP32 working storage and stable host norms
+
+CG/BiCGSTAB/GMRES reuse private work allocations across corrections; set
+`LIS_OPENCL_FP32_WORK_CACHE=0` to release them after each correction.
+With context cache enabled, `LIS_OPENCL_FP32_WORK_CACHE=1` also retains up
+to 64 MiB of work storage across accepted solves. Inputs are initialized
+on every acquisition; no vector contents or factors are trusted across
+solves. Host residual norms use scaled sum of squares in FP64, avoiding
+per-row hypot calls without changing the original operator or tolerance.
+Extreme norms and repeated native solves are checked in CI.

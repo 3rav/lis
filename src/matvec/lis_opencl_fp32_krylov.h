@@ -12,6 +12,21 @@ static inline double lis_fp32_inner_target(int mode,double tol,double relative)
     if(!isfinite(tol) || tol<0 || !isfinite(relative) || relative<=0)return floor;
     return fmax(floor,fmin(0.1,0.5*(tol/relative)));
 }
+/* Scaled sum of squares avoids one libm hypot call per row, retaining
+ * finite range checks and the original FP64 operator. */
+typedef struct { double scale,ssq; } lis_fp32_norm_acc;
+static inline int lis_fp32_norm_add(lis_fp32_norm_acc *a,double v)
+{
+    double q;v=fabs(v);
+    if(!isfinite(v))return 0;
+    if(v==0)return 1;
+    if(a->scale<v){q=a->scale/v;a->ssq=1+a->ssq*q*q;a->scale=v;}
+    else {q=v/a->scale;a->ssq+=q*q;}
+    return 1;
+}
+static inline double lis_fp32_norm_value(const lis_fp32_norm_acc *a)
+{return a->scale*sqrt(a->ssq);}
+
 static inline int lis_opencl_fp32_krylov_trial(lis_opencl_fp32_state *owner, int bicgstab,
     int n, int nnz, const int *ptr, const int *idx, const float *val,
     const float *b, const float *r0, const float *diagonal, float *x,
@@ -24,7 +39,6 @@ static inline int lis_opencl_fp32_krylov_trial(lis_opencl_fp32_state *owner, int
     double rho = 0, old = 1, pq, alpha = 1, beta, omega = 1;
     double norm, certified, ts, tt;
     size_t sizes[3], bytes;
-    cl_int err;
     int i,j,iter,ok=0, count=bicgstab ? NV : Z+1;
     if (!s || s->disabled || n<=0 || nnz<=0 || maxiter<=0 ||
         maxiter==INT_MAX || !ptr || !idx || !val || !b || !r0 || !x ||
@@ -56,13 +70,12 @@ static inline int lis_opencl_fp32_krylov_trial(lis_opencl_fp32_state *owner, int
         !lis_opencl_upload_matrix(s,1,idx) ||
         !lis_opencl_upload_matrix(s,2,val)) goto done;
     for (i=0;i<count;++i) {
-        v[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
-        if (err!=CL_SUCCESS || !v[i]) goto done;
+        v[i]=lis_fp32_work_get(s,bytes,NULL);
+        if(!v[i])goto done;
     }
     if (diagonal) {
-        d=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,
-                              bytes,(void *)diagonal,&err);
-        if (err!=CL_SUCCESS || !d) goto done;
+        d=lis_fp32_work_get(s,bytes,diagonal);
+        if(!d)goto done;
     }
     if (s->cl.clEnqueueWriteBuffer(s->queue,v[X],CL_TRUE,0,bytes,x,0,NULL,NULL)!=CL_SUCCESS ||
         s->cl.clEnqueueWriteBuffer(s->queue,v[R],CL_TRUE,0,bytes,r0,0,NULL,NULL)!=CL_SUCCESS)
@@ -125,15 +138,15 @@ static inline int lis_opencl_fp32_krylov_trial(lis_opencl_fp32_state *owner, int
 certify:
     if (s->cl.clEnqueueReadBuffer(s->queue,v[X],CL_TRUE,0,bytes,
                                   candidate,0,NULL,NULL)!=CL_SUCCESS) goto done;
-    certified=0;
+    { lis_fp32_norm_acc acc={0};
     for (i=0;i<n;++i) {
         double ax=0;
         if (!isfinite(candidate[i])) goto done;
         for (j=ptr[i];j<ptr[i+1];++j) ax+=(double)val[j]*(double)candidate[idx[j]];
         if (!isfinite(ax)) goto done;
-        certified=hypot(certified,b[i]-ax);
+        if(!lis_fp32_norm_add(&acc,b[i]-ax))goto done;
     }
-    certified*=bnrm;
+    certified=lis_fp32_norm_value(&acc)*bnrm; }
     if (!isfinite(certified)) goto done;
     /* This is a private correction against the rounded operator.
      * Recurrence convergence has already been checked. The caller
@@ -147,8 +160,7 @@ certify:
 done:
     if (s->queue && s->cl.clFinish(s->queue)!=CL_SUCCESS)ok=0;
     lis_fp32_command_clear(s);
-    if (d) s->cl.clReleaseMemObject(d);
-    for (i=0;i<NV;++i) if (v[i]) s->cl.clReleaseMemObject(v[i]);
+    lis_fp32_work_end(s,ok);
     free(candidate);
     return ok;
 }
@@ -166,7 +178,6 @@ static inline int lis_opencl_fp32_gmres_trial(lis_opencl_fp32_state *owner,int n
     float *candidate=NULL;
     size_t sizes[3],bytes,ld;
     int i,j,k,m,iter=0,used,ok=0;
-    cl_int err;
     double norm,t,a,f,rot,certified;
     if (!s || s->disabled || n<=0 || nnz<=0 || maxiter<=0 ||
         maxiter==INT_MAX || restart<=0 || restart>LIMIT ||
@@ -203,21 +214,19 @@ static inline int lis_opencl_fp32_gmres_trial(lis_opencl_fp32_state *owner,int n
     if (!lis_opencl_upload_matrix(s,0,ptr) ||
         !lis_opencl_upload_matrix(s,1,idx) ||
         !lis_opencl_upload_matrix(s,2,val)) goto done;
-    dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,bytes,x,&err);
-    if (err!=CL_SUCCESS || !dx) goto done;
-    db=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,bytes,(void *)b,&err);
-    if (err!=CL_SUCCESS || !db) goto done;
+    dx=lis_fp32_work_get(s,bytes,x);
+    db=lis_fp32_work_get(s,bytes,b);
+    if(!dx || !db)goto done;
     if (diagonal) {
-        d=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,
-                              bytes,(void *)diagonal,&err);
-        if (err!=CL_SUCCESS || !d) goto done;
+        d=lis_fp32_work_get(s,bytes,diagonal);
+        if(!d)goto done;
     }
     for (i=0;i<=m;++i) {
-        v[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
-        if (err!=CL_SUCCESS || !v[i]) goto done;
+        v[i]=lis_fp32_work_get(s,bytes,NULL);
+        if(!v[i])goto done;
         if (i<m) {
-            z[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
-            if (err!=CL_SUCCESS || !z[i]) goto done;
+            z[i]=lis_fp32_work_get(s,bytes,NULL);
+            if(!z[i])goto done;
         }
     }
     if (s->cl.clEnqueueWriteBuffer(s->queue,v[0],CL_TRUE,0,bytes,r0,0,NULL,NULL)!=CL_SUCCESS)
@@ -283,15 +292,15 @@ static inline int lis_opencl_fp32_gmres_trial(lis_opencl_fp32_state *owner,int n
 certify:
     if (s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,bytes,candidate,0,NULL,NULL)!=CL_SUCCESS)
         goto done;
-    certified=0;
+    { lis_fp32_norm_acc acc={0};
     for (i=0;i<n;++i) {
         double ax=0;
         if (!isfinite(candidate[i])) goto done;
         for (j=ptr[i];j<ptr[i+1];++j) ax+=(double)val[j]*(double)candidate[idx[j]];
         if (!isfinite(ax)) goto done;
-        certified=hypot(certified,b[i]-ax);
+        if(!lis_fp32_norm_add(&acc,b[i]-ax))goto done;
     }
-    certified*=bnrm;
+    certified=lis_fp32_norm_value(&acc)*bnrm; }
     if (!isfinite(certified)) goto done;
     /* This is a private correction against the rounded operator.
      * Recurrence convergence has already been checked. The caller
@@ -303,11 +312,7 @@ certify:
 done:
     if (s->queue && s->cl.clFinish(s->queue)!=CL_SUCCESS)ok=0;
     lis_fp32_command_clear(s);
-    if (dx) s->cl.clReleaseMemObject(dx);
-    if (db) s->cl.clReleaseMemObject(db);
-    if (d) s->cl.clReleaseMemObject(d);
-    for (i=0;i<=LIMIT;++i) if (v[i]) s->cl.clReleaseMemObject(v[i]);
-    for (i=0;i<LIMIT;++i) if (z[i]) s->cl.clReleaseMemObject(z[i]);
+    lis_fp32_work_end(s,ok);
     free(candidate); free(h); free(g); free(c); free(sn);
     return ok;
 }
@@ -315,7 +320,7 @@ done:
 static inline int lis_opencl_fp32_host_residual(int n,const int *ptr,const int *idx,
     const double *val,const double *b,const double *x,double *r,double *norm)
 {
-    double sum=0;
+    lis_fp32_norm_acc acc={0};double sum;
     int i,j;
     for(i=0;i<n;++i) {
         double ax=0;
@@ -323,8 +328,9 @@ static inline int lis_opencl_fp32_host_residual(int n,const int *ptr,const int *
         for(j=ptr[i];j<ptr[i+1];++j) ax+=val[j]*x[idx[j]];
         r[i]=b[i]-ax;
         if(!isfinite(r[i])) return 0;
-        sum=hypot(sum,r[i]);
+        if(!lis_fp32_norm_add(&acc,r[i]))return 0;
     }
+    sum=lis_fp32_norm_value(&acc);
     if(!isfinite(sum)) return 0;
     *norm=sum;
     return 1;
@@ -385,12 +391,13 @@ static inline int lis_opencl_fp32_certified_trial_ex(int mode,int method,int n,i
         scale=0;
         for(i=0;i<n;++i) if(fabs(r[i])>scale) scale=fabs(r[i]);
         if(!isfinite(scale) || scale<=0) goto done;
-        inner_norm=0;
+        { lis_fp32_norm_acc acc={0};
         for(i=0;i<n;++i) {
             double q=r[i]/scale;
             if(!lis_opencl_fp32_convert(&q,&rhs[i],1)) goto done;
-            inner_norm=hypot(inner_norm,(double)rhs[i]);
+            if(!lis_fp32_norm_add(&acc,(double)rhs[i]))goto done;
         }
+        inner_norm=lis_fp32_norm_value(&acc); }
         if(!isfinite(inner_norm) || inner_norm<=0) goto done;
         memset(dx,0,fb);
         inner_tol=lis_fp32_inner_target(mode,tol,relative);
@@ -431,6 +438,7 @@ done:
     if(drop) drop(pc,&owner);
     owner.inner.cache_accepted=ok;
     if(lis_opencl_verbose() && owner.inner.context)fprintf(stderr,"LIS OpenCL: FP32 CSR uploads=%zu\n",owner.inner.matrix_uploads);
+    if(lis_opencl_verbose() && owner.inner.context)fprintf(stderr,"LIS OpenCL: FP32 work allocations=%zu reuses=%zu\n",owner.inner.work_allocations,owner.inner.work_reuses);
     lis_opencl_fp32_destroy(&owner);
     free(af);free(df);free(rhs);free(dx);free(candidate);free(r);
     return ok;

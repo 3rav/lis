@@ -35,6 +35,11 @@ typedef struct {
     int n;
     size_t local;
 } lis_fp32_reduce_plan;
+#define LIS_FP32_WORK_LIMIT 260
+typedef struct {
+    cl_mem mem[LIS_FP32_WORK_LIMIT];
+    size_t size[LIS_FP32_WORK_LIMIT];
+} lis_fp32_work_pool;
 typedef struct {
     lis_cl_api cl;
     cl_device_id device;
@@ -59,6 +64,9 @@ typedef struct {
     int valid[3];
     void *result; /* typed by the precision of the owning context */
     int disabled, cache_allowed, cache_accepted;
+    lis_fp32_work_pool work;
+    int work_cursor;
+    size_t work_allocations,work_reuses;
     int api_version, c_version, fp32;
     size_t matrix_uploads, spmv_scalar_calls;
 } lis_opencl_state;
@@ -71,8 +79,39 @@ static inline void lis_fp32_command_clear(lis_opencl_state *s)
         memset(&s->plans[i],0,sizeof(s->plans[i]));
     }
 }
-/* Exclusive idle ownership. No queues, kernels, factors, or work vectors
- * are retained. The optional CSR entry keeps exact typed byte shadows. */
+static inline void lis_fp32_work_release(const lis_cl_api *cl,lis_fp32_work_pool *p)
+{
+    int i;
+    for(i=0;i<LIS_FP32_WORK_LIMIT;++i)if(p->mem[i])cl->clReleaseMemObject(p->mem[i]);
+    memset(p,0,sizeof(*p));
+}
+/* Every acquisition is private to the current correction. Callers must
+ * initialize all inputs, exactly as with freshly allocated buffers. */
+static inline cl_mem lis_fp32_work_get(lis_opencl_state *s,size_t bytes,const void *data)
+{
+    int i=s->work_cursor;cl_int err;cl_mem m;
+    if(i<0 || i>=LIS_FP32_WORK_LIMIT || !bytes || !s->context)return NULL;
+    ++s->work_cursor;
+    if(s->work.mem[i] && s->work.size[i]!=bytes){
+        s->cl.clReleaseMemObject(s->work.mem[i]);s->work.mem[i]=NULL;s->work.size[i]=0;
+    }
+    m=s->work.mem[i];
+    if(!m){
+        m=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
+        if(err!=CL_SUCCESS || !m){if(m)s->cl.clReleaseMemObject(m);return NULL;}
+        s->work.mem[i]=m;s->work.size[i]=bytes;++s->work_allocations;
+    }else ++s->work_reuses;
+    if(data && s->cl.clEnqueueWriteBuffer(s->queue,m,CL_TRUE,0,bytes,data,0,NULL,NULL)!=CL_SUCCESS)return NULL;
+    return m;
+}
+static inline void lis_fp32_work_end(lis_opencl_state *s,int ok)
+{
+    const char *on=getenv("LIS_OPENCL_FP32_WORK_CACHE");
+    s->work_cursor=0;
+    if(!ok || (on && !strcmp(on,"0")))lis_fp32_work_release(&s->cl,&s->work);
+}
+/* Exclusive idle ownership. No queues, kernels or factors are retained.
+ * Optional CSR shadows and uninitialized work storage are bounded. */
 #ifdef LIS_FP32_CONTEXT_CACHE
 typedef struct {
     lis_cl_api cl;
@@ -83,6 +122,7 @@ typedef struct {
     cl_mem buffers[3];
     size_t sizes[3];
     unsigned char *shadow[3];
+    lis_fp32_work_pool work;
 } lis_fp32_idle_entry;
 static lis_fp32_idle_entry lis_fp32_idle;
 static atomic_flag lis_fp32_idle_lock=ATOMIC_FLAG_INIT;
@@ -105,6 +145,7 @@ static inline void lis_fp32_idle_release(lis_fp32_idle_entry *e)
         if(e->buffers[i])e->cl.clReleaseMemObject(e->buffers[i]);
         free(e->shadow[i]);
     }
+    lis_fp32_work_release(&e->cl,&e->work);
     if(e->program)e->cl.clReleaseProgram(e->program);
     if(e->context)e->cl.clReleaseContext(e->context);
     lis_cl_unload(&e->cl);
@@ -137,12 +178,14 @@ static inline int lis_fp32_cache_take(lis_opencl_state *s)
             free(e.shadow[i]);
         }
     }
+    if(lis_fp32_env_on("LIS_OPENCL_FP32_WORK_CACHE"))s->work=e.work;
+    else lis_fp32_work_release(&s->cl,&e.work);
     if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: FP32 context cache hit (CSR retained=%d)\n",s->valid[0] && s->valid[1] && s->valid[2]);
     return 1;
 }
 static inline void lis_fp32_cache_put(lis_opencl_state *s,int finished)
 {
-    lis_fp32_idle_entry old,e={0};size_t bytes=0;int i,csr;
+    lis_fp32_idle_entry old,e={0};size_t bytes=0,workbytes=0;int i,csr,work;
     if(!finished || !s->cache_accepted || !lis_fp32_cache_enabled(s) ||
        !s->context || !s->program || !lis_fp32_lock())return;
     csr=lis_fp32_env_on("LIS_OPENCL_FP32_CSR_CACHE");
@@ -158,6 +201,13 @@ static inline void lis_fp32_cache_put(lis_opencl_state *s,int finished)
         e.buffers[i]=s->buffers[i];e.sizes[i]=s->sizes[i];e.shadow[i]=s->shadow[i];
         s->buffers[i]=NULL;s->shadow[i]=NULL;
     }
+    work=lis_fp32_env_on("LIS_OPENCL_FP32_WORK_CACHE");
+    for(i=0;i<LIS_FP32_WORK_LIMIT && work;++i){
+        if(s->work.size[i]>64u*1024u*1024u-workbytes)work=0;
+        else workbytes+=s->work.size[i];
+    }
+    if(work){e.work=s->work;memset(&s->work,0,sizeof(s->work));}
+    lis_fp32_work_release(&s->cl,&s->work);
     /* Release uncached CSR with the still-owned loader before moving it. */
     for(i=0;i<3;++i)if(s->buffers[i]){
         s->cl.clReleaseMemObject(s->buffers[i]);s->buffers[i]=NULL;
@@ -190,6 +240,7 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
     if (s->kernel) s->cl.clReleaseKernel(s->kernel);
     if (s->queue) s->cl.clReleaseCommandQueue(s->queue);
     lis_fp32_cache_put(s,finished);
+    lis_fp32_work_release(&s->cl,&s->work);
     for(i=0;i<3;++i)if(s->buffers[i])s->cl.clReleaseMemObject(s->buffers[i]);
     if (s->program) s->cl.clReleaseProgram(s->program);
     if (s->context) s->cl.clReleaseContext(s->context);

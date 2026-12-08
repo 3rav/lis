@@ -199,10 +199,16 @@ static int test_fp32_idle_cache(void)
     CHECK(lis_opencl_fp32_spmv_cached(&a,2,4,p,j,val,x,y));
     CHECK(a.inner.matrix_uploads==3 && y[0]==2 && y[1]==5);
     first=a.inner.context;a.inner.cache_accepted=1;
+    CHECK(lis_fp32_work_get(&a.inner,2*sizeof(float),x));
+    lis_fp32_work_end(&a.inner,1);
     lis_opencl_fp32_destroy(&a);
     b.inner.cache_allowed=1;
     CHECK(lis_opencl_fp32_spmv_cached(&b,2,4,p,j,val,x,y));
     CHECK(b.inner.context==first && b.inner.matrix_uploads==0);
+    if(lis_fp32_env_on("LIS_OPENCL_FP32_WORK_CACHE")){
+        CHECK(lis_fp32_work_get(&b.inner,2*sizeof(float),x) && b.inner.work_reuses==1);
+        lis_fp32_work_end(&b.inner,1);
+    }
     /* While b owns the cached entry no other solver may take it. */
     busy.inner.cache_allowed=1;
     CHECK(lis_opencl_fp32_init(&busy) && busy.inner.context!=first);
@@ -233,6 +239,12 @@ static int test_fp32_certified(void)
     int p[]={0,2,5,7},j[]={0,1,0,1,2,1,2};
     double a[]={4,-1,-1,4,-1,-1,3},b[]={2,4,7},d[]={.25,.25,1.0/3};
     double x[3],res; int method,pc,i,it,rc=0;
+    { lis_fp32_norm_acc a={0},b={0};
+      CHECK(lis_fp32_norm_add(&a,1e300) && lis_fp32_norm_add(&a,-1e300));
+      CHECK(fabs(lis_fp32_norm_value(&a)/hypot(1e300,1e300)-1)<1e-15);
+      CHECK(lis_fp32_norm_add(&b,1e-300) && lis_fp32_norm_add(&b,1e-300));
+      CHECK(fabs(lis_fp32_norm_value(&b)/hypot(1e-300,1e-300)-1)<1e-15);
+      CHECK(!lis_fp32_norm_add(&b,INFINITY)); }
     CHECK(fabs(lis_fp32_inner_target(1,1e-5,1.0)-5e-6)<1e-15);
     CHECK(lis_fp32_inner_target(1,1e-12,1.0)==1e-6);
     CHECK(lis_fp32_inner_target(2,1e-10,1.0)==1e-4);
