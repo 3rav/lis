@@ -124,3 +124,13 @@ updates reduce launches; `LIS_OPENCL_FP32_FUSE=0` restores separate
 updates. Unsupported workgroup capability selects scalar. Numerical
 certification remains independent. No performance gain is asserted until
 physical-device measurements.
+
+## Optional subgroup and offline IL
+
+`LIS_OPENCL_FP32_REDUCE=subgroup` uses a separately compiled FP32 DOT
+reduction when supported; NRM2 stays portable. Unsupported subgroup
+compilers use the ordinary reduction. `tools/build_opencl_spirv.py
+--precision fp32 OUTPUT` produces a trusted offline module; use
+`LIS_OPENCL_FP32_SPIRV=PATH`. Fingerprint, IL support and kernel signatures
+are checked before use. Incompatible modules use the embedded source.
+Optional offline tools are not build dependencies.

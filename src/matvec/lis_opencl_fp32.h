@@ -238,6 +238,60 @@ static inline int lis_fp32_pair(lis_opencl_fp32_state *o,int n,double a,cl_mem p
 static inline int lis_fp32_direction(lis_opencl_fp32_state *o,int n,double a,double b,cl_mem p,cl_mem q,cl_mem y)
 {return lis_fp32_fuse(o,n,2,a,b,p,q,y,y);}
 
+static const char lis_fp32_subgroup_source[] =
+    "#if defined(cl_khr_subgroups)\n"
+    "#pragma OPENCL EXTENSION cl_khr_subgroups : enable\n"
+    "#elif !defined(__opencl_c_subgroups) && __OPENCL_C_VERSION__ < 310\n"
+    "#error Subgroups unavailable\n"
+    "#endif\n"
+    "/* Every lane participates, even when its input index is outside n.\n"
+    " * The leader sums subgroup partials in local memory without assuming\n"
+    " * a subgroup size, subgroup count or vendor-specific warp layout. */\n"
+    "__kernel void lis_dot_subgroup32(const int n,const int mode,\n"
+    "    __global const float *x,__global const float *y,\n"
+    "    __global float *out,__local float *tmp) {\n"
+    "    size_t lid=get_local_id(0),width=get_local_size(0);\n"
+    "    size_t i=get_group_id(0)*(2*width)+lid;\n"
+    "    float a=0,b=0;\n"
+    "    if(i<(size_t)n) a=mode==0?x[i]*y[i]:x[i];\n"
+    "    i+=width;\n"
+    "    if(i<(size_t)n) b=mode==0?x[i]*y[i]:x[i];\n"
+    "    float v=sub_group_reduce_add(a+b);\n"
+    "    if(get_sub_group_local_id()==0) tmp[get_sub_group_id()]=v;\n"
+    "    barrier(CLK_LOCAL_MEM_FENCE);\n"
+    "    if(lid==0) {\n"
+    "        float sum=0;\n"
+    "        for(uint j=0;j<get_num_sub_groups();++j) sum+=tmp[j];\n"
+    "        out[get_group_id(0)]=sum;\n"
+    "    }\n"
+    "}\n";
+static inline int lis_fp32_subgroup_ready(lis_opencl_state *s)
+{
+    const char *p=getenv("LIS_OPENCL_FP32_REDUCE"),*src=lis_fp32_subgroup_source;
+    size_t max=0;cl_int err;cl_ulong local=0,used=0;
+    if(!p || strcmp(p,"subgroup"))return 0;
+    if(s->subgroup_checked)return s->subgroup_width!=0;
+    s->subgroup_checked=1;
+    if(s->c_version<300)goto fail;
+    s->subgroup_program=s->cl.clCreateProgramWithSource(s->context,1,&src,NULL,&err);
+    if(err!=CL_SUCCESS || !s->subgroup_program ||
+       s->cl.clBuildProgram(s->subgroup_program,1,&s->device,lis_opencl_build_option(s->c_version),NULL,NULL)!=CL_SUCCESS)goto fail;
+    s->subgroup=s->cl.clCreateKernel(s->subgroup_program,"lis_dot_subgroup32",&err);
+    if(err!=CL_SUCCESS || !s->subgroup ||
+       s->cl.clGetKernelWorkGroupInfo(s->subgroup,s->device,CL_KERNEL_WORK_GROUP_SIZE,sizeof(max),&max,NULL)!=CL_SUCCESS ||
+       s->cl.clGetDeviceInfo(s->device,CL_DEVICE_LOCAL_MEM_SIZE,sizeof(local),&local,NULL)!=CL_SUCCESS ||
+       s->cl.clGetKernelWorkGroupInfo(s->subgroup,s->device,CL_KERNEL_LOCAL_MEM_SIZE,sizeof(used),&used,NULL)!=CL_SUCCESS || used>=local)goto fail;
+    if((local-used)/sizeof(float)<max)max=(size_t)((local-used)/sizeof(float));
+    s->subgroup_width=s->reduction_local;
+    while(s->subgroup_width>max)s->subgroup_width/=2;
+    if(!s->subgroup_width)goto fail;
+    if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: FP32 subgroup reductions enabled\n");
+    return 1;
+fail:
+    s->subgroup_width=0;
+    if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: FP32 subgroup unavailable; using portable\n");
+    return 0;
+}
 static inline int lis_opencl_fp32_reduce(lis_opencl_fp32_state *owner,int n,int norm,
     cl_mem x,cl_mem y,double *result)
 {
@@ -246,13 +300,14 @@ static inline int lis_opencl_fp32_reduce(lis_opencl_fp32_state *owner,int n,int 
     cl_float scalar;
     cl_mem inx=x,iny=y,out;
     size_t local,groups,global,block;
-    int slot=0;
+    int slot=0;cl_kernel kernel;
     if(!owner || owner->inner.disabled || n<0 || !result || (norm!=0 && norm!=1)) return 0;
     if(!n) { *result=0; return 1; }
     if(!x || !y || !lis_opencl_fp32_init(owner)) return 0;
     s=&owner->inner;
     if(!lis_opencl_reduction_init(s)) return 0;
-    local=s->reduction_local;
+    local=s->reduction_local;kernel=s->vec_reduce;
+    if(!norm && lis_fp32_subgroup_ready(s)){kernel=s->subgroup;local=s->subgroup_width;}
     block=2*local;
     groups=((size_t)n+block-1)/block;
     if(!lis_opencl_reduction_reserve(s,groups)) return 0;
@@ -261,13 +316,13 @@ static inline int lis_opencl_fp32_reduce(lis_opencl_fp32_state *owner,int n,int 
     for(;;) {
         out=s->reduction[slot];
         global=groups*local;
-        if(s->cl.clSetKernelArg(s->vec_reduce,0,sizeof(count),&count)!=CL_SUCCESS ||
-           s->cl.clSetKernelArg(s->vec_reduce,1,sizeof(mode),&mode)!=CL_SUCCESS ||
-           s->cl.clSetKernelArg(s->vec_reduce,2,sizeof(inx),&inx)!=CL_SUCCESS ||
-           s->cl.clSetKernelArg(s->vec_reduce,3,sizeof(iny),&iny)!=CL_SUCCESS ||
-           s->cl.clSetKernelArg(s->vec_reduce,4,sizeof(out),&out)!=CL_SUCCESS ||
-           s->cl.clSetKernelArg(s->vec_reduce,5,local*sizeof(cl_float),NULL)!=CL_SUCCESS ||
-           s->cl.clEnqueueNDRangeKernel(s->queue,s->vec_reduce,1,NULL,&global,&local,0,NULL,NULL)!=CL_SUCCESS)
+        if(s->cl.clSetKernelArg(kernel,0,sizeof(count),&count)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(kernel,1,sizeof(mode),&mode)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(kernel,2,sizeof(inx),&inx)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(kernel,3,sizeof(iny),&iny)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(kernel,4,sizeof(out),&out)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(kernel,5,local*sizeof(cl_float),NULL)!=CL_SUCCESS ||
+           s->cl.clEnqueueNDRangeKernel(s->queue,kernel,1,NULL,&global,&local,0,NULL,NULL)!=CL_SUCCESS)
             return 0;
         if(groups==1) break;
         count=(cl_int)groups;
@@ -280,6 +335,7 @@ static inline int lis_opencl_fp32_reduce(lis_opencl_fp32_state *owner,int n,int 
      * Promotion is for host control, not a higher-precision reduction. */
     if(s->cl.clEnqueueReadBuffer(s->queue,out,CL_TRUE,0,sizeof(scalar),&scalar,0,NULL,NULL)!=CL_SUCCESS ||
        !isfinite(scalar)) return 0;
+    if(kernel==s->subgroup)++s->subgroup_calls;
     *result=(double)scalar;
     return 1;
 }

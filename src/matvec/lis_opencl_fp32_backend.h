@@ -31,7 +31,10 @@ typedef struct {
     cl_context context;
     cl_command_queue queue;
     cl_program program;
-    cl_kernel kernel, row_group, fused;
+    cl_kernel kernel, row_group, fused, subgroup;
+    cl_program subgroup_program;
+    int subgroup_checked;
+    size_t subgroup_width,subgroup_calls;
     int spmv_choice, group_checked;
     size_t group_width, group_calls, fused_calls, tuning_runs;
     cl_kernel vec_update, vec_reduce, jacobi;
@@ -60,6 +63,8 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
     if (s->vec_reduce) s->cl.clReleaseKernel(s->vec_reduce);
     if(s->row_group)s->cl.clReleaseKernel(s->row_group);
     if(s->fused)s->cl.clReleaseKernel(s->fused);
+    if(s->subgroup)s->cl.clReleaseKernel(s->subgroup);
+    if(s->subgroup_program)s->cl.clReleaseProgram(s->subgroup_program);
     if (s->kernel) s->cl.clReleaseKernel(s->kernel);
     if (s->program) s->cl.clReleaseProgram(s->program);
     if (s->queue) s->cl.clReleaseCommandQueue(s->queue);
@@ -70,6 +75,44 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
     memset(s, 0, sizeof(*s));
 }
 
+/* Optional trusted source-fingerprinted IL; no direct OpenCL linkage. */
+static inline cl_program lis_fp32_offline_program(lis_opencl_state *s,const char *path,const char *source)
+{
+    static const struct {const char *name;cl_uint args;} required[]={
+        {"csr_spmv",6},{"csr_spmv_group32",7},{"lis_fused32",8},{"lis_vec_update",5},
+        {"lis_vec_reduce",6},{"lis_jacobi",4},{"lis_ilu_level32",7},{"lis_ilu_map32",6},
+        {"lis_amg_smooth32",7},{"lis_halo_gather32",4},{"lis_halo_scatter32",4}
+    };
+    FILE *f=NULL;unsigned char *data=NULL;long length;cl_uint bits=0,args;
+    char versions[4096]={0};uint32_t hash=UINT32_C(2166136261),stored;
+    cl_program program=NULL;cl_kernel k=NULL;cl_int err;size_t i;
+    if(!path || !*path || !source || s->api_version<210 || !s->cl.clCreateProgramWithIL || !s->cl.clGetKernelInfo ||
+       s->cl.clGetDeviceInfo(s->device,CL_DEVICE_ADDRESS_BITS,sizeof(bits),&bits,NULL)!=CL_SUCCESS || bits!=64 ||
+       s->cl.clGetDeviceInfo(s->device,CL_DEVICE_IL_VERSION,sizeof(versions)-1,versions,NULL)!=CL_SUCCESS ||
+       !strstr(versions,"SPIR-V_1."))return NULL;
+    for(i=0;source[i];++i)hash=(hash^(unsigned char)source[i])*UINT32_C(16777619);
+    f=fopen(path,"rb");if(!f)goto fail;
+    if(fseek(f,0,SEEK_END) || (length=ftell(f))<32 || length>16*1024*1024 ||
+       (length-12)%4 || fseek(f,0,SEEK_SET))goto fail;
+    data=malloc((size_t)length);if(!data || fread(data,1,(size_t)length,f)!=(size_t)length)goto fail;
+    if(memcmp(data,"LISSPV1",8) || memcmp(data+12,"\x03\x02\x23\x07",4))goto fail;
+    stored=(uint32_t)data[8]|((uint32_t)data[9]<<8)|((uint32_t)data[10]<<16)|((uint32_t)data[11]<<24);
+    if(hash!=stored)goto fail;
+    program=s->cl.clCreateProgramWithIL(s->context,data+12,(size_t)length-12,&err);
+    if(err!=CL_SUCCESS || !program || s->cl.clBuildProgram(program,1,&s->device,NULL,NULL,NULL)!=CL_SUCCESS)goto fail;
+    for(i=0;i<sizeof(required)/sizeof(*required);++i){
+        k=s->cl.clCreateKernel(program,required[i].name,&err);
+        if(err!=CL_SUCCESS || !k || s->cl.clGetKernelInfo(k,CL_KERNEL_NUM_ARGS,sizeof(args),&args,NULL)!=CL_SUCCESS ||
+           args!=required[i].args)goto fail;
+        s->cl.clReleaseKernel(k);k=NULL;
+    }
+    fclose(f);free(data);return program;
+fail:
+    if(k)s->cl.clReleaseKernel(k);
+    if(program)s->cl.clReleaseProgram(program);
+    if(f)fclose(f);
+    free(data);return NULL;
+}
 static int lis_opencl_state_init_precision_ordinal(lis_opencl_state *s,int fp32,const char *source,long ordinal)
 {
     lis_opencl_device selected;
@@ -104,6 +147,19 @@ static int lis_opencl_state_init_precision_ordinal(lis_opencl_state *s,int fp32,
     else
         s->queue = s->cl.clCreateCommandQueue(s->context, device, 0, &err);
     if (err != CL_SUCCESS || !s->queue) return 0;
+    if(fp32 && getenv("LIS_OPENCL_FP32_SPIRV")){
+        s->program=lis_fp32_offline_program(s,getenv("LIS_OPENCL_FP32_SPIRV"),source);
+        if(s->program){
+            s->kernel=s->cl.clCreateKernel(s->program,"csr_spmv",&err);
+            if(err==CL_SUCCESS && s->kernel){
+                if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: FP32 trusted offline SPIR-V selected\n");
+                return 1;
+            }
+            if(s->kernel)s->cl.clReleaseKernel(s->kernel);
+            s->kernel=NULL;s->cl.clReleaseProgram(s->program);s->program=NULL;
+        }
+        if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: FP32 SPIR-V unavailable or rejected; building source\n");
+    }
     s->program = s->cl.clCreateProgramWithSource(s->context, 1, &source, NULL, &err);
     if (err != CL_SUCCESS || !s->program) return 0;
     err = s->cl.clBuildProgram(s->program, 1, &device, option, NULL, NULL);
