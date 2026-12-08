@@ -59,7 +59,7 @@
 #include "lis_matvec_opencl.h"
 
 /* A solve owns one thread-local scope; nested solves restore their parent.
- * No global cache or public ABI change.
+ * An idle context/program cache retains no mutable solve resources.
  */
 typedef struct lis_opencl_scope {
     lis_opencl_state state;

@@ -18,6 +18,13 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: Verify configure generated with tracked macros
+        run: |
+          set -euo pipefail
+          autoconf -f
+          printf 'MINIMAL_CONFIGURE %s\n' "$(git hash-object configure)"
+          git diff --no-ext-diff -- configure
+          git diff --exit-code --stat -- configure
       - name: Reject MPI and OpenCL together
         run: |
           autoreconf -fi
@@ -26,7 +33,7 @@ jobs:
           grep -F 'OpenCL scalar CSR backend does not support MPI builds' /tmp/mpi-opencl.log
       - name: Verify tracked OpenCL distribution files
         run: |
-          git diff --exit-code -- Makefile.in src/matvec/Makefile.in test/Makefile.in
+          git diff --exit-code -- Makefile.in src/matvec/Makefile.in test/Makefile.in include/lis_config.h.in
       - name: Build without an SDK or OpenCL import library
         run: |
           CPPFLAGS=-DLIS_OPENCL_TEST_CPU_DEVICE sh configure-opencl.sh --enable-omp --disable-shared
@@ -48,7 +55,9 @@ jobs:
           cat /tmp/native.log
           grep -F 'LIS OpenCL: context cache hit' /tmp/native.log
           LIS_OPENCL_CONTEXT_CACHE=0 LIS_OPENCL_DEVICE=0 /tmp/spmv --require-device
-          OMP_NUM_THREADS=4 LIS_OPENCL=1 LIS_OPENCL_GENERIC_SPMV=1 LIS_OPENCL_DEVICE=0 /tmp/native
+          OMP_NUM_THREADS=4 LIS_OPENCL=1 LIS_OPENCL_GENERIC_SPMV=1 LIS_OPENCL_DEVICE=0 LIS_OPENCL_VERBOSE=1 /tmp/native > /tmp/native-omp4.log 2>&1 || { cat /tmp/native-omp4.log; exit 1; }
+          cat /tmp/native-omp4.log
+          grep -E 'scalar CSR SpMV launches=[1-9][0-9]*' /tmp/native-omp4.log
           grep -E 'scalar CSR SpMV launches=[1-9][0-9]*' /tmp/native.log
           OMP_NUM_THREADS=1 LIS_OPENCL=1 LIS_OPENCL_GENERIC_SPMV=1 LIS_OPENCL_TEST_SCOPE_FAIL=1 LIS_OPENCL_VERBOSE=1 /tmp/native > /tmp/fallback.log 2>&1 || { cat /tmp/fallback.log; exit 1; }
           if grep -q 'scalar CSR SpMV launches=' /tmp/fallback.log; then exit 1; fi

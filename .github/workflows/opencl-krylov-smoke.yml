@@ -53,7 +53,7 @@ jobs:
       - name: Verify tracked Automake files match regeneration
         run: |
           autoreconf -fi
-          git diff --exit-code -- Makefile.in include/Makefile.in src/matrix/Makefile.in src/matvec/Makefile.in src/precon/Makefile.in test/Makefile.in
+          git diff --exit-code -- Makefile.in include/Makefile.in src/matrix/Makefile.in src/matvec/Makefile.in src/precon/Makefile.in test/Makefile.in include/lis_config.h.in
       - name: Default CPU build
         run: |
           ./configure --enable-omp --disable-shared

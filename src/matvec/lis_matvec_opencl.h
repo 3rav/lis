@@ -361,7 +361,7 @@ static int lis_opencl_csr_spmv_cached(lis_opencl_state *s, int n, int nnz,
                                      const double *val, const double *x,
                                      double *y)
 {
-    cl_int rows,status;
+    cl_int rows,status,release_status;
     cl_event event=NULL;
     size_t sizes[5], global;
     int i,ptr_same,idx_same;
@@ -419,8 +419,9 @@ static int lis_opencl_csr_spmv_cached(lis_opencl_state *s, int n, int nnz,
                            sizeof(status),&status,NULL)!=CL_SUCCESS ||
         status!=CL_COMPLETE)
         goto fail;
-    if(s->cl.clReleaseEvent(event)!=CL_SUCCESS) goto fail;
+    release_status=s->cl.clReleaseEvent(event);
     event=NULL;
+    if(release_status!=CL_SUCCESS) goto fail;
     memcpy(y, s->result, sizes[4]);
     ++s->spmv_scalar_calls;
     return 1;
