@@ -134,12 +134,68 @@ done:
     return rc;
 }
 
+/* Two related diagonal systems, using a single native GCRO-DR solver.
+ * Strict mode witnesses a resident solve rather than a CPU fallback.
+ */
+static int recycle_sequence(int strict)
+{
+    enum { N=6 };
+    LIS_MATRIX A[2]={NULL,NULL};
+    LIS_VECTOR b[2]={NULL,NULL},x[2]={NULL,NULL};
+    LIS_SOLVER solver=NULL;
+    int i,step,rc=1;
+    LIS_UNSIGNED_INT cross=0;
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+    unsigned long before;
+#else
+    (void)strict;
+#endif
+    if(lis_solver_create(&solver) ||
+       lis_solver_set_option("-i gcrodr -p none -restart 3 -gcrodr_keep 1 -maxiter 150 "
+         "-maxiter_noimp 0 -tol 1e-12 -scale none -print none",solver)) goto done;
+    for(step=0;step<2;++step) {
+        if(lis_matrix_create(LIS_COMM_WORLD,&A[step]) || lis_matrix_set_size(A[step],0,N)) goto done;
+        for(i=0;i<N;++i)
+            if(lis_matrix_set_value(LIS_INS_VALUE,i,i,(double)(i+1)+0.01*step,A[step])) goto done;
+        if(lis_matrix_set_type(A[step],LIS_MATRIX_CSR) || lis_matrix_assemble(A[step]) ||
+           lis_vector_duplicate(A[step],&b[step]) || lis_vector_duplicate(A[step],&x[step]) ||
+           lis_vector_set_all(0.0,x[step])) goto done;
+        for(i=0;i<N;++i)
+            if(lis_vector_set_value(LIS_INS_VALUE,i,((double)(i+1)+0.01*step)*(1.0+i+step),b[step])) goto done;
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+        before=lis_opencl_certified_count();
+#endif
+        if(lis_solve(A[step],b[step],x[step],solver) || solver->retcode!=LIS_SUCCESS ||
+           !isfinite(solver->resid) || solver->resid>1e-12 ||
+           !solver->recycle_valid || solver->recycle_dim!=1 || !solver->recycle_builds) goto done;
+        for(i=0;i<N;++i)
+            if(!(fabs(x[step]->value[i]-(1.0+i+step))<=1e-10)) goto done;
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+        if(strict && lis_opencl_certified_count()-before!=1ul) goto done;
+#endif
+        if(step && solver->recycle_cross_uses<=cross) goto done;
+        cross=solver->recycle_cross_uses;
+    }
+    rc=0;
+done:
+    if(solver) lis_solver_destroy(solver);
+    for(step=0;step<2;++step) {
+        if(x[step]) lis_vector_destroy(x[step]);
+        if(b[step]) lis_vector_destroy(b[step]);
+        if(A[step]) lis_matrix_destroy(A[step]);
+    }
+    if(rc) fputs("FAIL: GCRO-DR OpenCL recycle sequence\n",stderr);
+    else puts("PASS: native GCRO-DR recycle sequence");
+    return rc;
+}
+
 int main(int argc,char **argv)
 {
-    int method,pc,rc=0,strict=0,structure=0;
+    int method,pc,rc=0,strict=0,structure=0,recycle=0;
     unsigned int certified=0;
-    while(argc>1 && (!strcmp(argv[1],"--require-resident") || !strcmp(argv[1],"--structure-cache"))) {
+    while(argc>1 && (!strcmp(argv[1],"--require-resident") || !strcmp(argv[1],"--structure-cache") || !strcmp(argv[1],"--recycle"))) {
         if(!strcmp(argv[1],"--structure-cache")) structure=1;
+        else if(!strcmp(argv[1],"--recycle")) recycle=1;
         else strict=1;
         memmove(argv+1,argv+2,(size_t)(argc-1)*sizeof(*argv));
         --argc; /* Preserve argv[0] and the terminating NULL. */
@@ -162,6 +218,9 @@ int main(int argc,char **argv)
         lis_finalize();return 1;
     }
 #endif
+    if(recycle) {
+        rc=recycle_sequence(strict);lis_finalize();return rc;
+    }
     if(structure) {
         for(method=0;method<3;++method) {
 #ifdef LIS_TEST_RESIDENT_AVAILABLE

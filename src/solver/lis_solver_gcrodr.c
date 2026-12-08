@@ -71,6 +71,14 @@
 #endif
 #include "lislib.h"
 
+#if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI) && \
+    !defined(_COMPLEX) && !defined(USE_COMPLEX) && \
+    !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
+#define LIS_OPENCL_GCRODR_ENABLED
+extern void lis_opencl_gcrodr_prepare(LIS_SOLVER);
+extern int lis_opencl_try_gcrodr(LIS_SOLVER,LIS_VECTOR,int,double);
+#endif
+
 #define GCRODR_NWORK 4
 #define GCRODR_TINY ((LIS_REAL)1.0e-14)
 #define GCRODR_REORTH_TINY ((LIS_REAL)1.0e-12)
@@ -1472,6 +1480,9 @@ LIS_INT lis_gcrodr(LIS_SOLVER solver)
 
     err = lis_gcrodr_ensure_recycle(solver,kmax);
     if( err ) goto fail;
+#ifdef LIS_OPENCL_GCRODR_ENABLED
+    lis_opencl_gcrodr_prepare(solver);
+#endif
 
     /*
      * Assess cross-solve reuse before v[0] is occupied by the new residual.
@@ -1491,6 +1502,11 @@ LIS_INT lis_gcrodr(LIS_SOLVER solver)
         goto done;
     }
     tol = solver->tol;
+#ifdef LIS_OPENCL_GCRODR_ENABLED
+    if(lis_opencl_try_gcrodr(solver,v[0],kmax,bnrm)) {
+        err=LIS_SUCCESS;goto done;
+    }
+#endif
     if(solver->options[LIS_OPTIONS_CONV_COND]==LIS_CONV_COND_NRM2_R &&
         isfinite(bnrm) && bnrm>0.0)
         nrm2 = 1.0;
