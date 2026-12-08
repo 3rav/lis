@@ -48,9 +48,12 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: Default CPU build
+      - name: Verify tracked Automake files match regeneration
         run: |
           autoreconf -fi
+          git diff --exit-code -- Makefile.in include/Makefile.in src/matrix/Makefile.in src/precon/Makefile.in test/Makefile.in
+      - name: Default CPU build
+        run: |
           ./configure --enable-omp --disable-shared
           make -C src -j2
           cc -std=c11 -O2 -fopenmp -DHAVE_CONFIG_H -Iinclude test/test_opencl_cg.c src/.libs/liblis.a -lm -o /tmp/krylov-cpu
