@@ -899,3 +899,12 @@ review fixes and has not yet been run on a physical GPU.
 - Qualify subgroup reductions, generated SPIR-V and command buffers on actual devices; no additional mandatory toolchain or library.
 - Integration with actual CalculiX exports, realistic scale and repeatable
   performance/memory benchmarks, code review and release qualification.
+
+## Optional FP32 and mixed precision
+
+See [FP32 implementation and limitations](doc/opencl-fp32.md). Default
+precision is FP64; explicit `LIS_OPENCL_PRECISION=fp32` or `mixed` selects
+certified single-precision corrections where supported. No mandatory
+external dependencies are introduced. The original FP64 optimized backend
+remains the default. FP32 uses an independent context/state and CPU FP64
+residual certification, falling back atomically on failure.

@@ -1,0 +1,100 @@
+# FP32 OpenCL foundation
+
+This experimental private module adds native binary32 scalar CSR SpMV,
+4-byte coefficient/vector storage, and precision-aware device discovery.
+The original host LIS scalar type and FP64 solver dispatch are unchanged.
+FP32 does not require the device to report FP64. The host still needs
+the supported real binary64 / 32-bit index LIS layout.
+
+The typed FP32 state shares the dynamic loader and resource lifetime
+implementation, not a live FP64 context or buffers. The result is
+published only after successful readback and a finite-value check.
+Invalid indices, nonfinite data, conversion overflow and conversion
+underflow to zero are rejected; original buffers remain untouched.
+Devices may flush subnormals. FP32 error is not equivalent to FP64 error.
+
+At the foundation stage there was deliberately no public precision switch. Directly replacing
+SpMV in a native FP64 Krylov solver would contaminate its residual test.
+The next stage must implement native FP32 vector operations and resident
+trials with an independent FP64 CPU residual, and then iterative
+refinement with bounded corrections and fallback.
+
+No external numerical library, SDK or direct OpenCL linkage is required.
+The hosted CI runtime is for tests only. A simulated missing-FP64 device
+query verifies selection logic; actual single-precision-only hardware
+qualification remains outstanding.
+
+## Device-resident FP32 vector operations
+
+COPY, SCALE, AXPY, DOT, NRM2 and identity/Jacobi use native float kernels.
+Reduction partials and local scratch occupy four bytes per scalar. Every
+reduction pass executes on the device; only the final scalar is promoted
+to host double for control. Stable hypot avoids squaring large or tiny
+values. Nonfinite reduction results and out-of-range scalar conversions
+are rejected without publishing a host result. An enclosing trial must
+abandon its device vectors on failure. The public solver remains FP64.
+
+## Certified FP32 and mixed precision resident solvers
+
+Use LIS_OPENCL=1 and the existing per-method switch, plus
+LIS_OPENCL_PRECISION=fp32 or mixed. Default/unset is fp64. Unknown modes
+(including auto, not yet implemented) use CPU. Identity and fixed Jacobi
+are supported for serial CG, BiCGSTAB, GMRES and FGMRES. Generic SpMV
+remains CPU for non-FP64 modes. FP32 uses one normalized correction;
+mixed uses at most eight, within the shared speculative iteration budget.
+Every correction is solved with FP32 vectors and coefficients, then
+applied to a private FP64 candidate. The original FP64 matrix and RHS
+are used to recompute the residual on CPU. Insufficient convergence,
+nonfinite values, invalid conversion or missing devices reject the entire
+trial without publishing a partial iterate. ILU/MFAMG, MPI and multi-GPU were deferred to subsequent changes below. Physical GPU qualification is outstanding.
+
+## FP32 preconditioner baseline
+
+The FP32/mixed resident path now supports eligible serial ILU/ILUT and
+ordered ILUTP with native FP32 triangular arithmetic, dependency levels,
+permutation/equilibration and FP64 or packed FP32 host factors. Half,
+RAS, active Schur and nonserial cases remain CPU. FGMRES can use a
+scalar weighted-Jacobi MFAMG cycle with rank-one transfers and native
+FP64 CPU coarse solve; grouped, block, multivector, packed, star and
+sparse terminal cases reject to native CPU. The FP64 staged baseline
+remains identity/Jacobi; full FP64 preconditioners are in the integration
+branch. Qualification of the extracted FP32 variants is required.
+
+## MPI FP32 and mixed precision
+
+Serial and MPI builds use the same local FP32 kernels. The MPI resident
+identity/Jacobi trials exchange float halo entries through host MPI_FLOAT
+buffers, reduce scalars in double, and recompute the original FP64 global
+residual with MPI_DOUBLE halos before collectively accepting a solution.
+Use LIS_OPENCL_MPI_CG/BICGSTAB/GMRES=1 (individual variables), LIS_OPENCL=1
+and LIS_OPENCL_PRECISION=fp32 or mixed. Blocking halo only in this stage.
+Rank-local setup and device failures vote collectively. MPI default FP64
+in this staged branch is the native CPU path; the full FP64 MPI backend
+remains in the original integration branch. MPI preconditioners beyond
+identity/Jacobi are not enabled.
+
+## Single-process multi-GPU FP32
+
+Set LIS_OPENCL_DEVICES=0,1 in an explicit serial FP32/mixed trial.
+Contiguous CSR row slices have independent contexts and exact caches;
+input is replicated and all finite slices are staged before publication.
+The primary device retains vector recurrences; SpMV uses host staging,
+not peer copies. Speedup is not guaranteed. Invalid selection, a failed
+slice or failed original FP64 certification rejects the whole trial.
+MPI plus multiple devices per rank is not enabled. CI checks absent-device
+fallback and two software devices when exposed; physical GPU tests remain.
+
+Native integration tests require actual FP32/mixed ILU, ILUT and ordered
+ILUTP certifications (12 cases). Explicit rank-one transfer metadata is
+accepted only after verifying the exact one-entry-per-row layout. MPI
+regressions also cover rank-local failure during iteration and mismatched
+precision requests, preserving collective fallback.
+
+## Full integration
+
+The FP32 module is isolated in its own compilation unit. Both paths use the
+same loader, device declarations and discovery; the full optimized FP64
+backend is retained for unset/fp64 precision. Unknown precision uses CPU.
+MPI votes on precision before either resident path, and FP32/mixed trials
+never invoke approximate generic SpMV for native certification. Previous
+statements about the staged FP64 baseline describe historical branches only.

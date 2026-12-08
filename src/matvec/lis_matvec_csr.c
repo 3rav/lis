@@ -57,6 +57,7 @@
     !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
 #define LIS_OPENCL_CSR_ENABLED
 #include "lis_matvec_opencl.h"
+#include "lis_opencl_fp32_bridge.h"
 #ifndef USE_MPI
 #include "lis_opencl_multigpu.h"
 #endif
@@ -69,7 +70,7 @@ typedef struct lis_opencl_scope {
 #ifndef USE_MPI
     lis_opencl_multi multi;
 #endif
-    int cpu_only_spmv;
+    int cpu_only_spmv, precision;
     struct lis_opencl_scope *previous;
 } lis_opencl_scope;
 
@@ -117,6 +118,7 @@ void *lis_opencl_solve_begin(void)
         ++lis_opencl_suspended;
         return &lis_opencl_suspended_token;
     }
+    scope->precision=lis_opencl_requested_precision(getenv("LIS_OPENCL_PRECISION"));
     scope->previous = lis_opencl_current_scope;
     lis_opencl_current_scope = scope;
     return scope;
@@ -349,7 +351,20 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
         diagonal = solver->precon->D->value;
     }
     state = &lis_opencl_current_scope->state;
-    if (state->disabled) return 0;
+    if (state->disabled || lis_opencl_current_scope->precision<0) return 0;
+    if(lis_opencl_current_scope->precision>0) {
+        int mode=lis_opencl_current_scope->precision;
+        accepted=lis_opencl_fp32_serial_dispatch(solver,method,mode,diagonal,budget,&iter,&resid);
+        if(!accepted) {
+            state->disabled=1;
+            if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: %s %s trial rejected; retrying on CPU\n",mode==1?"FP32":"mixed",name);
+            return 0;
+        }
+        solver->retcode=LIS_SUCCESS;solver->iter=iter;solver->resid=resid;solver->ptime=0;
+        ++lis_opencl_certifications;
+        if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: resident %s certified in %d iterations (%s)\n",name,iter,mode==1?"FP32":"mixed");
+        return 1;
+    }
     state->cache_allowed=1;
     if (ilu) {
         LIS_PRECON pc=solver->precon;
@@ -457,12 +472,14 @@ static int lis_opencl_try_mpi_krylov(LIS_SOLVER solver,LIS_VECTOR r,int method)
     LIS_MATRIX A=solver->A;
     lis_opencl_state *state=lis_opencl_current_scope?&lis_opencl_current_scope->state:NULL;
     const double *diagonal=NULL;
-    int precon=solver->options[LIS_OPTIONS_PRECON],iter,ok,votes[7],all[7],budget;
+    int precon=solver->options[LIS_OPTIONS_PRECON],iter,ok,votes[9],all[9],budget;
+    int mode=lis_opencl_current_scope?lis_opencl_current_scope->precision:-1;
     double resid;
     const char *name=method==0?"CG":method==1?"BiCGSTAB":method==2?"GMRES":"FGMRES";
     /* All ranks enter the eligibility vote even when their environment
      * differs or a local scope allocation failed. */
-    ok=lis_opencl_mpi_requested(method) && state && !state->disabled &&
+    ok=lis_opencl_mpi_requested(method) && state && !state->disabled && mode>=0 &&
+        (!mode || !getenv("LIS_OPENCL_DEVICES")) &&
         r && solver->x && solver->b && solver->precon &&
         solver->options[LIS_OPTIONS_SCALE]==LIS_SCALE_NONE &&
         solver->options[LIS_OPTIONS_OUTPUT]==LIS_PRINT_NONE &&
@@ -487,13 +504,14 @@ static int lis_opencl_try_mpi_krylov(LIS_SOLVER solver,LIS_VECTOR r,int method)
     votes[0]=!!ok;votes[1]=!lis_opencl_mpi_requested(method);
     votes[2]=method;votes[3]=-method;
     votes[4]=ok?precon:0;votes[5]=ok?-precon:0;
-    votes[6]=budget;
-    if(MPI_Allreduce(votes,all,7,MPI_INT,MPI_MIN,A->comm)!=MPI_SUCCESS) return 0;
+    votes[6]=budget;votes[7]=mode;votes[8]=-mode;
+    if(MPI_Allreduce(votes,all,9,MPI_INT,MPI_MIN,A->comm)!=MPI_SUCCESS) return 0;
     budget=all[6];
     if(!all[1] && !lis_opencl_suspended && lis_opencl_current_scope)
         lis_opencl_current_scope->cpu_only_spmv=1;
-    if(!all[0] || all[2]!=-all[3] || all[4]!=-all[5]) return 0;
-    if(!(method>=2?lis_opencl_mpi_gmres_trial(state,solver,r,method,diagonal,budget,&iter,&resid):
+    if(!all[0] || all[2]!=-all[3] || all[4]!=-all[5] || all[7]!=-all[8]) return 0;
+    if(!(mode>0?lis_opencl_fp32_mpi_dispatch(solver,method,mode,diagonal,budget,&iter,&resid):
+        method>=2?lis_opencl_mpi_gmres_trial(state,solver,r,method,diagonal,budget,&iter,&resid):
         lis_opencl_mpi_krylov_trial(state,solver,r,method,diagonal,budget,&iter,&resid))) {
         lis_opencl_state_destroy(state);state->disabled=1;
         if(lis_opencl_verbose())
@@ -527,7 +545,8 @@ static int lis_opencl_dispatch_csr(LIS_MATRIX A, const LIS_SCALAR *x,
 #else
     const int software_test=0;
 #endif
-    if (!lis_opencl_requested() || A->is_splited || A->np < A->n ||
+    if (!lis_opencl_requested() || (scope?scope->precision:lis_opencl_requested_precision(getenv("LIS_OPENCL_PRECISION")))!=0 ||
+        A->is_splited || A->np < A->n ||
         !lis_opencl_generic_allowed(scope!=NULL,scope && scope->cpu_only_spmv,
             getenv("LIS_OPENCL_GENERIC_SPMV"),multi,software_test)) return 0;
 #ifdef LIS_OPENCL_TEST_CPU_DEVICE

@@ -580,3 +580,5 @@ if ENABLE_MPI
   test_opencl_mpi_SOURCES = test_opencl_mpi.c
 endif
 endif
+
+EXTRA_DIST += test_opencl_fp32.c test_opencl_fp32_krylov_native.c test_opencl_fp32_precon_native.c test_opencl_fp32_mpi.c

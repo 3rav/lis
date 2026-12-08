@@ -765,3 +765,5 @@ EXTRA_DIST += tools/differential_schur_stdlib.py \
 
 EXTRA_DIST += configure-opencl.sh OPENCL.md tools/build_opencl_spirv.py tools/benchmark_opencl.py \
               tools/calculix_matrixstorage_to_mtx.py tools/qualify_opencl.py test/test_opencl_tools.py
+
+EXTRA_DIST += doc/opencl-fp32.md
