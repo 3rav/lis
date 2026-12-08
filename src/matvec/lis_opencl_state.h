@@ -211,6 +211,7 @@ typedef struct {
     size_t sizes[5];
     unsigned char *shadow[3];
     int valid[3];
+    int staged_structure_valid; /* exact shadows validated by host-staged SpMV */
     double *result;
     int disabled;
     int api_version, c_version;
