@@ -23,6 +23,7 @@
 #include <stdint.h>
 #include <float.h>
 #include <errno.h>
+#include <time.h>
 #include "lis_opencl_device.h"
 typedef struct {
     lis_cl_api cl;
@@ -30,7 +31,9 @@ typedef struct {
     cl_context context;
     cl_command_queue queue;
     cl_program program;
-    cl_kernel kernel;
+    cl_kernel kernel, row_group, fused;
+    int spmv_choice, group_checked;
+    size_t group_width, group_calls, fused_calls, tuning_runs;
     cl_kernel vec_update, vec_reduce, jacobi;
     cl_mem reduction[2];
     size_t reduction_bytes, reduction_local;
@@ -55,6 +58,8 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
     if (s->jacobi) s->cl.clReleaseKernel(s->jacobi);
     if (s->vec_update) s->cl.clReleaseKernel(s->vec_update);
     if (s->vec_reduce) s->cl.clReleaseKernel(s->vec_reduce);
+    if(s->row_group)s->cl.clReleaseKernel(s->row_group);
+    if(s->fused)s->cl.clReleaseKernel(s->fused);
     if (s->kernel) s->cl.clReleaseKernel(s->kernel);
     if (s->program) s->cl.clReleaseProgram(s->program);
     if (s->queue) s->cl.clReleaseCommandQueue(s->queue);
@@ -154,6 +159,7 @@ static int lis_opencl_reserve(lis_opencl_state *s, int slot, size_t bytes)
         free(s->shadow[slot]);
         s->shadow[slot] = host;
         s->valid[slot] = 0;
+        s->spmv_choice=0;
     } else if (slot == 4) {
         free(s->result);
         s->result = host;
@@ -173,6 +179,7 @@ static int lis_opencl_upload_matrix(lis_opencl_state *s, int slot,
     memcpy(s->shadow[slot], host, bytes);
     s->valid[slot] = 1;
     ++s->matrix_uploads;
+    s->spmv_choice=0;
     return 1;
 }
 
@@ -180,7 +187,7 @@ static int lis_opencl_upload_matrix(lis_opencl_state *s, int slot,
  * uploaded a valid CSR matrix into slots 0..2. Vectors are distinct buffers
  * in this context, each containing at least n doubles. No host transfer.
  */
-static inline int lis_opencl_spmv_device(lis_opencl_state *s, int n,
+static inline int lis_fp32_scalar_spmv(lis_opencl_state *s, int n,
                                          cl_mem x, cl_mem y)
 {
     cl_int rows = (cl_int)n;
@@ -207,6 +214,81 @@ static inline int lis_opencl_spmv_device(lis_opencl_state *s, int n,
                                         NULL, 0, NULL, NULL) != CL_SUCCESS) return 0;
     ++s->spmv_scalar_calls;
     return 1;
+}
+
+/* One workgroup per row: a portable tree reduction, independent of subgroups. */
+static inline int lis_fp32_group_ready(lis_opencl_state *s)
+{
+    cl_int err;size_t max=0,*dimsizes=NULL,bytes;cl_uint dims=0;
+    cl_ulong local=0,used=0;
+    if(s->group_checked)return s->group_width!=0;
+    s->group_checked=1;
+    s->row_group=s->cl.clCreateKernel(s->program,"csr_spmv_group32",&err);
+    if(err!=CL_SUCCESS || !s->row_group)return 0;
+    if(s->cl.clGetKernelWorkGroupInfo(s->row_group,s->device,CL_KERNEL_WORK_GROUP_SIZE,sizeof(max),&max,NULL)!=CL_SUCCESS ||
+       s->cl.clGetDeviceInfo(s->device,CL_DEVICE_MAX_WORK_ITEM_DIMENSIONS,sizeof(dims),&dims,NULL)!=CL_SUCCESS ||
+       !dims || !lis_opencl_size_mul(dims,sizeof(size_t),&bytes) || !(dimsizes=malloc(bytes)))return 0;
+    err=s->cl.clGetDeviceInfo(s->device,CL_DEVICE_MAX_WORK_ITEM_SIZES,bytes,dimsizes,NULL);
+    if(err==CL_SUCCESS && dimsizes[0]<max)max=dimsizes[0];
+    free(dimsizes);
+    if(err!=CL_SUCCESS ||
+       s->cl.clGetDeviceInfo(s->device,CL_DEVICE_LOCAL_MEM_SIZE,sizeof(local),&local,NULL)!=CL_SUCCESS ||
+       s->cl.clGetKernelWorkGroupInfo(s->row_group,s->device,CL_KERNEL_LOCAL_MEM_SIZE,sizeof(used),&used,NULL)!=CL_SUCCESS || used>=local)return 0;
+    if((local-used)/sizeof(float)<max)max=(size_t)((local-used)/sizeof(float));
+    if(max<2)return 0;
+    s->group_width=2;while(s->group_width<32 && s->group_width<=max/2)s->group_width*=2;
+    return 1;
+}
+static inline int lis_fp32_group_spmv(lis_opencl_state *s,int n,cl_mem x,cl_mem y)
+{
+    cl_kernel k=s->row_group;cl_int rows=n;size_t global,local=s->group_width;int i;
+    if(!k || !local || !lis_opencl_size_mul(n,local,&global))return 0;
+    if(s->cl.clSetKernelArg(k,0,sizeof(rows),&rows)!=CL_SUCCESS)return 0;
+    for(i=0;i<3;++i)if(s->cl.clSetKernelArg(k,(cl_uint)i+1,sizeof(cl_mem),&s->buffers[i])!=CL_SUCCESS)return 0;
+    if(s->cl.clSetKernelArg(k,4,sizeof(x),&x)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,5,sizeof(y),&y)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,6,local*sizeof(float),NULL)!=CL_SUCCESS ||
+       s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&global,&local,0,NULL,NULL)!=CL_SUCCESS)return 0;
+    ++s->group_calls;return 1;
+}
+static inline double lis_fp32_clock(void)
+{
+    struct timespec t;
+    if(timespec_get(&t,TIME_UTC)!=TIME_UTC)return -1;
+    return (double)t.tv_sec+1e-9*(double)t.tv_nsec;
+}
+static inline int lis_opencl_spmv_device(lis_opencl_state *s,int n,cl_mem x,cl_mem y)
+{
+    const char *policy=getenv("LIS_OPENCL_FP32_SPMV");
+    int i;size_t ptrbytes;
+    if(!s || s->disabled || n<=0 || !x || !y || x==y || !s->kernel ||
+       !lis_opencl_size_mul((uintmax_t)n+1,sizeof(cl_int),&ptrbytes) || s->sizes[0]!=ptrbytes)return 0;
+    for(i=0;i<3;++i)if(!s->buffers[i] || !s->valid[i])return 0;
+    if(!s->spmv_choice) {
+        s->spmv_choice=1;
+        if(policy && !strcmp(policy,"scalar"))return lis_fp32_scalar_spmv(s,n,x,y);
+        if(policy && strcmp(policy,"group") && strcmp(policy,"tune"))return lis_fp32_scalar_spmv(s,n,x,y);
+        if((policy || s->sizes[1]/sizeof(cl_int)/(size_t)n>=32) && lis_fp32_group_ready(s)){
+            if(policy && !strcmp(policy,"tune")) {
+                double a,b,scalar,group;
+                /* Warm both kernels, then time three completed launches each.
+                 * All writes are to the same private output, not host x. */
+                if(!lis_fp32_scalar_spmv(s,n,x,y) || !lis_fp32_group_spmv(s,n,x,y) ||
+                   s->cl.clFinish(s->queue)!=CL_SUCCESS)return 0;
+                a=lis_fp32_clock();
+                for(i=0;i<3;++i)if(!lis_fp32_scalar_spmv(s,n,x,y))return 0;
+                if(s->cl.clFinish(s->queue)!=CL_SUCCESS)return 0;
+                b=lis_fp32_clock();scalar=b-a;
+                a=lis_fp32_clock();
+                for(i=0;i<3;++i)if(!lis_fp32_group_spmv(s,n,x,y))return 0;
+                if(s->cl.clFinish(s->queue)!=CL_SUCCESS)return 0;
+                b=lis_fp32_clock();group=b-a;++s->tuning_runs;
+                if(a>=0 && b>=0 && scalar>0 && group>0 && group<0.9*scalar)s->spmv_choice=2;
+                if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: FP32 autotune scalar=%g group=%g choice=%s\n",scalar,group,s->spmv_choice==2?"group":"scalar");
+            } else s->spmv_choice=2;
+        }
+    }
+    return s->spmv_choice==2?lis_fp32_group_spmv(s,n,x,y):lis_fp32_scalar_spmv(s,n,x,y);
 }
 
 static inline int lis_opencl_reduction_init(lis_opencl_state *s)

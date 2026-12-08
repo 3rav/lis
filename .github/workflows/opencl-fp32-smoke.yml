@@ -30,6 +30,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ocl-icd-libopencl1 pocl-opencl-icd
           LIS_OPENCL_DEVICE=0 LIS_OPENCL_VERBOSE=1 /tmp/fp32 --require-device
+          LIS_OPENCL_DEVICE=0 LIS_OPENCL_FP32_SPMV=group /tmp/fp32 --require-device
+          LIS_OPENCL_DEVICE=0 LIS_OPENCL_FP32_SPMV=tune LIS_OPENCL_VERBOSE=1 /tmp/fp32 --require-device
+          LIS_OPENCL_DEVICE=0 LIS_OPENCL_FP32_SPMV=scalar LIS_OPENCL_FP32_FUSE=0 /tmp/fp32 --require-device
           LIS_OPENCL_DEVICE=999999 /tmp/fp32 --require-unavailable
       - name: Undefined behavior sanitizer
         run: |
@@ -59,6 +62,8 @@ jobs:
           LIS_OPENCL_PRECISION=auto LIS_OPENCL_DEVICE=999999 /tmp/krylov > /tmp/auto-missing.log 2>&1 || { cat /tmp/auto-missing.log; exit 1; }
           test "$(grep -c 'auto precision=cpu' /tmp/auto-missing.log)" = 8
           if grep -q 'resident .* certified' /tmp/auto-missing.log; then exit 1; fi
+          LIS_OPENCL_PRECISION=mixed LIS_OPENCL_FP32_SPMV=group /tmp/krylov --require-resident
+          LIS_OPENCL_PRECISION=mixed LIS_OPENCL_FP32_FUSE=0 /tmp/krylov --require-resident
           for precision in fp32 mixed; do
             LIS_OPENCL_PRECISION=$precision /tmp/krylov --require-resident > /tmp/$precision.log 2>&1 || { cat /tmp/$precision.log; exit 1; }
             cat /tmp/$precision.log

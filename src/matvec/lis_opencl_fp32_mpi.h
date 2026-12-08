@@ -129,11 +129,11 @@ static int lis_opencl_mpi_dot(lis_opencl_fp32_state *owner,MPI_Comm comm,int n,c
     return MPI_Allreduce(&local,result,1,MPI_DOUBLE,MPI_SUM,comm)==MPI_SUCCESS && isfinite(*result);
 }
 static inline int lis_fp32_mpi_xpay(lis_opencl_fp32_state *o,int n,double a,cl_mem x,cl_mem y)
-{ return lis_opencl_fp32_scale(o,n,a,y) && lis_opencl_fp32_axpy(o,n,1,x,y); }
+{ return lis_fp32_xpay(o,n,a,x,y); }
 static inline int lis_fp32_mpi_pair(lis_opencl_fp32_state *o,int n,double a,cl_mem p,cl_mem q,cl_mem x,cl_mem r)
-{ return lis_opencl_fp32_axpy(o,n,a,p,x) && lis_opencl_fp32_axpy(o,n,-a,q,r); }
+{ return lis_fp32_pair(o,n,a,p,q,x,r); }
 static inline int lis_fp32_mpi_direction(lis_opencl_fp32_state *o,int n,double beta,double omega,cl_mem r,cl_mem q,cl_mem p)
-{ return lis_opencl_fp32_axpy(o,n,-omega,q,p) && lis_opencl_fp32_scale(o,n,beta,p) && lis_opencl_fp32_axpy(o,n,1,r,p); }
+{ return lis_fp32_direction(o,n,beta,omega,r,q,p); }
 /* Stable norm of disjoint local norms; avoid squaring huge values. */
 static int lis_opencl_mpi_norm(MPI_Comm comm,int ok,double local,double *result)
 {

@@ -111,3 +111,16 @@ MPI ranks must agree on the resolved mode or fall back collectively.
 This policy does not predict speed or matrix conditioning and does not
 try a second GPU mode after a rejected trial. The native CPU solver
 remains the fallback. Unset precision remains FP64.
+
+## Portable FP32 performance paths
+
+Scalar CSR remains available. By default matrices averaging at least 32
+entries per row may use one workgroup per row with a local-memory tree
+reduction. `LIS_OPENCL_FP32_SPMV=scalar|group|tune` overrides selection;
+`tune` warms both kernels and times three completed launches each, using
+host wall-clock measurements, and keeps group only with a 10% margin.
+Selection is cached until CSR bytes change. Optional fused CG/BiCGSTAB
+updates reduce launches; `LIS_OPENCL_FP32_FUSE=0` restores separate
+updates. Unsupported workgroup capability selects scalar. Numerical
+certification remains independent. No performance gain is asserted until
+physical-device measurements.

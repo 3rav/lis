@@ -16,6 +16,19 @@ static const char lis_opencl_fp32_source[] =
     "    sum += val[j] * x[idx[j]];\n"
     "  y[row] = sum;\n"
     "}\n"
+    "__kernel void csr_spmv_group32(const int n,__global const int *ptr,__global const int *idx,\n"
+    " __global const float *val,__global const float *x,__global float *y,__local float *tmp) {\n"
+    " size_t row=get_group_id(0), lane=get_local_id(0), width=get_local_size(0);\n"
+    " float sum=0.0f; for(size_t j=(size_t)ptr[row]+lane;j<(size_t)ptr[row+1];j+=width)sum+=val[j]*x[idx[j]];\n"
+    " tmp[lane]=sum; barrier(CLK_LOCAL_MEM_FENCE);\n"
+    " for(size_t step=width/2;step;step/=2){if(lane<step)tmp[lane]+=tmp[lane+step];barrier(CLK_LOCAL_MEM_FENCE);}\n"
+    " if(!lane && row<(size_t)n)y[row]=tmp[0]; }\n"
+    "__kernel void lis_fused32(const int n,const int mode,const float a,const float b,\n"
+    " __global const float *p,__global const float *q,__global float *x,__global float *y) {\n"
+    " size_t i=get_global_id(0);if(i>=(size_t)n)return;\n"
+    " if(mode==0)y[i]=a*y[i]+p[i];\n"
+    " else if(mode==1){x[i]+=a*p[i];y[i]-=a*q[i];}\n"
+    " else {float t=y[i]-b*q[i];y[i]=a*t+p[i];} }\n"
     "/* Native LIS FP32 BLAS primitives. All operands remain on the device. */\n"
     "__kernel void lis_vec_update(const int n, const int mode, const float a,\n"
     "                             __global const float *x, __global float *y) {\n"
@@ -188,6 +201,42 @@ static inline int lis_opencl_fp32_scale(lis_opencl_fp32_state *s,int n,double a,
 
 static inline int lis_opencl_fp32_axpy(lis_opencl_fp32_state *s,int n,double a,cl_mem x,cl_mem y)
 { return lis_opencl_fp32_update(s,n,2,a,x,y); }
+
+/* Fused updates are used only on distinct recurrence buffers. */
+static inline int lis_fp32_fuse(lis_opencl_fp32_state *o,int n,int mode,double a,double b,cl_mem p,cl_mem q,cl_mem x,cl_mem y)
+{
+    lis_opencl_state *s=&o->inner;cl_int err,rows=n,op=mode;float af,bf;size_t global=n;cl_kernel k;
+    const char *policy=getenv("LIS_OPENCL_FP32_FUSE");
+    if(n<=0 || !p || !q || !x || !y || !lis_opencl_fp32_convert(&a,&af,1) || !lis_opencl_fp32_convert(&b,&bf,1))return 0;
+    if(!policy || strcmp(policy,"0")) {
+        if(!s->fused) {
+            k=s->cl.clCreateKernel(s->program,"lis_fused32",&err);
+            if(err==CL_SUCCESS && k)s->fused=k;else if(k)s->cl.clReleaseKernel(k);
+        }
+        k=s->fused;
+        if(k) {
+            if(s->cl.clSetKernelArg(k,0,sizeof(rows),&rows)!=CL_SUCCESS ||
+               s->cl.clSetKernelArg(k,1,sizeof(op),&op)!=CL_SUCCESS ||
+               s->cl.clSetKernelArg(k,2,sizeof(af),&af)!=CL_SUCCESS ||
+               s->cl.clSetKernelArg(k,3,sizeof(bf),&bf)!=CL_SUCCESS ||
+               s->cl.clSetKernelArg(k,4,sizeof(p),&p)!=CL_SUCCESS ||
+               s->cl.clSetKernelArg(k,5,sizeof(q),&q)!=CL_SUCCESS ||
+               s->cl.clSetKernelArg(k,6,sizeof(x),&x)!=CL_SUCCESS ||
+               s->cl.clSetKernelArg(k,7,sizeof(y),&y)!=CL_SUCCESS ||
+               s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&global,NULL,0,NULL,NULL)!=CL_SUCCESS)return 0;
+            ++s->fused_calls;return 1;
+        }
+    }
+    if(mode==0)return lis_opencl_fp32_scale(o,n,a,y) && lis_opencl_fp32_axpy(o,n,1,p,y);
+    if(mode==1)return lis_opencl_fp32_axpy(o,n,a,p,x) && lis_opencl_fp32_axpy(o,n,-a,q,y);
+    return lis_opencl_fp32_axpy(o,n,-b,q,y) && lis_opencl_fp32_scale(o,n,a,y) && lis_opencl_fp32_axpy(o,n,1,p,y);
+}
+static inline int lis_fp32_xpay(lis_opencl_fp32_state *o,int n,double a,cl_mem p,cl_mem y)
+{return lis_fp32_fuse(o,n,0,a,0,p,p,y,y);}
+static inline int lis_fp32_pair(lis_opencl_fp32_state *o,int n,double a,cl_mem p,cl_mem q,cl_mem x,cl_mem y)
+{return lis_fp32_fuse(o,n,1,a,0,p,q,x,y);}
+static inline int lis_fp32_direction(lis_opencl_fp32_state *o,int n,double a,double b,cl_mem p,cl_mem q,cl_mem y)
+{return lis_fp32_fuse(o,n,2,a,b,p,q,y,y);}
 
 static inline int lis_opencl_fp32_reduce(lis_opencl_fp32_state *owner,int n,int norm,
     cl_mem x,cl_mem y,double *result)

@@ -45,8 +45,7 @@ static int test_fp32_vectors(lis_opencl_fp32_state *f)
     c=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,bytes,d,&err);
     CHECK(err==CL_SUCCESS && c);
     CHECK(lis_opencl_fp32_copy(f,N,a,b));
-    CHECK(lis_opencl_fp32_scale(f,N,2,b));
-    CHECK(lis_opencl_fp32_axpy(f,N,-0.5,a,b));
+    CHECK(lis_fp32_xpay(f,N,0.5,a,b));
     for(i=0;i<N;++i) {
         expected=1.5*(double)x[i];
         dot+=(double)x[i]*expected;
@@ -212,6 +211,9 @@ int main(int argc,char **argv)
     puts("PASS: auto precision policy: FP64 preferred, FP32-only mixed, missing runtime CPU");
     puts("PASS: FP32 selects a device even when FP64 is reported unavailable (injected query)");
     CHECK(test_fp32_vectors(&f));
+    if(!getenv("LIS_OPENCL_FP32_FUSE"))CHECK(f.inner.fused_calls>0);
+    if(getenv("LIS_OPENCL_FP32_SPMV") && !strcmp(getenv("LIS_OPENCL_FP32_SPMV"),"group"))CHECK(f.inner.group_calls>0);
+    if(getenv("LIS_OPENCL_FP32_SPMV") && !strcmp(getenv("LIS_OPENCL_FP32_SPMV"),"tune"))CHECK(f.inner.tuning_runs>0);
     CHECK(test_fp32_certified());
     CHECK(test_fp32_preconditioners());
     CHECK(test_fp32_multi());

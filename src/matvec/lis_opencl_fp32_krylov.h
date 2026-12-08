@@ -68,16 +68,14 @@ static inline int lis_opencl_fp32_krylov_trial(lis_opencl_fp32_state *owner, int
                 if (!lis_opencl_fp32_copy(owner,n,v[Z],v[P])) goto done;
             } else {
                 beta=rho/old;
-                if (!isfinite(beta) || !lis_opencl_fp32_scale(owner,n,beta,v[P]) ||
-                    !lis_opencl_fp32_axpy(owner,n,1,v[Z],v[P])) goto done;
+                if (!isfinite(beta) || !lis_fp32_xpay(owner,n,beta,v[Z],v[P])) goto done;
             }
             if (!lis_opencl_fp32_multiply(owner,n,v[P],v[Q]) ||
                 !lis_opencl_fp32_dot(owner,n,v[P],v[Q],&pq) ||
                 !isfinite(pq) || pq<=0) goto done;
             alpha=rho/pq;
             if (!isfinite(alpha) ||
-                !lis_opencl_fp32_axpy(owner,n,alpha,v[P],v[X]) ||
-                !lis_opencl_fp32_axpy(owner,n,-alpha,v[Q],v[R])) goto done;
+                !lis_fp32_pair(owner,n,alpha,v[P],v[Q],v[X],v[R])) goto done;
         } else {
             if (!lis_opencl_fp32_dot(owner,n,v[SHADOW],v[R],&rho) ||
                 !isfinite(rho) || rho==0) goto done;
@@ -86,9 +84,7 @@ static inline int lis_opencl_fp32_krylov_trial(lis_opencl_fp32_state *owner, int
             } else {
                 beta=(rho/old)*(alpha/omega);
                 if (!isfinite(beta) ||
-                    !lis_opencl_fp32_axpy(owner,n,-omega,v[Q],v[P]) ||
-                    !lis_opencl_fp32_scale(owner,n,beta,v[P]) ||
-                    !lis_opencl_fp32_axpy(owner,n,1,v[R],v[P])) goto done;
+                    !lis_fp32_direction(owner,n,beta,omega,v[R],v[Q],v[P])) goto done;
             }
             if (!lis_opencl_fp32_apply_diag(owner,n,d,v[P],v[Z]) ||
                 !lis_opencl_fp32_multiply(owner,n,v[Z],v[Q]) ||
@@ -96,8 +92,7 @@ static inline int lis_opencl_fp32_krylov_trial(lis_opencl_fp32_state *owner, int
                 !isfinite(pq) || pq==0) goto done;
             alpha=rho/pq;
             if (!isfinite(alpha) ||
-                !lis_opencl_fp32_axpy(owner,n,-alpha,v[Q],v[R]) ||
-                !lis_opencl_fp32_axpy(owner,n,alpha,v[Z],v[X]) ||
+                !lis_fp32_pair(owner,n,alpha,v[Z],v[Q],v[X],v[R]) ||
                 !lis_opencl_fp32_nrm2(owner,n,v[R],&norm) ||
                 !isfinite(norm) || !isfinite(norm*bnrm)) goto done;
             if (norm*bnrm<=tol) goto certify;
@@ -108,8 +103,7 @@ static inline int lis_opencl_fp32_krylov_trial(lis_opencl_fp32_state *owner, int
                 !isfinite(ts) || !isfinite(tt) || ts==0 || tt<=0) goto done;
             omega=ts/tt;
             if (!isfinite(omega) || omega==0 ||
-                !lis_opencl_fp32_axpy(owner,n,omega,v[H],v[X]) ||
-                !lis_opencl_fp32_axpy(owner,n,-omega,v[T],v[R])) goto done;
+                !lis_fp32_pair(owner,n,omega,v[H],v[T],v[X],v[R])) goto done;
         }
         if (!lis_opencl_fp32_nrm2(owner,n,v[R],&norm) ||
             !isfinite(norm) || !isfinite(norm*bnrm)) goto done;
