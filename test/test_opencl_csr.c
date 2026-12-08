@@ -414,6 +414,66 @@ done:
     return ok;
 }
 
+/* Exercise a full augmented trial with a fixed solution-space seed.
+ * The original initial guess and result metadata must survive a rejected
+ * rank-deficient seed or iteration budget. Changing values under the
+ * same CSR pattern must rebuild the image space before using it.
+ */
+static int test_recycle_trial(lis_opencl_state *s)
+{
+    enum { N=3,NNZ=7 };
+    const int ptr[]={0,2,5,7},idx[]={0,1,0,1,2,1,2};
+    const double val[2][NNZ]={{4,-2,1,4,-1,-1,3},{6,-1,1,5,-2,-1,4}};
+    const double exact[2][N]={{1,2,3},{2,-1,3}};
+    const double initial[N]={0.25,-0.5,0.75},seed0[N]={1,1,0};
+    const double badseed[N]={NAN,0,0};
+    const double *seed[]={seed0,seed0},*invalid[]={badseed};
+    double x[N],b[N],r[N],diag[N],residual,bnorm;
+    int i,j,variant,iter;
+    for(variant=0;variant<2;++variant) {
+        bnorm=0;
+        for(i=0;i<N;++i) {
+            b[i]=r[i]=0;
+            for(j=ptr[i];j<ptr[i+1];++j) {
+                b[i]+=val[variant][j]*exact[variant][idx[j]];
+                r[i]-=val[variant][j]*initial[idx[j]];
+                if(idx[j]==i) diag[i]=1.0/val[variant][j];
+            }
+            r[i]+=b[i];bnorm=hypot(bnorm,b[i]);
+        }
+        memcpy(x,initial,sizeof(x));iter=-1;residual=99;
+        if(!lis_opencl_gmres_trial_recycled(s,N,NNZ,ptr,idx,val[variant],b,r,
+              variant?diag:NULL,x,1.0/bnorm,1e-12,2,3,&iter,&residual,1,seed) ||
+           iter!=2 || !(residual<=1e-12) || !matches(x,exact[variant],N)) return 0;
+        memcpy(x,initial,sizeof(x));iter=-1;residual=99;
+        if(lis_opencl_gmres_trial_recycled(s,N,NNZ,ptr,idx,val[variant],b,r,
+              NULL,x,1.0/bnorm,1e-12,20,3,&iter,&residual,2,seed) ||
+           memcmp(x,initial,sizeof(x)) || iter!=-1 || residual!=99) return 0;
+        if(lis_opencl_gmres_trial_recycled(s,N,NNZ,ptr,idx,val[variant],b,r,
+              NULL,x,1.0/bnorm,1e-12,20,3,&iter,&residual,1,invalid) ||
+           memcmp(x,initial,sizeof(x)) || iter!=-1 || residual!=99) return 0;
+        if(lis_opencl_gmres_trial_recycled(s,N,NNZ,ptr,idx,val[variant],b,r,
+              NULL,x,1.0/bnorm,1e-12,1,3,&iter,&residual,1,seed) ||
+           memcmp(x,initial,sizeof(x)) || iter!=-1 || residual!=99) return 0;
+    }
+    /* RHS whose correction lies entirely in the recycle space. */
+    memcpy(x,initial,sizeof(x));iter=-1;residual=99;bnorm=0;
+    for(i=0;i<N;++i) {
+        b[i]=r[i]=0;
+        for(j=ptr[i];j<ptr[i+1];++j) {
+            b[i]+=val[0][j]*(initial[idx[j]]+2.0*seed0[idx[j]]);
+            r[i]+=val[0][j]*2.0*seed0[idx[j]];
+        }
+        bnorm=hypot(bnorm,b[i]);
+    }
+    if(!lis_opencl_gmres_trial_recycled(s,N,NNZ,ptr,idx,val[0],b,r,
+        NULL,x,1.0/bnorm,1e-12,2,3,&iter,&residual,1,seed) ||
+       iter!=0 || !(residual<=1e-12)) return 0;
+    for(i=0;i<N;++i) if(!(fabs(x[i]-initial[i]-2.0*seed0[i])<=1e-12)) return 0;
+    puts("PASS: fixed-recycle augmented OpenCL trial, changed values and transactional rejection");
+    return 1;
+}
+
 static int test_gmres_update(lis_opencl_state *s)
 {
     enum { N=513, K=128 };
@@ -2625,6 +2685,7 @@ int main(int argc, char **argv)
     CHECK(test_bicg_spmv_dots(&s));
     CHECK(test_recycle_project(&s));
     CHECK(test_recycle_arnoldi(&s));
+    CHECK(test_recycle_trial(&s));
     CHECK(test_gmres_update(&s));
     CHECK(test_cgs2(&s));
     { double before[4];size_t uploads=s.matrix_uploads;

@@ -257,19 +257,68 @@ static inline int lis_opencl_recycle_correct(lis_opencl_state *s,int n,int count
     return 1;
 }
 
+/* Prepare an orthonormal image space for the current uploaded CSR.
+ * seed contains physical solution-space directions (preconditioned U).
+ * Preserve C=A*ZU by applying every MGS transformation to both columns.
+ * All output buffers are private to the trial and released by its caller
+ * even on partial allocation or rank failure. No old C is trusted.
+ */
+static inline int lis_opencl_recycle_prepare(lis_opencl_state *s,int n,int count,
+    const double *const *seed,cl_mem *c,cl_mem *zu)
+{
+    size_t bytes;
+    cl_int err;
+    double initial,norm,a,inv;
+    int i,j,k,pass;
+    if(!s || s->disabled || n<=0 || count<=0 || count>n ||
+       count>LIS_OPENCL_GMRES_LIMIT || !seed || !c || !zu ||
+       (size_t)n>SIZE_MAX/sizeof(double)) return 0;
+    bytes=(size_t)n*sizeof(double);
+    for(i=0;i<count;++i) {
+        if(!seed[i] || c[i] || zu[i]) return 0;
+        for(k=0;k<n;++k) if(!isfinite(seed[i][k])) return 0;
+    }
+    for(i=0;i<count;++i) {
+        zu[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,
+            bytes,(void *)seed[i],&err);
+        if(err!=CL_SUCCESS || !zu[i]) return 0;
+        c[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
+        if(err!=CL_SUCCESS || !c[i] ||
+           !lis_opencl_spmv_device(s,n,zu[i],c[i]) ||
+           !lis_opencl_vec_nrm2(s,n,c[i],&initial) || !isfinite(initial) || initial<=0) return 0;
+        for(pass=0;pass<2;++pass) {
+            for(j=0;j<i;++j) {
+                if(!lis_opencl_vec_dot(s,n,c[j],c[i],&a) || !isfinite(a)) return 0;
+                if(a!=0.0 && (!lis_opencl_vec_axpy(s,n,-a,c[j],c[i]) ||
+                              !lis_opencl_vec_axpy(s,n,-a,zu[j],zu[i]))) return 0;
+            }
+        }
+        if(!lis_opencl_vec_nrm2(s,n,c[i],&norm) || !isfinite(norm) || norm<=0 ||
+           norm/initial<=64.0*DBL_EPSILON) return 0;
+        inv=1.0/norm;
+        if(!isfinite(inv) || !lis_opencl_vec_scale(s,n,inv,c[i]) ||
+           !lis_opencl_vec_scale(s,n,inv,zu[i]) ||
+           !lis_opencl_vec_nrm2(s,n,zu[i],&a) || !isfinite(a)) return 0;
+    }
+    return 1;
+}
+
 /* Restarted right-preconditioned GMRES / FGMRES with a fixed identity or
  * Jacobi preconditioner. Arnoldi V and preconditioned Z stay on device.
  * CPU handles the small Hessenberg least-squares problem and control.
  * Limit restart to keep an experimental trial's allocations bounded.
  */
-static inline int lis_opencl_gmres_trial(lis_opencl_state *s,int n,int nnz,
+static inline int lis_opencl_gmres_trial_recycled(lis_opencl_state *s,int n,int nnz,
     const int *ptr,const int *idx,const double *val,const double *b,
     const double *r0,const double *diagonal,double *x,double bnrm,double tol,
-    int maxiter,int restart,int *iterations,double *residual)
+    int maxiter,int restart,int *iterations,double *residual,
+    int recycle_count,const double *const *recycle_seed)
 {
     enum { LIMIT=LIS_OPENCL_GMRES_LIMIT };
     cl_mem v[LIMIT+1]={0}, z[LIMIT]={0}, dx=NULL, db=NULL, d=NULL;
-    double *h=NULL,*g=NULL,*c=NULL,*sn=NULL,*candidate=NULL;
+    cl_mem rc[LIMIT]={0},rzu[LIMIT]={0};
+    double *h=NULL,*g=NULL,*c=NULL,*sn=NULL,*candidate=NULL,*bc=NULL;
+    double gamma[LIMIT];
     size_t sizes[3],bytes,ld;
     int i,j,k,m,iter=0,used,ok=0;
     const char *fusion=getenv("LIS_OPENCL_GMRES_FUSED_NORM");
@@ -290,6 +339,8 @@ static inline int lis_opencl_gmres_trial(lis_opencl_state *s,int n,int nnz,
     double norm,t,a,f,rot,certified,deadline;
     if (!s || s->disabled || n<=0 || nnz<=0 || maxiter<=0 ||
         maxiter==INT_MAX || restart<=0 || restart>LIMIT ||
+        recycle_count<0 || recycle_count>=n || recycle_count>=restart ||
+        (recycle_count && !recycle_seed) ||
         !ptr || !idx || !val || !b || !r0 || !x || !iterations || !residual ||
         !isfinite(bnrm) || bnrm<=0 || !isfinite(tol) || tol<0 ||
         sizeof(int)!=sizeof(cl_int) || sizeof(double)!=sizeof(cl_double) ||
@@ -304,8 +355,10 @@ static inline int lis_opencl_gmres_trial(lis_opencl_state *s,int n,int nnz,
             (diagonal && (!isfinite(diagonal[i]) || diagonal[i]==0))) return 0;
     for (j=0;j<nnz;++j)
         if (idx[j]<0 || idx[j]>=n || !isfinite(val[j])) return 0;
-    m=restart<maxiter?restart:maxiter;
-    if (m>n) m=n;
+    m=restart-recycle_count;
+    if(m>maxiter) m=maxiter;
+    if(m>n-recycle_count) m=n-recycle_count;
+    if(recycle_count) reuse_norm=0;
     ld=(size_t)m+1;
     bytes=(size_t)n*sizeof(cl_double);
     h=malloc(ld*(size_t)m*sizeof(*h));
@@ -313,8 +366,9 @@ static inline int lis_opencl_gmres_trial(lis_opencl_state *s,int n,int nnz,
     c=malloc((size_t)m*sizeof(*c));
     sn=malloc((size_t)m*sizeof(*sn));
     candidate=malloc(bytes);
+    if(recycle_count) bc=malloc((size_t)recycle_count*m*sizeof(*bc));
     deadline=lis_opencl_trial_deadline(getenv("LIS_OPENCL_TRIAL_MAX_SECONDS"),lis_opencl_spmv_tune_now());
-    if (!h || !g || !c || !sn || !candidate || deadline<0 ||
+    if (!h || !g || !c || !sn || !candidate || (recycle_count && !bc) || deadline<0 ||
         !lis_opencl_state_init(s)) goto done;
     lis_opencl_profile_switch(&s->profile,&profile_phase,&profile_start,LIS_CL_PROF_BUFFERS);
     sizes[0]=((size_t)n+1)*sizeof(cl_int);
@@ -325,6 +379,7 @@ static inline int lis_opencl_gmres_trial(lis_opencl_state *s,int n,int nnz,
     if (!lis_opencl_upload_matrix(s,0,ptr) ||
         !lis_opencl_upload_matrix(s,1,idx) ||
         !lis_opencl_upload_matrix(s,2,val)) goto done;
+    if(recycle_count && !lis_opencl_recycle_prepare(s,n,recycle_count,recycle_seed,rc,rzu)) goto done;
     dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,bytes,x,&err);
     if (err!=CL_SUCCESS || !dx) goto done;
     db=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,bytes,(void *)b,&err);
@@ -359,6 +414,7 @@ static inline int lis_opencl_gmres_trial(lis_opencl_state *s,int n,int nnz,
     lis_opencl_profile_switch(&s->profile,&profile_phase,&profile_start,LIS_CL_PROF_ITERATIONS);
     while (iter<maxiter) {
         if(lis_opencl_trial_expired(deadline)) goto done;
+        if(recycle_count && !lis_opencl_recycle_project(s,n,recycle_count,rc,rzu,dx,v[0])) goto done;
         if(have_norm) { ++reused_norm;++s->gmres_reused_norm_reads; }
         else if(!lis_opencl_vec_nrm2(s,n,v[0],&norm)) goto done;
         have_norm=0;
@@ -374,6 +430,8 @@ static inline int lis_opencl_gmres_trial(lis_opencl_state *s,int n,int nnz,
             if(lis_opencl_trial_expired(deadline)) goto done;
             if (!lis_opencl_apply_diag(s,n,d,v[j],z[j]) ||
                 !lis_opencl_spmv_device(s,n,z[j],v[j+1])) goto done;
+            if(recycle_count && !lis_opencl_recycle_arnoldi(s,n,recycle_count,rc,v[j+1],
+                bc+(size_t)j*recycle_count)) goto done;
             if(cgs2 && j>=3 && !lis_opencl_cgs2(s,n,j+1,v,v[j+1],col,&norm)) {
                 if(!lis_opencl_optional_fallback(s,"GMRES CGS2")) goto done;
                 cgs2=0;
@@ -426,6 +484,14 @@ static inline int lis_opencl_gmres_trial(lis_opencl_state *s,int n,int nnz,
             for (i=0;i<used;++i)
                 if (!lis_opencl_vec_axpy(s,n,g[i],z[i],dx)) goto done;
         }
+        if(recycle_count) {
+            for(i=0;i<recycle_count;++i) {
+                gamma[i]=0.0;
+                for(j=0;j<used;++j) gamma[i]+=bc[i+(size_t)j*recycle_count]*g[j];
+                if(!isfinite(gamma[i])) goto done;
+            }
+            if(!lis_opencl_recycle_correct(s,n,recycle_count,rzu,gamma,dx)) goto done;
+        }
         /* Recompute true residual on GPU after every restart. */
         if (!lis_opencl_spmv_device(s,n,dx,v[0]) ||
             !lis_opencl_vec_xpay(s,n,-1,db,v[0]) ||
@@ -470,7 +536,24 @@ done:
     if (d) s->cl.clReleaseMemObject(d);
     for (i=0;i<=LIMIT;++i) if (v[i]) s->cl.clReleaseMemObject(v[i]);
     for (i=0;i<LIMIT;++i) if (z[i]) s->cl.clReleaseMemObject(z[i]);
-    free(candidate); free(h); free(g); free(c); free(sn);
+    for(i=0;i<LIMIT;++i) {
+        if(rc[i]) s->cl.clReleaseMemObject(rc[i]);
+        if(rzu[i]) s->cl.clReleaseMemObject(rzu[i]);
+    }
+    free(bc); free(candidate); free(h); free(g); free(c); free(sn);
     lis_opencl_profile_switch(&s->profile,&profile_phase,&profile_start,-1);
     return ok;
+}
+
+/* Preserve the existing non-recycling entry point and numerical policy.
+ * The augmented trial above accepts a fixed external seed only; it is
+ * not yet the full GCRO-DR/FGCRO-DR harmonic-Ritz recurrence.
+ */
+static inline int lis_opencl_gmres_trial(lis_opencl_state *s,int n,int nnz,
+    const int *ptr,const int *idx,const double *val,const double *b,
+    const double *r0,const double *diagonal,double *x,double bnrm,double tol,
+    int maxiter,int restart,int *iterations,double *residual)
+{
+    return lis_opencl_gmres_trial_recycled(s,n,nnz,ptr,idx,val,b,r0,diagonal,x,
+        bnrm,tol,maxiter,restart,iterations,residual,0,NULL);
 }

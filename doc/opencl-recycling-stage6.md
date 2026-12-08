@@ -24,3 +24,7 @@ The initial projection primitive assumes an orthonormal C, with C = A*ZU, and ta
 ## Second increment
 
 The device Arnoldi projection now accumulates the recycle coupling column B across two MGS passes. A separate device correction applies -ZU*(B*y) to a trial solution. The non-axis device test reconstructs A*z from the projected column and verifies the corrected direction against an independently specified diagonal operator. These primitives are not yet connected to solver dispatch or persistent ownership.
+
+## Third increment: fixed-seed augmented FP64 trial
+
+The existing resident GMRES implementation now has a private augmented entry point. It uploads physical solution-space seed vectors, recomputes C=A*ZU for the current CSR values, reorthogonalizes both spaces together, projects the residual at each restart, accumulates B, applies the augmented correction and commits x only after independent host residual certification. The zero-recycle entry point retains its existing interface. The device regression covers two related operators, identity/Jacobi, nonzero initial guess, an exact recycle-only correction, a rank-deficient or nonfinite seed and insufficient iteration budget. This is a fixed-space precursor, not yet GCRO-DR/FGCRO-DR: harmonic Ritz extraction, dynamic updates, native dispatch and persistent ownership remain open.
