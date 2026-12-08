@@ -526,13 +526,29 @@ static int test_recycle_dynamic(lis_opencl_state *s)
     enum { N=4 };
     const int ptr[]={0,1,2,3,4},idx[]={0,1,2,3};
     const double a[]={1,2,3,4},b[]={1,1,1,1},initial[]={0,0,0,0};
-    double x[N],residual;
+    double x[N],residual,true_norm=0;
     const double want[]={1,0.5,1.0/3,0.25};
-    int it,updates;
+    int i,it,updates,accepted;
     memcpy(x,initial,sizeof(x));it=-1;updates=-1;residual=99;
-    if(!lis_opencl_gmres_trial_recycle_impl(s,N,N,ptr,idx,a,b,b,NULL,x,0.5,1e-12,
-        150,3,&it,&residual,0,NULL,1,test_recycle_choose_first,&updates) ||
-        updates<1 || it<=3 || !(residual<=1e-12) || !matches(x,want,N)) return 0;
+    accepted=lis_opencl_gmres_trial_recycle_impl(s,N,N,ptr,idx,a,b,b,NULL,x,0.5,1e-12,
+        150,3,&it,&residual,0,NULL,1,test_recycle_choose_first,&updates);
+    if(!accepted || updates<1 || it<=3 || !(residual<=1e-12)) {
+        fprintf(stderr,"FAIL: dynamic recycle trial accepted=%d iterations=%d updates=%d residual=%.17g\n",
+            accepted,it,updates,residual);
+        return 0;
+    }
+    /* For this diagonal problem ||b||=2.  Relative residual 1e-12
+     * guarantees |x_i-x_i*| <= 2e-12/a_i, not 1e-12 uniformly.
+     * Check both the independently recomputed residual and this bound. */
+    for(i=0;i<N;++i) {
+        true_norm=hypot(true_norm,b[i]-a[i]*x[i]);
+        if(!(fabs(x[i]-want[i])<=2e-12/a[i]+16*DBL_EPSILON*fabs(want[i]))) {
+            fprintf(stderr,"FAIL: dynamic recycle component %d actual=%.17g expected=%.17g\n",
+                i,x[i],want[i]);
+            return 0;
+        }
+    }
+    if(!isfinite(true_norm) || true_norm*0.5>1e-12) return 0;
     memcpy(x,initial,sizeof(x));it=-1;updates=-1;residual=99;
     if(lis_opencl_gmres_trial_recycle_impl(s,N,N,ptr,idx,a,b,b,NULL,x,0.5,1e-12,
         1,3,&it,&residual,0,NULL,1,test_recycle_choose_first,&updates) ||

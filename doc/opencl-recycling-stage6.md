@@ -40,3 +40,7 @@ The private augmented FP64 trial now optionally saves raw Hessenberg columns, bu
 ## Sixth increment: opt-in native GCRO-DR (serial FP64, identity)
 
 The private solve is now connected to native GCRO-DR when LIS_OPENCL=1 and LIS_OPENCL_RECYCLE=1, with no preconditioner and supported real serial CSR options. The native KEEP/REFRESH/REJECT assessment is retained on CPU. The full dynamic harmonic recurrence executes on the device; after independent residual and recycle-image/orthogonality certification, the host-owned native U/ZU/C state is committed together with x. Rejected trials fall back with the original iterate and native recycle state. The sequence regression requires actual resident certifications across two related matrices and checks CPU fallback and reuse. GCRO-DR with nonidentity preconditioners, FGCRO-DR, permanent device buffers, FP32/mixed and distributed paths are not enabled by this increment.
+
+## Dynamic regression tolerance correction
+
+CI exposed a failure in the dynamic standalone test. The independent diagonal reference yields relative residual about 9.37e-13 with maximum absolute solution error about 1.53e-12. The previous uniform component threshold of 1e-12 was stricter than the 1e-12 relative residual contract for a RHS of norm 2. The test now independently recomputes the true residual and checks the corresponding diagonal component error bound; the solver certification threshold is unchanged. Diagnostics distinguish a rejected trial from a component-bound failure.
