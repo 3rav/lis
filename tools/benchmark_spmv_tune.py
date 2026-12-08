@@ -12,11 +12,12 @@ import re
 import subprocess
 import sys
 
-TUNE = re.compile(r"CG SpMV tune baseline=(\d+) selected=(\d+) probes=(\d+) scalar_s=(\S+) group_s=(\S+) fused_s=(\S+) overhead_s=(\S+)")
+TUNE = re.compile(r"CG SpMV tune baseline=(\d+) selected=(\d+) probes=(\d+) scalar_s=(\S+) group_s=(\S+) fused_s=(\S+)(?: vector_s=(\S+))? overhead_s=(\S+)")
 SPMV = re.compile(r"SpMV launches scalar=(\d+) group=(\d+) local=(\d+)")
 CERT = re.compile(r"resident CG certified in (\d+) iterations")
 FUSED = re.compile(r"CG fused SpMV/DOT launches=(\d+)")
-NAMES = ("scalar", "group", "fused")
+VECTOR = re.compile(r"SpMV vector launches=(\d+) local=(\d+) lanes=(\d+)")
+NAMES = ("scalar", "group", "fused", "vector")
 
 
 def matrix(path, n, width):
@@ -32,18 +33,23 @@ def matrix(path, n, width):
 
 def parse_log(text, enabled):
     cert, sp, fu, tune = CERT.findall(text), SPMV.findall(text), FUSED.findall(text), TUNE.findall(text)
-    if len(cert) != 1 or len(sp) != 1 or len(fu) > 1 or len(tune) != int(enabled):
+    if len(cert) != 1 or len(sp) > 1 or len(fu) > 1 or len(tune) != int(enabled):
         raise ValueError("missing or ambiguous certification/launch/tune log")
-    it = int(cert[0]); sc, group, _ = map(int, sp[0]); fused = int(fu[0]) if fu else 0
-    if it < 1 or sc + group != it or fused not in (0, it) or (group and sc):
+    vec = VECTOR.findall(text)
+    if len(vec) > 1 or (not sp and not vec):
+        raise ValueError("missing or ambiguous SpMV counters")
+    it = int(cert[0]); sc, group, _ = map(int, sp[0]) if sp else (0, 0, 0)
+    fused = int(fu[0]) if fu else 0
+    vector = int(vec[0][0]) if vec else 0
+    if (it < 1 or sc + group + vector != it or fused not in (0, it)
+            or sum(v > 0 for v in (sc, group, vector)) != 1 or (fused and not sc)):
         raise ValueError("unexpected CG counters")
-    selected = 1 if group else 2 if fused else 0
+    selected = 3 if vector else 1 if group else 2 if fused else 0
     overhead = 0.0
     if enabled:
         baseline, chosen, probes = map(int, tune[0][:3])
-        times = list(map(float, tune[0][3:]))
-        overhead = times[-1]
-        if (baseline not in range(3) or chosen != selected or probes not in (8, 12)
+        overhead = float(tune[0][-1])
+        if (baseline not in range(4) or chosen != selected or not 0 <= probes <= 16
                 or not math.isfinite(overhead) or overhead < 0):
             raise ValueError("invalid tuning result or counter mismatch")
     return it, NAMES[selected], overhead

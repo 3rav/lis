@@ -25,6 +25,10 @@
 #include <errno.h>
 #include <stdint.h>
 #include <time.h>
+#if !defined(USE_MPI) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L && !defined(__STDC_NO_ATOMICS__)
+#include <stdatomic.h>
+#define LIS_CL_CONTEXT_CACHE 1
+#endif
 #include "lis_opencl_loader.h"
 #include "lis_opencl_mfamg_view.h"
 
@@ -454,6 +458,37 @@ static const char lis_opencl_csr_source[] =
     "            x[i]=upper?d[i]*t:t;\n"
     "        }\n"
     "        barrier(CLK_GLOBAL_MEM_FENCE);\n"
+    "    }\n"
+    "}\n"
+    "/* Cooperative row dot products within an exact dependency level. */\n"
+    "__kernel void lis_ilu_batch_vector(const int first,const int upper,\n"
+    "    __global const int *order,__global const int *ptr,\n"
+    "    __global const int *idx,__global const uchar *val,\n"
+    "    __global const double *d,__global double *x,const int mode,\n"
+    "    __global const short *scale,const int end,__global const int *offset,\n"
+    "    const int max_lanes,__local double *scratch) {\n"
+    "    size_t lane=get_local_id(0),local_size=get_local_size(0);\n"
+    "    for(int l=first;l<end;++l) {\n"
+    "        size_t width=(size_t)(offset[l+1]-offset[l]),lanes=1;\n"
+    "        while(width && lanes<(size_t)max_lanes && lanes<=local_size/2 && width<=local_size/(2*lanes)) lanes*=2;\n"
+    "        size_t pos=(size_t)offset[l]+lane/lanes,sub=lane%lanes;\n"
+    "        int active=pos<(size_t)offset[l+1],i=active?order[pos]:0;\n"
+    "        double t=active && lanes==1?x[i]:0.0;\n"
+    "        if(active) {\n"
+    "            int e=mode==2?(int)scale[i]:0;\n"
+    "            for(size_t j=(size_t)ptr[i]+sub;j<(size_t)ptr[i+1];j+=lanes)\n"
+    "                t-=lis_ilu_coeff(val,mode,(int)j,e)*x[idx[j]];\n"
+    "        }\n"
+    "        scratch[lane]=t;barrier(CLK_LOCAL_MEM_FENCE);\n"
+    "        for(size_t stride=lanes/2;stride;stride/=2) {\n"
+    "            if(sub<stride) scratch[lane]+=scratch[lane+stride];\n"
+    "            barrier(CLK_LOCAL_MEM_FENCE);\n"
+    "        }\n"
+    "        if(active && sub==0) {\n"
+    "            t=lanes==1?scratch[lane]:x[i]+scratch[lane];\n"
+    "            x[i]=upper?d[i]*t:t;\n"
+    "        }\n"
+    "        barrier(CLK_LOCAL_MEM_FENCE|CLK_GLOBAL_MEM_FENCE);\n"
     "    }\n"
     "}\n"
     "#endif\n"
@@ -1005,8 +1040,9 @@ typedef struct {
 typedef struct {
     lis_opencl_tri tri[2];
     cl_mem diag, in_map, out_map, in_scale, out_scale, work;
-    cl_kernel level, map, batch;
-    int n, ready, batch_hybrid;
+    cl_kernel level, map, batch, cooperative;
+    int n, ready, batch_hybrid, batch_auto, batch_decided;
+    size_t full_local[2],hybrid_local[2],cooperative_local,cooperative_launches;
     size_t direct_applies,direct_level_launches;
     size_t direct_batch_launches,direct_batched_levels;
     lis_cl_command_api cmd_api;
@@ -1133,9 +1169,25 @@ static inline void lis_opencl_profile_report(const lis_opencl_profile *p,double 
  * Each state belongs to one calling thread. No borrowed host pointers are
  * retained: byte-for-byte snapshots allow safe reuse even with mutable CSR.
  */
+/* A cached tuning result owns exact matrix snapshots, never borrowed pointers. */
+typedef struct {
+    unsigned char *shadow[3];
+    size_t sizes[3];
+    int valid, fused, subgroup, mode;
+} lis_opencl_tune_snapshot;
+
+static inline void lis_opencl_tune_snapshot_free(lis_opencl_tune_snapshot *t)
+{
+    int i;
+    for(i=0;i<3;++i) free(t->shadow[i]);
+    memset(t,0,sizeof(*t));
+}
+
 typedef struct {
     lis_cl_api cl;
     lis_opencl_profile profile;
+    int cache_allowed;
+    lis_opencl_tune_snapshot prior_tune;
     lis_opencl_ilu ilu;
     lis_opencl_amg amg;
     cl_device_id device;
@@ -1161,7 +1213,7 @@ typedef struct {
     size_t reduction_bytes, reduction_local;
     cl_kernel axpy_norm;
     cl_kernel cgs4_dot,cgs4_finish,cgs4_update;
-    size_t cgs4_dot_local,cgs4_finish_local,cgs2_reads,gmres_update_launches;
+    size_t cgs4_dot_local,cgs4_finish_local,cgs2_reads,gmres_update_launches,gmres_reused_norm_reads;
     size_t axpy_norm_local,axpy_norm_calls;
     cl_kernel dot_pair;
     size_t dot_pair_local, dot_pair_calls;
@@ -1183,6 +1235,122 @@ typedef struct {
     int api_version, c_version;
     size_t matrix_uploads;
 } lis_opencl_state;
+
+/* One idle entry for the process. A solver exclusively owns the context
+ * while using it; no queue, kernels, factors or mutable device buffers are
+ * cached. A try-lock never waits behind a driver call. */
+#ifdef LIS_CL_CONTEXT_CACHE
+typedef struct {
+    lis_cl_api cl;
+    cl_device_id device;
+    cl_context context;
+    cl_program program, optional_program;
+    int api_version,c_version;
+    lis_opencl_tune_snapshot tune;
+} lis_opencl_idle_context;
+static lis_opencl_idle_context lis_opencl_idle;
+static atomic_flag lis_opencl_idle_lock=ATOMIC_FLAG_INIT;
+
+static inline int lis_opencl_cache_lock(void)
+{ return !atomic_flag_test_and_set_explicit(&lis_opencl_idle_lock,memory_order_acquire); }
+static inline void lis_opencl_cache_unlock(void)
+{ atomic_flag_clear_explicit(&lis_opencl_idle_lock,memory_order_release); }
+
+static inline void lis_opencl_idle_release(lis_opencl_idle_context *c)
+{
+    if(c->optional_program) c->cl.clReleaseProgram(c->optional_program);
+    if(c->program) c->cl.clReleaseProgram(c->program);
+    if(c->context) c->cl.clReleaseContext(c->context);
+    lis_opencl_tune_snapshot_free(&c->tune);
+    lis_cl_unload(&c->cl);
+    memset(c,0,sizeof(*c));
+}
+
+static inline void lis_opencl_cache_clear(void)
+{
+    lis_opencl_idle_context old;
+    if(!lis_opencl_cache_lock()) return;
+    old=lis_opencl_idle;memset(&lis_opencl_idle,0,sizeof(lis_opencl_idle));
+    lis_opencl_cache_unlock();
+    lis_opencl_idle_release(&old);
+}
+
+static inline int lis_opencl_cache_enabled(const lis_opencl_state *s)
+{
+    const char *on=getenv("LIS_OPENCL_CONTEXT_CACHE"),*il=getenv("LIS_OPENCL_SPIRV");
+    return s->cache_allowed && on && !strcmp(on,"1") && (!il || !*il);
+}
+
+static inline int lis_opencl_cache_take_impl(lis_opencl_state *s,int enabled)
+{
+    lis_opencl_idle_context c;
+    if(!enabled || !lis_opencl_cache_lock()) return 0;
+    if(!lis_opencl_idle.context || lis_opencl_idle.device!=s->device ||
+       lis_opencl_idle.cl.handle!=s->cl.handle ||
+       lis_opencl_idle.api_version!=s->api_version || lis_opencl_idle.c_version!=s->c_version) {
+        lis_opencl_cache_unlock();return 0;
+    }
+    c=lis_opencl_idle;memset(&lis_opencl_idle,0,sizeof(lis_opencl_idle));
+    lis_opencl_cache_unlock();
+    lis_cl_unload(&s->cl);s->cl=c.cl;
+    s->context=c.context;s->program=c.program;s->optional_program=c.optional_program;
+    s->optional_checked=c.optional_program!=NULL;s->prior_tune=c.tune;
+    if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: context cache hit\n");
+    return 1;
+}
+
+static inline int lis_opencl_cache_take(lis_opencl_state *s)
+{ return lis_opencl_cache_take_impl(s,lis_opencl_cache_enabled(s)); }
+
+static inline void lis_opencl_cache_put_impl(lis_opencl_state *s,int enabled,int save_tune)
+{
+    lis_opencl_idle_context old,c={0};
+    size_t bytes=0;
+    int i,save=save_tune && s->tune_cached &&
+               s->tune_cached_uploads==s->matrix_uploads;
+    if(!enabled || !s->profile.accepted || !s->context ||
+       !s->program || !lis_opencl_cache_lock()) return;
+    c.cl=s->cl;c.device=s->device;c.context=s->context;c.program=s->program;
+    c.optional_program=s->optional_program;c.api_version=s->api_version;c.c_version=s->c_version;
+    /* Exact cache key; cap retained host memory at 128 MiB. No hash collision. */
+    for(i=0;i<3 && save;++i) {
+        if(!s->valid[i] || !s->shadow[i] || s->sizes[i]>128u*1024u*1024u-bytes) save=0;
+        else bytes+=s->sizes[i];
+    }
+    if(save) {
+        c.tune.valid=1;c.tune.fused=s->tune_cached_fused;
+        c.tune.subgroup=s->subgroup_policy;c.tune.mode=s->tune_cached_mode;
+        for(i=0;i<3;++i) {
+            c.tune.shadow[i]=s->shadow[i];c.tune.sizes[i]=s->sizes[i];s->shadow[i]=NULL;
+        }
+    }
+    old=lis_opencl_idle;lis_opencl_idle=c;
+    memset(&s->cl,0,sizeof(s->cl));s->context=NULL;s->program=s->optional_program=NULL;
+    lis_opencl_cache_unlock();
+    lis_opencl_idle_release(&old);
+    if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: context cache stored\n");
+}
+static inline void lis_opencl_cache_put(lis_opencl_state *s)
+{
+    const char *tune=getenv("LIS_OPENCL_TUNE_CACHE");
+    lis_opencl_cache_put_impl(s,lis_opencl_cache_enabled(s),tune && !strcmp(tune,"1"));
+}
+#else
+static inline void lis_opencl_cache_clear(void) {}
+static inline int lis_opencl_cache_take(lis_opencl_state *s) { (void)s;return 0; }
+static inline void lis_opencl_cache_put(lis_opencl_state *s) { (void)s; }
+#endif
+
+static inline int lis_opencl_tune_snapshot_match(const lis_opencl_state *s,int fused)
+{
+    const lis_opencl_tune_snapshot *t=&s->prior_tune;
+    int i;
+    if(!t->valid || t->fused!=fused || t->subgroup!=s->subgroup_policy) return 0;
+    for(i=0;i<3;++i)
+        if(!s->valid[i] || !s->shadow[i] || !t->shadow[i] || t->sizes[i]!=s->sizes[i] ||
+           memcmp(t->shadow[i],s->shadow[i],s->sizes[i])) return 0;
+    return 1;
+}
 
 static void lis_opencl_ilu_cmd_release(lis_opencl_state *s)
 {
@@ -1219,6 +1387,7 @@ static void lis_opencl_ilu_destroy(lis_opencl_state *s)
     if(p->level) s->cl.clReleaseKernel(p->level);
     if(p->map) s->cl.clReleaseKernel(p->map);
     if(p->batch) s->cl.clReleaseKernel(p->batch);
+    if(p->cooperative) s->cl.clReleaseKernel(p->cooperative);
     memset(p,0,sizeof(*p));
 }
 
@@ -1273,9 +1442,9 @@ static void lis_opencl_amg_destroy(lis_opencl_state *s)
 
 static void lis_opencl_state_destroy(lis_opencl_state *s)
 {
-    int i;
+    int i,finished=1;
     double started=lis_opencl_profile_now(&s->profile);
-    if (s->queue) s->cl.clFinish(s->queue);
+    if (s->queue) finished=s->cl.clFinish(s->queue)==CL_SUCCESS;
     lis_opencl_ilu_destroy(s);
     lis_opencl_amg_destroy(s);
     for (i = 0; i < 5; ++i)
@@ -1305,12 +1474,14 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
     if (s->spmv_vector) s->cl.clReleaseKernel(s->spmv_vector);
     if (s->spmv_group) s->cl.clReleaseKernel(s->spmv_group);
     if (s->kernel) s->cl.clReleaseKernel(s->kernel);
+    if (s->queue && s->cl.clReleaseCommandQueue(s->queue)!=CL_SUCCESS) finished=0;
+    if(finished) lis_opencl_cache_put(s);
     if (s->optional_program) s->cl.clReleaseProgram(s->optional_program);
     if (s->program) s->cl.clReleaseProgram(s->program);
-    if (s->queue) s->cl.clReleaseCommandQueue(s->queue);
     if (s->context) s->cl.clReleaseContext(s->context);
     for (i = 0; i < 3; ++i) free(s->shadow[i]);
     free(s->result);
+    lis_opencl_tune_snapshot_free(&s->prior_tune);
     lis_cl_unload(&s->cl);
     if(s->profile.enabled) {
         double end=lis_opencl_profile_now(&s->profile);
@@ -1488,8 +1659,10 @@ static int lis_opencl_state_init_ordinal_impl(lis_opencl_state *s,long requested
     }
     lis_opencl_profile_switch(&s->profile,&s->profile.init_phase,
         &s->profile.init_started,LIS_CL_PROF_CONTEXT);
-    s->context = s->cl.clCreateContext(NULL, 1, &device, NULL, NULL, &err);
-    if (err != CL_SUCCESS || !s->context) return 0;
+    if(!lis_opencl_cache_take(s)) {
+        s->context = s->cl.clCreateContext(NULL, 1, &device, NULL, NULL, &err);
+        if (err != CL_SUCCESS || !s->context) return 0;
+    }
     if (s->api_version >= 200) {
         if (!s->cl.clCreateCommandQueueWithProperties) return 0;
         s->queue = s->cl.clCreateCommandQueueWithProperties(s->context, device,
@@ -1500,6 +1673,10 @@ static int lis_opencl_state_init_ordinal_impl(lis_opencl_state *s,long requested
     if (err != CL_SUCCESS || !s->queue) return 0;
     lis_opencl_profile_switch(&s->profile,&s->profile.init_phase,
         &s->profile.init_started,LIS_CL_PROF_BASE_PROGRAM);
+    if(s->program) {
+        s->kernel=s->cl.clCreateKernel(s->program,"csr_spmv",&err);
+        return err==CL_SUCCESS && s->kernel!=NULL;
+    }
     {
         const char *il=getenv("LIS_OPENCL_SPIRV");
         if(il && *il) {
@@ -2495,15 +2672,15 @@ static inline int lis_opencl_trial_expired(double deadline)
     return 1;
 }
 
-/* Modes: 0 scalar+DOT, 1 group+DOT, 2 fused scalar+DOT.
+/* Modes: 0 scalar+DOT, 1 group+DOT, 2 fused scalar+DOT, 3 vector+DOT.
  * Keep the heuristic unless a measured candidate is at least 5% faster.
  * Invalid measurements cannot win. */
-static inline int lis_opencl_spmv_tune_choice(const double t[3],int baseline)
+static inline int lis_opencl_spmv_tune_choice(const double t[4],int baseline)
 {
     int i,best=baseline;
-    if(baseline<0 || baseline>2) return 0;
+    if(baseline<0 || baseline>3) return 0;
     if(!(t[baseline]>0) || !isfinite(t[baseline])) return baseline;
-    for(i=0;i<3;++i)
+    for(i=0;i<4;++i)
         if(t[i]>0 && isfinite(t[i]) && t[i]<t[best]) best=i;
     return t[best]<0.95*t[baseline]?best:baseline;
 }
@@ -2520,7 +2697,7 @@ static inline double lis_opencl_spmv_tune_median(double a,double b,double c)
 static inline int lis_opencl_spmv_tune_probe(lis_opencl_state *s,int n,
     cl_mem p,cl_mem q,int mode,double *pq)
 {
-    s->spmv_policy=mode==1?1:0;
+    s->spmv_policy=mode==1?1:mode==3?3:0;
     if(mode==2) return lis_opencl_cg_spmv_dot(s,n,p,q,pq);
     return lis_opencl_spmv_device(s,n,p,q) && lis_opencl_vec_dot(s,n,p,q,pq);
 }
@@ -2530,10 +2707,11 @@ static inline int lis_opencl_cg_spmv_tune(lis_opencl_state *s,int n,
 {
     int previous=s->spmv_policy,baseline,mode,round,j,ok=0,probes=0;
     int requested_fused=allow_fused;
-    int available[3]={1,0,allow_fused};
-    double samples[3][3]={{-1,-1,-1},{-1,-1,-1},{-1,-1,-1}};
-    double med[3],pq,start,end,total_start,total_end;
-    size_t scalar=s->spmv_scalar_calls,group=s->spmv_group_calls;
+    int available[4]={1,0,allow_fused,0};
+    double samples[4][3]={{-1,-1,-1},{-1,-1,-1},{-1,-1,-1},{-1,-1,-1}};
+    double med[4],pq,start,end,total_start,total_end,deadline;
+    size_t scalar=s->spmv_scalar_calls,group=s->spmv_group_calls,vector=s->spmv_vector_calls;
+    const char *cache=getenv("LIS_OPENCL_TUNE_CACHE");
     size_t subgroup=s->subgroup_dot_calls;
     if(s->tune_cached && s->tune_cached_n==n && s->tune_cached_uploads==s->matrix_uploads &&
        s->tune_cached_fused==allow_fused) {
@@ -2542,6 +2720,7 @@ static inline int lis_opencl_cg_spmv_tune(lis_opencl_state *s,int n,
         return 1;
     }
     total_start=lis_opencl_spmv_tune_now();
+    deadline=lis_opencl_trial_deadline(getenv("LIS_OPENCL_CG_SPMV_TUNE_MAX_SECONDS"),total_start);
     if(allow_fused && !lis_opencl_optional_prepare(s,&s->cg_spmv_dot,"lis_cg_spmv_dot",
             &s->cg_spmv_dot_local,128,1,n,1)) available[2]=allow_fused=0;
     available[1]=lis_opencl_spmv_group_init(s) && (size_t)n<=(size_t)-1/s->spmv_local;
@@ -2553,13 +2732,29 @@ static inline int lis_opencl_cg_spmv_tune(lis_opencl_state *s,int n,
     if(available[1] && baseline!=1 &&
        lis_opencl_spmv_vector_width((const int *)s->shadow[0],n,s->spmv_local)<s->spmv_local/4)
         available[1]=0;
-    if(total_start<0) { ok=1;goto done; }
-    /* Warm each available path once; rotate the order for three samples. */
+    /* Prune a one-lane vector candidate and the equivalent
+     * group-per-row geometry. */
+    if(deadline>=0 && (deadline==0 || lis_opencl_spmv_tune_now()<deadline) &&
+       lis_opencl_spmv_vector_init(s,n) && s->spmv_vector_lanes<s->spmv_vector_local &&
+       (size_t)n<=(SIZE_MAX-(s->spmv_vector_local-1))/s->spmv_vector_lanes)
+        available[3]=1;
+    if(cache && !strcmp(cache,"1") && lis_opencl_tune_snapshot_match(s,requested_fused) &&
+       s->prior_tune.mode>=0 && s->prior_tune.mode<4 && available[s->prior_tune.mode]) {
+        *chosen=s->prior_tune.mode;
+        s->tune_cached=1;s->tune_cached_n=n;s->tune_cached_uploads=s->matrix_uploads;
+        s->tune_cached_fused=requested_fused;s->tune_cached_mode=*chosen;
+        if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: CG SpMV tune reused selected=%d\n",*chosen);
+        ok=1;goto done;
+    }
+    if(total_start<0 || deadline<0) { ok=1;goto done; }
+    /* Warm each available path once; rotate the order for three samples.
+     * Budget checked between complete probes; incomplete candidates cannot win. */
     for(round=-1;round<3;++round) {
-        for(j=0;j<3;++j) {
-            mode=(j+(round<0?0:round))%3;
+        for(j=0;j<4;++j) {
+            mode=(j+(round<0?0:round))%4;
             if(!available[mode]) continue;
             start=lis_opencl_spmv_tune_now();
+            if(deadline>0 && (start<0 || start>=deadline)) goto measured;
             if(!lis_opencl_spmv_tune_probe(s,n,p,q,mode,&pq)) {
                 if(mode!=2 || !lis_opencl_optional_fallback(s,"CG SpMV tuning candidate")) goto done;
                 available[2]=0;
@@ -2573,7 +2768,8 @@ static inline int lis_opencl_cg_spmv_tune(lis_opencl_state *s,int n,
             if(round>=0 && start>=0 && end>start) samples[mode][round]=end-start;
         }
     }
-    for(mode=0;mode<3;++mode)
+measured:
+    for(mode=0;mode<4;++mode)
         med[mode]=lis_opencl_spmv_tune_median(samples[mode][0],samples[mode][1],samples[mode][2]);
     *chosen=lis_opencl_spmv_tune_choice(med,baseline);
     total_end=lis_opencl_spmv_tune_now();
@@ -2582,13 +2778,13 @@ static inline int lis_opencl_cg_spmv_tune(lis_opencl_state *s,int n,
         s->tune_cached_fused=requested_fused;s->tune_cached_mode=*chosen;
     }
     if(lis_opencl_verbose())
-        fprintf(stderr,"LIS OpenCL: CG SpMV tune baseline=%d selected=%d probes=%d scalar_s=%.9g group_s=%.9g fused_s=%.9g overhead_s=%.9g\n",
-            baseline,*chosen,probes,med[0],med[1],med[2],total_end>=total_start?total_end-total_start:-1.0);
+        fprintf(stderr,"LIS OpenCL: CG SpMV tune baseline=%d selected=%d probes=%d scalar_s=%.9g group_s=%.9g fused_s=%.9g vector_s=%.9g overhead_s=%.9g\n",
+            baseline,*chosen,probes,med[0],med[1],med[2],med[3],total_end>=total_start?total_end-total_start:-1.0);
     ok=1;
 done:
     /* Solver counters count real iterations, not the tuning probes. */
     s->spmv_policy=previous;
-    s->spmv_scalar_calls=scalar;s->spmv_group_calls=group;
+    s->spmv_scalar_calls=scalar;s->spmv_group_calls=group;s->spmv_vector_calls=vector;
     s->subgroup_dot_calls=subgroup;
     return ok;
 }
@@ -2763,6 +2959,21 @@ static inline int lis_opencl_ilu_batch_end(const lis_opencl_tri *t,int start,siz
     return end;
 }
 
+static inline int lis_opencl_ilu_cooperative_prepare(lis_opencl_state *s)
+{
+    lis_opencl_ilu *p=&s->ilu;
+    size_t preferred=0;
+    cl_int err;
+    if(!p->cooperative) {
+        p->cooperative=lis_opencl_optional_kernel(s,"lis_ilu_batch_vector",&err);
+        if(p->cooperative && s->cl.clGetKernelWorkGroupInfo(p->cooperative,s->device,
+           CL_KERNEL_PREFERRED_WORK_GROUP_SIZE_MULTIPLE,sizeof(preferred),&preferred,NULL)==CL_SUCCESS &&
+           preferred && preferred<=SIZE_MAX/4)
+            p->cooperative_local=lis_opencl_local_width(s,p->cooperative,4*preferred,sizeof(cl_double));
+    }
+    return p->cooperative_local>=2;
+}
+
 static inline void lis_opencl_ilu_batch_prepare(lis_opencl_state *s)
 {
     lis_opencl_ilu *p=&s->ilu;
@@ -2778,7 +2989,7 @@ static inline void lis_opencl_ilu_batch_prepare(lis_opencl_state *s)
     }
     for(k=0;k<2;++k) {
         lis_opencl_tri *t=&p->tri[k];
-        size_t local;
+        size_t local=0,full=0;
         if(t->batch_offset) continue;
         if(p->batch_hybrid) {
             size_t preferred=0;
@@ -2788,12 +2999,20 @@ static inline void lis_opencl_ilu_batch_prepare(lis_opencl_state *s)
             if(s->cl.clGetKernelWorkGroupInfo(p->batch,s->device,
                     CL_KERNEL_PREFERRED_WORK_GROUP_SIZE_MULTIPLE,
                     sizeof(preferred),&preferred,NULL)!=CL_SUCCESS ||
-               !preferred || preferred>SIZE_MAX/4) continue;
-            local=lis_opencl_local_width(s,p->batch,4*preferred,1);
+               !preferred || preferred>SIZE_MAX/4) preferred=0;
+            if(preferred) local=lis_opencl_local_width(s,p->batch,4*preferred,1);
         } else local=lis_opencl_ilu_batch_width(s,p->batch,t);
-        if(!local) continue;
+        if(p->batch_auto) full=lis_opencl_ilu_batch_width(s,p->batch,t);
+        if(!local && !full) continue;
         t->batch_offset=lis_opencl_const_buffer(s,((size_t)t->levels+1)*sizeof(int),t->offset);
-        if(t->batch_offset) { t->batch_local=local; t->batch_hybrid=p->batch_hybrid; }
+        if(t->batch_offset) {
+            t->batch_local=local;t->batch_hybrid=p->batch_hybrid;
+            p->full_local[k]=full;p->hybrid_local[k]=local;
+        }
+    }
+    {
+        const char *opt=getenv("LIS_OPENCL_ILU_COOPERATIVE");
+        if(opt && !strcmp(opt,"1")) lis_opencl_ilu_cooperative_prepare(s);
     }
 }
 
@@ -2860,8 +3079,9 @@ static inline int lis_opencl_ilu_setup_packed(lis_opencl_state *s,int n,
     }
     {
         const char *batch=getenv("LIS_OPENCL_ILU_BATCH_LEVELS");
-        if(batch && (!strcmp(batch,"1") || !strcmp(batch,"hybrid")) && !p->cmd_policy) {
-            p->batch_hybrid=!strcmp(batch,"hybrid");
+        if(batch && (!strcmp(batch,"1") || !strcmp(batch,"hybrid") || !strcmp(batch,"auto")) && !p->cmd_policy) {
+            p->batch_auto=!strcmp(batch,"auto");
+            p->batch_hybrid=p->batch_auto || !strcmp(batch,"hybrid");
             lis_opencl_ilu_batch_prepare(s);
         }
     }
@@ -2944,6 +3164,14 @@ static inline int lis_opencl_ilu_factor_args(lis_opencl_state *s,cl_kernel k,
     return 1;
 }
 
+static inline size_t lis_opencl_ilu_cooperative_lanes(const lis_opencl_tri *t,int n,size_t local)
+{
+    size_t item=t->mode==2?sizeof(uint16_t):t->mode==1?sizeof(float):sizeof(double);
+    size_t avg=n>0?t->coeff_bytes/item/(size_t)n:0,lanes=1;
+    while(lanes<=local/2 && lanes<=avg/2) lanes*=2;
+    return lanes;
+}
+
 static inline int lis_opencl_ilu_apply_direct(lis_opencl_state *s,int n,cl_mem r,cl_mem z)
 {
     lis_opencl_ilu *p=&s->ilu;
@@ -2975,11 +3203,24 @@ static inline int lis_opencl_ilu_apply_direct(lis_opencl_state *s,int n,cl_mem r
                     LIS_OPENCL_ILU_BATCH_CHUNK:t->levels-l);
             }
             if(end>l) {
+                cl_kernel batch=p->batch;
+                size_t coop_lanes=1;
+                if(p->cooperative && p->cooperative_local>=local)
+                    coop_lanes=lis_opencl_ilu_cooperative_lanes(t,n,p->cooperative_local);
+                if(coop_lanes>1 && coop_lanes<=INT_MAX) {
+                    cl_int lanes=(cl_int)coop_lanes;
+                    batch=p->cooperative;local=p->cooperative_local;
+                    if(!lis_opencl_ilu_factor_args(s,batch,t,upper,x) ||
+                       s->cl.clSetKernelArg(batch,11,sizeof(t->batch_offset),&t->batch_offset)!=CL_SUCCESS ||
+                       s->cl.clSetKernelArg(batch,12,sizeof(lanes),&lanes)!=CL_SUCCESS ||
+                       s->cl.clSetKernelArg(batch,13,local*sizeof(cl_double),NULL)!=CL_SUCCESS) return 0;
+                }
                 first=l;
-                if(s->cl.clSetKernelArg(p->batch,0,sizeof(first),&first)!=CL_SUCCESS ||
-                   s->cl.clSetKernelArg(p->batch,10,sizeof(end),&end)!=CL_SUCCESS ||
-                   s->cl.clEnqueueNDRangeKernel(s->queue,p->batch,1,NULL,&local,&local,0,NULL,NULL)!=CL_SUCCESS)
+                if(s->cl.clSetKernelArg(batch,0,sizeof(first),&first)!=CL_SUCCESS ||
+                   s->cl.clSetKernelArg(batch,10,sizeof(end),&end)!=CL_SUCCESS ||
+                   s->cl.clEnqueueNDRangeKernel(s->queue,batch,1,NULL,&local,&local,0,NULL,NULL)!=CL_SUCCESS)
                     return 0;
+                if(batch==p->cooperative) ++p->cooperative_launches;
                 ++p->direct_batch_launches;
                 p->direct_batched_levels+=(size_t)(end-l);
                 l=end;
@@ -3032,11 +3273,56 @@ fail:
     return 0;
 }
 
+static inline void lis_opencl_ilu_select_mode(lis_opencl_ilu *p,int mode)
+{
+    int k;
+    for(k=0;k<2;++k) {
+        p->tri[k].batch_local=mode==1?p->full_local[k]:mode==2?p->hybrid_local[k]:0;
+        p->tri[k].batch_hybrid=mode==2;
+    }
+}
+
+/* The RHS must remain immutable across all probes. An enqueue/finish
+ * failure rejects the entire resident trial, never a partial CPU result. */
+static inline int lis_opencl_ilu_auto_select(lis_opencl_state *s,int n,cl_mem r,cl_mem z)
+{
+    lis_opencl_ilu *p=&s->ilu;
+    int mode,round,j,chosen=0,ok=0;
+    double sample[3][3]={{-1,-1,-1},{-1,-1,-1},{-1,-1,-1}},times[4]={-1,-1,-1,-1};
+    int available[3]={1,!!(p->full_local[0] || p->full_local[1]),!!(p->hybrid_local[0] || p->hybrid_local[1])};
+    size_t applies=p->direct_applies,levels=p->direct_level_launches,batches=p->direct_batch_launches;
+    size_t batched=p->direct_batched_levels,coop=p->cooperative_launches;
+    p->batch_decided=1;
+    if(r==z || (!available[1] && !available[2])) { lis_opencl_ilu_select_mode(p,0);return 1; }
+    if(s->cl.clFinish(s->queue)!=CL_SUCCESS) goto done;
+    for(round=0;round<3;++round) for(j=0;j<3;++j) {
+        double start,end;
+        mode=(j+round)%3;
+        if(!available[mode]) continue;
+        lis_opencl_ilu_select_mode(p,mode);
+        start=lis_opencl_spmv_tune_now();
+        if(!lis_opencl_ilu_apply_direct(s,n,r,z) || s->cl.clFinish(s->queue)!=CL_SUCCESS) goto done;
+        end=lis_opencl_spmv_tune_now();
+        if(start>=0 && end>start) sample[mode][round]=end-start;
+    }
+    for(mode=0;mode<3;++mode) times[mode]=lis_opencl_spmv_tune_median(sample[mode][0],sample[mode][1],sample[mode][2]);
+    chosen=lis_opencl_spmv_tune_choice(times,0);
+    if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: ILU tune selected=%d direct_s=%.9g batch_s=%.9g hybrid_s=%.9g\n",
+        chosen,times[0],times[1],times[2]);
+    ok=1;
+done:
+    lis_opencl_ilu_select_mode(p,chosen);
+    p->direct_applies=applies;p->direct_level_launches=levels;p->direct_batch_launches=batches;
+    p->direct_batched_levels=batched;p->cooperative_launches=coop;
+    return ok;
+}
+
 static inline int lis_opencl_ilu_apply(lis_opencl_state *s,int n,cl_mem r,cl_mem z)
 {
     lis_opencl_ilu *p=&s->ilu;
     int event;
     if(!p->ready || p->n!=n || !r || !z) return 0;
+    if(p->batch_auto && !p->batch_decided && !p->cmd_policy && !lis_opencl_ilu_auto_select(s,n,r,z)) return 0;
     if(!lis_opencl_ilu_cmd_prepare(s,n))
         return lis_opencl_ilu_apply_direct(s,n,r,z);
     event=lis_cl_command_event(&s->cl,&p->cmd_event,0);
@@ -3221,13 +3507,13 @@ static inline int lis_opencl_krylov_trial(lis_opencl_state *s, int bicgstab,
                     lis_opencl_profile_stop(&s->profile,LIS_CL_PROF_TUNE,started);
                     if(!tuned) goto done;
                 }
-                s->spmv_policy=tuned_mode==1?1:0;
+                s->spmv_policy=tuned_mode==1?1:tuned_mode==3?3:0;
                 fused_spmv=tuned_mode==2;
             }
             if (fused_spmv) {
                 if (!lis_opencl_cg_spmv_dot(s,n,v[P],v[Q],&pq)) {
                     if(!lis_opencl_optional_fallback(s,"CG SpMV/DOT")) goto done;
-                    fused_spmv=0;
+                    fused_spmv=0;s->tune_cached=0;
                 } else ++fused_spmv_calls;
             }
             if (!fused_spmv && (!lis_opencl_spmv_device(s,n,v[P],v[Q]) ||
@@ -3532,6 +3818,9 @@ static inline int lis_opencl_gmres_trial(lis_opencl_state *s,int n,int nnz,
     int batched=update && !strcmp(update,"1");
     size_t update_start=0;
     int cgs2=orthog && !strcmp(orthog,"1");
+    const char *reuse=getenv("LIS_OPENCL_GMRES_REUSE_NORM");
+    int reuse_norm=reuse && !strcmp(reuse,"1"),have_norm=0;
+    size_t reused_norm=0;
     size_t cgs2_start=0;
     int fused=fusion && !strcmp(fusion,"1");
     size_t fused_calls=0;
@@ -3610,8 +3899,10 @@ static inline int lis_opencl_gmres_trial(lis_opencl_state *s,int n,int nnz,
     lis_opencl_profile_switch(&s->profile,&profile_phase,&profile_start,LIS_CL_PROF_ITERATIONS);
     while (iter<maxiter) {
         if(lis_opencl_trial_expired(deadline)) goto done;
-        if (!lis_opencl_vec_nrm2(s,n,v[0],&norm) ||
-            !isfinite(norm) || !isfinite(norm*bnrm)) goto done;
+        if(have_norm) { ++reused_norm;++s->gmres_reused_norm_reads; }
+        else if(!lis_opencl_vec_nrm2(s,n,v[0],&norm)) goto done;
+        have_norm=0;
+        if(!isfinite(norm) || !isfinite(norm*bnrm)) goto done;
         if (norm*bnrm<=tol) goto certify;
         if (norm<=0 || !isfinite(1.0/norm) ||
             !lis_opencl_vec_scale(s,n,1.0/norm,v[0])) goto done;
@@ -3681,6 +3972,7 @@ static inline int lis_opencl_gmres_trial(lis_opencl_state *s,int n,int nnz,
             !lis_opencl_vec_nrm2(s,n,v[0],&norm) ||
             !isfinite(norm) || !isfinite(norm*bnrm)) goto done;
         if (norm*bnrm<=tol) goto certify;
+        have_norm=reuse_norm;
     }
     goto done;
 certify:
@@ -3702,6 +3994,8 @@ certify:
     if (!isfinite(certified) || certified>tol) goto done;
     memcpy(x,candidate,bytes);
     *iterations=iter; *residual=certified; ok=1;
+    if(reuse_norm && lis_opencl_verbose())
+        fprintf(stderr,"LIS OpenCL: GMRES/FGMRES reused restart norm reads=%zu\n",reused_norm);
     if((batched || s->gmres_update_launches!=update_start) && lis_opencl_verbose())
         fprintf(stderr,"LIS OpenCL: GMRES/FGMRES batched solution update launches=%zu\n",s->gmres_update_launches-update_start);
     if((cgs2 || s->cgs2_reads!=cgs2_start) && lis_opencl_verbose())

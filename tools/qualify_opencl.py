@@ -28,12 +28,21 @@ def gpu_only(log):
     return bool(types) and all(t == "GPU" for t in types)
 
 
+def executable(directory, name):
+    for suffix in ("", ".exe"):
+        path = (directory / (name + suffix)).resolve()
+        if path.is_file():
+            return path
+    return (directory / name).resolve()
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--test-dir", type=Path, default=Path("test"))
     p.add_argument("--out", type=Path, default=Path("opencl-qualification"))
     p.add_argument("--device", default="0")
     p.add_argument("--half", action="store_true", help="expect --enable-half build (23 instead of 20 cases)")
+    p.add_argument("--optimized", action="store_true", help="exercise optional resident paths and require context reuse and profiling")
     p.add_argument("--require-cl31", action="store_true")
     p.add_argument("--require-subgroups", action="store_true")
     p.add_argument("--require-command-buffer", action="store_true")
@@ -48,8 +57,8 @@ def main():
     args.out.mkdir(parents=True, exist_ok=True)
     if any(args.out.iterdir()):
         p.error("output directory must be empty")
-    csr = (args.test_dir / "test_opencl_csr").resolve()
-    native = (args.test_dir / "test_opencl_cg").resolve()
+    csr = executable(args.test_dir, "test_opencl_csr")
+    native = executable(args.test_dir, "test_opencl_cg")
     for binary in (csr, native):
         if not binary.is_file():
             p.error(f"missing executable: {binary}")
@@ -108,8 +117,8 @@ def main():
             errors.append(f"required capability not exercised: {name}")
     count = 7 if args.half else 6
     expected = {"CG": 2, "BiCGSTAB": count, "GMRES": count, "FGMRES": count}
-    for mode in ("scalar", "group"):
-        log = run("native-" + mode, native, more=("--require-resident",), settings={"LIS_OPENCL_SPMV": mode}, expect_gpu=True)
+    def resident(mode, settings, prefix="native-"):
+        log = run(prefix + mode, native, more=("--require-resident",), settings=dict(settings, LIS_OPENCL_SPMV=mode), expect_gpu=True)
         for method, cases in expected.items():
             found = len(re.findall(r"^LIS OpenCL: resident " + method + r" certified in \d+ iterations", log, re.M))
             if found != cases:
@@ -120,14 +129,39 @@ def main():
                 errors.append(f"group SpMV: actual group use {used}, required {sum(expected.values())}")
         for fmt, cases in (("fp32", 3), ("fp16", 3 if args.half else 0)):
             if log.count("ILU storage " + fmt) != cases:
-                errors.append(f"{mode}: unexpected actual {fmt} storage count")
+                errors.append(f"{prefix}{mode}: unexpected actual {fmt} storage count")
+        return log
+
+    for mode in ("scalar", "group"):
+        resident(mode, {})
+    if args.optimized:
+        flags = {"LIS_OPENCL_" + name: "1" for name in (
+            "CG_FUSED", "CG_FUSED_JACOBI", "CG_FUSED_SPMV", "CG_FAST_NRM2",
+            "BICGSTAB_FUSED_RHO", "BICGSTAB_FUSED_JACOBI", "BICGSTAB_FUSED_SPMV",
+            "GMRES_FUSED_NORM", "GMRES_CGS2", "GMRES_BATCH_UPDATE", "GMRES_REUSE_NORM",
+            "MFAMG_FUSED_SMOOTH", "MFAMG_FUSED_RESTRICT", "ILU_COOPERATIVE",
+            "PROFILE", "CONTEXT_CACHE", "TUNE_CACHE")}
+        flags.update(LIS_OPENCL_COMMAND_BUFFER="0", LIS_OPENCL_TRIAL_MAXITER="0")
+        optimized_primitive = run("device-primitives-optimized", csr, settings=flags, expect_gpu=True)
+        if "PASS: cooperative ILU FP64/FP32/FP16 and measured dispatch counter isolation" not in optimized_primitive:
+            errors.append("cooperative ILU primitive not exercised")
+        for mode in ("scalar", "group", "auto", "vector"):
+            settings = dict(flags, LIS_OPENCL_ILU_BATCH_LEVELS="auto",
+                            LIS_OPENCL_CG_SPMV_TUNE="1" if mode == "auto" else "0")
+            log = resident(mode, settings, "optimized-")
+            if log.count("profile status=accepted") != sum(expected.values()):
+                errors.append(f"optimized-{mode}: missing accepted profile records")
+            if not args.spirv and "context cache hit" not in log:
+                errors.append(f"optimized-{mode}: context cache not exercised")
+            if mode == "vector" and not re.search(r"SpMV vector launches=[1-9]\d*", log):
+                errors.append("optimized-vector: vector kernel not exercised")
     summary = dict(passed=not errors, errors=errors,
                    binary_sha256={str(csr): digest(csr), str(native): digest(native)},
                    settings={k: v for k, v in env.items() if k.startswith("LIS_OPENCL") or k == "OMP_NUM_THREADS"},
                    spirv_sha256=digest(args.spirv) if args.spirv else None,
                    required=dict(cl31=args.require_cl31, subgroups=args.require_subgroups,
                                  command_buffer=args.require_command_buffer, multigpu=args.require_multigpu,
-                                 spirv=bool(args.spirv), half=args.half),
+                                 spirv=bool(args.spirv), half=args.half, optimized=args.optimized),
                    results=results)
     (args.out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(summary, indent=2))

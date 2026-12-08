@@ -24,8 +24,13 @@ int main(int argc,char **argv)
     double elapsed,begin,time,itime,ptime,pc,pi,tol=1e-10;
     double bnorm=0,actual=0;
     char options[256],*end;
-    int rc=1;
-    const char *enabled=getenv("LIS_OPENCL");
+    int rc=1,repeat,repeats=1;
+    const char *enabled=getenv("LIS_OPENCL"),*reuse=getenv("LIS_OPENCL_BENCH_REUSE_REPEATS");
+    if(reuse) {
+        long nrep=strtol(reuse,&end,10);
+        if(end==reuse || *end || nrep<1 || nrep>1000) return 2;
+        repeats=(int)nrep;
+    }
     if(argc<5 || argc>6) {
         fprintf(stderr,"usage: %s matrix.mtx rhs.mtx|known cg|bicgstab|gmres|fgmres none|jacobi|ilu|ilut|mfamg [tol]\n",argv[0]);
         return 2;
@@ -59,7 +64,7 @@ int main(int argc,char **argv)
     } else {
         if(lis_vector_create(LIS_COMM_WORLD,&b) || lis_input_vector(b,argv[2])) goto done;
     }
-    if(b->n!=A->n || lis_vector_set_all(0,x) || lis_solver_create(&solver)) goto done;
+    if(b->n!=A->n) goto done;
     /* Preserve the original operator and RHS outside the timed interval.
      * Solver-side storage conversion or scaling must not alter the reference. */
     n=A->n;nnz=A->nnz;
@@ -81,7 +86,18 @@ int main(int argc,char **argv)
     if(snprintf(options,sizeof(options),"-i %s -p %s -scale none -print none "
         "-maxiter_noimp 0 -maxiter 10000 -restart 40 -tol %.17g",
         argv[3],argv[4],tol)>=(int)sizeof(options)) goto done;
-    if(lis_solver_set_option(options,solver)) goto done;
+    for(repeat=0;repeat<repeats;++repeat) {
+    rc=1;actual=0;residual=0;iter=0;status=LIS_SUCCESS;
+    if(repeat) {
+        if(A->matrix_type!=LIS_MATRIX_CSR || A->is_splited || A->n!=n || A->nnz!=nnz ||
+           b->n!=n || !A->ptr || !A->index || !A->value ||
+           memcmp(A->ptr,ptr,((size_t)n+1)*sizeof(*ptr)) ||
+           memcmp(A->index,idx,(size_t)nnz*sizeof(*idx))) goto done;
+        for(j=0;j<nnz;++j) if((double)A->value[j]!=val[j]) goto done;
+        for(i=0;i<n;++i) if((double)b->value[i]!=rhs[i]) goto done;
+    }
+    if(lis_vector_set_all(0,x) || lis_solver_create(&solver) ||
+       lis_solver_set_option(options,solver)) goto done;
     if(!strcmp(argv[4],"mfamg")) {
         const char *basis_mode=getenv("LIS_OPENCL_BENCH_MFAMG_BASIS");
         /* Explicit scalar-Poisson test basis; do not assume this is suitable
@@ -118,6 +134,10 @@ int main(int argc,char **argv)
            (double)residual,actual,elapsed,time,itime,ptime);
     rc=(status!=LIS_SUCCESS || !isfinite((double)residual) || residual<0 || residual>tol ||
         !isfinite(actual) || actual>tol);
+    fflush(stdout);
+    if(rc) goto done;
+    lis_solver_destroy(solver);solver=NULL;
+    }
 done:
     free(ptr);free(idx);free(val);free(rhs);
     if(basis) lis_vector_destroy(basis);

@@ -62,7 +62,7 @@
 #endif
 
 /* A solve owns one thread-local scope; nested solves restore their parent.
- * No global cache, public LIS ABI change, or borrowed matrix pointer.
+ * Optional idle context cache has exclusive ownership; no public ABI change.
  */
 typedef struct lis_opencl_scope {
     lis_opencl_state state;
@@ -74,6 +74,9 @@ typedef struct lis_opencl_scope {
 } lis_opencl_scope;
 
 static _Thread_local lis_opencl_scope *lis_opencl_current_scope;
+
+/* Called by lis_finalize after the application has stopped its solves. */
+void lis_opencl_finalize_cache(void) { lis_opencl_cache_clear(); }
 #ifndef USE_MPI
 /* Private per-thread witness for the strict integration test. Increment
  * only after a resident candidate has actually passed certification. */
@@ -164,6 +167,8 @@ static void lis_opencl_report_spmv(const lis_opencl_state *state)
         fprintf(stderr,"LIS OpenCL: ILU command buffer records=%zu replays=%zu kernels=%zu fallback=%zu busy=%zu\n",
             state->ilu.cmd_records,state->ilu.cmd_replays,state->ilu.cmd_kernels,
             state->ilu.cmd_fallbacks,state->ilu.cmd_busy);
+    if(lis_opencl_verbose() && state->ilu.cooperative_launches)
+        fprintf(stderr,"LIS OpenCL: ILU cooperative batch launches=%zu\n",state->ilu.cooperative_launches);
     if(lis_opencl_verbose() && state->amg.cmd_policy)
         fprintf(stderr,"LIS OpenCL: MFAMG command buffer records=%zu replays=%zu kernels=%zu fallback=%zu busy=%zu\n",
             state->amg.cmd_records,state->amg.cmd_replays,state->amg.cmd_kernels,
@@ -213,6 +218,77 @@ void lis_opencl_cg_prepare(void) { lis_opencl_krylov_prepare(0); }
 void lis_opencl_bicgstab_prepare(void) { lis_opencl_krylov_prepare(1); }
 void lis_opencl_gmres_prepare(void) { lis_opencl_krylov_prepare(2); }
 
+/* Conservative opt-in measured rejection for serial, unpermuted FP64
+ * ILU/ILUT only. Compare a resident triangular apply to a CPU proxy
+ * (same factors, one SpMV and a stable norm). This is not a prediction
+ * of total solve time. No LIS vectors/factors are modified by the pilot. */
+static int lis_opencl_ilu_cpu_preferred(lis_opencl_state *s,LIS_MATRIX A,
+                                        LIS_PRECON pc,const double *r)
+{
+    const char *opt=getenv("LIS_OPENCL_ADAPTIVE");
+    int n=A->n,i,j,k,rep,decision=0;
+    double *x=NULL,cpu[3],gpu[3],cpu_time,gpu_time;
+    size_t bytes,applies,levels,batches,batched,coop;
+    cl_mem in=NULL,out=NULL;
+    cl_int err;
+    if(!opt || strcmp(opt,"1") || pc->half || pc->ilut_perm || pc->ilutp_colperm ||
+       pc->ilutp_fp32_l || pc->ilutp_fp32_u || pc->ilut_row_scale || pc->ilut_col_scale ||
+       s->ilu.cmd_policy || !r || n<=0 || !A->ptr || !A->index || !A->value ||
+       A->nnz<=0 || A->ptr[0]!=0 || A->ptr[n]!=A->nnz ||
+       !lis_opencl_size_mul((uintmax_t)n,sizeof(double),&bytes)) return 0;
+    for(i=0;i<n;++i) if(A->ptr[i]<0 || A->ptr[i]>A->ptr[i+1] || !isfinite(r[i])) return 0;
+    for(j=0;j<A->nnz;++j) if(A->index[j]<0 || A->index[j]>=n || !isfinite(A->value[j])) return 0;
+    x=malloc(bytes);
+    if(!x) return 0;
+    for(rep=0;rep<3;++rep) {
+        double start=lis_opencl_spmv_tune_now(),end,norm=0;
+        memcpy(x,r,bytes);
+        for(i=0;i<n;++i)
+            for(j=0;j<pc->L->nnz[i];++j) x[i]-=pc->L->value[i][j]*x[pc->L->index[i][j]];
+        for(i=n-1;i>=0;--i) {
+            for(j=0;j<pc->U->nnz[i];++j) x[i]-=pc->U->value[i][j]*x[pc->U->index[i][j]];
+            x[i]*=pc->D->value[i];
+        }
+        for(i=0;i<n;++i) {
+            double ax=0;
+            for(k=A->ptr[i];k<A->ptr[i+1];++k) ax+=A->value[k]*x[A->index[k]];
+            norm=hypot(norm,ax);
+        }
+        end=lis_opencl_spmv_tune_now();
+        if(!isfinite(norm) || start<0 || end<=start) goto done;
+        cpu[rep]=end-start;
+    }
+    in=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,bytes,(void *)r,&err);
+    if(err!=CL_SUCCESS || !in) goto done;
+    out=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
+    if(err!=CL_SUCCESS || !out) goto done;
+    applies=s->ilu.direct_applies;levels=s->ilu.direct_level_launches;batches=s->ilu.direct_batch_launches;
+    batched=s->ilu.direct_batched_levels;coop=s->ilu.cooperative_launches;
+    for(rep=-1;rep<3;++rep) {
+        double start=lis_opencl_spmv_tune_now(),end;
+        if(!lis_opencl_ilu_apply(s,n,in,out) || s->cl.clFinish(s->queue)!=CL_SUCCESS) {
+            decision=-1;break;
+        }
+        end=lis_opencl_spmv_tune_now();
+        if(rep>=0) gpu[rep]=start>=0 && end>start?end-start:-1;
+    }
+    s->ilu.direct_applies=applies;s->ilu.direct_level_launches=levels;s->ilu.direct_batch_launches=batches;
+    s->ilu.direct_batched_levels=batched;s->ilu.cooperative_launches=coop;
+    if(decision<0) goto done;
+    cpu_time=lis_opencl_spmv_tune_median(cpu[0],cpu[1],cpu[2]);
+    gpu_time=lis_opencl_spmv_tune_median(gpu[0],gpu[1],gpu[2]);
+    /* Large margin because CPU proxy omits orthogonalization and other
+     * vector work. An unknown or marginal result never rejects GPU. */
+    decision=cpu_time>0 && gpu_time>0 && gpu_time/cpu_time>4.0;
+    if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: adaptive ILU pilot cpu_proxy_s=%.9g gpu_apply_s=%.9g selected=%s\n",
+        cpu_time,gpu_time,decision?"cpu":"gpu");
+done:
+    if(in) s->cl.clReleaseMemObject(in);
+    if(out) s->cl.clReleaseMemObject(out);
+    free(x);
+    return decision;
+}
+
 /* Called only after the native initial-residual helper succeeded. */
 static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
 {
@@ -257,6 +333,7 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     }
     state = &lis_opencl_current_scope->state;
     if (state->disabled) return 0;
+    state->cache_allowed=1;
     if (ilu) {
         LIS_PRECON pc=solver->precon;
         uint16_t **hl=NULL,**hu=NULL;
@@ -283,6 +360,7 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
             pc->U->nnz,pc->U->index,pc->U->value,pc->D->value,
             pc->ilut_perm,pc->ilutp_colperm,pc->ilut_row_scale,pc->ilut_col_scale,
             pc->ilutp_fp32_l,pc->ilutp_fp32_u,hl,hu,sl,su);
+        if(accepted && lis_opencl_ilu_cpu_preferred(state,A,pc,r->value)!=0) accepted=0;
         lis_opencl_profile_stop(&state->profile,LIS_CL_PROF_PRECON,profile_started);
         if (!accepted) {
             lis_opencl_state_destroy(state);

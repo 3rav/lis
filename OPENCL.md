@@ -89,7 +89,8 @@ back to CPU. These settings are per process, not per thread.
   scalars reach CPU. NRM2 uses hypot instead of naive squaring.
 - A solve-scoped thread-local context owns queues, compiled kernels,
   buffers, reductions and optional preconditioner plans. Nested solves
-  restore the parent scope; all resources are released on return.
+  restore the parent scope; mutable resources are released on return.
+  The opt-in idle context cache described below retains only programs and context.
 - Generic SpMV reuses unchanged CSR arrays via exact host snapshots.
   This costs additional host memory and comparisons; no borrowed mutable
   CSR pointers are retained. The generic path transfers x and y each time.
@@ -151,6 +152,91 @@ assumed without measurements. LIS_OPENCL_VERBOSE=1 reports successful
 CSR scalar/group enqueue counts, local width and CSR upload count at
 scope teardown. A rejected trial discards its counters along with its
 device state. These counts are not device execution times.
+
+## Experimental adaptive resident policies (opt-in)
+
+All options below leave the default solver and CPU certification unchanged.
+They require no additional OpenCL extensions. GPU performance must be
+qualified on the target hardware; the selections are not vendor profiles.
+
+- `LIS_OPENCL_CONTEXT_CACHE=1`: retain one idle context and successful
+  source programs across certified serial resident solves in one process.
+  The loader/device/API/C version are revalidated on each acquisition.
+  Ownership is exclusive; queues, kernels, factors and all device buffers
+  are recreated. Rejected solves are never cached. The idle entry is
+  released at `lis_finalize` (no concurrent solves at finalization).
+  The cache is disabled for MPI, trusted offline SPIR-V, and builds without
+  C11 atomics. Contention falls back to private resources without waiting.
+- `LIS_OPENCL_SPMV=vector`: multiple work-items per row, multiple rows per
+  group, with local size and lanes derived from device/kernel limits and
+  the nonempty-row distribution. `LIS_OPENCL_CG_SPMV_TUNE=1` with `auto`
+  compares scalar, group, fused scalar/DOT (if enabled) and vector/DOT.
+  Unavailable or equivalent geometries are pruned. Warm-up plus three
+  rotated measurements use an immutable input. The existing choice wins
+  unless another complete median is more than 5% faster. Probe counts are
+  excluded from solver launch counters.
+- `LIS_OPENCL_CG_SPMV_TUNE_MAX_SECONDS`: optional nonnegative elapsed-time
+  budget (zero/unset = no time cap). It is checked between probes; a
+  blocking compilation or driver call cannot be interrupted. Incomplete
+  samples cannot win, and a missing baseline median retains the baseline.
+- `LIS_OPENCL_TUNE_CACHE=1` together with the context cache: reuse a
+  measured choice only for byte-identical CSR pointer/index/value arrays
+  and the same fused/reduction policy on the same validated device.
+  One snapshot of at most 128 MiB is retained; larger matrices are not
+  cached. Availability is rechecked, and failed or rejected solves do
+  not supply cached results. There is no disk cache or hash-only key.
+- `LIS_OPENCL_ILU_BATCH_LEVELS=auto`: opt-in measured direct/full-batch/
+  hybrid selection on the first nonaliasing ILU apply. Three rotated
+  complete applies per available mode; original RHS is unchanged, and
+  probe counts are excluded. The direct path wins unless another median
+  is more than 5% faster. Aliasing uses direct; command-buffer policy has
+  precedence. As with other opt-in tuning, a driver failure rejects the
+  whole resident trial. Selection overhead is included in solve time.
+- `LIS_OPENCL_ILU_COOPERATIVE=1`: for eligible batches use the optional
+  cooperative row-dot kernel. Work-group and lane limits are queried,
+  and lanes per row depend on factor density and dependency-level width.
+  All work-items attend each barrier; no global spin-waits. FP64, packed
+  FP32 and scaled binary16 storage use FP64 arithmetic. Reduction order
+  can differ, so independent residual certification is mandatory. Direct
+  wide levels and command buffers remain unchanged. The flag is not an
+  assertion of speedup on deep/narrow triangular factors.
+- `LIS_OPENCL_ADAPTIVE=1`: conservative experimental CPU preference pilot
+  for serial, unpermuted FP64 ILU/ILUT only. After device factor setup it
+  compares three GPU factor applies (after warm-up) against a host proxy
+  consisting of triangular apply, CSR SpMV and stable norm. If the GPU
+  apply alone is over four times slower, the resident attempt is rejected
+  and the unchanged CPU solver continues. Unknown/marginal results do
+  not reject GPU. This is a heuristic, not a general CPU/GPU performance
+  predictor; ordered/packed factors, other preconditioners and MPI are
+  deliberately excluded. Pilot cost is included in the solve.
+- `LIS_OPENCL_GMRES_REUSE_NORM=1`: retain the true residual norm already
+  read at the end of a restart for the next cycle, eliminating one
+  duplicate blocking norm reduction per continued restart. No residual
+  approximation or tolerance change.
+
+For cache performance, the existing `benchmark_opencl.py` starts a fresh
+process for each sample; use the new same-process harness instead:
+
+```sh
+python tools/benchmark_opencl_reuse.py ./bench_opencl_native.exe \
+    poisson-1000000.mtx --repeats 5 --tune --out reuse-results
+```
+
+Each solve creates a fresh solver, resets the initial guess, verifies
+unchanged matrix/RHS and independently certifies the result. It reports
+cold and warm medians separately and requires actual context-cache hits.
+The ordinary single-solve benchmark output is unchanged.
+
+For physical GPU qualification (including the new paths):
+
+```sh
+python tools/qualify_opencl.py --test-dir . --half --optimized --out qualification-next
+```
+
+Omit `--half` if the build does not enable packed binary16. The qualifier
+accepts Unix or `.exe` binaries and rejects CPU fallback as a GPU pass.
+The adaptive CPU preference pilot is not enabled in the strict resident
+suite, since CPU selection is an intended outcome of that policy.
 
 ## Resident OpenCL phase profiling (opt-in)
 
