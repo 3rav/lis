@@ -167,3 +167,22 @@ FP64 certification still exchanges original double candidates. Missing
 or failed secondary devices cause collective CPU fallback. Software
 CI may share devices across ranks; physical disjoint multi-GPU remains
 unqualified.
+
+## Hardware qualification and benchmarking
+
+Build the opt-in serial OpenCL configuration without `LIS_OPENCL_TEST_CPU_DEVICE`.
+The ordinary Automake test targets include the FP32 primitive and native
+Krylov/preconditioner binaries. Run:
+
+    make -C test test_opencl_fp32 test_opencl_fp32_krylov_native test_opencl_fp32_precon_native
+    python3 tools/qualify_opencl_fp32.py --test-dir test --out qualification-fp32 --device 0
+
+The optional `--require-subgroups`, `--require-command-buffer`, `--spirv`
+and `--devices` flags require actual feature execution, not a fallback.
+The qualification script refuses CPU runtime devices; logs and SHA256
+hashes are retained. The existing FP64 qualification script is separate.
+For representative Matrix Market systems, use the existing benchmark
+with explicit `--precision fp64|fp32|mixed|auto --require-gpu` and a tolerance
+appropriate to the numerical task. CPU and resident timings are comparable
+only at the same tolerance and matrix/RHS. Physical GPU performance is not
+inferred from PoCL CI. No external Python packages or numerical libraries.

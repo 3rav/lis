@@ -64,6 +64,8 @@ def main():
     p.add_argument("--solver", choices=("cg", "bicgstab", "gmres", "fgmres"), default="cg")
     p.add_argument("--precon", choices=("none", "jacobi", "ilu", "ilut", "mfamg"), default="jacobi")
     p.add_argument("--tol", type=float, default=1e-10)
+    p.add_argument("--precision", choices=("fp64","fp32","mixed","auto"), default="fp64")
+    p.add_argument("--require-gpu", action="store_true", help="reject runtime devices not reporting GPU type")
     p.add_argument("--repeats", type=int, default=5)
     p.add_argument("--threads", type=int, default=1)
     p.add_argument("--timeout", type=float, default=600)
@@ -82,7 +84,7 @@ def main():
                 "LIS_OPENCL_MPI_GMRES", "LIS_OPENCL_MPI_OVERLAP"):
         env.pop(key, None)
     env.update(OMP_NUM_THREADS=str(args.threads), LIS_OPENCL_VERBOSE="1",
-               LIS_OPENCL_CG="1", LIS_OPENCL_BICGSTAB="1", LIS_OPENCL_GMRES="1")
+               LIS_OPENCL_CG="1", LIS_OPENCL_BICGSTAB="1", LIS_OPENCL_GMRES="1", LIS_OPENCL_PRECISION=args.precision)
     cmd = [str(args.binary.resolve()), str(args.matrix.resolve()),
            args.rhs if args.rhs == "known" else str(Path(args.rhs).resolve()),
            args.solver, args.precon, format(args.tol, ".17g")]
@@ -109,6 +111,10 @@ def main():
                 row = read_result(stdout_path.read_text(errors="replace"),
                                   stderr_path.read_text(errors="replace"),
                                   mode, args.solver, args.tol, run.returncode)
+                if mode=="opencl" and args.require_gpu:
+                    types=re.findall(r"^LIS OpenCL: device type=(\w+) ",stderr_path.read_text(errors="replace"),re.M)
+                    if not types or any(t!="GPU" for t in types):
+                        row["valid"]=False
                 if row["precon"] != args.precon:
                     raise ValueError("unexpected preconditioner")
                 row["repeat"] = repeat + 1

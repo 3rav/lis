@@ -767,3 +767,5 @@ EXTRA_DIST += configure-opencl.sh OPENCL.md tools/build_opencl_spirv.py tools/be
               tools/calculix_matrixstorage_to_mtx.py tools/qualify_opencl.py test/test_opencl_tools.py
 
 EXTRA_DIST += doc/opencl-fp32.md
+
+EXTRA_DIST += tools/qualify_opencl_fp32.py

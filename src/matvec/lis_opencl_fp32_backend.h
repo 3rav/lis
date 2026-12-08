@@ -131,6 +131,24 @@ fail:
     if(f)fclose(f);
     free(data);return NULL;
 }
+static inline void lis_fp32_device_text(lis_opencl_state *s,cl_device_info param,char *out,size_t cap)
+{
+    size_t i;
+    memset(out,0,cap);
+    if(s->cl.clGetDeviceInfo(s->device,param,cap-1,out,NULL)!=CL_SUCCESS || !out[0])snprintf(out,cap,"unknown");
+    out[cap-1]=0;
+    for(i=0;out[i];++i)if((unsigned char)out[i]<32 || (unsigned char)out[i]==127)out[i]=' ';
+}
+static inline void lis_fp32_report_device(lis_opencl_state *s)
+{
+    cl_device_type type=0;char vendor[256],name[256],driver[256];
+    if(s->cl.clGetDeviceInfo(s->device,CL_DEVICE_TYPE,sizeof(type),&type,NULL)!=CL_SUCCESS)type=0;
+    lis_fp32_device_text(s,CL_DEVICE_VENDOR,vendor,sizeof(vendor));
+    lis_fp32_device_text(s,CL_DEVICE_NAME,name,sizeof(name));
+    lis_fp32_device_text(s,CL_DRIVER_VERSION,driver,sizeof(driver));
+    fprintf(stderr,"LIS OpenCL: device type=%s vendor=%s name=%s driver=%s\n",
+        (type&CL_DEVICE_TYPE_GPU)?"GPU":(type&CL_DEVICE_TYPE_CPU)?"CPU":"other",vendor,name,driver);
+}
 static int lis_opencl_state_init_precision_ordinal(lis_opencl_state *s,int fp32,const char *source,long ordinal)
 {
     lis_opencl_device selected;
@@ -152,6 +170,7 @@ static int lis_opencl_state_init_precision_ordinal(lis_opencl_state *s,int fp32,
     s->c_version = selected.c_version;
     option = lis_opencl_build_option(s->c_version);
     if (!option) return 0;
+    if(lis_opencl_verbose())lis_fp32_report_device(s);
     if (lis_opencl_verbose())
         fprintf(stderr, "LIS OpenCL: API %d.%d, compiler %s, %s\n",
                 s->api_version / 100, (s->api_version % 100) / 10, option,fp32?"FP32":"FP64");

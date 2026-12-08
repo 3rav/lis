@@ -53,6 +53,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends ocl-icd-libopencl1 pocl-opencl-icd
           CPPFLAGS=-DLIS_OPENCL_TEST_CPU_DEVICE sh configure-opencl.sh --enable-omp --disable-shared
           make -C src -j2
+          make -C test test_opencl_fp32 test_opencl_fp32_krylov_native test_opencl_fp32_precon_native
+          python3 test/test_opencl_tools.py
           cc -std=c11 -O2 -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/csr
           cc -std=c11 -O2 -fopenmp -DHAVE_CONFIG_H -Iinclude test/test_opencl_fp32_krylov_native.c src/.libs/liblis.a -ldl -lm -o /tmp/krylov
           export OMP_NUM_THREADS=1 LIS_OPENCL=1 LIS_OPENCL_CG=1 LIS_OPENCL_BICGSTAB=1 LIS_OPENCL_GMRES=1 LIS_OPENCL_DEVICE=0 LIS_OPENCL_VERBOSE=1
@@ -97,6 +99,8 @@ jobs:
             grep 'SKIP: second compatible FP32 device absent' /tmp/multi-probe.log
           fi
           LIS_OPENCL_PRECISION=mixed LIS_OPENCL_DEVICES=0,999999 /tmp/krylov
+          if python3 tools/qualify_opencl_fp32.py --test-dir test --out /tmp/qualification-must-reject-pocl; then exit 1; fi
+          python3 -c 'import json; d=json.load(open("/tmp/qualification-must-reject-pocl/summary.json")); assert not d["passed"] and any("non-GPU device" in x for x in d["errors"])'
   mpi-fp32:
     runs-on: ubuntu-latest
     timeout-minutes: 30
