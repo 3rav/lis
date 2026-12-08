@@ -193,9 +193,9 @@ static int lis_opencl_csr_spmv_local(lis_opencl_state *s, int n, int np, int nnz
     sizes[4] = (size_t)n * sizeof(cl_double);
     /* Preserve exact comparisons, avoiding duplicate validation scans only
      * when prior validated bytes and all relevant bounds match. */
-    ptr_same=s->valid[0] && s->sizes[0]==sizes[0] && s->sizes[1]==sizes[1] &&
+    ptr_same=s->staged_structure_valid && s->valid[0] && s->sizes[0]==sizes[0] && s->sizes[1]==sizes[1] &&
         memcmp(s->shadow[0],ptr,sizes[0])==0;
-    idx_same=s->valid[1] && s->sizes[0]==sizes[0] && s->sizes[1]==sizes[1] &&
+    idx_same=s->staged_structure_valid && s->valid[1] && s->sizes[0]==sizes[0] && s->sizes[1]==sizes[1] &&
         s->sizes[3]==sizes[3] && memcmp(s->shadow[1],idx,sizes[1])==0;
     if(!ptr_same) {
         if(ptr[0]!=0 || ptr[n]!=nnz)return 0;
@@ -211,6 +211,7 @@ static int lis_opencl_csr_spmv_local(lis_opencl_state *s, int n, int np, int nnz
         (!idx_same && !lis_opencl_upload_matrix(s, 1, idx)) ||
         !lis_opencl_upload_matrix(s, 2, val))
         goto fail;
+    s->staged_structure_valid=1;
     if (s->cl.clEnqueueWriteBuffer(s->queue, s->buffers[3], CL_TRUE,
                             0, sizes[3], x, 0, NULL, NULL) != CL_SUCCESS)
         goto fail;

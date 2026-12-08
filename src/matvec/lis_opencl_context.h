@@ -590,6 +590,7 @@ static int lis_opencl_reserve(lis_opencl_state *s, int slot, size_t bytes)
     if (s->buffers[slot]) s->cl.clReleaseMemObject(s->buffers[slot]);
     s->buffers[slot] = buffer;
     s->sizes[slot] = bytes;
+    if(slot==0 || slot==1 || slot==3) s->staged_structure_valid=0;
     if (slot < 3) {
         free(s->shadow[slot]);
         s->shadow[slot] = host;
@@ -607,6 +608,7 @@ static int lis_opencl_upload_matrix(lis_opencl_state *s, int slot,
     size_t bytes = s->sizes[slot];
     if (s->valid[slot] && memcmp(s->shadow[slot], host, bytes) == 0)
         return 1;
+    if(slot==0 || slot==1) s->staged_structure_valid=0;
     if (s->cl.clEnqueueWriteBuffer(s->queue, s->buffers[slot], CL_TRUE,
                             0, bytes, host, 0, NULL, NULL) != CL_SUCCESS)
         return 0;

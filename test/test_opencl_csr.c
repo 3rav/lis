@@ -2134,6 +2134,28 @@ done:
     return ok;
 }
 
+/* A lower-level upload is not a host-staged CSR validation certificate.
+ * Do not launch a kernel for invalid columns even if exact bytes match. */
+static int test_staged_validation(void)
+{
+    lis_opencl_state s={0};
+    int ptr[]={0,1,2},idx[]={0,1},invalid[]={0,2};
+    double val[]={2,3},x[]={4,5},y[]={-1,-1};
+    int ok=0;
+    if(!lis_opencl_csr_spmv_cached(&s,2,2,ptr,idx,val,x,y) ||
+       !s.staged_structure_valid || y[0]!=8 || y[1]!=15)goto done;
+    if(!lis_opencl_upload_matrix(&s,1,invalid) || s.staged_structure_valid)goto done;
+    y[0]=-1;y[1]=-1;
+    if(lis_opencl_csr_spmv_cached(&s,2,2,ptr,invalid,val,x,y) ||
+       y[0]!=-1 || y[1]!=-1 || s.disabled)goto done;
+    if(!lis_opencl_csr_spmv_cached(&s,2,2,ptr,idx,val,x,y) ||
+       !s.staged_structure_valid || y[0]!=8 || y[1]!=15)goto done;
+    ok=1;
+done:
+    lis_opencl_state_destroy(&s);
+    return ok;
+}
+
 static clReleaseEvent_t *real_release;
 static int release_calls;
 static cl_int CL_API_CALL failed_event_release(cl_event event)
@@ -2438,6 +2460,7 @@ int main(int argc, char **argv)
       CHECK(release_calls==1 && s.disabled && !memcmp(before,y,sizeof(y)));
     }
     CHECK(test_irregular_csr());
+    CHECK(test_staged_validation());
     puts("PASS: irregular 1021-row CSR, dimension changes and event release failure");
     rc = 0;
     puts("PASS: OpenCL CSR SpMV, matrix transfer reuse and native FP64 BLAS");
