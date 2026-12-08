@@ -54,11 +54,9 @@ The FP32/mixed resident path now supports eligible serial ILU/ILUT and
 ordered ILUTP with native FP32 triangular arithmetic, dependency levels,
 permutation/equilibration and FP64 or packed FP32 host factors. Half,
 RAS, active Schur and nonserial cases remain CPU. FGMRES can use a
-scalar weighted-Jacobi MFAMG cycle with rank-one transfers and native
-FP64 CPU coarse solve; grouped, block, multivector, packed, star and
-sparse terminal cases reject to native CPU. The FP64 staged baseline
-remains identity/Jacobi; full FP64 preconditioners are in the integration
-branch. Qualification of the extracted FP32 variants is required.
+weighted or fixed-block Jacobi MFAMG cycle with native transfers and
+FP64 CPU coarse solve; grouped, star and sparse terminal cases reject to
+native CPU. Physical qualification of the FP32 variants is required.
 
 ## MPI FP32 and mixed precision
 
@@ -68,10 +66,9 @@ buffers, reduce scalars in double, and recompute the original FP64 global
 residual with MPI_DOUBLE halos before collectively accepting a solution.
 Use LIS_OPENCL_MPI_CG/BICGSTAB/GMRES=1 (individual variables), LIS_OPENCL=1
 and LIS_OPENCL_PRECISION=fp32 or mixed. Blocking halo only in this stage.
-Rank-local setup and device failures vote collectively. MPI default FP64
-in this staged branch is the native CPU path; the full FP64 MPI backend
-remains in the original integration branch. MPI preconditioners beyond
-identity/Jacobi are not enabled.
+Rank-local setup and device failures vote collectively. Default FP64
+retains the original optimized MPI backend. MPI FP32 preconditioners
+beyond identity/Jacobi are not enabled.
 
 ## Single-process multi-GPU FP32
 
@@ -81,12 +78,12 @@ input is replicated and all finite slices are staged before publication.
 The primary device retains vector recurrences; SpMV uses host staging,
 not peer copies. Speedup is not guaranteed. Invalid selection, a failed
 slice or failed original FP64 certification rejects the whole trial.
-MPI plus multiple devices per rank is not enabled. CI checks absent-device
-fallback and two software devices when exposed; physical GPU tests remain.
+MPI with multiple devices per rank is described below. CI checks
+absent-device fallback and two software devices when exposed.
 
 Native integration tests require actual FP32/mixed ILU, ILUT and ordered
-ILUTP certifications (12 cases). Explicit rank-one transfer metadata is
-accepted only after verifying the exact one-entry-per-row layout. MPI
+ILUTP certifications (12 cases). Native transfer metadata is accepted only after validating per-row
+counts and coarse index bounds. MPI
 regressions also cover rank-local failure during iteration and mismatched
 precision requests, preserving collective fallback.
 
@@ -96,8 +93,7 @@ The FP32 module is isolated in its own compilation unit. Both paths use the
 same loader, device declarations and discovery; the full optimized FP64
 backend is retained for unset/fp64 precision. Unknown precision uses CPU.
 MPI votes on precision before either resident path, and FP32/mixed trials
-never invoke approximate generic SpMV for native certification. Previous
-statements about the staged FP64 baseline describe historical branches only.
+never invoke approximate generic SpMV for native certification. 
 
 ## Automatic precision selection
 
@@ -153,7 +149,8 @@ Multivector aggregate transfers follow native offsets/ranks; packed
 binary16 host coefficients are decoded into FP32 without a device FP16
 requirement. Dense terminal remains CPU FP64. Grouped arbitrary row maps,
 star and sparse terminals remain CPU. Standalone numerical tests exercise
-fixed blocks and transactional rejection of an invalid pivot.
+fixed blocks, rank-two transfers, packed FP16 coefficients and transactional
+rejection of invalid pivots or transfer rows.
 
 ## MPI with explicit multiple devices per rank
 

@@ -92,6 +92,7 @@ done:
 }
 
 static int coarse_one(void *ctx,const double *b,double *x) { (void)ctx;x[0]=b[0]/4;return 1; }
+static int coarse_two(void *ctx,const double *b,double *x) { (void)ctx;x[0]=(3*b[0]+b[1])/17;x[1]=(b[0]+6*b[1])/17;return 1; }
 static int test_fp32_multi(void)
 {
     lis_opencl_fp32_multi m={0};lis_cl_api cl={0};
@@ -158,7 +159,29 @@ static int test_fp32_preconditioners(void)
             lis_fp32_amg_setup,lis_fp32_amg_apply,lis_fp32_amg_drop));
         CHECK(x[0]==0 && x[1]==0 && x[2]==0 && it==-1 && res==-1);
     }
+    {
+        int pp[]={0,2,4,6},rank[]={2},offset[]={0,2},piv[]={0,1,0,0},valid[]={1,1};
+        uint16_t ph[]={0x3c00,0,0x3c00,0,0,0x3c00};
+        uint16_t dh[]={0x4400,0x4400,0x4200};
+        uint16_t lh[]={0x4400,0xbc00,0xb400,0x4380,0x4200,0,0,0};
+        v.coarse=coarse_two;v.level[1].n=2;v.level[0].nc=2;
+        v.level[0].aggregate_count=1;v.level[0].aggregate_rank=rank;
+        v.level[0].aggregate_offset=offset;v.level[0].prolong_row_ptr=pp;
+        v.level[0].prolong=NULL;v.level[0].prolong_half=ph;
+        v.level[0].diagonal=NULL;v.level[0].diagonal_half=dh;
+        v.level[0].block_size=2;v.level[0].block_count=2;v.level[0].block_lu=NULL;
+        v.level[0].block_lu_half=lh;v.level[0].block_pivots=piv;v.level[0].block_valid=valid;
+        memset(x,0,sizeof(x));it=-1;res=-1;
+        CHECK(lis_opencl_fp32_certified_trial_ex(2,3,3,7,p,j,a,b,NULL,x,1,1e-11,200,3,&it,&res,&ap,
+            lis_fp32_amg_setup,lis_fp32_amg_apply,lis_fp32_amg_drop));
+        for(i=0;i<3;++i)CHECK(fabs(x[i]-(i+1))<1e-10);
+        pp[2]=3;memset(x,0,sizeof(x));it=-1;res=-1;
+        CHECK(!lis_opencl_fp32_certified_trial_ex(2,3,3,7,p,j,a,b,NULL,x,1,1e-11,200,3,&it,&res,&ap,
+            lis_fp32_amg_setup,lis_fp32_amg_apply,lis_fp32_amg_drop));
+        CHECK(x[0]==0 && x[1]==0 && x[2]==0 && it==-1 && res==-1);
+    }
     puts("PASS: native FP32 triangular, scalar and fixed-block MFAMG correction kernels");
+    puts("PASS: rank-two MFAMG transfer and packed FP16 coefficients");
 done:
     return !rc;
 }

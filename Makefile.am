@@ -769,3 +769,5 @@ EXTRA_DIST += configure-opencl.sh OPENCL.md tools/build_opencl_spirv.py tools/be
 EXTRA_DIST += doc/opencl-fp32.md
 
 EXTRA_DIST += tools/qualify_opencl_fp32.py
+
+EXTRA_DIST += doc/opencl-upstream-review.md
