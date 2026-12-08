@@ -5424,5 +5424,3 @@ test_ilutp_tri_levels$(EXEEXT):
 %:: RCS/%
 %:: s.%
 %:: SCCS/s.%
-
-EXTRA_DIST += test_opencl_loader.c

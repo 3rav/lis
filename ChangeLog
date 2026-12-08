@@ -1,5 +1,7 @@
 Next release (unreleased)
 
+  - Added an experimental opt-in native OpenCL GPU backend for real FP64/int32 CSR, resident Krylov methods, supported ILU/MFAMG preconditioners and MPI. Runtime loading needs no external numerical library or installed OpenCL SDK. CPU fallback and independent residual certification are retained; hardware qualification is pending (see OPENCL.md).
+
   - Added direct packed FP32 numeric setup for opt-in complete symbolic ILUTP cold starts, avoiding temporary FP64 numerical factor rows.
 
   - Added opt-in guarded native nested dissection (-ilutp_md 2) with fill preflight, fill-free forest ordering, and minimum-degree fallback (thanks to Rafal Brzegowy).
