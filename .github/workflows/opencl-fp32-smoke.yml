@@ -52,7 +52,11 @@ jobs:
       - name: Address and undefined behavior sanitizers (host code)
         run: |
           cc -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_fp32.c -ldl -lm -o /tmp/fp32-asan
-          LIS_OPENCL_DEVICE=999999 /tmp/fp32-asan --require-unavailable
+          # Invalid policy returns before calling clGetPlatformIDs.
+          LIS_OPENCL_DEVICE=invalid /tmp/fp32-asan --require-unavailable
+          # ICD initialization can retain allocations after dlclose;
+          # keep address/UB checks, isolate leak checks from driver code.
+          ASAN_OPTIONS=detect_leaks=0 LIS_OPENCL_DEVICE=999999 /tmp/fp32-asan --require-unavailable
           ASAN_OPTIONS=detect_leaks=0 LIS_OPENCL_DEVICE=0 LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_FP32_CSR_CACHE=1 LIS_OPENCL_FP32_WORK_CACHE=1 LIS_OPENCL_FP32_ILU=coop /tmp/fp32-asan --require-device
   fp64-regression:
     runs-on: ubuntu-latest

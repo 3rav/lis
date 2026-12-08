@@ -284,3 +284,10 @@ CI only. The cold and warm medians and cache hit counts are separate.
 The ordinary `benchmark_opencl.py` accepts explicit `--devices 0,1` and
 `--weights 3,1` or `auto`; fallback cannot be counted as speedup.
 Hardware retesting of this optimization branch is still required.
+
+Audit note: LSan on the invalid numeric ordinal case with a loaded ICD
+reported 85 bytes allocated inside an unloaded module, on the initial
+`clGetPlatformIDs` call before LIS allocates platform arrays. This is not
+proof of a driver leak, nor a clean leak audit. Leak checking remains on
+for invalid policy before platform enumeration. Both runtime-backed
+negative and positive cases retain ASan/UBSan with leak reporting off.
