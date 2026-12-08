@@ -18,3 +18,5 @@ This review branch is based on PR #301 (`opencl-upstream-v2.1.27-spmv`)
 and LIS 2.1.27. It is intentionally limited to the resident FP64
 Krylov baseline; FP32, additional preconditioners, MPI and advanced
 performance paths remain in independent integration branches.
+
+The reviewed stack retains the scalar stage's bounded idle context/program cache, event-checked host-staged SpMV and exact CSR validation. Resident solvers do not require LIS_OPENCL_GENERIC_SPMV. The only extra loader symbol needed for this stage is clGetKernelWorkGroupInfo, for the resident reduction kernel. No command-buffer or SPIR-V extension code is introduced.

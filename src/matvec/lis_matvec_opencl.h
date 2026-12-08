@@ -1,4 +1,4 @@
-/* Private scalar CSR baseline; solve-scoped exact matrix byte cache. */
+/* Private FP64 CSR and resident Krylov baseline; exact matrix byte cache. */
 #ifndef LIS_MATVEC_OPENCL_H
 #define LIS_MATVEC_OPENCL_H
 #define CL_TARGET_OPENCL_VERSION 310
