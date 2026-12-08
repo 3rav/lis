@@ -78,7 +78,6 @@ static const char lis_opencl_csr_source[] =
     "    if (i < (size_t)n) z[i] = d[i] * r[i];\n"
     "}\n";
 
-/* Language versions are not inferred from the runtime's version string.
 #include <stdint.h>
 #include <float.h>
 #include <errno.h>
