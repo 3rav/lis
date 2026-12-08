@@ -362,7 +362,7 @@ static inline int lis_fp32_reduction_passes(lis_opencl_state *s,int n,int norm,c
     *output=out;return 1;
 }
 /* Returns 1 submitted, 0 ordinary portable fallback, -1 execution error. */
-static inline int lis_fp32_command_reduce(lis_opencl_state *s,int n,int norm,cl_mem x,cl_mem y,size_t local,cl_mem *out)
+static inline int lis_fp32_command_reduce(lis_opencl_state *s,int n,int norm,cl_mem x,cl_mem y,size_t local,cl_mem *out,cl_event *completion)
 {
     const char *p=getenv("LIS_OPENCL_FP32_COMMAND_BUFFER");lis_fp32_reduce_plan *plan=&s->plans[norm];
     cl_int err;cl_event event=NULL;int replay;
@@ -388,17 +388,32 @@ static inline int lis_fp32_command_reduce(lis_opencl_state *s,int n,int norm,cl_
         if(event)s->cl.clReleaseEvent(event);
         lis_fp32_command_clear(s);s->command_ready=0;return 0;
     }
-    if(!event || !lis_cl_command_event(&s->cl,&event,1)){
-        if(event)s->cl.clReleaseEvent(event);
-        return -1;
+    if(!event)return -1;
+    *completion=event;*out=plan->out;return 1;
+}
+
+/* The blocking scalar read is also the command-buffer completion wait.
+ * Retain the explicit dependency and reject failed events before publishing
+ * a result. The caller transfers ownership of completion to this helper. */
+static inline int lis_fp32_read_reduction(lis_opencl_state *s,cl_mem out,
+    cl_event completion,cl_float *result)
+{
+    cl_float scalar;
+    cl_int err=s->cl.clEnqueueReadBuffer(s->queue,out,CL_TRUE,0,sizeof(scalar),
+        &scalar,completion?1:0,completion?&completion:NULL,NULL);
+    int ok=err==CL_SUCCESS;
+    if(completion){
+        if(!ok || lis_cl_command_event(&s->cl,&completion,0)!=1)ok=0;
+        if(completion)s->cl.clReleaseEvent(completion);
     }
-    ++s->command_replays;*out=plan->out;return 1;
+    if(!ok || !isfinite(scalar))return 0;
+    *result=scalar;return 1;
 }
 static inline int lis_opencl_fp32_reduce(lis_opencl_fp32_state *owner,int n,int norm,
     cl_mem x,cl_mem y,double *result)
 {
     lis_opencl_state *s;cl_float scalar;cl_mem out=NULL;cl_kernel kernel;
-    size_t local,groups;int cmd=0;
+    size_t local,groups;int cmd=0;cl_event completion=NULL;
     if(!owner || owner->inner.disabled || n<0 || !result || (norm!=0 && norm!=1))return 0;
     if(!n){*result=0;return 1;}
     if(!x || !y || !lis_opencl_fp32_init(owner))return 0;
@@ -410,10 +425,10 @@ static inline int lis_opencl_fp32_reduce(lis_opencl_fp32_state *owner,int n,int 
     }
     groups=((size_t)n+2*local-1)/(2*local);
     if(!lis_opencl_reduction_reserve(s,groups))return 0;
-    if(kernel==s->vec_reduce)cmd=lis_fp32_command_reduce(s,n,norm,x,y,local,&out);
+    if(kernel==s->vec_reduce)cmd=lis_fp32_command_reduce(s,n,norm,x,y,local,&out,&completion);
     if(cmd<0 || (!cmd && !lis_fp32_reduction_passes(s,n,norm,x,y,kernel,local,NULL,&out)))return 0;
-    if(s->cl.clEnqueueReadBuffer(s->queue,out,CL_TRUE,0,sizeof(scalar),&scalar,0,NULL,NULL)!=CL_SUCCESS ||
-       !isfinite(scalar))return 0;
+    if(!lis_fp32_read_reduction(s,out,completion,&scalar))return 0;
+    if(cmd)++s->command_replays;
     if(kernel==s->subgroup)++s->subgroup_calls;
     *result=(double)scalar;return 1;
 }

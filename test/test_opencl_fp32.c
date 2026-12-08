@@ -2,6 +2,60 @@
 #include "../src/matvec/lis_opencl_fp32_backend.h"
 #define CHECK(e) do { if(!(e)) { fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#e); rc=1; goto done; } } while(0)
 
+
+/* No runtime required: verify a single blocking read consumes the event,
+ * rejects failed/incomplete commands and does not publish a failed scalar. */
+static int mock_read_mode,mock_status,mock_reads,mock_releases,mock_deps;
+static int mock_event_token;
+static cl_int CL_API_CALL mock_scalar_read(cl_command_queue q,cl_mem b,cl_bool blocking,
+    size_t off,size_t bytes,void *dst,cl_uint count,const cl_event *wait,cl_event *event)
+{
+    (void)q;(void)b;(void)event;
+    ++mock_reads;mock_deps=(int)count;
+    if(blocking!=CL_TRUE || off || bytes!=sizeof(cl_float) ||
+       (count?(!wait || count!=1 || *wait!=(cl_event)&mock_event_token):wait!=NULL))
+        return CL_INVALID_VALUE;
+    if(mock_read_mode==1)return CL_EXEC_STATUS_ERROR_FOR_EVENTS_IN_WAIT_LIST;
+    *(cl_float *)dst=mock_read_mode==2?INFINITY:7.0f;
+    return CL_SUCCESS;
+}
+static cl_int CL_API_CALL mock_scalar_status(cl_event event,cl_event_info key,
+    size_t bytes,void *dst,size_t *written)
+{
+    (void)written;
+    if(event!=(cl_event)&mock_event_token || key!=CL_EVENT_COMMAND_EXECUTION_STATUS ||
+       bytes!=sizeof(cl_int))return CL_INVALID_VALUE;
+    *(cl_int *)dst=mock_status;return CL_SUCCESS;
+}
+static cl_int CL_API_CALL mock_scalar_release(cl_event event)
+{
+    if(event!=(cl_event)&mock_event_token)return CL_INVALID_EVENT;
+    ++mock_releases;return CL_SUCCESS;
+}
+static int test_fp32_read_dependency(void)
+{
+    lis_opencl_state s={0};cl_float out;int rc=0,i;
+    s.cl.clEnqueueReadBuffer=mock_scalar_read;
+    s.cl.clGetEventInfo=mock_scalar_status;
+    s.cl.clReleaseEvent=mock_scalar_release;
+    /* Deliberately leave clWaitForEvents NULL: no standalone wait is allowed. */
+    for(i=0;i<5;++i){
+        mock_reads=mock_releases=mock_deps=0;
+        mock_read_mode=i==1?1:i==4?2:0;
+        mock_status=i==2?-1:i==3?CL_RUNNING:CL_COMPLETE;
+        out=123.0f;
+        CHECK(lis_fp32_read_reduction(&s,NULL,(cl_event)&mock_event_token,&out)==(i==0));
+        CHECK(mock_reads==1 && mock_deps==1 && mock_releases==1);
+        CHECK(out==(i==0?7.0f:123.0f));
+    }
+    mock_read_mode=mock_reads=mock_releases=mock_deps=0;out=123.0f;
+    CHECK(lis_fp32_read_reduction(&s,NULL,NULL,&out) && out==7.0f);
+    CHECK(mock_reads==1 && mock_deps==0 && mock_releases==0);
+    puts("PASS: FP32 reduction read dependency, event lifetime and failure atomicity");
+done:
+    return !rc;
+}
+
 static clGetDeviceInfo_t *real_info;
 static unsigned double_queries;
 static cl_int CL_API_CALL single_only_info(cl_device_id dev,cl_device_info key,
@@ -287,6 +341,7 @@ int main(int argc,char **argv)
     int i,rc=0,required=argc==2 && !strcmp(argv[1],"--require-device");
     int unavailable=argc==2 && !strcmp(argv[1],"--require-unavailable");
     CHECK(argc==1 || required || unavailable);
+    CHECK(test_fp32_read_dependency());
     CHECK(lis_opencl_fp32_convert(good,out,2) && out[0]==1.25f && out[1]==-2.5f);
     CHECK(!lis_opencl_fp32_convert(bad,out,2) && out[0]==1.25f && out[1]==-2.5f);
     CHECK(!lis_opencl_fp32_convert(tiny,out,2) && out[0]==1.25f && out[1]==-2.5f);

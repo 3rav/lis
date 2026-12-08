@@ -1,7 +1,7 @@
 name: OpenCL native validation
 on:
   push:
-    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-upstream-integration-fp32, opencl-review-r2-04-advanced-fp64, opencl-review-r2-05-fp32, opencl-perf-fp32, opencl-perf-v2.1.27]
+    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-upstream-integration-fp32, opencl-review-r2-04-advanced-fp64, opencl-review-r2-05-fp32, opencl-perf-fp32, opencl-perf-v2.1.27, opencl-perf-v2.1.27-reduce-sync]
   workflow_dispatch:
     inputs:
       build_spirv:
