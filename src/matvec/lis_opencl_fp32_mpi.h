@@ -233,6 +233,7 @@ static int lis_fp32_mpi_inner_cg(lis_opencl_fp32_state *owner,lis_opencl_halo *h
 
 done:
     if(s->queue)s->cl.clFinish(s->queue);
+    lis_fp32_command_clear(s);
     for(i=0;i<NV;++i)if(v[i])s->cl.clReleaseMemObject(v[i]);
     return accepted;
 }
@@ -326,6 +327,7 @@ certify:
 
 done:
     if(s->queue)s->cl.clFinish(s->queue);
+    lis_fp32_command_clear(s);
     if(dx)s->cl.clReleaseMemObject(dx);if(db)s->cl.clReleaseMemObject(db);
     for(i=0;i<=LIMIT;++i)if(v[i])s->cl.clReleaseMemObject(v[i]);
     for(i=0;i<LIMIT;++i)if(z[i])s->cl.clReleaseMemObject(z[i]);
@@ -414,6 +416,7 @@ static int lis_opencl_fp32_mpi_trial(LIS_SOLVER solver,int method,int mode,const
     }
 done:
     if(s->queue)s->cl.clFinish(s->queue);
+    lis_fp32_command_clear(s);
     lis_opencl_halo_destroy(s,&h);if(d)s->cl.clReleaseMemObject(d);lis_opencl_fp32_destroy(&owner);
     free(af);free(rhs);free(dx);free(candidate);free(r);free(send);free(recv);return accepted;
 }

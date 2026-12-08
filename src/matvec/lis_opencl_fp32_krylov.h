@@ -131,6 +131,7 @@ certify:
     ok=1;
 done:
     if (s->queue) s->cl.clFinish(s->queue);
+    lis_fp32_command_clear(s);
     if (d) s->cl.clReleaseMemObject(d);
     for (i=0;i<NV;++i) if (v[i]) s->cl.clReleaseMemObject(v[i]);
     free(candidate);
@@ -281,6 +282,7 @@ certify:
     *iterations=iter; *residual=certified; ok=1;
 done:
     if (s->queue) s->cl.clFinish(s->queue);
+    lis_fp32_command_clear(s);
     if (dx) s->cl.clReleaseMemObject(dx);
     if (db) s->cl.clReleaseMemObject(db);
     if (d) s->cl.clReleaseMemObject(d);

@@ -34,6 +34,7 @@ jobs:
           LIS_OPENCL_DEVICE=0 LIS_OPENCL_FP32_SPMV=tune LIS_OPENCL_VERBOSE=1 /tmp/fp32 --require-device
           LIS_OPENCL_DEVICE=0 LIS_OPENCL_FP32_SPMV=scalar LIS_OPENCL_FP32_FUSE=0 /tmp/fp32 --require-device
           LIS_OPENCL_DEVICE=0 LIS_OPENCL_FP32_REDUCE=subgroup LIS_OPENCL_VERBOSE=1 /tmp/fp32 --require-device
+          LIS_OPENCL_DEVICE=0 LIS_OPENCL_FP32_COMMAND_BUFFER=1 LIS_OPENCL_VERBOSE=1 /tmp/fp32 --require-device
           printf 'bad offline module' >/tmp/bad-fp32.lisspv
           LIS_OPENCL_DEVICE=0 LIS_OPENCL_FP32_SPIRV=/tmp/bad-fp32.lisspv LIS_OPENCL_VERBOSE=1 /tmp/fp32 --require-device
           LIS_OPENCL_DEVICE=999999 /tmp/fp32 --require-unavailable

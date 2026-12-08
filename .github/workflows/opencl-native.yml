@@ -297,6 +297,7 @@ jobs:
       - name: Generate and validate SPIR-V 1.0 from the exact current kernel source
         run: |
           python3 tools/build_opencl_spirv.py /tmp/lis.lisspv --clang clang-18 --translator llvm-spirv-18
+          python3 tools/build_opencl_spirv.py /tmp/lis-fp32.lisspv --precision fp32 --clang clang-18 --translator llvm-spirv-18
           python3 test/test_opencl_tools.py
       - name: Test generated module selection or source fallback
         run: |
@@ -304,3 +305,7 @@ jobs:
           LIS_OPENCL_SPIRV=/tmp/lis.lisspv LIS_OPENCL_VERBOSE=1 /tmp/opencl-csr > /tmp/spirv.log 2>&1 || { cat /tmp/spirv.log; exit 1; }
           cat /tmp/spirv.log
           grep -E 'trusted offline SPIR-V module selected|SPIR-V unavailable or rejected; building source' /tmp/spirv.log
+          cc -std=c11 -O2 -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_fp32.c -ldl -lm -o /tmp/fp32
+          LIS_OPENCL_FP32_SPIRV=/tmp/lis-fp32.lisspv LIS_OPENCL_DEVICE=0 LIS_OPENCL_VERBOSE=1 /tmp/fp32 --require-device > /tmp/spirv-fp32.log 2>&1 || { cat /tmp/spirv-fp32.log; exit 1; }
+          cat /tmp/spirv-fp32.log
+          grep -E 'FP32 trusted offline SPIR-V selected|FP32 SPIR-V unavailable or rejected; building source' /tmp/spirv-fp32.log

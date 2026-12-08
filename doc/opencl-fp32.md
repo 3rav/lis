@@ -134,3 +134,13 @@ compilers use the ordinary reduction. `tools/build_opencl_spirv.py
 `LIS_OPENCL_FP32_SPIRV=PATH`. Fingerprint, IL support and kernel signatures
 are checked before use. Incompatible modules use the embedded source.
 Optional offline tools are not build dependencies.
+
+## Optional FP32 command-buffer reductions
+
+`LIS_OPENCL_FP32_COMMAND_BUFFER=1` records multi-pass portable reductions
+with two bounded cached plans, explicit sync points and completion checks.
+Unsupported extension ABI or recording failure uses ordinary kernels;
+execution failure rejects the trial. Plans are cleared before vector
+release and reduction reallocation. Actual extension use is distinguished
+from portable fallback by counters. Offline FP32 compilation/validation
+is included in the existing opt-in SPIR-V CI job.

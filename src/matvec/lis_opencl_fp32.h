@@ -292,52 +292,85 @@ fail:
     if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: FP32 subgroup unavailable; using portable\n");
     return 0;
 }
-static inline int lis_opencl_fp32_reduce(lis_opencl_fp32_state *owner,int n,int norm,
-    cl_mem x,cl_mem y,double *result)
+static inline int lis_fp32_reduction_passes(lis_opencl_state *s,int n,int norm,cl_mem x,cl_mem y,
+    cl_kernel kernel,size_t local,lis_cl_command_buffer cmd,cl_mem *output)
 {
-    lis_opencl_state *s;
-    cl_int count,mode;
-    cl_float scalar;
-    cl_mem inx=x,iny=y,out;
-    size_t local,groups,global,block;
-    int slot=0;cl_kernel kernel;
-    if(!owner || owner->inner.disabled || n<0 || !result || (norm!=0 && norm!=1)) return 0;
-    if(!n) { *result=0; return 1; }
-    if(!x || !y || !lis_opencl_fp32_init(owner)) return 0;
-    s=&owner->inner;
-    if(!lis_opencl_reduction_init(s)) return 0;
-    local=s->reduction_local;kernel=s->vec_reduce;
-    if(!norm && lis_fp32_subgroup_ready(s)){kernel=s->subgroup;local=s->subgroup_width;}
-    block=2*local;
-    groups=((size_t)n+block-1)/block;
-    if(!lis_opencl_reduction_reserve(s,groups)) return 0;
-    count=(cl_int)n;
-    mode=(cl_int)norm;
-    for(;;) {
-        out=s->reduction[slot];
-        global=groups*local;
+    size_t block=2*local,groups=((size_t)n+block-1)/block,global;
+    cl_int count=n,mode=norm;cl_mem inx=x,iny=y,out;int slot=0,recorded=0;
+    lis_cl_sync_point previous=0,next=0;
+    for(;;){
+        out=s->reduction[slot];global=groups*local;
         if(s->cl.clSetKernelArg(kernel,0,sizeof(count),&count)!=CL_SUCCESS ||
            s->cl.clSetKernelArg(kernel,1,sizeof(mode),&mode)!=CL_SUCCESS ||
            s->cl.clSetKernelArg(kernel,2,sizeof(inx),&inx)!=CL_SUCCESS ||
            s->cl.clSetKernelArg(kernel,3,sizeof(iny),&iny)!=CL_SUCCESS ||
            s->cl.clSetKernelArg(kernel,4,sizeof(out),&out)!=CL_SUCCESS ||
-           s->cl.clSetKernelArg(kernel,5,local*sizeof(cl_float),NULL)!=CL_SUCCESS ||
-           s->cl.clEnqueueNDRangeKernel(s->queue,kernel,1,NULL,&global,&local,0,NULL,NULL)!=CL_SUCCESS)
-            return 0;
-        if(groups==1) break;
-        count=(cl_int)groups;
-        groups=(groups+block-1)/block;
-        inx=iny=out;
-        mode=(cl_int)(norm?3:2);
-        slot=1-slot;
+           s->cl.clSetKernelArg(kernel,5,local*sizeof(float),NULL)!=CL_SUCCESS)return 0;
+        if(cmd){
+            if(s->command_api.ndrange(cmd,NULL,NULL,kernel,1,NULL,&global,&local,recorded?1:0,
+                recorded?&previous:NULL,&next,NULL)!=CL_SUCCESS)return 0;
+            previous=next;recorded=1;
+        }else if(s->cl.clEnqueueNDRangeKernel(s->queue,kernel,1,NULL,&global,&local,0,NULL,NULL)!=CL_SUCCESS)return 0;
+        if(groups==1)break;
+        count=(cl_int)groups;groups=(groups+block-1)/block;inx=iny=out;mode=norm?3:2;slot=1-slot;
     }
-    /* Every pass is FP32, only the final scalar is transferred.
-     * Promotion is for host control, not a higher-precision reduction. */
+    *output=out;return 1;
+}
+/* Returns 1 submitted, 0 ordinary portable fallback, -1 execution error. */
+static inline int lis_fp32_command_reduce(lis_opencl_state *s,int n,int norm,cl_mem x,cl_mem y,size_t local,cl_mem *out)
+{
+    const char *p=getenv("LIS_OPENCL_FP32_COMMAND_BUFFER");lis_fp32_reduce_plan *plan=&s->plans[norm];
+    cl_int err;cl_event event=NULL;int replay;
+    if(!p || strcmp(p,"1") || (size_t)n<=2*local)return 0;
+    if(!s->command_checked){
+        s->command_checked=1;s->command_ready=s->api_version>=300 && lis_cl_command_load(&s->cl,s->device,&s->command_api);
+        if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: FP32 command buffer %s\n",s->command_ready?"available":"unavailable; using portable");
+    }
+    if(!s->command_ready)return 0;
+    replay=plan->cmd && plan->n==n && plan->local==local && plan->x==x && plan->y==y;
+    if(!replay){
+        if(plan->cmd)s->command_api.release(plan->cmd);
+        memset(plan,0,sizeof(*plan));
+        plan->cmd=s->command_api.create(1,&s->queue,NULL,&err);
+        if(err!=CL_SUCCESS || !plan->cmd ||
+           !lis_fp32_reduction_passes(s,n,norm,x,y,s->vec_reduce,local,plan->cmd,&plan->out) ||
+           s->command_api.finalize(plan->cmd)!=CL_SUCCESS){
+            lis_fp32_command_clear(s);s->command_ready=0;return 0;
+        }
+        plan->n=n;plan->local=local;plan->x=x;plan->y=y;++s->command_records;
+    }
+    if(s->command_api.enqueue(0,NULL,plan->cmd,0,NULL,&event)!=CL_SUCCESS){
+        if(event)s->cl.clReleaseEvent(event);
+        lis_fp32_command_clear(s);s->command_ready=0;return 0;
+    }
+    if(!event || !lis_cl_command_event(&s->cl,&event,1)){
+        if(event)s->cl.clReleaseEvent(event);
+        return -1;
+    }
+    ++s->command_replays;*out=plan->out;return 1;
+}
+static inline int lis_opencl_fp32_reduce(lis_opencl_fp32_state *owner,int n,int norm,
+    cl_mem x,cl_mem y,double *result)
+{
+    lis_opencl_state *s;cl_float scalar;cl_mem out=NULL;cl_kernel kernel;
+    size_t local,groups;int cmd=0;
+    if(!owner || owner->inner.disabled || n<0 || !result || (norm!=0 && norm!=1))return 0;
+    if(!n){*result=0;return 1;}
+    if(!x || !y || !lis_opencl_fp32_init(owner))return 0;
+    s=&owner->inner;
+    if(!lis_opencl_reduction_init(s))return 0;
+    local=s->reduction_local;kernel=s->vec_reduce;
+    if(!norm && !getenv("LIS_OPENCL_FP32_COMMAND_BUFFER") && lis_fp32_subgroup_ready(s)){
+        local=s->subgroup_width;kernel=s->subgroup;
+    }
+    groups=((size_t)n+2*local-1)/(2*local);
+    if(!lis_opencl_reduction_reserve(s,groups))return 0;
+    if(kernel==s->vec_reduce)cmd=lis_fp32_command_reduce(s,n,norm,x,y,local,&out);
+    if(cmd<0 || (!cmd && !lis_fp32_reduction_passes(s,n,norm,x,y,kernel,local,NULL,&out)))return 0;
     if(s->cl.clEnqueueReadBuffer(s->queue,out,CL_TRUE,0,sizeof(scalar),&scalar,0,NULL,NULL)!=CL_SUCCESS ||
-       !isfinite(scalar)) return 0;
+       !isfinite(scalar))return 0;
     if(kernel==s->subgroup)++s->subgroup_calls;
-    *result=(double)scalar;
-    return 1;
+    *result=(double)scalar;return 1;
 }
 
 static inline int lis_opencl_fp32_dot(lis_opencl_fp32_state *s,int n,cl_mem x,cl_mem y,double *r)

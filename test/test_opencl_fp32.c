@@ -53,6 +53,8 @@ static int test_fp32_vectors(lis_opencl_fp32_state *f)
     }
     CHECK(lis_opencl_fp32_dot(f,N,a,b,&result) && fabs(result-dot)<=1e-5*fabs(dot));
     CHECK(lis_opencl_fp32_nrm2(f,N,b,&result) && fabs(result-norm)<=1e-5*norm);
+    CHECK(lis_opencl_fp32_nrm2(f,N,b,&result) && fabs(result-norm)<=1e-5*norm);
+    if(s->command_ready)CHECK(s->command_records>0 && s->command_replays>s->command_records);
     CHECK(s->reduction_local>0 && s->reduction_bytes>=
           ((N+2*s->reduction_local-1)/(2*s->reduction_local))*sizeof(float));
     CHECK(lis_opencl_fp32_apply_diag(f,N,c,b,b));
@@ -78,9 +80,11 @@ static int test_fp32_vectors(lis_opencl_fp32_state *f)
     expected=sqrt((double)N)*(double)x[0];
     CHECK(lis_opencl_fp32_nrm2(f,N,a,&result) && fabs(result-expected)<=1e-5*expected);
     if(getenv("LIS_OPENCL_FP32_REDUCE"))printf("FP32 subgroup calls=%zu (zero means portable fallback)\n",s->subgroup_calls);
+    if(getenv("LIS_OPENCL_FP32_COMMAND_BUFFER"))printf("FP32 command records=%zu replays=%zu (zero means portable fallback)\n",s->command_records,s->command_replays);
     puts("PASS: native FP32 COPY SCALE AXPY DOT NRM2 Jacobi; multipass reductions and extreme norms");
 done:
     if(s->queue) s->cl.clFinish(s->queue);
+    lis_fp32_command_clear(s);
     if(a) s->cl.clReleaseMemObject(a);
     if(b) s->cl.clReleaseMemObject(b);
     if(c) s->cl.clReleaseMemObject(c);

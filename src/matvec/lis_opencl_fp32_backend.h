@@ -26,6 +26,12 @@
 #include <time.h>
 #include "lis_opencl_device.h"
 typedef struct {
+    lis_cl_command_buffer cmd;
+    cl_mem x,y,out;
+    int n;
+    size_t local;
+} lis_fp32_reduce_plan;
+typedef struct {
     lis_cl_api cl;
     cl_device_id device;
     cl_context context;
@@ -33,7 +39,10 @@ typedef struct {
     cl_program program;
     cl_kernel kernel, row_group, fused, subgroup;
     cl_program subgroup_program;
-    int subgroup_checked;
+    int subgroup_checked,command_checked,command_ready;
+    lis_cl_command_api command_api;
+    lis_fp32_reduce_plan plans[2];
+    size_t command_records,command_replays;
     size_t subgroup_width,subgroup_calls;
     int spmv_choice, group_checked;
     size_t group_width, group_calls, fused_calls, tuning_runs;
@@ -50,10 +59,19 @@ typedef struct {
     size_t matrix_uploads, spmv_scalar_calls;
 } lis_opencl_state;
 
+static inline void lis_fp32_command_clear(lis_opencl_state *s)
+{
+    int i;
+    for(i=0;i<2;++i){
+        if(s->plans[i].cmd)s->command_api.release(s->plans[i].cmd);
+        memset(&s->plans[i],0,sizeof(s->plans[i]));
+    }
+}
 static void lis_opencl_state_destroy(lis_opencl_state *s)
 {
     int i;
     if (s->queue) s->cl.clFinish(s->queue);
+    lis_fp32_command_clear(s);
     for (i = 0; i < 5; ++i)
         if (s->buffers[i]) s->cl.clReleaseMemObject(s->buffers[i]);
     for (i = 0; i < 2; ++i)
@@ -393,6 +411,7 @@ static inline int lis_opencl_reduction_reserve(lis_opencl_state *s, size_t group
     size_t bytes;
     if (!lis_opencl_size_mul(groups,s->fp32?sizeof(cl_float):sizeof(cl_double),&bytes)) return 0;
     if (s->reduction_bytes >= bytes) return 1;
+    lis_fp32_command_clear(s);
     a = s->cl.clCreateBuffer(s->context, CL_MEM_READ_WRITE, bytes, NULL, &err);
     if (err != CL_SUCCESS || !a) {
         if (a) s->cl.clReleaseMemObject(a);
