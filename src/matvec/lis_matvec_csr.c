@@ -206,7 +206,11 @@ static int lis_opencl_krylov_requested(int method)
 {
     const char *enabled = getenv(method == 0 ? "LIS_OPENCL_CG" :
         method == 1 ? "LIS_OPENCL_BICGSTAB" : "LIS_OPENCL_GMRES");
-    return lis_opencl_requested() && !getenv("LIS_OPENCL_DEVICES") && enabled && !strcmp(enabled,"1");
+    /* FP64 multi-device remains generic SpMV. FP32/mixed has its own
+     * resident multi-device adapter and must pass independent certification. */
+    return lis_opencl_requested() && enabled && !strcmp(enabled,"1") &&
+        (!getenv("LIS_OPENCL_DEVICES") ||
+         (lis_opencl_current_scope && lis_opencl_current_scope->precision>0));
 }
 
 /* Keep native initial/final certification and rejected trials on CPU. */
