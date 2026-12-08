@@ -145,7 +145,7 @@ certify:
     *residual=certified;
     ok=1;
 done:
-    if (s->queue) s->cl.clFinish(s->queue);
+    if (s->queue && s->cl.clFinish(s->queue)!=CL_SUCCESS)ok=0;
     lis_fp32_command_clear(s);
     if (d) s->cl.clReleaseMemObject(d);
     for (i=0;i<NV;++i) if (v[i]) s->cl.clReleaseMemObject(v[i]);
@@ -301,7 +301,7 @@ certify:
     memcpy(x,candidate,bytes);
     *iterations=iter; *residual=certified; ok=1;
 done:
-    if (s->queue) s->cl.clFinish(s->queue);
+    if (s->queue && s->cl.clFinish(s->queue)!=CL_SUCCESS)ok=0;
     lis_fp32_command_clear(s);
     if (dx) s->cl.clReleaseMemObject(dx);
     if (db) s->cl.clReleaseMemObject(db);
@@ -365,6 +365,7 @@ static inline int lis_opencl_fp32_certified_trial_ex(int mode,int method,int n,i
     if(!af || !rhs || !dx || !candidate || !r || (diagonal && !df)) goto done;
     if(!lis_opencl_fp32_convert(val,af,nnz) ||
        (diagonal && !lis_opencl_fp32_convert(diagonal,df,n))) goto done;
+    owner.inner.cache_allowed=1;
     if(setup && (!apply || !drop || diagonal || !setup(pc,&owner))) goto done;
     owner.precon=pc;owner.apply=apply;
     if(devices) {
@@ -428,6 +429,8 @@ static inline int lis_opencl_fp32_certified_trial_ex(int mode,int method,int n,i
 done:
     lis_opencl_fp32_multi_adapter_drop(&multi);
     if(drop) drop(pc,&owner);
+    owner.inner.cache_accepted=ok;
+    if(lis_opencl_verbose() && owner.inner.context)fprintf(stderr,"LIS OpenCL: FP32 CSR uploads=%zu\n",owner.inner.matrix_uploads);
     lis_opencl_fp32_destroy(&owner);
     free(af);free(df);free(rhs);free(dx);free(candidate);free(r);
     return ok;

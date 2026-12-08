@@ -9,6 +9,7 @@ static inline int lis_opencl_requested_precision(const char *v)
     if(!strcmp(v,"auto"))return 3;
     return -1;
 }
+void lis_opencl_fp32_finalize_cache(void);
 #ifdef USE_MPI
 int lis_opencl_fp32_mpi_dispatch(LIS_SOLVER solver,int method,int mode,const double *diagonal,
     int budget,int *iterations,double *residual);

@@ -30,6 +30,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ocl-icd-libopencl1 pocl-opencl-icd
           LIS_OPENCL_DEVICE=0 LIS_OPENCL_VERBOSE=1 /tmp/fp32 --require-device
+          LIS_OPENCL_DEVICE=0 LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_FP32_CSR_CACHE=1 LIS_OPENCL_VERBOSE=1 /tmp/fp32 --require-device >/tmp/cache.log 2>&1 || { cat /tmp/cache.log; exit 1; }
+          cat /tmp/cache.log
+          grep 'PASS: exclusive FP32 idle context and exact cross-solve CSR cache' /tmp/cache.log
           LIS_OPENCL_DEVICE=0 LIS_OPENCL_FP32_SPMV=group /tmp/fp32 --require-device
           LIS_OPENCL_DEVICE=0 LIS_OPENCL_FP32_SPMV=tune LIS_OPENCL_VERBOSE=1 /tmp/fp32 --require-device
           LIS_OPENCL_DEVICE=0 LIS_OPENCL_FP32_SPMV=scalar LIS_OPENCL_FP32_FUSE=0 /tmp/fp32 --require-device
@@ -42,6 +45,7 @@ jobs:
         run: |
           cc -std=c11 -O1 -g -fsanitize=undefined -fno-sanitize-recover=all -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_fp32.c -ldl -lm -o /tmp/fp32-ubsan
           LIS_OPENCL_DEVICE=0 /tmp/fp32-ubsan --require-device
+          LIS_OPENCL_DEVICE=0 LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_FP32_CSR_CACHE=1 /tmp/fp32-ubsan --require-device
   fp64-regression:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -122,6 +126,11 @@ jobs:
             grep 'resident CG certified' /tmp/poisson-$precision.log
             if grep -q 'retrying on CPU' /tmp/poisson-$precision.log; then exit 1; fi
           done
+          LIS_OPENCL_PRECISION=mixed LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_FP32_CSR_CACHE=1 LIS_OPENCL_BENCH_REUSE_REPEATS=3 test/bench_opencl_native /tmp/poisson.mtx known cg jacobi 1e-5 >/tmp/reuse.csv 2>/tmp/reuse.log
+          cat /tmp/reuse.csv /tmp/reuse.log
+          test "$(grep -c 'resident CG certified' /tmp/reuse.log)" = 3
+          test "$(grep -c 'FP32 context cache hit (CSR retained=1)' /tmp/reuse.log)" = 2
+          test "$(grep -c 'FP32 CSR uploads=0' /tmp/reuse.log)" = 2
   mpi-fp32:
     runs-on: ubuntu-latest
     timeout-minutes: 30

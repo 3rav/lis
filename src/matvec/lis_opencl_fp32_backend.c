@@ -57,6 +57,7 @@
     !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
 #include "lis_opencl_fp32_bridge.h"
 #include "lis_opencl_fp32_backend.h"
+void lis_opencl_fp32_finalize_cache(void) { lis_fp32_cache_clear(); }
 #ifdef USE_MPI
 #include "lis_opencl_fp32_mpi.h"
 int lis_opencl_fp32_mpi_dispatch(LIS_SOLVER solver,int method,int mode,const double *diagonal,

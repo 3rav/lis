@@ -25,6 +25,10 @@
 #include <errno.h>
 #include <time.h>
 #include "lis_opencl_device.h"
+#if !defined(USE_MPI) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L && !defined(__STDC_NO_ATOMICS__)
+#include <stdatomic.h>
+#define LIS_FP32_CONTEXT_CACHE 1
+#endif
 typedef struct {
     lis_cl_command_buffer cmd;
     cl_mem x,y,out;
@@ -54,7 +58,7 @@ typedef struct {
     unsigned char *shadow[3];
     int valid[3];
     void *result; /* typed by the precision of the owning context */
-    int disabled;
+    int disabled, cache_allowed, cache_accepted;
     int api_version, c_version, fp32;
     size_t matrix_uploads, spmv_scalar_calls;
 } lis_opencl_state;
@@ -67,12 +71,112 @@ static inline void lis_fp32_command_clear(lis_opencl_state *s)
         memset(&s->plans[i],0,sizeof(s->plans[i]));
     }
 }
-static void lis_opencl_state_destroy(lis_opencl_state *s)
+/* Exclusive idle ownership. No queues, kernels, factors, or work vectors
+ * are retained. The optional CSR entry keeps exact typed byte shadows. */
+#ifdef LIS_FP32_CONTEXT_CACHE
+typedef struct {
+    lis_cl_api cl;
+    cl_device_id device;
+    cl_context context;
+    cl_program program;
+    int api_version,c_version;
+    cl_mem buffers[3];
+    size_t sizes[3];
+    unsigned char *shadow[3];
+} lis_fp32_idle_entry;
+static lis_fp32_idle_entry lis_fp32_idle;
+static atomic_flag lis_fp32_idle_lock=ATOMIC_FLAG_INIT;
+static inline int lis_fp32_lock(void)
+{ return !atomic_flag_test_and_set_explicit(&lis_fp32_idle_lock,memory_order_acquire); }
+static inline void lis_fp32_unlock(void)
+{ atomic_flag_clear_explicit(&lis_fp32_idle_lock,memory_order_release); }
+static inline int lis_fp32_env_on(const char *name)
+{ const char *v=getenv(name);return v && !strcmp(v,"1"); }
+static inline int lis_fp32_cache_enabled(const lis_opencl_state *s)
+{
+    const char *il=getenv("LIS_OPENCL_FP32_SPIRV");
+    return s->cache_allowed && s->fp32 && lis_fp32_env_on("LIS_OPENCL_CONTEXT_CACHE") &&
+        !getenv("LIS_OPENCL_DEVICES") && !il;
+}
+static inline void lis_fp32_idle_release(lis_fp32_idle_entry *e)
 {
     int i;
-    if (s->queue) s->cl.clFinish(s->queue);
+    for(i=0;i<3;++i){
+        if(e->buffers[i])e->cl.clReleaseMemObject(e->buffers[i]);
+        free(e->shadow[i]);
+    }
+    if(e->program)e->cl.clReleaseProgram(e->program);
+    if(e->context)e->cl.clReleaseContext(e->context);
+    lis_cl_unload(&e->cl);
+    memset(e,0,sizeof(*e));
+}
+static inline void lis_fp32_cache_clear(void)
+{
+    lis_fp32_idle_entry e;
+    if(!lis_fp32_lock())return;
+    e=lis_fp32_idle;memset(&lis_fp32_idle,0,sizeof(lis_fp32_idle));
+    lis_fp32_unlock();lis_fp32_idle_release(&e);
+}
+static inline int lis_fp32_cache_take(lis_opencl_state *s)
+{
+    lis_fp32_idle_entry e;int i,csr;
+    if(!lis_fp32_cache_enabled(s) || !lis_fp32_lock())return 0;
+    if(!lis_fp32_idle.context || lis_fp32_idle.device!=s->device ||
+       lis_fp32_idle.cl.handle!=s->cl.handle || lis_fp32_idle.api_version!=s->api_version ||
+       lis_fp32_idle.c_version!=s->c_version){
+        lis_fp32_unlock();return 0;
+    }
+    e=lis_fp32_idle;memset(&lis_fp32_idle,0,sizeof(lis_fp32_idle));lis_fp32_unlock();
+    lis_cl_unload(&s->cl);s->cl=e.cl;s->context=e.context;s->program=e.program;
+    csr=lis_fp32_env_on("LIS_OPENCL_FP32_CSR_CACHE");
+    for(i=0;i<3;++i){
+        if(csr && e.buffers[i] && e.shadow[i]){
+            s->buffers[i]=e.buffers[i];s->sizes[i]=e.sizes[i];s->shadow[i]=e.shadow[i];s->valid[i]=1;
+        }else{
+            if(e.buffers[i])s->cl.clReleaseMemObject(e.buffers[i]);
+            free(e.shadow[i]);
+        }
+    }
+    if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: FP32 context cache hit (CSR retained=%d)\n",s->valid[0] && s->valid[1] && s->valid[2]);
+    return 1;
+}
+static inline void lis_fp32_cache_put(lis_opencl_state *s,int finished)
+{
+    lis_fp32_idle_entry old,e={0};size_t bytes=0;int i,csr;
+    if(!finished || !s->cache_accepted || !lis_fp32_cache_enabled(s) ||
+       !s->context || !s->program || !lis_fp32_lock())return;
+    csr=lis_fp32_env_on("LIS_OPENCL_FP32_CSR_CACHE");
+    /* Cap idle CSR at 64 MiB per host/device copy, 128 MiB combined. */
+    for(i=0;i<3 && csr;++i){
+        if(!s->valid[i] || !s->buffers[i] || !s->shadow[i] ||
+           s->sizes[i]>64u*1024u*1024u-bytes)csr=0;
+        else bytes+=s->sizes[i];
+    }
+    e.cl=s->cl;e.context=s->context;e.program=s->program;e.device=s->device;
+    e.api_version=s->api_version;e.c_version=s->c_version;
+    if(csr)for(i=0;i<3;++i){
+        e.buffers[i]=s->buffers[i];e.sizes[i]=s->sizes[i];e.shadow[i]=s->shadow[i];
+        s->buffers[i]=NULL;s->shadow[i]=NULL;
+    }
+    /* Release uncached CSR with the still-owned loader before moving it. */
+    for(i=0;i<3;++i)if(s->buffers[i]){
+        s->cl.clReleaseMemObject(s->buffers[i]);s->buffers[i]=NULL;
+    }
+    old=lis_fp32_idle;lis_fp32_idle=e;
+    memset(&s->cl,0,sizeof(s->cl));s->context=NULL;s->program=NULL;
+    lis_fp32_unlock();lis_fp32_idle_release(&old);
+    if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: FP32 context cache stored (CSR retained=%d)\n",csr);
+}
+#else
+static inline void lis_fp32_cache_clear(void) {}
+static inline int lis_fp32_cache_take(lis_opencl_state *s) {(void)s;return 0;}
+static inline void lis_fp32_cache_put(lis_opencl_state *s,int finished) {(void)s;(void)finished;}
+#endif
+static void lis_opencl_state_destroy(lis_opencl_state *s)
+{
+    int i,finished=s->queue && s->cl.clFinish(s->queue)==CL_SUCCESS;
     lis_fp32_command_clear(s);
-    for (i = 0; i < 5; ++i)
+    for (i = 3; i < 5; ++i)
         if (s->buffers[i]) s->cl.clReleaseMemObject(s->buffers[i]);
     for (i = 0; i < 2; ++i)
         if (s->reduction[i]) s->cl.clReleaseMemObject(s->reduction[i]);
@@ -84,8 +188,10 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
     if(s->subgroup)s->cl.clReleaseKernel(s->subgroup);
     if(s->subgroup_program)s->cl.clReleaseProgram(s->subgroup_program);
     if (s->kernel) s->cl.clReleaseKernel(s->kernel);
-    if (s->program) s->cl.clReleaseProgram(s->program);
     if (s->queue) s->cl.clReleaseCommandQueue(s->queue);
+    lis_fp32_cache_put(s,finished);
+    for(i=0;i<3;++i)if(s->buffers[i])s->cl.clReleaseMemObject(s->buffers[i]);
+    if (s->program) s->cl.clReleaseProgram(s->program);
     if (s->context) s->cl.clReleaseContext(s->context);
     for (i = 0; i < 3; ++i) free(s->shadow[i]);
     free(s->result);
@@ -174,8 +280,10 @@ static int lis_opencl_state_init_precision_ordinal(lis_opencl_state *s,int fp32,
     if (lis_opencl_verbose())
         fprintf(stderr, "LIS OpenCL: API %d.%d, compiler %s, %s\n",
                 s->api_version / 100, (s->api_version % 100) / 10, option,fp32?"FP32":"FP64");
-    s->context = s->cl.clCreateContext(NULL, 1, &device, NULL, NULL, &err);
-    if (err != CL_SUCCESS || !s->context) return 0;
+    if(!lis_fp32_cache_take(s)){
+        s->context = s->cl.clCreateContext(NULL, 1, &device, NULL, NULL, &err);
+        if (err != CL_SUCCESS || !s->context) return 0;
+    }
     if (s->api_version >= 200) {
         if (!s->cl.clCreateCommandQueueWithProperties) return 0;
         s->queue = s->cl.clCreateCommandQueueWithProperties(s->context, device,
@@ -184,6 +292,10 @@ static int lis_opencl_state_init_precision_ordinal(lis_opencl_state *s,int fp32,
     else
         s->queue = s->cl.clCreateCommandQueue(s->context, device, 0, &err);
     if (err != CL_SUCCESS || !s->queue) return 0;
+    if(s->program){
+        s->kernel=s->cl.clCreateKernel(s->program,"csr_spmv",&err);
+        return err==CL_SUCCESS && s->kernel!=NULL;
+    }
     if(fp32 && getenv("LIS_OPENCL_FP32_SPIRV")){
         s->program=lis_fp32_offline_program(s,getenv("LIS_OPENCL_FP32_SPIRV"),source);
         if(s->program){

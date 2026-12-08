@@ -197,3 +197,18 @@ show each correction's target, iteration count and original residual.
 The benchmark CI includes a smaller shifted Poisson reproduction. This
 change does not introduce persistent FP32 context caching, nor claim a
 physical GPU speedup until hardware retesting.
+
+## FP32 idle context and exact CSR reuse
+
+`LIS_OPENCL_CONTEXT_CACHE=1` enables one exclusive idle FP32 context/program
+entry in serial C11 builds with atomics. Only certified trials may store
+an entry, and `lis_finalize` clears it. Device, loader and compiler version
+must match. Queues, kernels, factors and work vectors are recreated.
+`LIS_OPENCL_FP32_CSR_CACHE=1` additionally retains the three CSR buffers
+and exact byte shadows, bounded to 64 MiB each for total device CSR and
+host shadows (128 MiB combined). Changed values reupload only values;
+changed indices or row pointers reupload their respective buffers. The
+original FP64 matrix is always used in final certification. Offline IL,
+MPI and explicit multi-device trials bypass idle caching. Both settings
+are opt-in; no global public ABI or new dependencies. Timing gains must
+be measured on physical devices.

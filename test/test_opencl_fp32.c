@@ -186,6 +186,48 @@ done:
     return !rc;
 }
 
+static int test_fp32_idle_cache(void)
+{
+#ifdef LIS_FP32_CONTEXT_CACHE
+    lis_opencl_fp32_state a={0},b={0},c={0},busy={0};
+    int p[]={0,2,4},j[]={0,1,0,1},rc=0;
+    float val[]={4,-1,-1,3},x[]={1,2},y[]={0,0};
+    cl_context first;
+    if(!lis_fp32_env_on("LIS_OPENCL_CONTEXT_CACHE") || !lis_fp32_env_on("LIS_OPENCL_FP32_CSR_CACHE"))return 1;
+    lis_fp32_cache_clear();
+    a.inner.cache_allowed=1;
+    CHECK(lis_opencl_fp32_spmv_cached(&a,2,4,p,j,val,x,y));
+    CHECK(a.inner.matrix_uploads==3 && y[0]==2 && y[1]==5);
+    first=a.inner.context;a.inner.cache_accepted=1;
+    lis_opencl_fp32_destroy(&a);
+    b.inner.cache_allowed=1;
+    CHECK(lis_opencl_fp32_spmv_cached(&b,2,4,p,j,val,x,y));
+    CHECK(b.inner.context==first && b.inner.matrix_uploads==0);
+    /* While b owns the cached entry no other solver may take it. */
+    busy.inner.cache_allowed=1;
+    CHECK(lis_opencl_fp32_init(&busy) && busy.inner.context!=first);
+    lis_opencl_fp32_destroy(&busy);
+    val[0]=5;CHECK(lis_opencl_fp32_spmv_cached(&b,2,4,p,j,val,x,y));
+    CHECK(b.inner.matrix_uploads==1 && y[0]==3 && y[1]==5);
+    b.inner.cache_accepted=1;lis_opencl_fp32_destroy(&b);
+    c.inner.cache_allowed=1;
+    CHECK(lis_opencl_fp32_spmv_cached(&c,2,4,p,j,val,x,y));
+    CHECK(c.inner.context==first && c.inner.matrix_uploads==0 && y[0]==3);
+    j[1]=0;CHECK(lis_opencl_fp32_spmv_cached(&c,2,4,p,j,val,x,y));
+    CHECK(c.inner.matrix_uploads==1 && y[0]==4);
+    p[1]=1;CHECK(lis_opencl_fp32_spmv_cached(&c,2,4,p,j,val,x,y));
+    CHECK(c.inner.matrix_uploads==2 && y[0]==5 && y[1]==4);
+    /* Rejected trial cannot repopulate idle cache. */
+    lis_opencl_fp32_destroy(&c);
+    CHECK(!lis_fp32_idle.context);
+    puts("PASS: exclusive FP32 idle context and exact cross-solve CSR cache");
+done:
+    lis_opencl_fp32_destroy(&a);lis_opencl_fp32_destroy(&b);lis_opencl_fp32_destroy(&c);
+    lis_opencl_fp32_destroy(&busy);lis_fp32_cache_clear();return !rc;
+#else
+    return 1;
+#endif
+}
 static int test_fp32_certified(void)
 {
     int p[]={0,2,5,7},j[]={0,1,0,1,2,1,2};
@@ -270,6 +312,7 @@ int main(int argc,char **argv)
     if(!getenv("LIS_OPENCL_FP32_FUSE"))CHECK(f.inner.fused_calls>0);
     if(getenv("LIS_OPENCL_FP32_SPMV") && !strcmp(getenv("LIS_OPENCL_FP32_SPMV"),"group"))CHECK(f.inner.group_calls>0);
     if(getenv("LIS_OPENCL_FP32_SPMV") && !strcmp(getenv("LIS_OPENCL_FP32_SPMV"),"tune"))CHECK(f.inner.tuning_runs>0);
+    CHECK(test_fp32_idle_cache());
     CHECK(test_fp32_certified());
     CHECK(test_fp32_preconditioners());
     CHECK(test_fp32_multi());
@@ -281,5 +324,6 @@ int main(int argc,char **argv)
 done:
     lis_cl_unload(&probe);
     lis_opencl_fp32_destroy(&f);
+    lis_fp32_cache_clear();
     return rc;
 }

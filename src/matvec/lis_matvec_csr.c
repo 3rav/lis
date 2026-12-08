@@ -77,7 +77,7 @@ typedef struct lis_opencl_scope {
 static _Thread_local lis_opencl_scope *lis_opencl_current_scope;
 
 /* Called by lis_finalize after the application has stopped its solves. */
-void lis_opencl_finalize_cache(void) { lis_opencl_cache_clear(); }
+void lis_opencl_finalize_cache(void) { lis_opencl_cache_clear(); lis_opencl_fp32_finalize_cache(); }
 #ifndef USE_MPI
 /* Private per-thread witness for the strict integration test. Increment
  * only after a resident candidate has actually passed certification. */
