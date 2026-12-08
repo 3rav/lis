@@ -170,6 +170,39 @@ static inline int lis_opencl_gmres_update(lis_opencl_state *s,int n,int count,
     return 1;
 }
 
+/* Recycle-space projection for a future resident GCRO-DR/FGCRO-DR trial.
+ * C has orthonormal columns and C = A*ZU for the current operator.
+ * Apply x <- x + ZU*a, r <- r - C*a, with a second MGS pass
+ * to reduce loss of orthogonality. All large vectors remain on device.
+ * The caller owns scratch/trial x and r: a runtime failure can leave them
+ * partially updated and must cause the entire trial to be discarded.
+ * This primitive neither owns nor validates the recycle space itself.
+ */
+static inline int lis_opencl_recycle_project(lis_opencl_state *s,int n,int count,
+    const cl_mem *c,const cl_mem *zu,cl_mem x,cl_mem r)
+{
+    int i,j,pass;
+    double a;
+    if(!s || s->disabled || n<=0 || count<0 || count>LIS_OPENCL_GMRES_LIMIT ||
+       count>n || !x || !r || x==r) return 0;
+    if(!count) return 1;
+    if(!c || !zu) return 0;
+    /* Reject aliases before enqueueing any operation. */
+    for(i=0;i<count;++i) {
+        if(!c[i] || !zu[i] || c[i]==x || c[i]==r || zu[i]==x || zu[i]==r) return 0;
+        for(j=0;j<i;++j)
+            if(c[i]==c[j] || zu[i]==zu[j]) return 0;
+    }
+    for(pass=0;pass<2;++pass) {
+        for(i=0;i<count;++i) {
+            if(!lis_opencl_vec_dot(s,n,c[i],r,&a) || !isfinite(a)) return 0;
+            if(a!=0.0 && (!lis_opencl_vec_axpy(s,n,a,zu[i],x) ||
+                          !lis_opencl_vec_axpy(s,n,-a,c[i],r))) return 0;
+        }
+    }
+    return 1;
+}
+
 /* Restarted right-preconditioned GMRES / FGMRES with a fixed identity or
  * Jacobi preconditioner. Arnoldi V and preconditioned Z stay on device.
  * CPU handles the small Hessenberg least-squares problem and control.

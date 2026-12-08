@@ -1,0 +1,22 @@
+# OpenCL stage 6: persistent recycling (experimental)
+
+Base: PR #305, commit 609e933024293882378cf2559039bb7c33ceb2bd. No changes to the existing PR branches.
+
+## Scope and implementation order
+
+1. FP64 device-resident recycle projection: implement and test the paired residual/solution update on device. This branch starts here; it does not yet expose a GCRO-DR GPU solver.
+2. Integrate transactional trial state into the serial, real CSR GCRO-DR path (identity/Jacobi first). Keep the original CPU solver, options, callbacks and fallback semantics. Do not silently substitute GMRES for GCRO-DR.
+3. Preserve unrotated Arnoldi coefficients for harmonic Ritz extraction on the host. Build and validate candidate U, ZU and C before publishing any recycle state.
+4. Bind persistent buffers to the solver and OpenCL context lifetime. Refresh C = A*ZU on changed matrix values or preconditioner; invalidate on incompatible dimensions, pattern, device, or configuration. Keep existing KEEP/REFRESH/REJECT semantics.
+5. Extend the certified path to FGCRO-DR using its actual flexible preconditioned basis. Audit error propagation, restart, intra-solve updates and sequence reset.
+6. Only after serial FP64 correctness, qualify FP32/mixed precision and MPI; then evaluate GPU preconditioners and large application matrices.
+
+## Acceptance gates
+
+- Existing CPU regressions unchanged (including USER callback error tests).
+- Device-only projection test and independent true residual certification.
+- Repeated related solves, changed numeric CSR values, changed pattern, restart/keep dimension changes, rank deficiency, non-finite inputs, zero RHS, nonzero initial guess, failures and cleanup.
+- Strict GPU-required tests must distinguish a GPU-certified solve from CPU fallback; no performance claim without measured hardware results.
+- Keep this experimental branch separate until its CI and hardware qualification are complete.
+
+The initial projection primitive assumes an orthonormal C, with C = A*ZU, and takes caller-owned trial buffers. It cannot safely commit partial results on a runtime error. No public API or solver dispatch is changed in this first commit.

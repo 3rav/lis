@@ -299,6 +299,57 @@ done:
 /* Dense overlapping basis vectors, exact binary fractions, all tail
  * widths and the maximum supported basis size. Compare independent CPU
  * sum and the original sequence of device AXPYs. */
+/* Test the exact projection identity using explicitly defined C and ZU.
+ * C=e0,e1 and ZU=(0.5,0,1),(0,2,-1).
+ */
+static int test_recycle_project(lis_opencl_state *s)
+{
+    enum { N=3,K=2 };
+    double ch[K][N]={{1,0,0},{0,1,0}};
+    double zh[K][N]={{0.5,0,1},{0,2,-1}};
+    double xh[N]={1,2,3},rh[N]={2,-3,4};
+    const double want_x[N]={2,-4,8},want_r[N]={0,0,4};
+    cl_mem c[K]={0},zu[K]={0},bad[K]={0},x=NULL,r=NULL;
+    cl_int err;
+    int i,ok=0;
+    for(i=0;i<K;++i) {
+        c[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,
+            sizeof(ch[i]),ch[i],&err);
+        CHECK(err==CL_SUCCESS && c[i]);
+        zu[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,
+            sizeof(zh[i]),zh[i],&err);
+        CHECK(err==CL_SUCCESS && zu[i]);
+    }
+    x=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,sizeof(xh),xh,&err);
+    CHECK(err==CL_SUCCESS && x);
+    r=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,sizeof(rh),rh,&err);
+    CHECK(err==CL_SUCCESS && r);
+    CHECK(lis_opencl_recycle_project(s,N,0,NULL,NULL,x,r));
+    bad[0]=c[0];bad[1]=r;
+    CHECK(!lis_opencl_recycle_project(s,N,K,bad,zu,x,r));
+    CHECK(!lis_opencl_recycle_project(s,N,K,c,zu,x,x));
+    CHECK(!lis_opencl_recycle_project(s,N,N+1,c,zu,x,r));
+    CHECK(lis_opencl_recycle_project(s,N,K,c,zu,x,r));
+    CHECK(s->cl.clEnqueueReadBuffer(s->queue,x,CL_TRUE,0,sizeof(xh),xh,0,NULL,NULL)==CL_SUCCESS);
+    CHECK(s->cl.clEnqueueReadBuffer(s->queue,r,CL_TRUE,0,sizeof(rh),rh,0,NULL,NULL)==CL_SUCCESS);
+    CHECK(matches(xh,want_x,N) && matches(rh,want_r,N));
+    /* Reapplying an already-orthogonal projection must be idempotent. */
+    CHECK(lis_opencl_recycle_project(s,N,K,c,zu,x,r));
+    CHECK(s->cl.clEnqueueReadBuffer(s->queue,x,CL_TRUE,0,sizeof(xh),xh,0,NULL,NULL)==CL_SUCCESS);
+    CHECK(s->cl.clEnqueueReadBuffer(s->queue,r,CL_TRUE,0,sizeof(rh),rh,0,NULL,NULL)==CL_SUCCESS);
+    CHECK(matches(xh,want_x,N) && matches(rh,want_r,N));
+    ok=1;
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    if(x) s->cl.clReleaseMemObject(x);
+    if(r) s->cl.clReleaseMemObject(r);
+    for(i=0;i<K;++i) {
+        if(c[i]) s->cl.clReleaseMemObject(c[i]);
+        if(zu[i]) s->cl.clReleaseMemObject(zu[i]);
+    }
+    return ok;
+}
+
 static int test_gmres_update(lis_opencl_state *s)
 {
     enum { N=513, K=128 };
@@ -2508,6 +2559,7 @@ int main(int argc, char **argv)
         CHECK(matches(y,expected,2));
     }
     CHECK(test_bicg_spmv_dots(&s));
+    CHECK(test_recycle_project(&s));
     CHECK(test_gmres_update(&s));
     CHECK(test_cgs2(&s));
     { double before[4];size_t uploads=s.matrix_uploads;
