@@ -7,6 +7,8 @@
 typedef struct {
     int count,disabled;
     long ordinal[LIS_OPENCL_MULTI_LIMIT];
+    unsigned weights[LIS_OPENCL_MULTI_LIMIT];
+    int weighted;
     lis_opencl_state *device;
 } lis_opencl_fp32_multi;
 
@@ -44,42 +46,95 @@ static int lis_opencl_fp32_multi_boundary(int n,int count,int k)
     return (n/count)*k+(k<n%count?k:n%count);
 }
 
+/* Parse positive bounded integer weights (not device IDs). */
+static inline int lis_fp32_multi_weights(const char *text,int count,unsigned *weights)
+{
+    int i;char *end;unsigned long v;
+    if(!text)return 0;
+    for(i=0;i<count;++i){
+        if(*text<'0' || *text>'9')return 0;
+        errno=0;v=strtoul(text,&end,10);
+        if(errno || v<1 || v>1000000ul || (i+1<count?*end!=',':*end!=0))return 0;
+        weights[i]=(unsigned)v;
+        text=end+(i+1<count);
+    }
+    return 1;
+}
+/* Split by cumulative nonzeros, retaining at least one row per device.
+ * Tie chooses the lower row boundary. Never split a CSR row. */
+static inline int lis_fp32_multi_partition(int n,int nnz,const int *ptr,int count,const unsigned *weights,int *bounds)
+{
+    uint64_t total=0,cum=0;int i,lo,hi,mid,min,max;
+    if(n<count || count<2 || count>LIS_OPENCL_MULTI_LIMIT || nnz<=0)return 0;
+    for(i=0;i<count;++i){if(!weights[i] || weights[i]>1000000u)return 0;total+=weights[i];}
+    bounds[0]=0;bounds[count]=n;
+    for(i=1;i<count;++i){
+        uint64_t target,lower,upper;
+        cum+=weights[i-1];target=((uint64_t)nnz*cum+total/2)/total;
+        min=bounds[i-1]+1;max=n-(count-i);lo=min;hi=max;
+        while(lo<hi){mid=lo+(hi-lo)/2;if((uint64_t)ptr[mid]<target)lo=mid+1;else hi=mid;}
+        if(lo>min && (uint64_t)ptr[lo]>=target){
+            lower=(uint64_t)ptr[lo-1];upper=(uint64_t)ptr[lo];
+            if(lower>=target || target-lower<=upper-target)--lo;
+        }
+        bounds[i]=lo;
+    }
+    for(i=0;i<count;++i)if(ptr[bounds[i]]==ptr[bounds[i+1]])return 0;
+    return 1;
+}
 static int lis_opencl_fp32_multi_spmv_local(lis_opencl_fp32_multi *p,int n,int np,int nnz,
     const int *ptr,const int *idx,const float *val,const float *x,float *y,
     const char *selection)
 {
     long ord[LIS_OPENCL_MULTI_LIMIT];
     int count=lis_opencl_fp32_multi_parse(selection,ord),i,j,lo,hi,first,last,k;
-    int *row=NULL;
-    size_t sizes[5],width;
+    int *row=NULL,bounds[LIS_OPENCL_MULTI_LIMIT+1],new_devices=!p->device;
+    const char *weight_policy=getenv("LIS_OPENCL_FP32_MULTI_WEIGHTS");
+    size_t sizes[5],width=0;
     if(p->disabled || count<2 || n<count || np<n || n==INT_MAX || nnz<=0 || !ptr || !idx || !val || !x || !y ||
        (size_t)n>=SIZE_MAX/sizeof(int) || (size_t)np>SIZE_MAX/sizeof(float) ||
        (size_t)nnz>SIZE_MAX/sizeof(float) || ptr[0]!=0 || ptr[n]!=nnz) return 0;
     for(i=0;i<n;++i) if(ptr[i]<0 || ptr[i]>ptr[i+1] || ptr[i+1]>nnz) return 0;
     for(i=0;i<nnz;++i) if(idx[i]<0 || idx[i]>=np || !isfinite(val[i])) return 0;
     for(i=0;i<np;++i) if(!isfinite(x[i])) return 0;
-    /* Empty slices are a property of this matrix, not a device failure.
-     * Reject before touching the cached states so another matrix can retry. */
-    for(i=0;i<count;++i)
-        if(ptr[lis_opencl_fp32_multi_boundary(n,count,i)]==
-           ptr[lis_opencl_fp32_multi_boundary(n,count,i+1)]) return 0;
     if(!p->device) {
         p->device=calloc((size_t)count,sizeof(*p->device));
         if(!p->device) goto fail;
         p->count=count;memcpy(p->ordinal,ord,(size_t)count*sizeof(long));
+        if(weight_policy){
+            p->weighted=1;
+            if(strcmp(weight_policy,"auto") && !lis_fp32_multi_weights(weight_policy,count,p->weights))goto fail;
+        }
+        for(i=0;i<count;++i){
+            lis_opencl_state *s=&p->device[i];
+            if(!lis_opencl_state_init_precision_ordinal(s,1,lis_opencl_fp32_source,ord[i]))goto fail;
+            for(j=0;j<i;++j)if(p->device[j].device==s->device)goto fail;
+            if(weight_policy && !strcmp(weight_policy,"auto")){
+                cl_uint cu=0,mhz=0;uint64_t score;
+                if(s->cl.clGetDeviceInfo(s->device,CL_DEVICE_MAX_COMPUTE_UNITS,sizeof(cu),&cu,NULL)!=CL_SUCCESS ||
+                   s->cl.clGetDeviceInfo(s->device,CL_DEVICE_MAX_CLOCK_FREQUENCY,sizeof(mhz),&mhz,NULL)!=CL_SUCCESS || !cu || !mhz)
+                    {p->weighted=0;continue;}
+                score=(uint64_t)cu*mhz;p->weights[i]=(unsigned)(score>1000000u?1000000u:score);
+            }
+        }
     } else if(p->count!=count || memcmp(p->ordinal,ord,(size_t)count*sizeof(long))) goto fail;
-    width=(size_t)(n/count)+(n%count!=0);
-    row=malloc((width+1)*sizeof(int));
-    if(!row) goto fail;
-    /* Submit each slice before the readback phase. Uploads are blocking
-     * per device, while previously submitted kernels may run in parallel. */
+    if(p->weighted){
+        if(!lis_fp32_multi_partition(n,nnz,ptr,count,p->weights,bounds))return 0;
+    }else{
+        for(i=0;i<=count;++i)bounds[i]=lis_opencl_fp32_multi_boundary(n,count,i);
+        for(i=0;i<count;++i)if(ptr[bounds[i]]==ptr[bounds[i+1]])return 0;
+    }
+    for(i=0;i<count;++i){
+        size_t rows=(size_t)(bounds[i+1]-bounds[i]);if(rows>width)width=rows;
+        if(new_devices && lis_opencl_verbose())
+            fprintf(stderr,"LIS OpenCL: FP32 partition device=%ld rows=%d nnz=%d weight=%u\n",ord[i],
+                bounds[i+1]-bounds[i],ptr[bounds[i+1]]-ptr[bounds[i]],p->weighted?p->weights[i]:1);
+    }
+    row=malloc((width+1)*sizeof(int));if(!row)goto fail;
+    /* Submit each slice before the readback phase. */
     for(i=0;i<count;++i) {
         lis_opencl_state *s=&p->device[i];
-        lo=lis_opencl_fp32_multi_boundary(n,count,i);
-        hi=lis_opencl_fp32_multi_boundary(n,count,i+1);
-        first=ptr[lo];last=ptr[hi];
-        if(!lis_opencl_state_init_precision_ordinal(s,1,lis_opencl_fp32_source,ord[i])) goto fail;
-        for(j=0;j<i;++j) if(p->device[j].device==s->device) goto fail;
+        lo=bounds[i];hi=bounds[i+1];first=ptr[lo];last=ptr[hi];
         for(j=lo;j<=hi;++j) row[j-lo]=ptr[j]-first;
         sizes[0]=((size_t)(hi-lo)+1)*sizeof(int);
         sizes[1]=(size_t)(last-first)*sizeof(int);
@@ -104,7 +159,7 @@ static int lis_opencl_fp32_multi_spmv_local(lis_opencl_fp32_multi *p,int n,int n
     /* Commit only when every device succeeded, including x==y callers. */
     for(i=0;i<count;++i) {
         lis_opencl_state *s=&p->device[i];
-        lo=lis_opencl_fp32_multi_boundary(n,count,i);
+        lo=bounds[i];
         memcpy(y+lo,s->result,s->sizes[4]);
     }
     free(row);

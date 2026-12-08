@@ -98,7 +98,12 @@ static int test_fp32_multi(void)
     lis_opencl_fp32_multi m={0};lis_cl_api cl={0};
     int p[]={0,2,2,4,5},j[]={0,2,1,3,3};
     float a[]={2,-1,3,4,-2},x[]={1,2,3,4},y[]={99,99,99,99};
-    int rc=0,i,have_two=0;
+    int rc=0,i,have_two=0,bounds[3];unsigned weights[2];
+    CHECK(lis_fp32_multi_weights("3,1",2,weights));
+    CHECK(!lis_fp32_multi_weights("0,1",2,weights));
+    CHECK(!lis_fp32_multi_weights("3,1,1",2,weights));
+    CHECK(lis_fp32_multi_weights("3,1",2,weights));
+    CHECK(lis_fp32_multi_partition(4,5,p,2,weights,bounds) && bounds[0]==0 && bounds[1]==3 && bounds[2]==4);
     CHECK(!lis_opencl_fp32_multi_spmv(&m,4,5,p,j,a,x,y,"0,0"));
     for(i=0;i<4;++i)CHECK(y[i]==99);
     CHECK(!lis_opencl_fp32_multi_spmv(&m,4,5,p,j,a,x,y,"0,999999"));

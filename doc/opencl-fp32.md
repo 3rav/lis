@@ -235,3 +235,15 @@ tries batching for factors with combined average row length at least four;
 optional offline kernel signature check includes the new kernel and fixes
 the existing scalar triangular signature (8 arguments). CI forces actual
 cooperative launches and native ILU/ILUT/ILUTP certification.
+
+## Weighted FP32 multi-device partition
+
+Default remains equal row counts. `LIS_OPENCL_FP32_MULTI_WEIGHTS=3,1`
+assigns approximately three quarters of nonzeros to the first of two
+explicit device ordinals; choose weights from hardware benchmarks.
+`auto` uses compute units times reported clock as a rough heuristic,
+not measured bandwidth. Missing properties restore equal partition.
+Whole rows, at least one row per device and nonempty slices are required.
+MPI may use distinct weights on each rank; collective certification
+remains unchanged. The feature does not imply a performance gain on
+heterogeneous devices because host staging and halo costs remain.

@@ -98,7 +98,10 @@ jobs:
           POCL_DEVICES='pthread pthread' /tmp/fp32-multi --require-device > /tmp/multi-probe.log 2>&1 || { cat /tmp/multi-probe.log; exit 1; }
           cat /tmp/multi-probe.log
           if grep -q 'PASS: actual two-device FP32 CSR partition' /tmp/multi-probe.log; then
-            POCL_DEVICES='pthread pthread' LIS_OPENCL_PRECISION=mixed LIS_OPENCL_DEVICES=0,1 /tmp/krylov --require-resident > /tmp/multi-native.log 2>&1 || { cat /tmp/multi-native.log; exit 1; }
+            POCL_DEVICES='pthread pthread' LIS_OPENCL_FP32_MULTI_WEIGHTS=3,1 /tmp/fp32-multi --require-device >/tmp/weighted.log 2>&1 || { cat /tmp/weighted.log; exit 1; }
+            cat /tmp/weighted.log
+            grep 'FP32 partition device=0 rows=3 nnz=4 weight=3' /tmp/weighted.log
+            POCL_DEVICES='pthread pthread' LIS_OPENCL_PRECISION=mixed LIS_OPENCL_DEVICES=0,1 LIS_OPENCL_FP32_MULTI_WEIGHTS=3,1 /tmp/krylov --require-resident > /tmp/multi-native.log 2>&1 || { cat /tmp/multi-native.log; exit 1; }
             cat /tmp/multi-native.log
             grep 'FP32 multi-device CSR SpMV completed' /tmp/multi-native.log
             POCL_DEVICES='pthread pthread' LIS_OPENCL_PRECISION=auto LIS_OPENCL_DEVICES=0,1 /tmp/krylov --require-resident > /tmp/auto-multi.log 2>&1 || { cat /tmp/auto-multi.log; exit 1; }
