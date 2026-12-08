@@ -507,6 +507,40 @@ done:
     return ok;
 }
 
+/* Stub coefficient selector isolates the GPU restart/update mechanics.
+ * The bounded LIS harmonic selector is independently tested in the
+ * linked native executable; this test deliberately chooses a fixed
+ * coefficient column so the standalone OpenCL test needs no LIS library.
+ */
+static int test_recycle_choose_first(int p,int q,const double *G,const double *F,
+    int wanted,double *coef)
+{
+    int i;
+    if(q!=p+1 || wanted!=1 || !G || !F) return -1;
+    for(i=0;i<p;++i) coef[i]=i==0?1.0:0.0;
+    return 1;
+}
+
+static int test_recycle_dynamic(lis_opencl_state *s)
+{
+    enum { N=4 };
+    const int ptr[]={0,1,2,3,4},idx[]={0,1,2,3};
+    const double a[]={1,2,3,4},b[]={1,1,1,1},initial[]={0,0,0,0};
+    double x[N],residual;
+    const double want[]={1,0.5,1.0/3,0.25};
+    int it,updates;
+    memcpy(x,initial,sizeof(x));it=-1;updates=-1;residual=99;
+    if(!lis_opencl_gmres_trial_recycle_impl(s,N,N,ptr,idx,a,b,b,NULL,x,0.5,1e-12,
+        150,3,&it,&residual,0,NULL,1,test_recycle_choose_first,&updates) ||
+        updates<1 || it<=3 || !(residual<=1e-12) || !matches(x,want,N)) return 0;
+    memcpy(x,initial,sizeof(x));it=-1;updates=-1;residual=99;
+    if(lis_opencl_gmres_trial_recycle_impl(s,N,N,ptr,idx,a,b,b,NULL,x,0.5,1e-12,
+        1,3,&it,&residual,0,NULL,1,test_recycle_choose_first,&updates) ||
+        memcmp(x,initial,sizeof(x)) || it!=-1 || updates!=-1 || residual!=99) return 0;
+    puts("PASS: dynamic recycle construction at restart and transactional rollback");
+    return 1;
+}
+
 static int test_gmres_update(lis_opencl_state *s)
 {
     enum { N=513, K=128 };
@@ -2720,6 +2754,7 @@ int main(int argc, char **argv)
     CHECK(test_recycle_arnoldi(&s));
     CHECK(test_recycle_trial(&s));
     CHECK(test_recycle_pencil(&s));
+    CHECK(test_recycle_dynamic(&s));
     CHECK(test_gmres_update(&s));
     CHECK(test_cgs2(&s));
     { double before[4];size_t uploads=s.matrix_uploads;
