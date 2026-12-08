@@ -117,9 +117,9 @@ typedef struct {
     size_t sizes[5];
     unsigned char *shadow[3];
     int valid[3];
-    double *result;
+    void *result; /* typed by the precision of the owning context */
     int disabled;
-    int api_version, c_version;
+    int api_version, c_version, fp32;
     size_t matrix_uploads, spmv_scalar_calls;
 } lis_opencl_state;
 
@@ -144,30 +144,30 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
     memset(s, 0, sizeof(*s));
 }
 
-static int lis_opencl_state_init(lis_opencl_state *s)
+static int lis_opencl_state_init_precision(lis_opencl_state *s,int fp32,const char *source)
 {
     lis_opencl_device selected;
     cl_device_id device;
     cl_int err;
-    const char *source = lis_opencl_csr_source;
     const char *option;
     if (s->disabled) return 0;
-    if (s->context) return s->queue && s->program && s->kernel;
+    if (s->context) return s->fp32==fp32 && s->queue && s->program && s->kernel;
     if (!lis_cl_load(&s->cl)) {
         if (lis_opencl_verbose()) fprintf(stderr, "LIS OpenCL: runtime unavailable\n");
         return 0;
     }
-    selected = lis_opencl_select_gpu(&s->cl);
+    selected = fp32?lis_opencl_select_gpu_precision(&s->cl,-2,1):lis_opencl_select_gpu(&s->cl);
     device = selected.device;
     if (!device) return 0;
     s->device = device;
+    s->fp32 = fp32;
     s->api_version = selected.api_version;
     s->c_version = selected.c_version;
     option = lis_opencl_build_option(s->c_version);
     if (!option) return 0;
     if (lis_opencl_verbose())
-        fprintf(stderr, "LIS OpenCL: API %d.%d, compiler %s, FP64\n",
-                s->api_version / 100, (s->api_version % 100) / 10, option);
+        fprintf(stderr, "LIS OpenCL: API %d.%d, compiler %s, %s\n",
+                s->api_version / 100, (s->api_version % 100) / 10, option,fp32?"FP32":"FP64");
     s->context = s->cl.clCreateContext(NULL, 1, &device, NULL, NULL, &err);
     if (err != CL_SUCCESS || !s->context) return 0;
     if (s->api_version >= 200) {
@@ -203,6 +203,11 @@ static int lis_opencl_state_init(lis_opencl_state *s)
     }
     s->kernel = s->cl.clCreateKernel(s->program, "csr_spmv", &err);
     return err == CL_SUCCESS && s->kernel != NULL;
+}
+
+static int lis_opencl_state_init(lis_opencl_state *s)
+{
+    return lis_opencl_state_init_precision(s,0,lis_opencl_csr_source);
 }
 
 static int lis_opencl_reserve(lis_opencl_state *s, int slot, size_t bytes)
@@ -820,4 +825,5 @@ done:
     free(candidate); free(h); free(g); free(c); free(sn);
     return ok;
 }
+#include "lis_opencl_fp32.h"
 #endif

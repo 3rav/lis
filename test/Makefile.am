@@ -569,3 +569,5 @@ EXTRA_DIST += test_opencl_loader.c
 EXTRA_DIST += test_opencl_spmv.c test_opencl_spmv_native.c
 
 EXTRA_DIST += test_opencl_cg.c test_opencl_csr.c
+
+EXTRA_DIST += test_opencl_fp32.c

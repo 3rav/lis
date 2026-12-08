@@ -768,3 +768,5 @@ EXTRA_DIST += doc/opencl-loader.md
 EXTRA_DIST += configure-opencl.sh doc/opencl-spmv.md
 
 EXTRA_DIST += doc/opencl-krylov.md
+
+EXTRA_DIST += doc/opencl-fp32.md

@@ -204,7 +204,19 @@ static inline int lis_opencl_size_mul(uintmax_t count,size_t item_bytes,size_t *
     return 1;
 }
 
-static lis_opencl_device lis_opencl_select_gpu_ordinal(const lis_cl_api *cl,long requested)
+/* The public LIS host remains FP64. FP32 offload additionally requires a
+ * native IEEE binary32 layout and never queries FP64 device capability. */
+static inline int lis_opencl_host_layout_fp32(cl_bool *little)
+{
+    float one=1.0f;
+    uint32_t bits=0;
+    if(!lis_opencl_host_layout(little) || sizeof(float)!=sizeof(cl_float) ||
+       sizeof(float)!=4 || FLT_MANT_DIG!=24 || FLT_MAX_EXP!=128) return 0;
+    memcpy(&bits,&one,sizeof(bits));
+    return bits==UINT32_C(0x3f800000);
+}
+
+static lis_opencl_device lis_opencl_select_gpu_precision(const lis_cl_api *cl,long requested,int fp32)
 {
     cl_uint np = 0, nd = 0, i, j, selected_cu=0;
     size_t bytes;
@@ -218,11 +230,11 @@ static lis_opencl_device lis_opencl_select_gpu_ordinal(const lis_cl_api *cl,long
 #else
     const cl_device_type device_type = CL_DEVICE_TYPE_GPU;
 #endif
-    cl_device_fp_config fp64;
+    cl_device_fp_config fp_config;
     cl_bool available, compiler, host_little, device_little;
     int minimum = lis_opencl_minimum(), api, language;
     long ordinal, seen=0;
-    if (!cl->handle || !lis_opencl_host_layout(&host_little)) return selected;
+    if (!cl->handle || !(fp32?lis_opencl_host_layout_fp32(&host_little):lis_opencl_host_layout(&host_little))) return selected;
     ordinal=requested;
     if (requested==-2 && !lis_opencl_device_ordinal(&ordinal)) {
         if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: invalid device selection\n");
@@ -261,8 +273,8 @@ static lis_opencl_device lis_opencl_select_gpu_ordinal(const lis_cl_api *cl,long
                     cl->clGetDeviceInfo(devices[j], CL_DEVICE_COMPILER_AVAILABLE,
                                     sizeof(compiler), &compiler, NULL) != CL_SUCCESS ||
                     !compiler ||
-                    cl->clGetDeviceInfo(devices[j], CL_DEVICE_DOUBLE_FP_CONFIG,
-                                    sizeof(fp64), &fp64, NULL) != CL_SUCCESS || !fp64 ||
+                    cl->clGetDeviceInfo(devices[j], fp32?CL_DEVICE_SINGLE_FP_CONFIG:CL_DEVICE_DOUBLE_FP_CONFIG,
+                                    sizeof(fp_config), &fp_config, NULL) != CL_SUCCESS || !fp_config ||
                     cl->clGetDeviceInfo(devices[j], CL_DEVICE_ENDIAN_LITTLE,
                                     sizeof(device_little), &device_little, NULL) != CL_SUCCESS ||
                     device_little!=host_little)
@@ -304,6 +316,11 @@ static lis_opencl_device lis_opencl_select_gpu_ordinal(const lis_cl_api *cl,long
 done:
     free(platforms);
     return selected;
+}
+
+static lis_opencl_device lis_opencl_select_gpu_ordinal(const lis_cl_api *cl,long requested)
+{
+    return lis_opencl_select_gpu_precision(cl,requested,0);
 }
 
 static lis_opencl_device lis_opencl_select_gpu(const lis_cl_api *cl)
