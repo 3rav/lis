@@ -87,6 +87,28 @@ done:
     return !rc;
 }
 
+static int test_fp32_certified(void)
+{
+    int p[]={0,2,5,7},j[]={0,1,0,1,2,1,2};
+    double a[]={4,-1,-1,4,-1,-1,3},b[]={2,4,7},d[]={.25,.25,1.0/3};
+    double x[3],res; int method,pc,i,it,rc=0;
+    for(method=0;method<4;++method) for(pc=0;pc<2;++pc) {
+        x[0]=0.1;x[1]=-0.2;x[2]=0.3;it=-1;res=-1;
+        CHECK(lis_opencl_fp32_certified_trial(2,method,3,7,p,j,a,b,pc?d:NULL,x,1.0,1e-11,200,3,&it,&res));
+        CHECK(it>0 && it<=200 && res<=1e-11);
+        for(i=0;i<3;++i) CHECK(fabs(x[i]-(i+1))<1e-10);
+    }
+    x[0]=0.1;x[1]=-0.2;x[2]=0.3;it=-1;res=-1;
+    CHECK(!lis_opencl_fp32_certified_trial(2,0,3,7,p,j,a,b,NULL,x,1.0,1e-14,1,3,&it,&res));
+    CHECK(x[0]==0.1 && x[1]==-0.2 && x[2]==0.3 && it==-1 && res==-1);
+    a[0]=DBL_MAX;
+    CHECK(!lis_opencl_fp32_certified_trial(2,0,3,7,p,j,a,b,NULL,x,1.0,1e-14,100,3,&it,&res));
+    CHECK(x[0]==0.1 && x[1]==-0.2 && x[2]==0.3 && it==-1 && res==-1);
+    puts("PASS: eight mixed precision corrections, FP64 certification and transactional rejection");
+done:
+    return !rc;
+}
+
 int main(int argc,char **argv)
 {
     lis_opencl_fp32_state f={0};
@@ -135,6 +157,7 @@ int main(int argc,char **argv)
     probe.clGetDeviceInfo=real_info;
     puts("PASS: FP32 selects a device even when FP64 is reported unavailable (injected query)");
     CHECK(test_fp32_vectors(&f));
+    CHECK(test_fp32_certified());
     /* Output overflow must reject the entire result, not publish partial rows. */
     val[0]=FLT_MAX; x[0]=2;
     CHECK(!lis_opencl_fp32_spmv_cached(&f,4,5,ptr,idx,val,x,y));

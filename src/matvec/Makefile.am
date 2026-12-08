@@ -33,7 +33,7 @@ EXTRA_DIST = lis_opencl_loader.h lis_opencl_device.h \
              opencl_headers/CL/cl_version.h opencl_headers/CL/cl_function_types.h \
              opencl_headers/LICENSE
 
-EXTRA_DIST += lis_matvec_opencl.h lis_opencl_fp32.h
+EXTRA_DIST += lis_matvec_opencl.h lis_opencl_fp32.h lis_opencl_fp32_krylov.h
 if ENABLE_OPENCL
 AM_CPPFLAGS = -I$(srcdir)/opencl_headers
 lis_matvec_csr.lo: $(EXTRA_DIST)

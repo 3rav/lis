@@ -51,3 +51,13 @@ jobs:
           /tmp/krylov --require-resident
           LIS_OPENCL_DEVICE=999999 /tmp/krylov
           LIS_OPENCL=0 /tmp/krylov
+          for precision in fp32 mixed; do
+            LIS_OPENCL_PRECISION=$precision /tmp/krylov --require-resident > /tmp/$precision.log 2>&1 || { cat /tmp/$precision.log; exit 1; }
+            cat /tmp/$precision.log
+            for method in CG BiCGSTAB GMRES FGMRES; do
+              test "$(grep -c "resident $method certified.*($([ "$precision" = fp32 ] && echo FP32 || echo mixed))" /tmp/$precision.log)" = 2
+            done
+            LIS_OPENCL_PRECISION=$precision LIS_OPENCL_DEVICE=999999 /tmp/krylov
+            if LIS_OPENCL_PRECISION=$precision LIS_OPENCL_TRIAL_MAXITER=1 /tmp/krylov --require-resident; then exit 1; fi
+            LIS_OPENCL_PRECISION=$precision LIS_OPENCL_TRIAL_MAXITER=1 /tmp/krylov
+          done

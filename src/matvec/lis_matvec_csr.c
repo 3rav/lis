@@ -63,7 +63,7 @@
  */
 typedef struct lis_opencl_scope {
     lis_opencl_state state;
-    int cpu_only_spmv;
+    int cpu_only_spmv, precision;
     struct lis_opencl_scope *previous;
 } lis_opencl_scope;
 
@@ -102,6 +102,7 @@ void *lis_opencl_solve_begin(void)
         ++lis_opencl_suspended;
         return &lis_opencl_suspended_token;
     }
+    scope->precision=lis_opencl_precision_mode(getenv("LIS_OPENCL_PRECISION"));
     scope->previous = lis_opencl_current_scope;
     lis_opencl_current_scope = scope;
     return scope;
@@ -182,10 +183,14 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
         diagonal = solver->precon->D->value;
     }
     state = &lis_opencl_current_scope->state;
-    if (state->disabled) return 0;
+    if (state->disabled || lis_opencl_current_scope->precision<0) return 0;
     budget=lis_opencl_trial_budget(solver->options[LIS_OPTIONS_MAXITER],getenv("LIS_OPENCL_TRIAL_MAXITER"));
     if(!budget) return 0;
-    if (method >= 2)
+    if(lis_opencl_current_scope->precision>0)
+        accepted=lis_opencl_fp32_certified_trial(lis_opencl_current_scope->precision,method,
+            A->n,A->nnz,A->ptr,A->index,A->value,solver->b->value,diagonal,solver->x->value,
+            solver->bnrm,solver->tol,budget,solver->options[LIS_OPTIONS_RESTART],&iter,&resid);
+    else if (method >= 2)
         accepted = lis_opencl_gmres_trial(state,A->n,A->nnz,A->ptr,A->index,A->value,
             solver->b->value,r->value,diagonal,solver->x->value,solver->bnrm,
             solver->tol,budget,
@@ -207,7 +212,8 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     solver->ptime = 0.0;
     ++lis_opencl_certifications;
     if (lis_opencl_verbose())
-        fprintf(stderr,"LIS OpenCL: resident %s certified in %d iterations\n",name,iter);
+        fprintf(stderr,"LIS OpenCL: resident %s certified in %d iterations (%s)\n",name,iter,
+            lis_opencl_current_scope->precision==1?"FP32":lis_opencl_current_scope->precision==2?"mixed":"FP64");
     return 1;
 }
 
@@ -224,7 +230,7 @@ int lis_opencl_try_gmres(LIS_SOLVER solver,LIS_VECTOR r,int flexible)
 static int lis_opencl_dispatch_csr(LIS_MATRIX A,const LIS_SCALAR *x,LIS_SCALAR *y)
 {
     lis_opencl_scope *scope=lis_opencl_current_scope;
-    if (!lis_opencl_requested() || A->is_splited || A->np!=A->n ||
+    if (!lis_opencl_requested() || !scope || scope->precision!=0 || A->is_splited || A->np!=A->n ||
         !lis_opencl_generic_allowed(scope!=NULL,scope && scope->cpu_only_spmv,getenv("LIS_OPENCL_GENERIC_SPMV"),0,0))
         return 0;
     return lis_opencl_csr_spmv_cached(&scope->state,A->n,A->nnz,A->ptr,A->index,A->value,x,y);

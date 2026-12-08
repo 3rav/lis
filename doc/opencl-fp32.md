@@ -33,3 +33,18 @@ to host double for control. Stable hypot avoids squaring large or tiny
 values. Nonfinite reduction results and out-of-range scalar conversions
 are rejected without publishing a host result. An enclosing trial must
 abandon its device vectors on failure. The public solver remains FP64.
+
+## Certified FP32 and mixed precision resident solvers
+
+Use LIS_OPENCL=1 and the existing per-method switch, plus
+LIS_OPENCL_PRECISION=fp32 or mixed. Default/unset is fp64. Unknown modes
+(including auto, not yet implemented) use CPU. Identity and fixed Jacobi
+are supported for serial CG, BiCGSTAB, GMRES and FGMRES. Generic SpMV
+remains CPU for non-FP64 modes. FP32 uses one normalized correction;
+mixed uses at most eight, within the shared speculative iteration budget.
+Every correction is solved with FP32 vectors and coefficients, then
+applied to a private FP64 candidate. The original FP64 matrix and RHS
+are used to recompute the residual on CPU. Insufficient convergence,
+nonfinite values, invalid conversion or missing devices reject the entire
+trial without publishing a partial iterate. ILU/MFAMG, MPI and multi-GPU
+are not enabled by this change. Physical GPU qualification is outstanding.

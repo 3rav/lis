@@ -8,6 +8,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 #if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI)
 extern unsigned long lis_opencl_certified_count(void);
 #endif
@@ -24,6 +25,8 @@ static int solve_case(int method,int jacobi)
     const double *val=method?nonsym:spd, *rhs=method?rhs2:rhs1;
     const char *names[]={"cg","bicgstab","gmres","fgmres"};
     char options[256];
+    const char *precision=getenv("LIS_OPENCL_PRECISION");
+    int loose=precision && !strcmp(precision,"fp32");
     LIS_INT i,j;
     int rc=1;
     if (lis_matrix_create(LIS_COMM_WORLD,&A) ||
@@ -38,14 +41,14 @@ static int solve_case(int method,int jacobi)
     for (i=0;i<3;++i)
         if (lis_vector_set_value(LIS_INS_VALUE,i,rhs[i],b)) goto done;
     snprintf(options,sizeof(options),"-i %s -p %s -scale none -print none "
-        "-restart 2 -maxiter 100 -maxiter_noimp 0 -tol 1e-12",
-        names[method],jacobi?"jacobi":"none");
+        "-restart 2 -maxiter 100 -maxiter_noimp 0 -tol %s",
+        names[method],jacobi?"jacobi":"none",loose?"1e-5":"1e-12");
     if (lis_vector_set_all(0.0,x) || lis_solver_set_option(options,solver) ||
         lis_solve(A,b,x,solver)) goto done;
     if (solver->retcode!=LIS_SUCCESS || !isfinite(solver->resid) ||
-        solver->resid>1e-12) goto done;
+        solver->resid>(loose?1e-5:1e-12)) goto done;
     for (i=0;i<3;++i)
-        if (!(fabs(x->value[i]-(double)(i+1))<=1e-10)) goto done;
+        if (!(fabs(x->value[i]-(double)(i+1))<=(loose?1e-4:1e-10))) goto done;
     rc=0;
 done:
     if (solver) lis_solver_destroy(solver);

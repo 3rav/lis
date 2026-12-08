@@ -235,4 +235,5 @@ static inline int lis_opencl_fp32_apply_diag(lis_opencl_fp32_state *owner,int n,
            s->cl.clSetKernelArg(s->jacobi,3,sizeof(z),&z)==CL_SUCCESS &&
            s->cl.clEnqueueNDRangeKernel(s->queue,s->jacobi,1,NULL,&global,NULL,0,NULL,NULL)==CL_SUCCESS;
 }
+#include "lis_opencl_fp32_krylov.h"
 #endif
