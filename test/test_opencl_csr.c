@@ -474,6 +474,39 @@ static int test_recycle_trial(lis_opencl_state *s)
     return 1;
 }
 
+/* Explicit flexible-space pencil: C=e0, V=(e1,e2),
+ * ZU=e0/2, Z=(1,2,3). With the given column of A*Z, G must
+ * contain the C coupling and raw (not Givens-rotated) Hessenberg.
+ * F includes C^T Z and V^T Z, not an identity shortcut.
+ */
+static int test_recycle_pencil(lis_opencl_state *s)
+{
+    enum { N=3 };
+    double host[5][N]={{1,0,0},{0.5,0,0},{0,1,0},{0,0,1},{1,2,3}};
+    const double hr[]={4,5},bc[]={6};
+    const double wantg[]={1,0,0,6,4,5},wantf[]={0.5,0,0,1,2,3};
+    double G[6],F[6],bad[]={NAN};
+    cl_mem buf[5]={0},rc[1],rzu[1],v[2],z[1];
+    cl_int err;
+    int i,ok=0;
+    for(i=0;i<5;++i) {
+        buf[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,
+            sizeof(host[i]),host[i],&err);
+        CHECK(err==CL_SUCCESS && buf[i]);
+    }
+    rc[0]=buf[0];rzu[0]=buf[1];v[0]=buf[2];v[1]=buf[3];z[0]=buf[4];
+    CHECK(!lis_opencl_recycle_pencil(s,N,1,1,rc,rzu,v,z,hr,2,bad,1,G,F));
+    CHECK(!lis_opencl_recycle_pencil(s,N,1,1,rc,rzu,v,z,hr,1,bc,1,G,F));
+    CHECK(lis_opencl_recycle_pencil(s,N,1,1,rc,rzu,v,z,hr,2,bc,1,G,F));
+    CHECK(matches(G,wantg,6) && matches(F,wantf,6));
+    CHECK(lis_opencl_recycle_pencil(s,N,0,1,NULL,NULL,v,z,hr,2,NULL,0,G,F));
+    CHECK(matches(G,hr,2) && fabs(F[0]-2)<=1e-12 && fabs(F[1]-3)<=1e-12);
+    ok=1;
+done:
+    for(i=0;i<5;++i) if(buf[i]) s->cl.clReleaseMemObject(buf[i]);
+    return ok;
+}
+
 static int test_gmres_update(lis_opencl_state *s)
 {
     enum { N=513, K=128 };
@@ -2686,6 +2719,7 @@ int main(int argc, char **argv)
     CHECK(test_recycle_project(&s));
     CHECK(test_recycle_arnoldi(&s));
     CHECK(test_recycle_trial(&s));
+    CHECK(test_recycle_pencil(&s));
     CHECK(test_gmres_update(&s));
     CHECK(test_cgs2(&s));
     { double before[4];size_t uploads=s.matrix_uploads;

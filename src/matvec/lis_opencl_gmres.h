@@ -303,6 +303,48 @@ static inline int lis_opencl_recycle_prepare(lis_opencl_state *s,int n,int count
     return 1;
 }
 
+/* Construct the augmented harmonic pencil for a flexible physical
+ * search space W=[ZU,Z]. Q=[C,Vnext], A*W=Q*G. Unlike the identity
+ * preconditioned special case, F=Q^T*W needs actual Z inner products.
+ * Only the small column-major G,F matrices leave the device.
+ * Caller guarantees a valid normalized final Arnoldi vector.
+ */
+static inline int lis_opencl_recycle_pencil(lis_opencl_state *s,int n,int oldk,int used,
+    const cl_mem *rc,const cl_mem *rzu,const cl_mem *v,const cl_mem *z,
+    const double *hraw,int hld,const double *bc,int bld,double *G,double *F)
+{
+    int p,q,i,j;
+    double a;
+    cl_mem qi,wj;
+    if(!s || s->disabled || n<=0 || oldk<0 || used<1 ||
+       oldk>LIS_OPENCL_GMRES_LIMIT || used>LIS_OPENCL_GMRES_LIMIT-oldk ||
+       oldk+used>=n || hld<used+1 || hld>LIS_OPENCL_GMRES_LIMIT+1 ||
+       !v || !z || !hraw || !G || !F || G==F ||
+       (oldk && (!rc || !rzu || !bc || bld<oldk || bld>LIS_OPENCL_GMRES_LIMIT))) return 0;
+    p=oldk+used;q=p+1;
+    for(i=0;i<oldk;++i) if(!rc[i] || !rzu[i]) return 0;
+    for(i=0;i<=used;++i) if(!v[i] || (i<used && !z[i])) return 0;
+    for(j=0;j<used;++j) {
+        for(i=0;i<oldk;++i) if(!isfinite(bc[i+j*bld])) return 0;
+        for(i=0;i<=j+1;++i) if(!isfinite(hraw[i+j*hld])) return 0;
+    }
+    memset(G,0,(size_t)p*q*sizeof(*G));
+    for(i=0;i<oldk;++i) G[i+i*q]=1;
+    for(j=0;j<used;++j) {
+        for(i=0;i<oldk;++i) G[i+(oldk+j)*q]=bc[i+j*bld];
+        for(i=0;i<=j+1;++i) G[oldk+i+(oldk+j)*q]=hraw[i+j*hld];
+    }
+    for(j=0;j<p;++j) {
+        wj=j<oldk?rzu[j]:z[j-oldk];
+        for(i=0;i<q;++i) {
+            qi=i<oldk?rc[i]:v[i-oldk];
+            if(!lis_opencl_vec_dot(s,n,qi,wj,&a) || !isfinite(a)) return 0;
+            F[i+j*q]=a;
+        }
+    }
+    return 1;
+}
+
 /* Restarted right-preconditioned GMRES / FGMRES with a fixed identity or
  * Jacobi preconditioner. Arnoldi V and preconditioned Z stay on device.
  * CPU handles the small Hessenberg least-squares problem and control.

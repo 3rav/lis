@@ -14,6 +14,27 @@
     !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
 #define LIS_TEST_RESIDENT_AVAILABLE 1
 extern unsigned long lis_opencl_certified_count(void);
+extern int lis_opencl_harmonic_select(int,int,const double *,const double *,int,double *);
+
+/* Independent host tests: smallest harmonic Ritz value, a conjugate
+ * pair, and rejection without publishing a non-finite pencil. */
+static int test_harmonic_selector(void)
+{
+    const double G[]={2,0,0,0,5,0},F[]={1,0,0,0,1,0};
+    const double I[]={1,0,0,0,1,0},R[]={0,1,0,-1,0,0};
+    const double bad[]={NAN,0,0,0,1,0},singular[]={0,0,0,0,1,0};
+    double out[4]={123,456,789,101};
+    if(lis_opencl_harmonic_select(2,3,G,F,1,out)!=1 ||
+       !(fabs(out[0])>0.999999 && fabs(out[1])<1e-6)) return 0;
+    if(lis_opencl_harmonic_select(2,3,I,R,1,out)!=0) return 0;
+    if(lis_opencl_harmonic_select(2,3,I,R,2,out)!=2 ||
+       !(fabs(out[0]*out[3]-out[1]*out[2])>0.1)) return 0;
+    out[0]=123;out[1]=456;
+    if(lis_opencl_harmonic_select(2,3,bad,F,1,out)!=0 ||
+       lis_opencl_harmonic_select(2,3,singular,F,1,out)!=0 ||
+       out[0]!=123 || out[1]!=456) return 0;
+    return 1;
+}
 #endif
 
 static int solve_case(int method,int jacobi)
@@ -135,6 +156,12 @@ int main(int argc,char **argv)
     const int count=6;
 #endif
     if (lis_initialize(&argc,&argv)) return 1;
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+    if(!test_harmonic_selector()) {
+        fputs("FAIL: OpenCL harmonic Ritz selector\n",stderr);
+        lis_finalize();return 1;
+    }
+#endif
     if(structure) {
         for(method=0;method<3;++method) {
 #ifdef LIS_TEST_RESIDENT_AVAILABLE
