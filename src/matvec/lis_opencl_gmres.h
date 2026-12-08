@@ -203,6 +203,60 @@ static inline int lis_opencl_recycle_project(lis_opencl_state *s,int n,int count
     return 1;
 }
 
+/* Project one Arnoldi column w=A*z against the orthonormal recycle
+ * image basis C. Accumulate B(:,j) from both MGS passes, preserving
+ * A*z = w_projected + C*B(:,j) to working precision.
+ * The caller owns w as trial scratch; on error discard it. Host B is
+ * published only after the complete projection succeeds.
+ */
+static inline int lis_opencl_recycle_arnoldi(lis_opencl_state *s,int n,int count,
+    const cl_mem *c,cl_mem w,double *b)
+{
+    double total[LIS_OPENCL_GMRES_LIMIT]={0},a;
+    int i,j,pass;
+    if(!s || s->disabled || n<=0 || count<0 || count>LIS_OPENCL_GMRES_LIMIT ||
+       count>n || !w) return 0;
+    if(!count) return 1;
+    if(!c || !b) return 0;
+    for(i=0;i<count;++i) {
+        if(!c[i] || c[i]==w) return 0;
+        for(j=0;j<i;++j) if(c[i]==c[j]) return 0;
+    }
+    for(pass=0;pass<2;++pass) {
+        for(i=0;i<count;++i) {
+            if(!lis_opencl_vec_dot(s,n,c[i],w,&a) || !isfinite(a)) return 0;
+            total[i]+=a;
+            if(!isfinite(total[i])) return 0;
+            if(a!=0.0 && !lis_opencl_vec_axpy(s,n,-a,c[i],w)) return 0;
+        }
+    }
+    /* A final blocking norm reduction also checks the projected vector. */
+    if(!lis_opencl_vec_nrm2(s,n,w,&a) || !isfinite(a)) return 0;
+    memcpy(b,total,(size_t)count*sizeof(*b));
+    return 1;
+}
+
+/* Given gamma=B*y, apply the augmented solution correction -ZU*gamma
+ * after the ordinary Z*y update. Validate all scalars and handles before
+ * enqueueing. As with the projection, failure discards the caller trial.
+ */
+static inline int lis_opencl_recycle_correct(lis_opencl_state *s,int n,int count,
+    const cl_mem *zu,const double *gamma,cl_mem x)
+{
+    int i,j;
+    if(!s || s->disabled || n<=0 || count<0 || count>LIS_OPENCL_GMRES_LIMIT ||
+       count>n || !x) return 0;
+    if(!count) return 1;
+    if(!zu || !gamma) return 0;
+    for(i=0;i<count;++i) {
+        if(!zu[i] || zu[i]==x || !isfinite(gamma[i])) return 0;
+        for(j=0;j<i;++j) if(zu[i]==zu[j]) return 0;
+    }
+    for(i=0;i<count;++i)
+        if(gamma[i]!=0.0 && !lis_opencl_vec_axpy(s,n,-gamma[i],zu[i],x)) return 0;
+    return 1;
+}
+
 /* Restarted right-preconditioned GMRES / FGMRES with a fixed identity or
  * Jacobi preconditioner. Arnoldi V and preconditioned Z stay on device.
  * CPU handles the small Hessenberg least-squares problem and control.

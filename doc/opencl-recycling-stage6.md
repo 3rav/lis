@@ -20,3 +20,7 @@ Base: PR #305, commit 609e933024293882378cf2559039bb7c33ceb2bd. No changes to th
 - Keep this experimental branch separate until its CI and hardware qualification are complete.
 
 The initial projection primitive assumes an orthonormal C, with C = A*ZU, and takes caller-owned trial buffers. It cannot safely commit partial results on a runtime error. No public API or solver dispatch is changed in this first commit.
+
+## Second increment
+
+The device Arnoldi projection now accumulates the recycle coupling column B across two MGS passes. A separate device correction applies -ZU*(B*y) to a trial solution. The non-axis device test reconstructs A*z from the projected column and verifies the corrected direction against an independently specified diagonal operator. These primitives are not yet connected to solver dispatch or persistent ownership.

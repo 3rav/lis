@@ -350,6 +350,70 @@ done:
     return ok;
 }
 
+/* Non-axis orthonormal C. For A=diag(2,4,0.5), w=A*z,
+ * reconstruct the Arnoldi column and check A*(z-ZU*B)=w_projected.
+ * This catches wrong signs and lost recycle coefficients independently
+ * of the device implementation.
+ */
+static int test_recycle_arnoldi(lis_opencl_state *s)
+{
+    enum { N=3,K=2 };
+    double ch[K][N]={{0.6,0.8,0},{0,0,1}};
+    double zh[K][N]={{0.3,0.2,0},{0,0,2}};
+    double wh[N]={7,1,-2},xh[N]={3.5,0.25,-4};
+    const double original[N]={7,1,-2},diag[N]={2,4,0.5};
+    const double want_w[N]={4,-3,0},want_x[N]={2,-0.75,0};
+    double b[K]={123,456},badgamma[K]={1,NAN},recon;
+    cl_mem c[K]={0},zu[K]={0},bad[K]={0},w=NULL,x=NULL;
+    cl_int err;
+    int i,j,ok=0;
+    for(i=0;i<K;++i) {
+        c[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,
+            sizeof(ch[i]),ch[i],&err);
+        CHECK(err==CL_SUCCESS && c[i]);
+        zu[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,
+            sizeof(zh[i]),zh[i],&err);
+        CHECK(err==CL_SUCCESS && zu[i]);
+    }
+    w=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,sizeof(wh),wh,&err);
+    CHECK(err==CL_SUCCESS && w);
+    x=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,sizeof(xh),xh,&err);
+    CHECK(err==CL_SUCCESS && x);
+    CHECK(lis_opencl_recycle_arnoldi(s,N,0,NULL,w,NULL));
+    bad[0]=c[0];bad[1]=c[0];
+    CHECK(!lis_opencl_recycle_arnoldi(s,N,K,bad,w,b));
+    bad[1]=w;
+    CHECK(!lis_opencl_recycle_arnoldi(s,N,K,bad,w,b));
+    CHECK(!lis_opencl_recycle_arnoldi(s,N,N+1,c,w,b));
+    CHECK(b[0]==123 && b[1]==456);
+    CHECK(lis_opencl_recycle_arnoldi(s,N,K,c,w,b));
+    CHECK(fabs(b[0]-5.0)<=1e-12 && fabs(b[1]+2.0)<=1e-12);
+    CHECK(s->cl.clEnqueueReadBuffer(s->queue,w,CL_TRUE,0,sizeof(wh),wh,0,NULL,NULL)==CL_SUCCESS);
+    CHECK(matches(wh,want_w,N));
+    CHECK(!lis_opencl_recycle_correct(s,N,K,zu,badgamma,x));
+    bad[0]=zu[0];bad[1]=x;
+    CHECK(!lis_opencl_recycle_correct(s,N,K,bad,b,x));
+    CHECK(lis_opencl_recycle_correct(s,N,K,zu,b,x));
+    CHECK(s->cl.clEnqueueReadBuffer(s->queue,x,CL_TRUE,0,sizeof(xh),xh,0,NULL,NULL)==CL_SUCCESS);
+    CHECK(matches(xh,want_x,N));
+    for(i=0;i<N;++i) {
+        recon=wh[i];
+        for(j=0;j<K;++j) recon+=ch[j][i]*b[j];
+        CHECK(fabs(recon-original[i])<=1e-12);
+        CHECK(fabs(diag[i]*xh[i]-wh[i])<=1e-12);
+    }
+    ok=1;
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    if(w) s->cl.clReleaseMemObject(w);
+    if(x) s->cl.clReleaseMemObject(x);
+    for(i=0;i<K;++i) {
+        if(c[i]) s->cl.clReleaseMemObject(c[i]);
+        if(zu[i]) s->cl.clReleaseMemObject(zu[i]);
+    }
+    return ok;
+}
+
 static int test_gmres_update(lis_opencl_state *s)
 {
     enum { N=513, K=128 };
@@ -2560,6 +2624,7 @@ int main(int argc, char **argv)
     }
     CHECK(test_bicg_spmv_dots(&s));
     CHECK(test_recycle_project(&s));
+    CHECK(test_recycle_arnoldi(&s));
     CHECK(test_gmres_update(&s));
     CHECK(test_cgs2(&s));
     { double before[4];size_t uploads=s.matrix_uploads;
