@@ -67,7 +67,11 @@ static const char lis_opencl_fp32_source[] =
     "__kernel void lis_amg_smooth32(const int n,const int initial,const float w,\n"
     " __global const float *d,__global const float *b,__global const float *ax,__global float *x) {\n"
     " size_t i=get_global_id(0); if(i>=(size_t)n) return;\n"
-    " if(initial) x[i]=w*b[i]/d[i]; else x[i]+=w*(b[i]-ax[i])/d[i]; }\n";
+    " if(initial) x[i]=w*b[i]/d[i]; else x[i]+=w*(b[i]-ax[i])/d[i]; }\n"
+    "__kernel void lis_halo_gather32(const int n,__global const int *map,__global const float *x,__global float *y) {\n"
+    " size_t i=get_global_id(0); if(i<(size_t)n)y[i]=x[map[i]]; }\n"
+    "__kernel void lis_halo_scatter32(const int n,__global const int *map,__global const float *x,__global float *y) {\n"
+    " size_t i=get_global_id(0); if(i<(size_t)n)y[map[i]]=x[i]; }\n";
 
 typedef struct lis_opencl_fp32_state lis_opencl_fp32_state;
 typedef int (*lis_opencl_fp32_apply_fn)(void *,lis_opencl_fp32_state *,int,cl_mem,cl_mem);

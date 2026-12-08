@@ -61,3 +61,44 @@ jobs:
             if LIS_OPENCL_PRECISION=$precision LIS_OPENCL_TRIAL_MAXITER=1 /tmp/krylov --require-resident; then exit 1; fi
             LIS_OPENCL_PRECISION=$precision LIS_OPENCL_TRIAL_MAXITER=1 /tmp/krylov
           done
+
+  mpi-fp32:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build native MPI with test-only OpenCL device selection
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libopenmpi-dev openmpi-bin ocl-icd-libopencl1 pocl-opencl-icd
+          CC=mpicc CPPFLAGS=-DLIS_OPENCL_TEST_CPU_DEVICE sh configure-opencl.sh --enable-mpi --disable-shared
+          make -C src -j2
+          mpicc -std=c11 -O2 -DHAVE_CONFIG_H -Iinclude test/test_opencl_fp32_mpi.c src/.libs/liblis.a -ldl -lm -o /tmp/fp32-mpi
+          if readelf -d /tmp/fp32-mpi | grep -i 'NEEDED.*OpenCL'; then exit 1; fi
+      - name: Require collective resident FP32 and mixed certification
+        run: |
+          export OMP_NUM_THREADS=1 POCL_MAX_PTHREAD_COUNT=2 LIS_OPENCL=1 LIS_OPENCL_MPI_CG=1 LIS_OPENCL_MPI_BICGSTAB=1 LIS_OPENCL_MPI_GMRES=1 LIS_OPENCL_DEVICE=0 LIS_OPENCL_VERBOSE=1
+          for precision in fp32 mixed; do
+            export LIS_OPENCL_PRECISION=$precision
+            timeout 90s mpirun -n 2 /tmp/fp32-mpi --cg > /tmp/mpi-cg.log 2>&1 || { cat /tmp/mpi-cg.log; exit 1; }
+            cat /tmp/mpi-cg.log
+            test "$(grep -c 'MPI resident CG certified' /tmp/mpi-cg.log)" = 4
+            timeout 90s mpirun -n 2 /tmp/fp32-mpi --krylov > /tmp/mpi-krylov.log 2>&1 || { cat /tmp/mpi-krylov.log; exit 1; }
+            cat /tmp/mpi-krylov.log
+            for method in BiCGSTAB GMRES FGMRES; do
+              test "$(grep -c "MPI resident $method certified" /tmp/mpi-krylov.log)" = 4
+            done
+          done
+      - name: Collective fallback after rank-local device failure
+        run: |
+          export OMP_NUM_THREADS=1 POCL_MAX_PTHREAD_COUNT=2 LIS_OPENCL=1 LIS_OPENCL_MPI_CG=1 LIS_OPENCL_MPI_BICGSTAB=1 LIS_OPENCL_MPI_GMRES=1 LIS_OPENCL_PRECISION=mixed LIS_OPENCL_VERBOSE=1
+          cat >/tmp/rank-env <<'EOF'
+          #!/bin/sh
+          if test "$OMPI_COMM_WORLD_RANK" = 0; then export LIS_OPENCL_DEVICE=0; else export LIS_OPENCL_DEVICE=999999; fi
+          exec /tmp/fp32-mpi "$1"
+          EOF
+          chmod +x /tmp/rank-env
+          timeout 90s mpirun -n 2 /tmp/rank-env --cg > /tmp/mpi-fail.log 2>&1 || { cat /tmp/mpi-fail.log; exit 1; }
+          cat /tmp/mpi-fail.log
+          test "$(grep -c 'collective CPU fallback' /tmp/mpi-fail.log)" = 4
+          if grep -q 'MPI resident CG certified' /tmp/mpi-fail.log; then exit 1; fi

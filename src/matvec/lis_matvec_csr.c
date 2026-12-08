@@ -52,7 +52,7 @@
 #endif
 #include "lislib.h"
 
-#if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI) && \
+#if defined(LIS_ENABLE_OPENCL) && \
     !defined(_COMPLEX) && !defined(USE_COMPLEX) && \
     !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
 #define LIS_OPENCL_CSR_ENABLED
@@ -129,6 +129,7 @@ void lis_opencl_solve_end(void *token)
     lis_opencl_state_destroy(&scope->state);
     free(scope);
 }
+#ifndef USE_MPI
 static int lis_opencl_krylov_requested(int method)
 {
     const char *enabled = getenv(method == 0 ? "LIS_OPENCL_CG" :
@@ -253,14 +254,92 @@ int lis_opencl_try_bicgstab(LIS_SOLVER solver,LIS_VECTOR r)
 int lis_opencl_try_gmres(LIS_SOLVER solver,LIS_VECTOR r,int flexible)
 { return lis_opencl_try_krylov(solver,r,flexible ? 3 : 2); }
 
+#else
+#include "lis_opencl_fp32_mpi.h"
+static int lis_opencl_mpi_requested(int method)
+{
+    const char *enabled=getenv(method==0?"LIS_OPENCL_MPI_CG":method==1?"LIS_OPENCL_MPI_BICGSTAB":"LIS_OPENCL_MPI_GMRES");
+    return lis_opencl_requested() && enabled && !strcmp(enabled,"1");
+}
+
+static void lis_opencl_mpi_prepare(int method)
+{
+    if(lis_opencl_current_scope && lis_opencl_mpi_requested(method))
+        lis_opencl_current_scope->cpu_only_spmv=1;
+}
+
+static int lis_opencl_try_mpi_krylov(LIS_SOLVER solver,LIS_VECTOR r,int method)
+{
+    LIS_MATRIX A=solver->A;
+    lis_opencl_state *state=lis_opencl_current_scope?&lis_opencl_current_scope->state:NULL;
+    const double *diagonal=NULL;
+    int precon=solver->options[LIS_OPTIONS_PRECON],iter,ok,votes[9],all[9],budget;
+    int mode=lis_opencl_current_scope?lis_opencl_current_scope->precision:-1;
+    double resid;
+    const char *name=method==0?"CG":method==1?"BiCGSTAB":method==2?"GMRES":"FGMRES";
+    /* All ranks enter the eligibility vote even when their environment
+     * differs or a local scope allocation failed. */
+    ok=lis_opencl_mpi_requested(method) && state && !state->disabled && mode>0 && !getenv("LIS_OPENCL_DEVICES") &&
+        r && solver->x && solver->b && solver->precon &&
+        solver->options[LIS_OPTIONS_SCALE]==LIS_SCALE_NONE &&
+        solver->options[LIS_OPTIONS_OUTPUT]==LIS_PRINT_NONE &&
+        !solver->options[LIS_OPTIONS_MAXITER_NO_IMP] &&
+        (solver->options[LIS_OPTIONS_CONV_COND]==LIS_CONV_COND_NRM2_R ||
+         solver->options[LIS_OPTIONS_CONV_COND]==LIS_CONV_COND_NRM2_B) &&
+        (method!=1 || solver->options[LIS_OPTIONS_INIT_SHADOW_RESID]!=LIS_RANDOM) &&
+        !solver->monitor && !solver->convergence && !solver->nullspace_dim &&
+        !solver->left_nullspace_dim && !solver->near_nullspace_dim &&
+        solver->precision==LIS_PRECISION_DOUBLE &&
+        A->matrix_type==LIS_MATRIX_CSR && !A->is_splited &&
+        A->np>=A->n && solver->x->n==A->n && solver->b->n==A->n && r->n==A->n &&
+        solver->precon->precon_type==precon &&
+        (precon==LIS_PRECON_TYPE_NONE ||
+         (precon==LIS_PRECON_TYPE_JACOBI && !solver->options[LIS_OPTIONS_ADDS]));
+    if(ok && precon==LIS_PRECON_TYPE_JACOBI) {
+        ok=solver->precon->D && solver->precon->D->n==A->n && solver->precon->D->value;
+        if(ok) diagonal=solver->precon->D->value;
+    }
+    budget=lis_opencl_trial_budget(solver->options[LIS_OPTIONS_MAXITER],getenv("LIS_OPENCL_TRIAL_MAXITER"));
+    ok=ok && budget>0;
+    votes[0]=!!ok;votes[1]=!lis_opencl_mpi_requested(method);
+    votes[2]=method;votes[3]=-method;
+    votes[4]=ok?precon:0;votes[5]=ok?-precon:0;
+    votes[6]=budget;votes[7]=mode;votes[8]=-mode;
+    if(MPI_Allreduce(votes,all,9,MPI_INT,MPI_MIN,A->comm)!=MPI_SUCCESS) return 0;
+    budget=all[6];
+    if(!all[1] && !lis_opencl_suspended && lis_opencl_current_scope)
+        lis_opencl_current_scope->cpu_only_spmv=1;
+    if(!all[0] || all[2]!=-all[3] || all[4]!=-all[5] || all[7]!=-all[8]) return 0;
+    if(!lis_opencl_fp32_mpi_trial(solver,method,mode,diagonal,budget,&iter,&resid)) {
+        lis_opencl_state_destroy(state);state->disabled=1;
+        if(lis_opencl_verbose())
+            fprintf(stderr,"LIS OpenCL: MPI resident %s rejected; collective CPU fallback rank=%d (GPU budget=%d)\n",name,(int)A->my_rank,budget);
+        return 0;
+    }
+    solver->retcode=LIS_SUCCESS;solver->iter=iter;solver->resid=resid;solver->ptime=0;
+    return 1;
+}
+void lis_opencl_cg_prepare(void) { lis_opencl_mpi_prepare(0); }
+void lis_opencl_bicgstab_prepare(void) { lis_opencl_mpi_prepare(1); }
+void lis_opencl_gmres_prepare(void) { lis_opencl_mpi_prepare(2); }
+int lis_opencl_try_cg(LIS_SOLVER s,LIS_VECTOR r) { return lis_opencl_try_mpi_krylov(s,r,0); }
+int lis_opencl_try_bicgstab(LIS_SOLVER s,LIS_VECTOR r) { return lis_opencl_try_mpi_krylov(s,r,1); }
+int lis_opencl_try_gmres(LIS_SOLVER s,LIS_VECTOR r,int flexible) { return lis_opencl_try_mpi_krylov(s,r,flexible?3:2); }
+
+#endif
+
 
 static int lis_opencl_dispatch_csr(LIS_MATRIX A,const LIS_SCALAR *x,LIS_SCALAR *y)
 {
+#ifdef USE_MPI
+    (void)A;(void)x;(void)y;return 0; /* MPI CPU path remains exact outside collective trials. */
+#else
     lis_opencl_scope *scope=lis_opencl_current_scope;
     if (!lis_opencl_requested() || !scope || scope->precision!=0 || A->is_splited || A->np!=A->n ||
         !lis_opencl_generic_allowed(scope!=NULL,scope && scope->cpu_only_spmv,getenv("LIS_OPENCL_GENERIC_SPMV"),0,0))
         return 0;
     return lis_opencl_csr_spmv_cached(&scope->state,A->n,A->nnz,A->ptr,A->index,A->value,x,y);
+#endif
 }
 #endif
 

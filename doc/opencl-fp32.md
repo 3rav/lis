@@ -60,3 +60,16 @@ FP64 CPU coarse solve; grouped, block, multivector, packed, star and
 sparse terminal cases reject to native CPU. The FP64 staged baseline
 remains identity/Jacobi; full FP64 preconditioners are in the integration
 branch. Qualification of the extracted FP32 variants is required.
+
+## MPI FP32 and mixed precision
+
+Serial and MPI builds use the same local FP32 kernels. The MPI resident
+identity/Jacobi trials exchange float halo entries through host MPI_FLOAT
+buffers, reduce scalars in double, and recompute the original FP64 global
+residual with MPI_DOUBLE halos before collectively accepting a solution.
+Use LIS_OPENCL_MPI_CG/BICGSTAB/GMRES=1 (individual variables), LIS_OPENCL=1
+and LIS_OPENCL_PRECISION=fp32 or mixed. Blocking halo only in this stage.
+Rank-local setup and device failures vote collectively. MPI default FP64
+in this staged branch is the native CPU path; the full FP64 MPI backend
+remains in the original integration branch. MPI preconditioners beyond
+identity/Jacobi are not enabled.
