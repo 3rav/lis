@@ -48,3 +48,15 @@ are used to recompute the residual on CPU. Insufficient convergence,
 nonfinite values, invalid conversion or missing devices reject the entire
 trial without publishing a partial iterate. ILU/MFAMG, MPI and multi-GPU
 are not enabled by this change. Physical GPU qualification is outstanding.
+
+## FP32 preconditioner baseline
+
+The FP32/mixed resident path now supports eligible serial ILU/ILUT and
+ordered ILUTP with native FP32 triangular arithmetic, dependency levels,
+permutation/equilibration and FP64 or packed FP32 host factors. Half,
+RAS, active Schur and nonserial cases remain CPU. FGMRES can use a
+scalar weighted-Jacobi MFAMG cycle with rank-one transfers and native
+FP64 CPU coarse solve; grouped, block, multivector, packed, star and
+sparse terminal cases reject to native CPU. The FP64 staged baseline
+remains identity/Jacobi; full FP64 preconditioners are in the integration
+branch. Qualification of the extracted FP32 variants is required.

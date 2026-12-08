@@ -329,10 +329,10 @@ static inline int lis_opencl_fp32_host_residual(int n,const int *ptr,const int *
  * original (not rounded) matrix. Budget is shared across corrections.
  * Non-progress, conversion failure, breakdown or inadequate accuracy
  * rejects the whole trial and leaves x/iterations/residual untouched. */
-static inline int lis_opencl_fp32_certified_trial(int mode,int method,int n,int nnz,
+static inline int lis_opencl_fp32_certified_trial_ex(int mode,int method,int n,int nnz,
     const int *ptr,const int *idx,const double *val,const double *b,
     const double *diagonal,double *x,double bnrm,double tol,int budget,int restart,
-    int *iterations,double *residual)
+    int *iterations,double *residual,void *pc,lis_opencl_fp32_setup_fn setup,lis_opencl_fp32_apply_fn apply,lis_opencl_fp32_drop_fn drop)
 {
     lis_opencl_fp32_state owner={0};
     float *af=NULL,*df=NULL,*rhs=NULL,*dx=NULL;
@@ -357,6 +357,8 @@ static inline int lis_opencl_fp32_certified_trial(int mode,int method,int n,int 
     if(!af || !rhs || !dx || !candidate || !r || (diagonal && !df)) goto done;
     if(!lis_opencl_fp32_convert(val,af,nnz) ||
        (diagonal && !lis_opencl_fp32_convert(diagonal,df,n))) goto done;
+    if(setup && (!apply || !drop || diagonal || !setup(pc,&owner))) goto done;
+    owner.precon=pc;owner.apply=apply;
     memcpy(candidate,x,db);
     if(!lis_opencl_fp32_host_residual(n,ptr,idx,val,b,candidate,r,&norm)) goto done;
     for(step=0;step<(mode==1?1:8) && used<budget;++step) {
@@ -403,8 +405,17 @@ static inline int lis_opencl_fp32_certified_trial(int mode,int method,int n,int 
         if(norm>=0.9*old) goto done;
     }
 done:
+    if(drop) drop(pc,&owner);
     lis_opencl_fp32_destroy(&owner);
     free(af);free(df);free(rhs);free(dx);free(candidate);free(r);
     return ok;
+}
+
+static inline int lis_opencl_fp32_certified_trial(int mode,int method,int n,int nnz,
+    const int *ptr,const int *idx,const double *val,const double *b,const double *diagonal,
+    double *x,double bnrm,double tol,int budget,int restart,int *iterations,double *residual)
+{
+    return lis_opencl_fp32_certified_trial_ex(mode,method,n,nnz,ptr,idx,val,b,diagonal,
+        x,bnrm,tol,budget,restart,iterations,residual,NULL,NULL,NULL,NULL);
 }
 #endif

@@ -155,7 +155,9 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     const double *diagonal = NULL;
     const char *name = method == 0 ? "CG" : method == 1 ? "BiCGSTAB" :
         method == 2 ? "GMRES" : "FGMRES";
-    int iter, precon, accepted, budget;
+    int iter, precon, accepted, budget, ilu, amg, precision;
+    lis_opencl_fp32_ilu ip={0};lis_opencl_fp32_amg ap={0};lis_opencl_mfamg_view view;
+    extern int lis_opencl_mfamg_export(LIS_SOLVER,lis_opencl_mfamg_view *);
     double resid;
     if (!lis_opencl_krylov_requested(method) ||
         !lis_opencl_current_scope || !A || !r || !solver->x || !solver->b ||
@@ -172,9 +174,12 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
         A->matrix_type != LIS_MATRIX_CSR || A->is_splited || A->np != A->n ||
         solver->x->n != A->n || solver->b->n != A->n || r->n != A->n)
         return 0;
+    precision=lis_opencl_current_scope->precision;
     precon = solver->options[LIS_OPTIONS_PRECON];
+    ilu=precision>0 && method!=0 && (precon==LIS_PRECON_TYPE_ILU || precon==LIS_PRECON_TYPE_ILUT);
+    amg=precision>0 && method==3 && precon==LIS_PRECON_TYPE_MFAMG;
     if (precon != solver->precon->precon_type ||
-        (precon != LIS_PRECON_TYPE_NONE && precon != LIS_PRECON_TYPE_JACOBI) ||
+        (precon != LIS_PRECON_TYPE_NONE && precon != LIS_PRECON_TYPE_JACOBI && !ilu && !amg) ||
         (precon != LIS_PRECON_TYPE_NONE && solver->options[LIS_OPTIONS_ADDS]))
         return 0;
     if (precon == LIS_PRECON_TYPE_JACOBI) {
@@ -186,10 +191,32 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     if (state->disabled || lis_opencl_current_scope->precision<0) return 0;
     budget=lis_opencl_trial_budget(solver->options[LIS_OPTIONS_MAXITER],getenv("LIS_OPENCL_TRIAL_MAXITER"));
     if(!budget) return 0;
-    if(lis_opencl_current_scope->precision>0)
-        accepted=lis_opencl_fp32_certified_trial(lis_opencl_current_scope->precision,method,
+    if(ilu) {
+        LIS_PRECON pc=solver->precon;
+#ifdef _OPENMP
+        if(omp_get_max_threads()!=1)return 0;
+#endif
+        if(!pc->L || !pc->U || !pc->D || pc->L->n!=A->n || pc->U->n!=A->n || pc->D->n!=A->n ||
+           pc->L->bs!=1 || pc->U->bs!=1 || pc->ilut_ras || pc->half || pc->ilut_apply_active ||
+           solver->ilut_schur || (pc->ilutp_symbolic_factor && !pc->ilutp_symbolic_valid) ||
+           (!!pc->ilutp_fp32_l!=!!pc->ilutp_fp32_u) || (pc->ilutp_fp32_l && !pc->ilut_perm)) return 0;
+        ip.n=A->n;ip.count[0]=pc->L->nnz;ip.count[1]=pc->U->nnz;
+        ip.index[0]=pc->L->index;ip.index[1]=pc->U->index;
+        ip.value[0]=pc->L->value;ip.value[1]=pc->U->value;
+        ip.diagonal=pc->D->value;ip.perm=pc->ilut_perm;ip.colperm=pc->ilutp_colperm;
+        ip.row_scale=pc->ilut_row_scale;ip.col_scale=pc->ilut_col_scale;
+        ip.packed[0]=pc->ilutp_fp32_l;ip.packed[1]=pc->ilutp_fp32_u;
+    }
+    if(amg) {
+        if(!lis_opencl_mfamg_export(solver,&view))return 0;
+        ap.view=&view;
+    }
+    if(precision>0)
+        accepted=lis_opencl_fp32_certified_trial_ex(precision,method,
             A->n,A->nnz,A->ptr,A->index,A->value,solver->b->value,diagonal,solver->x->value,
-            solver->bnrm,solver->tol,budget,solver->options[LIS_OPTIONS_RESTART],&iter,&resid);
+            solver->bnrm,solver->tol,budget,solver->options[LIS_OPTIONS_RESTART],&iter,&resid,
+            ilu?(void *)&ip:amg?(void *)&ap:NULL,ilu?lis_fp32_ilu_setup:amg?lis_fp32_amg_setup:NULL,
+            ilu?lis_fp32_ilu_apply:amg?lis_fp32_amg_apply:NULL,ilu?lis_fp32_ilu_drop:amg?lis_fp32_amg_drop:NULL);
     else if (method >= 2)
         accepted = lis_opencl_gmres_trial(state,A->n,A->nnz,A->ptr,A->index,A->value,
             solver->b->value,r->value,diagonal,solver->x->value,solver->bnrm,

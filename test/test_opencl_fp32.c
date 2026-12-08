@@ -87,6 +87,34 @@ done:
     return !rc;
 }
 
+static int coarse_one(void *ctx,const double *b,double *x) { (void)ctx;x[0]=b[0]/4;return 1; }
+static int test_fp32_preconditioners(void)
+{
+    int p[]={0,2,5,7},j[]={0,1,0,1,2,1,2};
+    double a[]={4,-1,-1,4,-1,-1,3},b[]={2,4,7},x[]={0,0,0},res=-1;
+    int lc[]={0,1,1},uc[]={1,1,0},l1[]={0},l2[]={1},u0[]={1},u1[]={2};
+    int *li[]={NULL,l1,l2},*ui[]={u0,u1,NULL};
+    double lv1[]={-.25},lv2[]={-1.0/3.75},uv0[]={-1},uv1[]={-1};
+    double *lv[]={NULL,lv1,lv2},*uv[]={uv0,uv1,NULL},d[]={.25,1.0/3.75,1.0/(3-1.0/3.75)};
+    lis_opencl_fp32_ilu ip={0};lis_opencl_fp32_amg ap={0};lis_opencl_mfamg_view v={0};
+    int ag[]={0,0,0},it=-1,rc=0,i;double diag[]={4,4,3},prolong[]={1,1,1};
+    ip.n=3;ip.count[0]=lc;ip.count[1]=uc;ip.index[0]=li;ip.index[1]=ui;
+    ip.value[0]=lv;ip.value[1]=uv;ip.diagonal=d;
+    CHECK(lis_opencl_fp32_certified_trial_ex(2,1,3,7,p,j,a,b,NULL,x,1,1e-11,100,3,&it,&res,&ip,
+        lis_fp32_ilu_setup,lis_fp32_ilu_apply,lis_fp32_ilu_drop));
+    for(i=0;i<3;++i) CHECK(fabs(x[i]-(i+1))<1e-10);
+    memset(x,0,sizeof(x));it=-1;res=-1;
+    v.nlevels=2;v.smooth_steps=1;v.coarse=coarse_one;
+    v.level[0]=(lis_opencl_mfamg_level_view){.n=3,.nnz=7,.nc=1,.ptr=p,.idx=j,.val=a,.diagonal=diag,.aggregate=ag,.prolong=prolong,.omega=0.7};
+    v.level[1].n=1;ap.view=&v;
+    CHECK(lis_opencl_fp32_certified_trial_ex(2,3,3,7,p,j,a,b,NULL,x,1,1e-11,200,3,&it,&res,&ap,
+        lis_fp32_amg_setup,lis_fp32_amg_apply,lis_fp32_amg_drop));
+    for(i=0;i<3;++i) CHECK(fabs(x[i]-(i+1))<1e-10);
+    puts("PASS: native FP32 triangular and scalar MFAMG correction kernels");
+done:
+    return !rc;
+}
+
 static int test_fp32_certified(void)
 {
     int p[]={0,2,5,7},j[]={0,1,0,1,2,1,2};
@@ -158,6 +186,7 @@ int main(int argc,char **argv)
     puts("PASS: FP32 selects a device even when FP64 is reported unavailable (injected query)");
     CHECK(test_fp32_vectors(&f));
     CHECK(test_fp32_certified());
+    CHECK(test_fp32_preconditioners());
     /* Output overflow must reject the entire result, not publish partial rows. */
     val[0]=FLT_MAX; x[0]=2;
     CHECK(!lis_opencl_fp32_spmv_cached(&f,4,5,ptr,idx,val,x,y));

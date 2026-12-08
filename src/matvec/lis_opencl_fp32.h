@@ -53,9 +53,31 @@ static const char lis_opencl_fp32_source[] =
     "                         __global const float *r, __global float *z) {\n"
     "    size_t i = get_global_id(0);\n"
     "    if (i < (size_t)n) z[i] = d[i] * r[i];\n"
-    "}\n";
+    "}\n"
+    "__kernel void lis_ilu_level32(const int first,const int upper,__global const int *order,\n"
+    " __global const int *ptr,__global const int *idx,__global const float *val,\n"
+    " __global const float *d,__global float *x) {\n"
+    " int i=order[(size_t)first+get_global_id(0)]; float t=x[i];\n"
+    " for(int j=ptr[i];j<ptr[i+1];++j) t-=val[j]*x[idx[j]];\n"
+    " x[i]=upper?d[i]*t:t; }\n"
+    "__kernel void lis_ilu_map32(const int n,const int scatter,__global const int *map,\n"
+    " __global const float *scale,__global const float *x,__global float *y) {\n"
+    " size_t i=get_global_id(0); if(i>=(size_t)n) return;\n"
+    " if(scatter) y[map[i]]=scale[i]*x[i]; else y[i]=scale[i]*x[map[i]]; }\n"
+    "__kernel void lis_amg_smooth32(const int n,const int initial,const float w,\n"
+    " __global const float *d,__global const float *b,__global const float *ax,__global float *x) {\n"
+    " size_t i=get_global_id(0); if(i>=(size_t)n) return;\n"
+    " if(initial) x[i]=w*b[i]/d[i]; else x[i]+=w*(b[i]-ax[i])/d[i]; }\n";
 
-typedef struct { lis_opencl_state inner; } lis_opencl_fp32_state;
+typedef struct lis_opencl_fp32_state lis_opencl_fp32_state;
+typedef int (*lis_opencl_fp32_apply_fn)(void *,lis_opencl_fp32_state *,int,cl_mem,cl_mem);
+typedef int (*lis_opencl_fp32_setup_fn)(void *,lis_opencl_fp32_state *);
+typedef void (*lis_opencl_fp32_drop_fn)(void *,lis_opencl_fp32_state *);
+struct lis_opencl_fp32_state {
+    lis_opencl_state inner;
+    void *precon;
+    lis_opencl_fp32_apply_fn apply;
+};
 
 static inline void lis_opencl_fp32_destroy(lis_opencl_fp32_state *s)
 {
@@ -221,6 +243,7 @@ static inline int lis_opencl_fp32_apply_diag(lis_opencl_fp32_state *owner,int n,
     size_t global;
     if(!owner || owner->inner.disabled || n<0) return 0;
     if(!n) return 1;
+    if(owner->apply) return owner->apply(owner->precon,owner,n,r,z);
     if(!d) return lis_opencl_fp32_copy(owner,n,r,z);
     if(!r || !z || !lis_opencl_fp32_init(owner)) return 0;
     s=&owner->inner;
@@ -235,5 +258,6 @@ static inline int lis_opencl_fp32_apply_diag(lis_opencl_fp32_state *owner,int n,
            s->cl.clSetKernelArg(s->jacobi,3,sizeof(z),&z)==CL_SUCCESS &&
            s->cl.clEnqueueNDRangeKernel(s->queue,s->jacobi,1,NULL,&global,NULL,0,NULL,NULL)==CL_SUCCESS;
 }
+#include "lis_opencl_fp32_precon.h"
 #include "lis_opencl_fp32_krylov.h"
 #endif
