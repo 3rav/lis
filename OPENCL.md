@@ -363,6 +363,10 @@ Block Jacobi uses native pivoted LU (sizes 2..16), one work-item per block,
 including a shortened final block and native scalar fallback for invalid
 blocks. The setup checks valid-factor pivots and finite nonzero U diagonals.
 Other unsupported contact-specific variants and SA-AMG remain CPU paths.
+Grouped/vector MFAMG hierarchies with arbitrary row groups and packed,
+variable-width block factors are not exported by the resident OpenCL
+adapter. The native CPU preconditioner path remains available; this does
+not disable independently eligible CSR SpMV acceleration.
 MFAMG hierarchy and LU factor construction stay CPU. Nonsingular dense
 terminal solves are resident on GPU by default; singular terminals preserve
 the native rank-revealing CPU path.
