@@ -203,7 +203,13 @@ int main(int argc,char **argv)
     device=lis_opencl_select_gpu_precision(&probe,-2,1);
     CHECK(device.device && double_queries==0);
     CHECK(!lis_opencl_select_gpu(&probe).device && double_queries>0);
+    CHECK(lis_opencl_auto_precision(&probe,0)==2);
+    CHECK(lis_opencl_auto_precision(&probe,1)==2);
     probe.clGetDeviceInfo=real_info;
+    CHECK(lis_opencl_auto_precision(&probe,0)==(lis_opencl_select_gpu(&probe).device?0:2));
+    CHECK(lis_opencl_auto_precision(&probe,1)==2);
+    { lis_cl_api absent={0}; CHECK(lis_opencl_auto_precision(&absent,0)==-1); }
+    puts("PASS: auto precision policy: FP64 preferred, FP32-only mixed, missing runtime CPU");
     puts("PASS: FP32 selects a device even when FP64 is reported unavailable (injected query)");
     CHECK(test_fp32_vectors(&f));
     CHECK(test_fp32_certified());

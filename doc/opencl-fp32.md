@@ -38,7 +38,7 @@ abandon its device vectors on failure. The public solver remains FP64.
 
 Use LIS_OPENCL=1 and the existing per-method switch, plus
 LIS_OPENCL_PRECISION=fp32 or mixed. Default/unset is fp64. Unknown modes
-(including auto, not yet implemented) use CPU. Identity and fixed Jacobi
+use CPU; explicit auto is described below. Identity and fixed Jacobi
 are supported for serial CG, BiCGSTAB, GMRES and FGMRES. Generic SpMV
 remains CPU for non-FP64 modes. FP32 uses one normalized correction;
 mixed uses at most eight, within the shared speculative iteration budget.
@@ -98,3 +98,16 @@ backend is retained for unset/fp64 precision. Unknown precision uses CPU.
 MPI votes on precision before either resident path, and FP32/mixed trials
 never invoke approximate generic SpMV for native certification. Previous
 statements about the staged FP64 baseline describe historical branches only.
+
+## Automatic precision selection
+
+Explicit `LIS_OPENCL_PRECISION=auto` probes the selected compatible device
+once per solve. For a single device it prefers FP64 when available; if
+only FP32 is available it selects certified mixed precision. With an
+explicit serial `LIS_OPENCL_DEVICES` list it selects mixed precision;
+all requested slices must still be valid. No compatible runtime means CPU.
+Device ordinals are relative to the compatible list for that precision.
+MPI ranks must agree on the resolved mode or fall back collectively.
+This policy does not predict speed or matrix conditioning and does not
+try a second GPU mode after a rejected trial. The native CPU solver
+remains the fallback. Unset precision remains FP64.

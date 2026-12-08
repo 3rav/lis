@@ -119,6 +119,17 @@ void *lis_opencl_solve_begin(void)
         return &lis_opencl_suspended_token;
     }
     scope->precision=lis_opencl_requested_precision(getenv("LIS_OPENCL_PRECISION"));
+    if(scope->precision==3) {
+        lis_cl_api probe={0};
+        scope->precision=-1;
+        if(lis_cl_load(&probe)) {
+            scope->precision=lis_opencl_auto_precision(&probe,getenv("LIS_OPENCL_DEVICES")!=NULL);
+            lis_cl_unload(&probe);
+        }
+        if(lis_opencl_verbose())
+            fprintf(stderr,"LIS OpenCL: auto precision=%s\n",
+                    scope->precision==0?"fp64":scope->precision==2?"mixed":"cpu");
+    }
     scope->previous = lis_opencl_current_scope;
     lis_opencl_current_scope = scope;
     return scope;

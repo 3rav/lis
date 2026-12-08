@@ -908,3 +908,7 @@ certified single-precision corrections where supported. No mandatory
 external dependencies are introduced. The original FP64 optimized backend
 remains the default. FP32 uses an independent context/state and CPU FP64
 residual certification, falling back atomically on failure.
+
+Explicit `LIS_OPENCL_PRECISION=auto` prefers compatible FP64, otherwise
+certified mixed precision (also selected for explicit serial multi-device
+lists). No compatible device or rejected certification means CPU fallback.

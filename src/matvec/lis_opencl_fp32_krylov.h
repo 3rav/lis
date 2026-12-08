@@ -296,16 +296,6 @@ done:
     return ok;
 }
 
-/* Explicit modes; invalid and not-yet-defined auto fail closed to CPU.
- * Default retains the original FP64 behavior. */
-static inline int lis_opencl_precision_mode(const char *v)
-{
-    if(!v || !strcmp(v,"fp64")) return 0;
-    if(!strcmp(v,"fp32")) return 1;
-    if(!strcmp(v,"mixed")) return 2;
-    return -1;
-}
-
 static inline int lis_opencl_fp32_host_residual(int n,const int *ptr,const int *idx,
     const double *val,const double *b,const double *x,double *r,double *norm)
 {

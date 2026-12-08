@@ -328,3 +328,12 @@ static lis_opencl_device lis_opencl_select_gpu(const lis_cl_api *cl)
     return lis_opencl_select_gpu_ordinal(cl,-2);
 }
 
+/* Capability-only auto policy; no speed or conditioning prediction.
+ * The explicitly selected multi-device path requires typed FP32 slices.
+ * Ordinals are interpreted in the selected precision's compatible list. */
+static inline int lis_opencl_auto_precision(const lis_cl_api *cl,int multi)
+{
+    if(!multi && lis_opencl_select_gpu(cl).device)return 0;
+    if(lis_opencl_select_gpu_precision(cl,-2,1).device)return 2;
+    return -1;
+}

@@ -53,6 +53,12 @@ jobs:
           /tmp/krylov --require-resident
           LIS_OPENCL_DEVICE=999999 /tmp/krylov
           LIS_OPENCL=0 /tmp/krylov
+          LIS_OPENCL_PRECISION=auto /tmp/krylov --require-resident > /tmp/auto.log 2>&1 || { cat /tmp/auto.log; exit 1; }
+          cat /tmp/auto.log
+          test "$(grep -c 'auto precision=fp64' /tmp/auto.log)" = 8
+          LIS_OPENCL_PRECISION=auto LIS_OPENCL_DEVICE=999999 /tmp/krylov > /tmp/auto-missing.log 2>&1 || { cat /tmp/auto-missing.log; exit 1; }
+          test "$(grep -c 'auto precision=cpu' /tmp/auto-missing.log)" = 8
+          if grep -q 'resident .* certified' /tmp/auto-missing.log; then exit 1; fi
           for precision in fp32 mixed; do
             LIS_OPENCL_PRECISION=$precision /tmp/krylov --require-resident > /tmp/$precision.log 2>&1 || { cat /tmp/$precision.log; exit 1; }
             cat /tmp/$precision.log
@@ -74,6 +80,10 @@ jobs:
             POCL_DEVICES='pthread pthread' LIS_OPENCL_PRECISION=mixed LIS_OPENCL_DEVICES=0,1 /tmp/krylov --require-resident > /tmp/multi-native.log 2>&1 || { cat /tmp/multi-native.log; exit 1; }
             cat /tmp/multi-native.log
             grep 'FP32 multi-device CSR SpMV completed' /tmp/multi-native.log
+            POCL_DEVICES='pthread pthread' LIS_OPENCL_PRECISION=auto LIS_OPENCL_DEVICES=0,1 /tmp/krylov --require-resident > /tmp/auto-multi.log 2>&1 || { cat /tmp/auto-multi.log; exit 1; }
+            cat /tmp/auto-multi.log
+            test "$(grep -c 'auto precision=mixed' /tmp/auto-multi.log)" = 8
+            grep 'FP32 multi-device CSR SpMV completed' /tmp/auto-multi.log
           else
             grep 'SKIP: second compatible FP32 device absent' /tmp/multi-probe.log
           fi
@@ -94,7 +104,7 @@ jobs:
       - name: Require collective resident FP32 and mixed certification
         run: |
           export OMP_NUM_THREADS=1 POCL_MAX_PTHREAD_COUNT=2 LIS_OPENCL=1 LIS_OPENCL_MPI_CG=1 LIS_OPENCL_MPI_BICGSTAB=1 LIS_OPENCL_MPI_GMRES=1 LIS_OPENCL_DEVICE=0 LIS_OPENCL_VERBOSE=1
-          for precision in fp32 mixed; do
+          for precision in fp32 mixed auto; do
             export LIS_OPENCL_PRECISION=$precision
             timeout 90s mpirun -n 2 /tmp/fp32-mpi --cg > /tmp/mpi-cg.log 2>&1 || { cat /tmp/mpi-cg.log; exit 1; }
             cat /tmp/mpi-cg.log
