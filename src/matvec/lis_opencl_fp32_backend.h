@@ -66,7 +66,7 @@ typedef struct {
     int disabled, cache_allowed, cache_accepted;
     lis_fp32_work_pool work;
     int work_cursor;
-    size_t work_allocations,work_reuses;
+    size_t work_allocations,work_reuses,ilu_cooperative_launches,ilu_batched_levels;
     int api_version, c_version, fp32;
     size_t matrix_uploads, spmv_scalar_calls;
 } lis_opencl_state;
@@ -255,7 +255,7 @@ static inline cl_program lis_fp32_offline_program(lis_opencl_state *s,const char
 {
     static const struct {const char *name;cl_uint args;} required[]={
         {"csr_spmv",6},{"csr_spmv_group32",7},{"lis_fused32",8},{"lis_vec_update",5},
-        {"lis_vec_reduce",6},{"lis_jacobi",4},{"lis_ilu_level32",7},{"lis_ilu_map32",6},
+        {"lis_vec_reduce",6},{"lis_jacobi",4},{"lis_ilu_level32",8},{"lis_ilu_batch32",11},{"lis_ilu_map32",6},
         {"lis_amg_smooth32",7},{"lis_amg_block32",11},{"lis_halo_gather32",4},{"lis_halo_scatter32",4}
     };
     FILE *f=NULL;unsigned char *data=NULL;long length;cl_uint bits=0,args;

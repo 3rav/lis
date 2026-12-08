@@ -18,8 +18,8 @@ static inline cl_mem lis_fp32_upload_double(lis_opencl_state *s,int n,const doub
     free(a);return m;
 }
 typedef struct {
-    cl_mem ptr,idx,val,order;
-    int *offset,levels;
+    cl_mem ptr,idx,val,order,device_offset;
+    int *offset,levels,nnz;
 } lis_fp32_tri;
 typedef struct {
     int n;
@@ -27,7 +27,8 @@ typedef struct {
     const float *packed[2]; const double *diagonal,*row_scale,*col_scale;
     const int *perm,*colperm;
     lis_fp32_tri tri[2]; cl_mem diag,in_map,out_map,in_scale,out_scale,work;
-    cl_kernel level,map;
+    cl_kernel level,map,batch;
+    size_t batch_local;
 } lis_opencl_fp32_ilu;
 static inline void lis_fp32_ilu_drop(void *ctx,lis_opencl_fp32_state *owner)
 {
@@ -40,6 +41,7 @@ static inline void lis_fp32_ilu_drop(void *ctx,lis_opencl_fp32_state *owner)
         if(t->idx) s->cl.clReleaseMemObject(t->idx);
         if(t->val) s->cl.clReleaseMemObject(t->val);
         if(t->order) s->cl.clReleaseMemObject(t->order);
+        if(t->device_offset)s->cl.clReleaseMemObject(t->device_offset);
         free(t->offset);memset(t,0,sizeof(*t));
     }
     if(p->diag) s->cl.clReleaseMemObject(p->diag);
@@ -50,8 +52,10 @@ static inline void lis_fp32_ilu_drop(void *ctx,lis_opencl_fp32_state *owner)
     if(p->work) s->cl.clReleaseMemObject(p->work);
     if(p->level) s->cl.clReleaseKernel(p->level);
     if(p->map) s->cl.clReleaseKernel(p->map);
+    if(p->batch)s->cl.clReleaseKernel(p->batch);
+    if(lis_opencl_verbose() && s->ilu_cooperative_launches)fprintf(stderr,"LIS OpenCL: FP32 ILU cooperative launches=%zu levels=%zu\n",s->ilu_cooperative_launches,s->ilu_batched_levels);
     p->diag=p->in_map=p->out_map=p->in_scale=p->out_scale=p->work=NULL;
-    p->level=p->map=NULL;
+    p->level=p->map=p->batch=NULL;p->batch_local=0;
 }
 static inline int lis_fp32_tri_setup(lis_opencl_state *s,lis_fp32_tri *t,int n,
     const int *count,int *const *index,double *const *value,const float *packed,int upper)
@@ -82,7 +86,7 @@ static inline int lis_fp32_tri_setup(lis_opencl_state *s,lis_fp32_tri *t,int n,
         if(maxlevel<level[i]) maxlevel=level[i];
         ++next[level[i]];
     }
-    t->levels=maxlevel+1;
+    t->levels=maxlevel+1;t->nnz=nnz;
     t->offset=malloc(((size_t)t->levels+1)*sizeof(int));if(!t->offset) goto done;
     t->offset[0]=0;
     for(i=0;i<t->levels;++i){t->offset[i+1]=t->offset[i]+next[i];next[i]=t->offset[i];}
@@ -92,6 +96,35 @@ static inline int lis_fp32_tri_setup(lis_opencl_state *s,lis_fp32_tri *t,int n,
     ok=t->ptr && t->idx && t->val && t->order;
 done:
     free(ptr);free(idx);free(level);free(order);free(next);free(val);return ok;
+}
+/* Capability-gated exact dependency batching. No cross-workgroup barrier. */
+static inline void lis_fp32_ilu_batch_prepare(lis_opencl_state *s,lis_opencl_fp32_ilu *p)
+{
+    const char *policy=getenv("LIS_OPENCL_FP32_ILU");
+    size_t max=0,bytes,*dimsizes=NULL;cl_uint dims=0;cl_ulong local=0,used=0;cl_int err;int i;
+    if(policy && strcmp(policy,"auto") && strcmp(policy,"coop"))return;
+    if((!policy || !strcmp(policy,"auto")) &&
+       p->tri[0].nnz/(size_t)p->n+p->tri[1].nnz/(size_t)p->n<4)return;
+    p->batch=s->cl.clCreateKernel(s->program,"lis_ilu_batch32",&err);
+    if(err!=CL_SUCCESS || !p->batch)return;
+    if(s->cl.clGetKernelWorkGroupInfo(p->batch,s->device,CL_KERNEL_WORK_GROUP_SIZE,sizeof(max),&max,NULL)!=CL_SUCCESS ||
+       s->cl.clGetDeviceInfo(s->device,CL_DEVICE_MAX_WORK_ITEM_DIMENSIONS,sizeof(dims),&dims,NULL)!=CL_SUCCESS ||
+       !dims || !lis_opencl_size_mul(dims,sizeof(size_t),&bytes) || !(dimsizes=malloc(bytes)))return;
+    err=s->cl.clGetDeviceInfo(s->device,CL_DEVICE_MAX_WORK_ITEM_SIZES,bytes,dimsizes,NULL);
+    if(err==CL_SUCCESS && dimsizes[0]<max)max=dimsizes[0];
+    free(dimsizes);
+    if(err!=CL_SUCCESS ||
+       s->cl.clGetDeviceInfo(s->device,CL_DEVICE_LOCAL_MEM_SIZE,sizeof(local),&local,NULL)!=CL_SUCCESS ||
+       s->cl.clGetKernelWorkGroupInfo(p->batch,s->device,CL_KERNEL_LOCAL_MEM_SIZE,sizeof(used),&used,NULL)!=CL_SUCCESS || used>=local)return;
+    if((local-used)/sizeof(float)<max)max=(size_t)((local-used)/sizeof(float));
+    if(max<2)return;
+    for(i=0;i<2;++i){
+        lis_fp32_tri *t=&p->tri[i];
+        if(!lis_opencl_size_mul((uintmax_t)t->levels+1,sizeof(int),&bytes))return;
+        t->device_offset=lis_fp32_buffer(s,bytes,t->offset);
+        if(!t->device_offset)return;
+    }
+    p->batch_local=2;while(p->batch_local<128 && p->batch_local<=max/2)p->batch_local*=2;
 }
 static inline int lis_fp32_ilu_setup(void *ctx,lis_opencl_fp32_state *owner)
 {
@@ -106,6 +139,7 @@ static inline int lis_fp32_ilu_setup(void *ctx,lis_opencl_fp32_state *owner)
     p->diag=lis_fp32_upload_double(s,p->n,p->diagonal);
     p->level=s->cl.clCreateKernel(s->program,"lis_ilu_level32",&err);
     if(!p->diag || err!=CL_SUCCESS || !p->level) goto done;
+    lis_fp32_ilu_batch_prepare(s,p);
     if(p->perm) {
         map=malloc(ni);seen=calloc(p->n,sizeof(int));scale=malloc(nd);
         if(!map || !seen || !scale) goto done;
@@ -149,8 +183,22 @@ static inline int lis_fp32_ilu_apply(void *ctx,lis_opencl_fp32_state *owner,int 
         if(!LIS_FP32_ARG(s,k,1,upper) || !LIS_FP32_ARG(s,k,2,t->order) || !LIS_FP32_ARG(s,k,3,t->ptr) ||
            !LIS_FP32_ARG(s,k,4,t->idx) || !LIS_FP32_ARG(s,k,5,t->val) || !LIS_FP32_ARG(s,k,6,p->diag) ||
            !LIS_FP32_ARG(s,k,7,x)) return 0;
-        for(l=0;l<t->levels;++l) {
-            first=t->offset[l];global=(size_t)(t->offset[l+1]-first);
+        for(l=0;l<t->levels;) {
+            size_t local=p->batch_local;
+            if(local && p->batch && t->device_offset){
+                int end=l;
+                while(end<t->levels && end-l<64 && (size_t)(t->offset[end+1]-t->offset[end])<=local)++end;
+                if(end>l){
+                    cl_int begin=l,last=end;cl_kernel q=p->batch;
+                    if(!LIS_FP32_ARG(s,q,0,begin) || !LIS_FP32_ARG(s,q,1,last) || !LIS_FP32_ARG(s,q,2,upper) ||
+                       !LIS_FP32_ARG(s,q,3,t->order) || !LIS_FP32_ARG(s,q,4,t->ptr) || !LIS_FP32_ARG(s,q,5,t->idx) ||
+                       !LIS_FP32_ARG(s,q,6,t->val) || !LIS_FP32_ARG(s,q,7,p->diag) || !LIS_FP32_ARG(s,q,8,x) ||
+                       !LIS_FP32_ARG(s,q,9,t->device_offset) || s->cl.clSetKernelArg(q,10,local*sizeof(float),NULL)!=CL_SUCCESS ||
+                       s->cl.clEnqueueNDRangeKernel(s->queue,q,1,NULL,&local,&local,0,NULL,NULL)!=CL_SUCCESS)return 0;
+                    ++s->ilu_cooperative_launches;s->ilu_batched_levels+=(size_t)(end-l);l=end;continue;
+                }
+            }
+            first=t->offset[l];global=(size_t)(t->offset[l+1]-first);++l;
             if(global && (!LIS_FP32_ARG(s,k,0,first) ||
                s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&global,NULL,0,NULL,NULL)!=CL_SUCCESS)) return 0;
         }

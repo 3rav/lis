@@ -223,3 +223,15 @@ on every acquisition; no vector contents or factors are trusted across
 solves. Host residual norms use scaled sum of squares in FP64, avoiding
 per-row hypot calls without changing the original operator or tolerance.
 Extreme norms and repeated native solves are checked in CI.
+
+## Cooperative triangular FP32 solves
+
+`LIS_OPENCL_FP32_ILU=coop` enables a portable single-workgroup kernel for
+up to 64 consecutive exact dependency levels that fit the local width.
+Lanes cooperate on row dot products; a local/global fence separates
+levels. Larger levels keep the original scalar kernel. Default `auto`
+tries batching for factors with combined average row length at least four;
+`scalar` disables it. The original FP64 certificate is unchanged. The
+optional offline kernel signature check includes the new kernel and fixes
+the existing scalar triangular signature (8 arguments). CI forces actual
+cooperative launches and native ILU/ILUT/ILUTP certification.
