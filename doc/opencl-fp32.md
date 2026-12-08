@@ -23,3 +23,13 @@ No external numerical library, SDK or direct OpenCL linkage is required.
 The hosted CI runtime is for tests only. A simulated missing-FP64 device
 query verifies selection logic; actual single-precision-only hardware
 qualification remains outstanding.
+
+## Device-resident FP32 vector operations
+
+COPY, SCALE, AXPY, DOT, NRM2 and identity/Jacobi use native float kernels.
+Reduction partials and local scratch occupy four bytes per scalar. Every
+reduction pass executes on the device; only the final scalar is promoted
+to host double for control. Stable hypot avoids squaring large or tiny
+values. Nonfinite reduction results and out-of-range scalar conversions
+are rejected without publishing a host result. An enclosing trial must
+abandon its device vectors on failure. The public solver remains FP64.

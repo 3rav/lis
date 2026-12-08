@@ -409,6 +409,17 @@ static inline int lis_opencl_reduction_init(lis_opencl_state *s)
     if (err == CL_SUCCESS && items[0] < maximum) maximum = items[0];
     free(items);
     if (err != CL_SUCCESS || !maximum) return 0;
+    if(s->fp32) {
+        cl_ulong device_bytes=0,kernel_bytes=0;
+        if(s->cl.clGetDeviceInfo(s->device,CL_DEVICE_LOCAL_MEM_SIZE,
+              sizeof(device_bytes),&device_bytes,NULL)!=CL_SUCCESS ||
+           s->cl.clGetKernelWorkGroupInfo(s->vec_reduce,s->device,CL_KERNEL_LOCAL_MEM_SIZE,
+              sizeof(kernel_bytes),&kernel_bytes,NULL)!=CL_SUCCESS ||
+           kernel_bytes>=device_bytes) return 0;
+        device_bytes=(device_bytes-kernel_bytes)/sizeof(cl_float);
+        if(device_bytes<maximum) maximum=(size_t)device_bytes;
+        if(!maximum) return 0;
+    }
     while (local < 128 && local <= maximum / 2) local *= 2;
     s->reduction_local = local;
     return 1;
@@ -419,8 +430,7 @@ static inline int lis_opencl_reduction_reserve(lis_opencl_state *s, size_t group
     cl_mem a, b;
     cl_int err;
     size_t bytes;
-    if (groups > (size_t)-1 / sizeof(cl_double)) return 0;
-    bytes = groups * sizeof(cl_double);
+    if (!lis_opencl_size_mul(groups,s->fp32?sizeof(cl_float):sizeof(cl_double),&bytes)) return 0;
     if (s->reduction_bytes >= bytes) return 1;
     a = s->cl.clCreateBuffer(s->context, CL_MEM_READ_WRITE, bytes, NULL, &err);
     if (err != CL_SUCCESS || !a) {

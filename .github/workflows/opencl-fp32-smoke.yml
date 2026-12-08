@@ -23,7 +23,7 @@ jobs:
           cc -std=c11 -O2 -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_fp32.c -ldl -lm -o /tmp/fp32
           if readelf -d /tmp/fp32 | grep -i 'NEEDED.*OpenCL'; then exit 1; fi
           LIS_OPENCL_DEVICE=999999 /tmp/fp32 --require-unavailable
-      - name: Native binary32 kernels on software runtime (CI only)
+      - name: Native binary32 SpMV and vector kernels on software runtime (CI only)
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ocl-icd-libopencl1 pocl-opencl-icd

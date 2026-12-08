@@ -20,6 +20,73 @@ static cl_int CL_API_CALL single_only_info(cl_device_id dev,cl_device_info key,
     return real_info(dev,key,size,value,written);
 }
 
+
+/* Odd vector length forces multiple reduction passes for every legal
+ * workgroup width. Compare against independent double host references. */
+static int test_fp32_vectors(lis_opencl_fp32_state *f)
+{
+    enum { N=1031 };
+    float x[N],y[N],d[N],out[N];
+    lis_opencl_state *s=&f->inner;
+    cl_mem a=NULL,b=NULL,c=NULL;
+    cl_int err;
+    double dot=0,norm=0,result=0,expected;
+    size_t bytes=sizeof(x);
+    int i,rc=0;
+    for(i=0;i<N;++i) {
+        x[i]=(float)((i%17)-8)*0.25f;
+        d[i]=(i%2)?0.5f:2.0f;
+        y[i]=0;
+    }
+    a=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,bytes,x,&err);
+    CHECK(err==CL_SUCCESS && a);
+    b=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,bytes,y,&err);
+    CHECK(err==CL_SUCCESS && b);
+    c=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,bytes,d,&err);
+    CHECK(err==CL_SUCCESS && c);
+    CHECK(lis_opencl_fp32_copy(f,N,a,b));
+    CHECK(lis_opencl_fp32_scale(f,N,2,b));
+    CHECK(lis_opencl_fp32_axpy(f,N,-0.5,a,b));
+    for(i=0;i<N;++i) {
+        expected=1.5*(double)x[i];
+        dot+=(double)x[i]*expected;
+        norm=hypot(norm,expected);
+    }
+    CHECK(lis_opencl_fp32_dot(f,N,a,b,&result) && fabs(result-dot)<=1e-5*fabs(dot));
+    CHECK(lis_opencl_fp32_nrm2(f,N,b,&result) && fabs(result-norm)<=1e-5*norm);
+    CHECK(s->reduction_local>0 && s->reduction_bytes==
+          ((N+2*s->reduction_local-1)/(2*s->reduction_local))*sizeof(float));
+    CHECK(lis_opencl_fp32_apply_diag(f,N,c,b,b));
+    CHECK(s->cl.clEnqueueReadBuffer(s->queue,b,CL_TRUE,0,bytes,out,0,NULL,NULL)==CL_SUCCESS);
+    for(i=0;i<N;++i) CHECK(out[i]==1.5f*x[i]*d[i]);
+    CHECK(lis_opencl_fp32_apply_diag(f,N,NULL,a,b));
+    CHECK(s->cl.clEnqueueReadBuffer(s->queue,b,CL_TRUE,0,bytes,out,0,NULL,NULL)==CL_SUCCESS);
+    for(i=0;i<N;++i) CHECK(out[i]==x[i]);
+    CHECK(!lis_opencl_fp32_scale(f,N,DBL_MAX,b));
+    CHECK(!lis_opencl_fp32_axpy(f,N,DBL_MIN,a,b));
+    CHECK(lis_opencl_fp32_dot(f,0,NULL,NULL,&result) && result==0);
+    CHECK(lis_opencl_fp32_nrm2(f,0,NULL,&result) && result==0);
+    CHECK(!lis_opencl_fp32_dot(f,-1,a,b,&result));
+    /* Stable hypot: neither overflow nor underflow from squaring. */
+    for(i=0;i<N;++i) x[i]=1e30f;
+    CHECK(s->cl.clEnqueueWriteBuffer(s->queue,a,CL_TRUE,0,bytes,x,0,NULL,NULL)==CL_SUCCESS);
+    expected=sqrt((double)N)*(double)x[0];
+    CHECK(lis_opencl_fp32_nrm2(f,N,a,&result) && fabs(result-expected)<=1e-5*expected);
+    result=123;
+    CHECK(!lis_opencl_fp32_dot(f,N,a,a,&result) && result==123);
+    for(i=0;i<N;++i) x[i]=1e-30f;
+    CHECK(s->cl.clEnqueueWriteBuffer(s->queue,a,CL_TRUE,0,bytes,x,0,NULL,NULL)==CL_SUCCESS);
+    expected=sqrt((double)N)*(double)x[0];
+    CHECK(lis_opencl_fp32_nrm2(f,N,a,&result) && fabs(result-expected)<=1e-5*expected);
+    puts("PASS: native FP32 COPY SCALE AXPY DOT NRM2 Jacobi; multipass reductions and extreme norms");
+done:
+    if(s->queue) s->cl.clFinish(s->queue);
+    if(a) s->cl.clReleaseMemObject(a);
+    if(b) s->cl.clReleaseMemObject(b);
+    if(c) s->cl.clReleaseMemObject(c);
+    return !rc;
+}
+
 int main(int argc,char **argv)
 {
     lis_opencl_fp32_state f={0};
@@ -67,6 +134,7 @@ int main(int argc,char **argv)
     CHECK(!lis_opencl_select_gpu(&probe).device && double_queries>0);
     probe.clGetDeviceInfo=real_info;
     puts("PASS: FP32 selects a device even when FP64 is reported unavailable (injected query)");
+    CHECK(test_fp32_vectors(&f));
     /* Output overflow must reject the entire result, not publish partial rows. */
     val[0]=FLT_MAX; x[0]=2;
     CHECK(!lis_opencl_fp32_spmv_cached(&f,4,5,ptr,idx,val,x,y));

@@ -15,6 +15,44 @@ static const char lis_opencl_fp32_source[] =
     "  for (int j = ptr[row]; j < ptr[row+1]; ++j)\n"
     "    sum += val[j] * x[idx[j]];\n"
     "  y[row] = sum;\n"
+    "}\n"
+    "/* Native LIS FP32 BLAS primitives. All operands remain on the device. */\n"
+    "__kernel void lis_vec_update(const int n, const int mode, const float a,\n"
+    "                             __global const float *x, __global float *y) {\n"
+    "    size_t i = get_global_id(0);\n"
+    "    if (i >= (size_t)n) return;\n"
+    "    if (mode == 0) y[i] = x[i];\n"
+    "    else if (mode == 1) y[i] = a * y[i];\n"
+    "    else y[i] += a * x[i];\n"
+    "}\n"
+    "/* mode 0: dot products; 1: norm inputs; 2: sum partials; 3: norm partials.\n"
+    " * hypot avoids overflow/underflow from squaring large or tiny values.\n"
+    " */\n"
+    "__kernel void lis_vec_reduce(const int n, const int mode,\n"
+    "                             __global const float *x,\n"
+    "                             __global const float *y,\n"
+    "                             __global float *out, __local float *tmp) {\n"
+    "    size_t lid = get_local_id(0), width = get_local_size(0);\n"
+    "    size_t i = get_group_id(0) * (2 * width) + lid;\n"
+    "    float a = 0.0f, b = 0.0f;\n"
+    "    if (i < (size_t)n) a = mode == 0 ? x[i]*y[i] : x[i];\n"
+    "    i += width;\n"
+    "    if (i < (size_t)n) b = mode == 0 ? x[i]*y[i] : x[i];\n"
+    "    int norm = (mode & 1);\n"
+    "    tmp[lid] = norm ? hypot(a,b) : a+b;\n"
+    "    barrier(CLK_LOCAL_MEM_FENCE);\n"
+    "    for (size_t step = width/2; step > 0; step /= 2) {\n"
+    "        if (lid < step)\n"
+    "            tmp[lid] = norm ? hypot(tmp[lid],tmp[lid+step])\n"
+    "                            : tmp[lid]+tmp[lid+step];\n"
+    "        barrier(CLK_LOCAL_MEM_FENCE);\n"
+    "    }\n"
+    "    if (lid == 0) out[get_group_id(0)] = tmp[0];\n"
+    "}\n"
+    "__kernel void lis_jacobi(const int n, __global const float *d,\n"
+    "                         __global const float *r, __global float *z) {\n"
+    "    size_t i = get_global_id(0);\n"
+    "    if (i < (size_t)n) z[i] = d[i] * r[i];\n"
     "}\n";
 
 typedef struct { lis_opencl_state inner; } lis_opencl_fp32_state;
@@ -80,5 +118,121 @@ fail:
     lis_opencl_fp32_destroy(owner);
     s->disabled=1;
     return 0;
+}
+
+/* FP32 device vectors: caller owns buffers in this context, each containing
+ * at least n floats. Updates are enqueued, not certified. A rejected
+ * operation invalidates the enclosing trial; no host iterate is published. */
+static inline int lis_opencl_fp32_init(lis_opencl_fp32_state *owner)
+{
+    return owner && lis_opencl_state_init_precision(&owner->inner,1,lis_opencl_fp32_source);
+}
+
+static inline int lis_opencl_fp32_update(lis_opencl_fp32_state *owner,int n,int mode,
+    double alpha,cl_mem x,cl_mem y)
+{
+    lis_opencl_state *s;
+    cl_int err,rows=n,op=mode;
+    float a=0;
+    size_t global;
+    if(!owner || owner->inner.disabled || n<0 || mode<0 || mode>2) return 0;
+    if(!n) return 1;
+    if(!x || !y || !lis_opencl_fp32_convert(&alpha,&a,1) || !lis_opencl_fp32_init(owner)) return 0;
+    s=&owner->inner;
+    if(!s->vec_update) {
+        s->vec_update=s->cl.clCreateKernel(s->program,"lis_vec_update",&err);
+        if(err!=CL_SUCCESS || !s->vec_update) return 0;
+    }
+    global=(size_t)n;
+    return s->cl.clSetKernelArg(s->vec_update,0,sizeof(rows),&rows)==CL_SUCCESS &&
+           s->cl.clSetKernelArg(s->vec_update,1,sizeof(op),&op)==CL_SUCCESS &&
+           s->cl.clSetKernelArg(s->vec_update,2,sizeof(a),&a)==CL_SUCCESS &&
+           s->cl.clSetKernelArg(s->vec_update,3,sizeof(x),&x)==CL_SUCCESS &&
+           s->cl.clSetKernelArg(s->vec_update,4,sizeof(y),&y)==CL_SUCCESS &&
+           s->cl.clEnqueueNDRangeKernel(s->queue,s->vec_update,1,NULL,&global,NULL,0,NULL,NULL)==CL_SUCCESS;
+}
+
+static inline int lis_opencl_fp32_copy(lis_opencl_fp32_state *s,int n,cl_mem x,cl_mem y)
+{ return lis_opencl_fp32_update(s,n,0,0,x,y); }
+
+static inline int lis_opencl_fp32_scale(lis_opencl_fp32_state *s,int n,double a,cl_mem y)
+{ return lis_opencl_fp32_update(s,n,1,a,y,y); }
+
+static inline int lis_opencl_fp32_axpy(lis_opencl_fp32_state *s,int n,double a,cl_mem x,cl_mem y)
+{ return lis_opencl_fp32_update(s,n,2,a,x,y); }
+
+static inline int lis_opencl_fp32_reduce(lis_opencl_fp32_state *owner,int n,int norm,
+    cl_mem x,cl_mem y,double *result)
+{
+    lis_opencl_state *s;
+    cl_int count,mode;
+    cl_float scalar;
+    cl_mem inx=x,iny=y,out;
+    size_t local,groups,global,block;
+    int slot=0;
+    if(!owner || owner->inner.disabled || n<0 || !result || (norm!=0 && norm!=1)) return 0;
+    if(!n) { *result=0; return 1; }
+    if(!x || !y || !lis_opencl_fp32_init(owner)) return 0;
+    s=&owner->inner;
+    if(!lis_opencl_reduction_init(s)) return 0;
+    local=s->reduction_local;
+    block=2*local;
+    groups=((size_t)n+block-1)/block;
+    if(!lis_opencl_reduction_reserve(s,groups)) return 0;
+    count=(cl_int)n;
+    mode=(cl_int)norm;
+    for(;;) {
+        out=s->reduction[slot];
+        global=groups*local;
+        if(s->cl.clSetKernelArg(s->vec_reduce,0,sizeof(count),&count)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(s->vec_reduce,1,sizeof(mode),&mode)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(s->vec_reduce,2,sizeof(inx),&inx)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(s->vec_reduce,3,sizeof(iny),&iny)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(s->vec_reduce,4,sizeof(out),&out)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(s->vec_reduce,5,local*sizeof(cl_float),NULL)!=CL_SUCCESS ||
+           s->cl.clEnqueueNDRangeKernel(s->queue,s->vec_reduce,1,NULL,&global,&local,0,NULL,NULL)!=CL_SUCCESS)
+            return 0;
+        if(groups==1) break;
+        count=(cl_int)groups;
+        groups=(groups+block-1)/block;
+        inx=iny=out;
+        mode=(cl_int)(norm?3:2);
+        slot=1-slot;
+    }
+    /* Every pass is FP32, only the final scalar is transferred.
+     * Promotion is for host control, not a higher-precision reduction. */
+    if(s->cl.clEnqueueReadBuffer(s->queue,out,CL_TRUE,0,sizeof(scalar),&scalar,0,NULL,NULL)!=CL_SUCCESS ||
+       !isfinite(scalar)) return 0;
+    *result=(double)scalar;
+    return 1;
+}
+
+static inline int lis_opencl_fp32_dot(lis_opencl_fp32_state *s,int n,cl_mem x,cl_mem y,double *r)
+{ return lis_opencl_fp32_reduce(s,n,0,x,y,r); }
+
+static inline int lis_opencl_fp32_nrm2(lis_opencl_fp32_state *s,int n,cl_mem x,double *r)
+{ return lis_opencl_fp32_reduce(s,n,1,x,x,r); }
+
+static inline int lis_opencl_fp32_apply_diag(lis_opencl_fp32_state *owner,int n,
+    cl_mem d,cl_mem r,cl_mem z)
+{
+    lis_opencl_state *s;
+    cl_int rows=n,err;
+    size_t global;
+    if(!owner || owner->inner.disabled || n<0) return 0;
+    if(!n) return 1;
+    if(!d) return lis_opencl_fp32_copy(owner,n,r,z);
+    if(!r || !z || !lis_opencl_fp32_init(owner)) return 0;
+    s=&owner->inner;
+    if(!s->jacobi) {
+        s->jacobi=s->cl.clCreateKernel(s->program,"lis_jacobi",&err);
+        if(err!=CL_SUCCESS || !s->jacobi) return 0;
+    }
+    global=(size_t)n;
+    return s->cl.clSetKernelArg(s->jacobi,0,sizeof(rows),&rows)==CL_SUCCESS &&
+           s->cl.clSetKernelArg(s->jacobi,1,sizeof(d),&d)==CL_SUCCESS &&
+           s->cl.clSetKernelArg(s->jacobi,2,sizeof(r),&r)==CL_SUCCESS &&
+           s->cl.clSetKernelArg(s->jacobi,3,sizeof(z),&z)==CL_SUCCESS &&
+           s->cl.clEnqueueNDRangeKernel(s->queue,s->jacobi,1,NULL,&global,NULL,0,NULL,NULL)==CL_SUCCESS;
 }
 #endif
