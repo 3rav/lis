@@ -100,3 +100,7 @@ The active reviewed sequence is:
 4. Full FP32/mixed: `opencl-upstream-v2.1.27-fp32-reviewed`.
 
 The first three candidates passed their fork CI before the next stage was prepared. The official PR #301 remains independent and draft. Stage 4 reuses the full reference `1e779c68` FP32 modules, including the reduction-event optimization, and retains the reviewed FP64 host-staged SpMV completion checks and failure diagnostics. Both precision workflows must pass on this exact candidate. Tracked generated Autotools files still require synchronization before upstream review; regenerate with configure-opencl.sh. Physical qualification is outstanding for this revision.
+
+## Distribution qualification
+
+The separate `opencl-upstream-v2.1.27-dist-reviewed` candidate retains the numerically validated `6b78e965` backend. Its read-only OpenCL distribution workflow reports exact generated-file hashes, saves the regeneration patch, and checks whether tracked files already match. An independent job verifies the complete OpenCL source archive, builds it with its own configure script without an explicit autoreconf, checks absence of direct OpenCL linkage and requires resident execution in FP64, FP32 and mixed precision on the test-only software runtime. This is not a physical GPU performance qualification.
