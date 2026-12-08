@@ -32,7 +32,7 @@ static int test_irregular_csr(void)
         x[i]=(double)(i%31-15)/8.0;
         for(j=0;j<width;++j){
             rng=rng*UINT32_C(1664525)+UINT32_C(1013904223);
-            idx[nz]=(int)(rng%N);val[nz++]=(double)((rng>>20)%37-18)/16.0;
+            idx[nz]=(int)(rng%N);val[nz++]=(double)((int)((rng>>20)%37)-18)/16.0;
         }
     }
     ptr[N]=nz;
