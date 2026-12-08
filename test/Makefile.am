@@ -565,3 +565,5 @@ test_ilutp_tri_levels$(EXEEXT):
 	$(LINK) test_ilutp_tri_levels.$(OBJEXT) $(LDADD) $(LIBS)
 
 EXTRA_DIST += test_opencl_loader.c
+
+EXTRA_DIST += test_opencl_spmv.c test_opencl_spmv_native.c
