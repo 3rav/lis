@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-HEADER = ROOT / "src/matvec/lis_matvec_opencl.h"
+HEADER = ROOT / "src/matvec/lis_opencl_kernels.h"
 
 
 def extract(header):

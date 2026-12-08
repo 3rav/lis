@@ -828,6 +828,33 @@ it cannot borrow the parent scope. CI includes a test-only injection of
 this failure and policy-only UBSan tests. No production failure-injection
 knob is exposed.
 
+## Private implementation layout (upstream preparation)
+
+`src/matvec/lis_matvec_opencl.h` is the single private include entry point.
+The following implementation fragments are deliberately included in order
+in the same translation unit, not compiled as separate objects or exposed
+as public headers. This preserves static state ownership and inlining.
+
+| Fragment (`src/matvec/`) | Responsibility |
+| --- | --- |
+| `lis_opencl_kernels.h` | Exact embedded base/optional/subgroup OpenCL C |
+| `lis_opencl_device.h` | Runtime/device capabilities and host layout |
+| `lis_opencl_state.h` | Private state, factor layouts and profiling |
+| `lis_opencl_context.h` | Context/program lifetime, cache and buffer ownership |
+| `lis_opencl_spmv.h` | CSR geometry, dispatch and host-staged SpMV |
+| `lis_opencl_vector.h` | Vector operations and reductions |
+| `lis_opencl_krylov_ops.h` | Fused operations, measured tuning and time budgets |
+| `lis_opencl_ilu.h` | Triangular factors, dependency scheduling and application |
+| `lis_opencl_cg_bicgstab.h` | Resident CG/BiCGSTAB and CPU certification |
+| `lis_opencl_gmres.h` | Resident GMRES/FGMRES and CPU certification |
+
+The existing MFAMG, MPI, multi-device and loader headers keep their roles.
+`tools/build_opencl_spirv.py` extracts the same source from its new home.
+This mechanical split does not change kernel text, solver recurrence,
+public ABI, runtime policies or the default-disabled experimental status.
+Regenerate the Autotools build files before rebuilding an existing checkout
+(e.g. rerun `configure-opencl.sh` with the original configure options).
+
 ## Recorded hardware evidence (not a release qualification)
 
 - Revision `0f863ffc5506de236e43382bf310fbbd3e6e9447` passed strict
