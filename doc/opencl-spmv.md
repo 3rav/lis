@@ -31,3 +31,5 @@ contains only scalar FP64 CSR offload, not resident Krylov methods,
 mixed precision, preconditioners or multi-device support.
 
 The exact byte cache is intentionally conservative about in-place CSR changes. It adds host memory traffic on every SpMV. This baseline does not promise a speedup over CPU; cold-start and repeated-solve timings on physical GPUs are required before recommending it for performance.
+
+The regression suite also exercises a deterministic irregular 1021-row CSR, empty rows, dimension changes and exact CPU reference products. The four-thread OpenMP native test requires a reported OpenCL launch, not merely CPU fallback.

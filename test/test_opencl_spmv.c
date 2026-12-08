@@ -11,6 +11,64 @@ static cl_int CL_API_CALL failed_event_status(cl_event event,cl_event_info key,
     if(written) *written=sizeof(cl_int);
     return CL_SUCCESS;
 }
+/* Deterministic irregular CSR, exact-byte cache checks across two dimensions,
+ * and independent CPU accumulation. Values and products are binary fractions. */
+static int test_irregular_csr(void)
+{
+    enum { N=1021, M=257, MAX_NNZ=N*13 };
+    int *ptr=NULL,*idx=NULL,*p2=NULL,*i2=NULL;
+    double *val=NULL,*x=NULL,*y=NULL,*v2=NULL;
+    lis_opencl_state s={0};
+    uint32_t rng=UINT32_C(0x519c3f21);
+    int i,j,nz=0,nz2=0,pass,ok=0;
+    ptr=malloc((N+1)*sizeof(*ptr));idx=malloc(MAX_NNZ*sizeof(*idx));
+    val=malloc(MAX_NNZ*sizeof(*val));x=malloc(N*sizeof(*x));y=malloc(N*sizeof(*y));
+    p2=malloc((M+1)*sizeof(*p2));i2=malloc(M*sizeof(*i2));v2=malloc(M*sizeof(*v2));
+    if(!ptr||!idx||!val||!x||!y||!p2||!i2||!v2)goto done;
+    for(i=0;i<N;++i){
+        int width;
+        rng=rng*UINT32_C(1664525)+UINT32_C(1013904223);
+        width=(int)((rng>>16)%14);ptr[i]=nz;
+        x[i]=(double)(i%31-15)/8.0;
+        for(j=0;j<width;++j){
+            rng=rng*UINT32_C(1664525)+UINT32_C(1013904223);
+            idx[nz]=(int)(rng%N);val[nz++]=(double)((rng>>20)%37-18)/16.0;
+        }
+    }
+    ptr[N]=nz;
+    for(i=0;i<M;++i){p2[i]=nz2;i2[nz2]=i;v2[nz2++]=2.0;}
+    p2[M]=nz2;
+    for(pass=0;pass<4;++pass){
+        if(pass==1)x[0]+=1.0;
+        if(pass==2){idx[0]=(idx[0]+1)%N;val[0]+=0.5;}
+        if(pass==3){
+            if(!lis_opencl_csr_spmv_cached(&s,M,nz2,p2,i2,v2,x,y))goto done;
+            for(i=0;i<M;++i)if(y[i]!=2.0*x[i])goto done;
+        }
+        if(!lis_opencl_csr_spmv_cached(&s,N,nz,ptr,idx,val,x,y))goto done;
+        for(i=0;i<N;++i){
+            double want=0;
+            for(j=ptr[i];j<ptr[i+1];++j)want+=val[j]*x[idx[j]];
+            if(y[i]!=want)goto done;
+        }
+        if(s.matrix_uploads!=(size_t)(pass==0||pass==1?3:pass==2?5:11))goto done;
+    }
+    ok=1;
+done:
+    lis_opencl_state_destroy(&s);
+    free(ptr);free(idx);free(val);free(x);free(y);free(p2);free(i2);free(v2);
+    return ok;
+}
+
+static clReleaseEvent_t *real_release;
+static int release_calls;
+static cl_int CL_API_CALL failed_event_release(cl_event event)
+{
+    ++release_calls;
+    if(release_calls==1 && real_release(event)!=CL_SUCCESS)return CL_INVALID_EVENT;
+    return CL_INVALID_EVENT;
+}
+
 int main(int argc,char **argv)
 {
     lis_opencl_state s={0};
@@ -60,6 +118,16 @@ int main(int argc,char **argv)
       CHECK(!memcmp(before,y,sizeof(y)));
     }
     puts("PASS: failed kernel event rejects output, preserves counters and disables solve offload");
+    lis_opencl_state_destroy(&s);
+    CHECK(lis_opencl_csr_spmv_cached(&s,4,5,ptr,idx,val,x,y));
+    { double before[4];memcpy(before,y,sizeof(y));
+      real_release=s.cl.clReleaseEvent;release_calls=0;
+      s.cl.clReleaseEvent=failed_event_release;
+      CHECK(!lis_opencl_csr_spmv_cached(&s,4,5,ptr,idx,val,x,y));
+      CHECK(release_calls==1 && s.disabled && !memcmp(before,y,sizeof(y)));
+    }
+    CHECK(test_irregular_csr());
+    puts("PASS: irregular 1021-row CSR, dimension changes and event release failure");
 done:
     lis_opencl_state_destroy(&s);
     lis_opencl_cache_clear();

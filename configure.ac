@@ -43,8 +43,6 @@ AC_ARG_ENABLE(longdouble, AS_HELP_STRING([--enable-longdouble],[enable long doub
 AC_ARG_ENABLE(complex, AS_HELP_STRING([--enable-complex],[enable complex scalar support [[default=no]]]))
 AC_ARG_ENABLE(test, AS_HELP_STRING([--enable-test],[enable test programs [[default=yes]]]))
 AC_ARG_ENABLE([opencl], AS_HELP_STRING([--enable-opencl],[enable experimental OpenCL FP64 CSR backend [[default=no]]]), [], [enable_opencl=no])
-AS_IF([test "x$enable_opencl" = xyes && test "x$enable_mpi" = xyes],
-  [AC_MSG_ERROR([OpenCL scalar CSR backend does not support MPI builds])])
 
 # Opt-in allocation-failure injection for native C regression tests.
 AC_ARG_ENABLE([oom-tests],
