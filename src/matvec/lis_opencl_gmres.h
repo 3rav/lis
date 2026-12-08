@@ -3,7 +3,8 @@
  */
 /* Two CGS passes. All projections in a pass see the same w; the
  * Hessenberg coefficients accumulate both passes. Separate basis buffers
- * avoid a packed-basis allocation. Only two blocking coefficient reads. */
+ * avoid a packed-basis allocation. The opt-in device path retains both
+ * coefficient batches until a single blocking read after both passes. */
 enum { LIS_OPENCL_GMRES_LIMIT=128 };
 
 static inline int lis_opencl_cgs2(lis_opencl_state *s,int n,int count,
@@ -11,7 +12,9 @@ static inline int lis_opencl_cgs2(lis_opencl_state *s,int n,int count,
 {
     cl_int err,rows=n,groups32;
     size_t groups,global,local,finish_local,batches;
-    double coeff[LIS_OPENCL_GMRES_LIMIT],total[LIS_OPENCL_GMRES_LIMIT]={0};
+    double coeff[2*LIS_OPENCL_GMRES_LIMIT],total[LIS_OPENCL_GMRES_LIMIT]={0};
+    const char *device_policy=getenv("LIS_OPENCL_GMRES_DEVICE_CGS2");
+    int device=device_policy && !strcmp(device_policy,"1");
     int pass,i,j;
     if(s) s->optional_enqueued=0;
     if(!s || s->disabled || n<=0 || count<=0 || count>LIS_OPENCL_GMRES_LIMIT || !v || !w || !h || !norm) return 0;
@@ -36,9 +39,17 @@ static inline int lis_opencl_cgs2(lis_opencl_state *s,int n,int count,
     if(!s->cgs4_finish_local) s->cgs4_finish_local=lis_opencl_local_width(s,s->cgs4_finish,128,4*sizeof(cl_double));
     local=s->cgs4_dot_local; finish_local=s->cgs4_finish_local;
     if(!local || !finish_local) return 0;
+    if(device) {
+        if(!s->cgs4_finish_at) s->cgs4_finish_at=lis_opencl_optional_kernel(s,"lis_cgs4_finish_at",&err);
+        if(!s->cgs4_update_device) s->cgs4_update_device=lis_opencl_optional_kernel(s,"lis_cgs4_update_device",&err);
+        if(s->cgs4_finish_at && !s->cgs4_finish_at_local)
+            s->cgs4_finish_at_local=lis_opencl_local_width(s,s->cgs4_finish_at,128,4*sizeof(cl_double));
+        if(!s->cgs4_finish_at_local || !s->cgs4_update_device) device=0;
+        else finish_local=s->cgs4_finish_at_local;
+    }
     groups=((size_t)n+2*local-1)/(2*local); batches=((size_t)count+3)/4;
     if(groups>INT_MAX || groups>(size_t)-1/(4*batches) ||
-       !lis_opencl_reduction_reserve(s,4*batches*groups)) return 0;
+       !lis_opencl_reduction_reserve(s,4*batches*(device && groups<2?2:groups))) return 0;
     groups32=(cl_int)groups;
     for(pass=0;pass<2;++pass) {
         cl_kernel dot=s->cgs4_dot,finish=s->cgs4_finish,update=s->cgs4_update;
@@ -58,6 +69,31 @@ static inline int lis_opencl_cgs2(lis_opencl_state *s,int n,int count,
                lis_opencl_optional_enqueue(s,dot,&global,&local)!=CL_SUCCESS) return 0;
         }
         global=batches*finish_local;
+        if(device) {
+            cl_int offset=(cl_int)(pass*batches);
+            finish=s->cgs4_finish_at;
+            if(s->cl.clSetKernelArg(finish,0,sizeof(groups32),&groups32)!=CL_SUCCESS ||
+               s->cl.clSetKernelArg(finish,1,sizeof(offset),&offset)!=CL_SUCCESS ||
+               s->cl.clSetKernelArg(finish,2,sizeof(cl_mem),&s->reduction[0])!=CL_SUCCESS ||
+               s->cl.clSetKernelArg(finish,3,sizeof(cl_mem),&s->reduction[1])!=CL_SUCCESS ||
+               s->cl.clSetKernelArg(finish,4,4*finish_local*sizeof(cl_double),NULL)!=CL_SUCCESS ||
+               lis_opencl_optional_enqueue(s,finish,&global,&finish_local)!=CL_SUCCESS) return 0;
+            global=(size_t)n;update=s->cgs4_update_device;
+            for(i=0;i<count;i+=4) {
+                cl_int active=count-i<4?count-i:4,batch=offset+i/4;
+                if(s->cl.clSetKernelArg(update,0,sizeof(rows),&rows)!=CL_SUCCESS ||
+                   s->cl.clSetKernelArg(update,1,sizeof(active),&active)!=CL_SUCCESS ||
+                   s->cl.clSetKernelArg(update,2,sizeof(batch),&batch)!=CL_SUCCESS ||
+                   s->cl.clSetKernelArg(update,3,sizeof(cl_mem),&s->reduction[1])!=CL_SUCCESS ||
+                   s->cl.clSetKernelArg(update,4,sizeof(w),&w)!=CL_SUCCESS) return 0;
+                for(j=0;j<4;++j) {
+                    cl_mem b=v[i+(j<active?j:0)];
+                    if(s->cl.clSetKernelArg(update,(cl_uint)(5+j),sizeof(b),&b)!=CL_SUCCESS) return 0;
+                }
+                if(lis_opencl_optional_enqueue(s,update,&global,NULL)!=CL_SUCCESS) return 0;
+            }
+            continue;
+        }
         if(s->cl.clSetKernelArg(finish,0,sizeof(groups32),&groups32)!=CL_SUCCESS ||
            s->cl.clSetKernelArg(finish,1,sizeof(cl_mem),&s->reduction[0])!=CL_SUCCESS ||
            s->cl.clSetKernelArg(finish,2,sizeof(cl_mem),&s->reduction[1])!=CL_SUCCESS ||
@@ -83,9 +119,18 @@ static inline int lis_opencl_cgs2(lis_opencl_state *s,int n,int count,
             if(lis_opencl_optional_enqueue(s,update,&global,NULL)!=CL_SUCCESS) return 0;
         }
     }
+    if(device) {
+        if(s->cl.clEnqueueReadBuffer(s->queue,s->reduction[1],CL_TRUE,0,
+            8*batches*sizeof(cl_double),coeff,0,NULL,NULL)!=CL_SUCCESS) return 0;
+        for(i=0;i<count;++i) {
+            double first=coeff[i],second=coeff[4*batches+i];
+            total[i]=first+second;
+            if(!isfinite(first) || !isfinite(second) || !isfinite(total[i])) return 0;
+        }
+    }
     if(!lis_opencl_vec_nrm2(s,n,w,norm) || !isfinite(*norm)) return 0;
     memcpy(h,total,(size_t)count*sizeof(*h));
-    s->cgs2_reads+=2;
+    s->cgs2_reads+=device?1:2;
     return 1;
 }
 

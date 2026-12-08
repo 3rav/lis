@@ -86,6 +86,18 @@ jobs:
           test "$(grep -c 'resident FGMRES certified' /tmp/opencl-cg.log)" = 7
           test "$(grep -c 'ILU storage fp32' /tmp/opencl-cg.log)" = 3
           test "$(grep -c 'ILU storage fp16' /tmp/opencl-cg.log)" = 3
+      - name: Device-resident CGS2 coefficient updates and one read per orthogonalization
+        env:
+          LIS_OPENCL: "1"
+          LIS_OPENCL_CG: "1"
+          LIS_OPENCL_BICGSTAB: "1"
+          LIS_OPENCL_GMRES: "1"
+          LIS_OPENCL_GMRES_CGS2: "1"
+          LIS_OPENCL_GMRES_DEVICE_CGS2: "1"
+          OMP_NUM_THREADS: "1"
+        run: |
+          /tmp/opencl-csr
+          /tmp/opencl-cg --require-resident
       - name: Verify native CPU fallback after injected solve-scope allocation failure
         run: |
           export OMP_NUM_THREADS=1 LIS_OPENCL=1 LIS_OPENCL_CG=1 LIS_OPENCL_BICGSTAB=1 LIS_OPENCL_GMRES=1 LIS_OPENCL_TEST_SCOPE_FAIL=1 LIS_OPENCL_VERBOSE=1

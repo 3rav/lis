@@ -914,3 +914,7 @@ certified mixed precision (also selected for explicit serial multi-device
 lists). No compatible device or rejected certification means CPU fallback.
 
 Review scope and release gates: [OpenCL upstream review plan](doc/opencl-upstream-review.md).
+
+### Experimental device-resident CGS2 coefficients (FP64)
+
+With `LIS_OPENCL_GMRES_CGS2=1`, set `LIS_OPENCL_GMRES_DEVICE_CGS2=1` to keep both CGS passes' projection coefficients on the device until a single combined blocking read. The separate stable norm read and CPU Hessenberg update remain unchanged. The coefficient payload is unchanged; the number of blocking coefficient reads drops from two to one. The legacy path is the default and is used if the optional device kernels cannot be prepared. Failed enqueues or nonfinite coefficients reject the transactional trial; final FP64 residual certification remains mandatory. This option is experimental until hardware benchmarks confirm the benefit.

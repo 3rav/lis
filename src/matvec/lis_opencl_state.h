@@ -192,7 +192,8 @@ typedef struct {
     cl_mem reduction[2];
     size_t reduction_bytes, reduction_local;
     cl_kernel axpy_norm;
-    cl_kernel cgs4_dot,cgs4_finish,cgs4_update;
+    cl_kernel cgs4_dot,cgs4_finish,cgs4_update,cgs4_finish_at,cgs4_update_device;
+    size_t cgs4_finish_at_local;
     size_t cgs4_dot_local,cgs4_finish_local,cgs2_reads,gmres_update_launches,gmres_reused_norm_reads;
     size_t axpy_norm_local,axpy_norm_calls;
     cl_kernel dot_pair;

@@ -403,7 +403,12 @@ static int test_cgs2(lis_opencl_state *s)
             }
         }
     }
-    CHECK(s->cgs2_reads-before==24);
+    { const char *device=getenv("LIS_OPENCL_GMRES_DEVICE_CGS2");
+      CHECK(s->cgs2_reads-before==(device && !strcmp(device,"1")?12:24)); }
+    /* Both coefficient passes must reject a nonfinite projection, without publishing h. */
+    memset(input,0,sizeof(input));input[0]=INFINITY;h[0]=123.0;
+    CHECK(s->cl.clEnqueueWriteBuffer(s->queue,w,CL_TRUE,0,sizeof(input),input,0,NULL,NULL)==CL_SUCCESS);
+    CHECK(!lis_opencl_cgs2(s,N,1,v,w,h,&norm) && h[0]==123.0);
     CHECK(!lis_opencl_cgs2(s,N,0,v,w,h,&norm));
     CHECK(!lis_opencl_cgs2(s,N,129,v,w,h,&norm));
     CHECK(!lis_opencl_cgs2(s,N,1,v,v[0],h,&norm));
