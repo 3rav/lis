@@ -50,15 +50,10 @@ static int lis_opencl_verbose(void)
     return v && !strcmp(v, "1");
 }
 
-/* Generic host-staged SpMV is not the resident solver. Keep the costly
- * path explicitly opt-in, and never create a one-shot production context
- * outside a solve. The software-device CI build retains its old probe. */
-static inline int lis_opencl_generic_allowed(int scoped,int cpu_only,
-    const char *policy,int multi,int software_test)
+/* Host-staged SpMV is explicitly opt-in and limited to a solve scope. */
+static inline int lis_opencl_generic_allowed(int scoped,const char *policy)
 {
-    if(cpu_only) return 0;
-    if(software_test) return 1;
-    return scoped && (multi || (policy && !strcmp(policy,"1")));
+    return scoped && policy && !strcmp(policy,"1");
 }
 
 /* Capability first, then reported compute units only as a tie-breaker.
@@ -154,18 +149,13 @@ static unsigned lis_opencl_languages(const lis_cl_api *cl, cl_device_id device, 
 }
 
 /* Explicit ordinal among compatible devices in ICD enumeration order.
- * No MPI calls or collectives: ranks can set this independently. */
+ * Auto selects a compatible GPU; an explicit ordinal selects one device. */
 static int lis_opencl_device_ordinal(long *ordinal)
 {
     const char *v=getenv("LIS_OPENCL_DEVICE");
     char *end;
     *ordinal=-1;
     if(!v || !strcmp(v,"auto")) return 1;
-    if(!strcmp(v,"local-rank")) {
-        v=getenv("OMPI_COMM_WORLD_LOCAL_RANK");
-        if(!v) v=getenv("MPI_LOCALRANKID");
-        if(!v) v=getenv("SLURM_LOCALID");
-    }
     if(!v || *v<'0' || *v>'9') return 0;
     errno=0;
     *ordinal=strtol(v,&end,10);
@@ -174,7 +164,7 @@ static int lis_opencl_device_ordinal(long *ordinal)
 
 /* Buffer uploads copy native scalar/index bytes. Reject unsupported host
  * layouts and devices of opposite endianness instead of silently
- * interpreting CSR indices or packed factors incorrectly. */
+ * interpreting CSR indices or FP64 values incorrectly. */
 static inline int lis_opencl_host_layout(cl_bool *little)
 {
     uint32_t marker=UINT32_C(0x01020304);

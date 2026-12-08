@@ -68,7 +68,6 @@ typedef struct lis_opencl_scope {
 
 static _Thread_local lis_opencl_scope *lis_opencl_current_scope;
 
-/* Called by lis_finalize after the application has stopped its solves. */
 /* A failed nested allocation must never borrow the parent's resources.
  * Suspension tokens require no heap allocation and nest in LIFO order. */
 static _Thread_local size_t lis_opencl_suspended;
@@ -77,7 +76,8 @@ static _Thread_local char lis_opencl_suspended_token;
 static int lis_opencl_requested(void)
 {
     const char *enabled = getenv("LIS_OPENCL");
-    return !lis_opencl_suspended && enabled && strcmp(enabled, "1") == 0;
+    return !lis_opencl_suspended && enabled && strcmp(enabled, "1") == 0 &&
+        lis_opencl_generic_allowed(1,getenv("LIS_OPENCL_GENERIC_SPMV"));
 }
 
 void *lis_opencl_solve_begin(void)
@@ -130,7 +130,7 @@ static int lis_opencl_dispatch_csr(LIS_MATRIX A,const LIS_SCALAR *x,LIS_SCALAR *
 {
     lis_opencl_scope *scope=lis_opencl_current_scope;
     if (!lis_opencl_requested() || A->is_splited || A->np!=A->n ||
-        !lis_opencl_generic_allowed(scope!=NULL,0,getenv("LIS_OPENCL_GENERIC_SPMV"),0,0))
+        !lis_opencl_generic_allowed(scope!=NULL,getenv("LIS_OPENCL_GENERIC_SPMV")))
         return 0;
     return lis_opencl_csr_spmv_cached(&scope->state,A->n,A->nnz,A->ptr,A->index,A->value,x,y);
 }

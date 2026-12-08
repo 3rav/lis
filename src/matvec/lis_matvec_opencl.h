@@ -177,7 +177,8 @@ static int lis_opencl_csr_spmv_cached(lis_opencl_state *s, int n, int nnz,
                                      const double *val, const double *x,
                                      double *y)
 {
-    cl_int rows;
+    cl_int rows,status;
+    cl_event event=NULL;
     size_t sizes[5], global;
     int i;
     if (s->disabled || n <= 0 || nnz <= 0 ||
@@ -217,18 +218,31 @@ static int lis_opencl_csr_spmv_cached(lis_opencl_state *s, int n, int nnz,
             goto fail;
     global = (size_t)n;
     if (s->cl.clEnqueueNDRangeKernel(s->queue, s->kernel, 1, NULL, &global,
-                               NULL, 0, NULL, NULL) != CL_SUCCESS)
+                               NULL, 0, NULL, &event) != CL_SUCCESS || !event)
         goto fail;
     if (s->cl.clEnqueueReadBuffer(s->queue, s->buffers[4], CL_TRUE, 0, sizes[4],
-                            s->result, 0, NULL, NULL) != CL_SUCCESS)
+                            s->result, 1, &event, NULL) != CL_SUCCESS ||
+        s->cl.clGetEventInfo(event,CL_EVENT_COMMAND_EXECUTION_STATUS,
+                           sizeof(status),&status,NULL)!=CL_SUCCESS ||
+        status!=CL_COMPLETE)
         goto fail;
+    if(s->cl.clReleaseEvent(event)!=CL_SUCCESS) goto fail;
+    event=NULL;
     memcpy(y, s->result, sizes[4]);
     ++s->spmv_scalar_calls;
     return 1;
 
 fail:
-    lis_opencl_state_destroy(s);
-    s->disabled = 1;
+    {
+        size_t uploads=s->matrix_uploads,calls=s->spmv_scalar_calls;
+        if(event) s->cl.clReleaseEvent(event);
+        if(lis_opencl_verbose())
+            fprintf(stderr,"LIS OpenCL: scalar CSR offload failed; using CPU for the remainder of this solve\n");
+        lis_opencl_state_destroy(s);
+        s->matrix_uploads=uploads;
+        s->spmv_scalar_calls=calls;
+        s->disabled=1;
+    }
     return 0;
 }
 #endif

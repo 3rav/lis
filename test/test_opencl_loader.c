@@ -36,8 +36,10 @@ int main(int argc,char **argv)
     CHECK(lis_opencl_choose_language(LIS_CL_C12,200)==0);
     CHECK(!strcmp(lis_opencl_build_option(120),"-cl-std=CL1.2"));
     CHECK(lis_opencl_device_better(300,300,1,120,120,32));
-    CHECK(!lis_opencl_generic_allowed(1,1,"1",0,0));
-    CHECK(lis_opencl_generic_allowed(1,0,"1",0,0));
+    CHECK(!lis_opencl_generic_allowed(0,"1"));
+    CHECK(!lis_opencl_generic_allowed(1,NULL));
+    CHECK(!lis_opencl_generic_allowed(1,"0"));
+    CHECK(lis_opencl_generic_allowed(1,"1"));
     if(!lis_cl_load(&a)) {
         CHECK(cleared(&a));
         lis_cl_unload(&a);

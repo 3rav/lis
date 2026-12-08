@@ -1,6 +1,16 @@
 #include "../src/matvec/lis_matvec_opencl.h"
 #include <math.h>
 #define CHECK(e) do { if(!(e)) { fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#e); rc=1; goto done; } } while(0)
+static cl_int CL_API_CALL failed_event_status(cl_event event,cl_event_info key,
+    size_t bytes,void *value,size_t *written)
+{
+    (void)event;
+    if(key!=CL_EVENT_COMMAND_EXECUTION_STATUS || bytes!=sizeof(cl_int) || !value)
+        return CL_INVALID_VALUE;
+    *(cl_int *)value=-1;
+    if(written) *written=sizeof(cl_int);
+    return CL_SUCCESS;
+}
 int main(int argc,char **argv)
 {
     lis_opencl_state s={0};
@@ -28,6 +38,17 @@ int main(int argc,char **argv)
     idx[0]=4; CHECK(!lis_opencl_csr_spmv_cached(&s,4,5,ptr,idx,val,x,y));
     CHECK(y[0]==12 && y[1]==-3 && s.matrix_uploads==6);
     puts("PASS: actual scalar CSR, exact cache reuse, mutations and invalid index rejection");
+    idx[0]=0;
+    { size_t uploads=s.matrix_uploads,calls=s.spmv_scalar_calls;
+      double before[4];memcpy(before,y,sizeof(y));
+      s.cl.clGetEventInfo=failed_event_status;
+      CHECK(!lis_opencl_csr_spmv_cached(&s,4,5,ptr,idx,val,x,y));
+      CHECK(!memcmp(before,y,sizeof(y)) && s.disabled && !s.cl.handle);
+      CHECK(s.matrix_uploads==uploads && s.spmv_scalar_calls==calls);
+      CHECK(!lis_opencl_csr_spmv_cached(&s,4,5,ptr,idx,val,x,y));
+      CHECK(!memcmp(before,y,sizeof(y)));
+    }
+    puts("PASS: failed kernel event rejects output, preserves counters and disables solve offload");
 done:
     lis_opencl_state_destroy(&s);
     return rc;
