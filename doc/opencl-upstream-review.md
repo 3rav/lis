@@ -77,3 +77,15 @@ modules are already independent. Stage 5 uses the validated combined
 snapshot; only upstream distribution additions, CI triggers and this
 review note differ. All stages require fresh CI. No official upstream
 PR has been opened; physical GPU qualification remains a release gate.
+
+## LIS 2.1.27 performance integration
+
+The full performance branch is synchronized with upstream develop
+`3fb08b52937b195887047086acbe1881fc630c8c` while preserving the previous
+performance head `d05952e2f60053cd44d07125f9e95a84af39aa47` as a merge
+parent. All OpenCL source, tests and tools are unchanged. The upstream
+release files are retained, and the two OpenCL workflows run on this
+branch. Git checkout builds still require regenerated Autotools files
+for OpenCL (`sh configure-opencl.sh`). PR #301 is independent and is
+not expanded by this integration. Prior physical hardware benchmarks
+apply to the pre-merge head, not a new qualification of this merge.
