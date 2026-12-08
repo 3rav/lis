@@ -1,7 +1,7 @@
 # Experimental native OpenCL GPU support
 
-Base: upstream LIS develop 2.1.26, commit
-43c4466c175bcff4841440fcb24e3cc0d91c1e38. This branch is a draft,
+Base: upstream LIS develop 2.1.27, commit
+3fb08b52937b195887047086acbe1881fc630c8c. This branch is a draft,
 not a qualified release.
 
 ## Build: no OpenCL SDK or numerical libraries
@@ -127,8 +127,10 @@ policy, not a hardware-tuned crossover.
 
 CG still reads rho, pq and a stable residual norm on each iteration;
 BiCGSTAB and (F)GMRES can require additional scalar synchronization.
-The explicitly enabled generic SpMV path still validates O(nnz) input and
-compares snapshots on every call to detect in-place changes. It also
+The explicitly enabled generic SpMV path compares exact snapshots on every
+call to detect in-place changes. It repeats structural validation when the
+validated bytes or relevant dimensions change; a lower-level upload alone
+is not a validation certificate. It also
 transfers host vectors and is not expected to accelerate typical host
 Krylov iterations. Resident trials avoid these repeated transfers.
 Do not enable experimental paths as production performance defaults

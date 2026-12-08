@@ -173,7 +173,7 @@ static int lis_opencl_csr_spmv_local(lis_opencl_state *s, int n, int np, int nnz
                                      double *y)
 {
     size_t sizes[5];
-    int i;
+    int i,ptr_same,idx_same;
     cl_event event=NULL;
     cl_int status,release_status;
     if (s->disabled || n <= 0 || np < n || nnz <= 0 ||
@@ -186,23 +186,32 @@ static int lis_opencl_csr_spmv_local(lis_opencl_state *s, int n, int np, int nnz
         (size_t)nnz > (size_t)-1 / sizeof(cl_double))
         return 0;
 
-    /* A valid local CSR may reference imported MPI ghost columns. */
-    if (ptr[0] != 0 || ptr[n] != nnz) return 0;
-    for (i=0;i<n;++i) if(ptr[i]<0 || ptr[i]>ptr[i+1] || ptr[i+1]>nnz) return 0;
-    for (i=0;i<nnz;++i) if(idx[i]<0 || idx[i]>=np) return 0;
-    if (!lis_opencl_state_init(s)) goto fail;
     sizes[0] = ((size_t)n + 1) * sizeof(cl_int);
     sizes[1] = (size_t)nnz * sizeof(cl_int);
     sizes[2] = (size_t)nnz * sizeof(cl_double);
     sizes[3] = (size_t)np * sizeof(cl_double);
     sizes[4] = (size_t)n * sizeof(cl_double);
+    /* Preserve exact comparisons, avoiding duplicate validation scans only
+     * when prior validated bytes and all relevant bounds match. */
+    ptr_same=s->staged_structure_valid && s->valid[0] && s->sizes[0]==sizes[0] && s->sizes[1]==sizes[1] &&
+        memcmp(s->shadow[0],ptr,sizes[0])==0;
+    idx_same=s->staged_structure_valid && s->valid[1] && s->sizes[0]==sizes[0] && s->sizes[1]==sizes[1] &&
+        s->sizes[3]==sizes[3] && memcmp(s->shadow[1],idx,sizes[1])==0;
+    if(!ptr_same) {
+        if(ptr[0]!=0 || ptr[n]!=nnz)return 0;
+        for(i=0;i<n;++i)if(ptr[i]<0 || ptr[i]>ptr[i+1] || ptr[i+1]>nnz)return 0;
+    }
+    if(!idx_same)
+        for(i=0;i<nnz;++i)if(idx[i]<0 || idx[i]>=np)return 0;
+    if (!lis_opencl_state_init(s)) goto fail;
 
     for (i = 0; i < 5; ++i)
         if (!lis_opencl_reserve(s, i, sizes[i])) goto fail;
-    if (!lis_opencl_upload_matrix(s, 0, ptr) ||
-        !lis_opencl_upload_matrix(s, 1, idx) ||
+    if ((!ptr_same && !lis_opencl_upload_matrix(s, 0, ptr)) ||
+        (!idx_same && !lis_opencl_upload_matrix(s, 1, idx)) ||
         !lis_opencl_upload_matrix(s, 2, val))
         goto fail;
+    s->staged_structure_valid=1;
     if (s->cl.clEnqueueWriteBuffer(s->queue, s->buffers[3], CL_TRUE,
                             0, sizes[3], x, 0, NULL, NULL) != CL_SUCCESS)
         goto fail;
