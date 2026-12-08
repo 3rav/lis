@@ -131,7 +131,7 @@ static inline int lis_fp32_lock(void)
 static inline void lis_fp32_unlock(void)
 { atomic_flag_clear_explicit(&lis_fp32_idle_lock,memory_order_release); }
 static inline int lis_fp32_env_on(const char *name)
-{ const char *v=getenv(name);return v && !strcmp(v,"1"); }
+{ return lis_opencl_policy_on(name,1); }
 static inline int lis_fp32_cache_enabled(const lis_opencl_state *s)
 {
     const char *il=getenv("LIS_OPENCL_FP32_SPIRV");

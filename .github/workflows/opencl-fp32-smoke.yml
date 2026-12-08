@@ -141,6 +141,20 @@ jobs:
           test "$(grep -c 'FP32 context cache hit (CSR retained=1)' /tmp/reuse.log)" = 2
           test "$(grep -c 'FP32 CSR uploads=0' /tmp/reuse.log)" = 2
           test "$(grep -c 'FP32 work allocations=0 reuses=[1-9]' /tmp/reuse.log)" = 2
+          LIS_OPENCL=auto LIS_OPENCL_PRECISION=auto /tmp/krylov >/tmp/auto-small.log 2>&1 || { cat /tmp/auto-small.log; exit 1; }
+          cat /tmp/auto-small.log
+          test "$(grep -c 'auto size gate selected=cpu' /tmp/auto-small.log)" = 8
+          if grep -q 'resident .* certified' /tmp/auto-small.log; then exit 1; fi
+          for precision in auto fp64; do
+            LIS_OPENCL=auto LIS_OPENCL_PRECISION=$precision test/bench_opencl_native /tmp/poisson.mtx known cg jacobi 1e-5 >/tmp/pilot-$precision.csv 2>/tmp/pilot-$precision.log
+            cat /tmp/pilot-$precision.csv /tmp/pilot-$precision.log
+            grep -E 'adaptive FP(32|64) pilot .*selected=(gpu|cpu)' /tmp/pilot-$precision.log
+          done
+          LIS_OPENCL=auto LIS_OPENCL_PRECISION=auto LIS_OPENCL_ADAPTIVE=0 LIS_OPENCL_BENCH_REUSE_REPEATS=3 test/bench_opencl_native /tmp/poisson.mtx known cg jacobi 1e-5 >/tmp/profile.csv 2>/tmp/profile.log
+          cat /tmp/profile.csv /tmp/profile.log
+          test "$(grep -c 'resident CG certified.*(mixed)' /tmp/profile.log)" = 3
+          test "$(grep -c 'FP32 context cache hit (CSR retained=1)' /tmp/profile.log)" = 2
+          test "$(grep -c 'FP32 work allocations=0 reuses=[1-9]' /tmp/profile.log)" = 2
   mpi-fp32:
     runs-on: ubuntu-latest
     timeout-minutes: 30

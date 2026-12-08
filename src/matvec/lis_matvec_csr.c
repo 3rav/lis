@@ -95,7 +95,7 @@ static _Thread_local char lis_opencl_suspended_token;
 static int lis_opencl_requested(void)
 {
     const char *enabled = getenv("LIS_OPENCL");
-    return !lis_opencl_suspended && enabled && strcmp(enabled, "1") == 0;
+    return !lis_opencl_suspended && ((enabled && strcmp(enabled, "1") == 0) || lis_opencl_performance_auto());
 }
 
 void *lis_opencl_solve_begin(void)
@@ -119,7 +119,11 @@ void *lis_opencl_solve_begin(void)
         return &lis_opencl_suspended_token;
     }
     scope->precision=lis_opencl_requested_precision(getenv("LIS_OPENCL_PRECISION"));
-    if(scope->precision==3) {
+    if(lis_opencl_performance_auto()) {
+        scope->cpu_only_spmv=1;
+        if(!getenv("LIS_OPENCL_PRECISION"))scope->precision=3;
+    }
+    if(scope->precision==3 && !lis_opencl_performance_auto()) {
         lis_cl_api probe={0};
         scope->precision=-1;
         if(lis_cl_load(&probe)) {
@@ -219,7 +223,7 @@ static int lis_opencl_krylov_requested(int method)
         method == 1 ? "LIS_OPENCL_BICGSTAB" : "LIS_OPENCL_GMRES");
     /* FP64 multi-device remains generic SpMV. FP32/mixed has its own
      * resident multi-device adapter and must pass independent certification. */
-    return lis_opencl_requested() && enabled && !strcmp(enabled,"1") &&
+    return lis_opencl_requested() && (enabled?!strcmp(enabled,"1"):lis_opencl_performance_auto()) &&
         (!getenv("LIS_OPENCL_DEVICES") ||
          (lis_opencl_current_scope && lis_opencl_current_scope->precision>0));
 }
@@ -242,13 +246,12 @@ void lis_opencl_gmres_prepare(void) { lis_opencl_krylov_prepare(2); }
 static int lis_opencl_ilu_cpu_preferred(lis_opencl_state *s,LIS_MATRIX A,
                                         LIS_PRECON pc,const double *r)
 {
-    const char *opt=getenv("LIS_OPENCL_ADAPTIVE");
     int n=A->n,i,j,k,rep,decision=0;
     double *x=NULL,cpu[3],gpu[3],cpu_time,gpu_time;
     size_t bytes,sizes[3],applies,levels,batches,batched,coop,scalar,group,vector;
     cl_mem in=NULL,out=NULL,ax=NULL;
     cl_int err;
-    if(!opt || strcmp(opt,"1") || pc->half || pc->ilut_perm || pc->ilutp_colperm ||
+    if(!lis_opencl_policy_on("LIS_OPENCL_ADAPTIVE",1) || pc->half || pc->ilut_perm || pc->ilutp_colperm ||
        pc->ilutp_fp32_l || pc->ilutp_fp32_u || pc->ilut_row_scale || pc->ilut_col_scale ||
        s->ilu.cmd_policy || !r || n<=0 || !A->ptr || !A->index || !A->value ||
        A->nnz<=0 || A->ptr[0]!=0 || A->ptr[n]!=A->nnz ||
@@ -323,6 +326,42 @@ done:
     return decision;
 }
 
+/* Same identity/Jacobi + SpMV + norm proxy in the selected FP64 context.
+ * Timing is a warm per-step proxy, not a whole-solve prediction. */
+static int lis_opencl_fp64_proxy(lis_opencl_state *s,LIS_MATRIX A,const double *r,const double *diag)
+{
+    int n=A->n,i,rep,ok=0;size_t bytes,sizes[3];cl_int err;
+    cl_mem in=NULL,z=NULL,q=NULL,d=NULL;double cpu,gpu=-1,times[3],norm;
+    cpu=lis_opencl_cpu_proxy(n,A->nnz,A->ptr,A->index,A->value,r,diag,1);
+    if(cpu<=0 || !lis_opencl_size_mul(n,sizeof(double),&bytes) ||
+       !lis_opencl_size_mul((uintmax_t)n+1,sizeof(int),&sizes[0]) ||
+       !lis_opencl_size_mul(A->nnz,sizeof(int),&sizes[1]) ||
+       !lis_opencl_size_mul(A->nnz,sizeof(double),&sizes[2]) || !lis_opencl_state_init(s))goto done;
+    for(i=0;i<3;++i)if(!lis_opencl_reserve(s,i,sizes[i]))goto done;
+    if(!lis_opencl_upload_matrix(s,0,A->ptr) || !lis_opencl_upload_matrix(s,1,A->index) ||
+       !lis_opencl_upload_matrix(s,2,A->value))goto done;
+    in=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,bytes,(void *)r,&err);
+    if(err!=CL_SUCCESS || !in)goto done;
+    z=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
+    if(err!=CL_SUCCESS || !z)goto done;
+    q=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
+    if(err!=CL_SUCCESS || !q)goto done;
+    if(diag){d=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,bytes,(void *)diag,&err);if(err!=CL_SUCCESS || !d)goto done;}
+    for(rep=-1;rep<3;++rep){
+        double start=lis_opencl_proxy_now(),end;
+        if(!lis_opencl_apply_diag(s,n,d,in,z) || !lis_opencl_spmv_device(s,n,z,q) ||
+           !lis_opencl_vec_nrm2(s,n,q,&norm) || !isfinite(norm) || s->cl.clFinish(s->queue)!=CL_SUCCESS)goto done;
+        end=lis_opencl_proxy_now();if(start<0 || end<=start)goto done;
+        if(rep>=0)times[rep]=end-start;
+    }
+    gpu=lis_opencl_proxy_median(times[0],times[1],times[2]);ok=lis_opencl_proxy_gpu(cpu,gpu);
+done:
+    if(in)s->cl.clReleaseMemObject(in);if(z)s->cl.clReleaseMemObject(z);
+    if(q)s->cl.clReleaseMemObject(q);if(d)s->cl.clReleaseMemObject(d);
+    if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: adaptive FP64 pilot cpu_proxy_s=%.9g gpu_proxy_s=%.9g selected=%s\n",cpu,gpu,ok?"gpu":"cpu");
+    return ok;
+}
+
 /* Called only after the native initial-residual helper succeeded. */
 static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
 {
@@ -366,7 +405,25 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
         diagonal = solver->precon->D->value;
     }
     state = &lis_opencl_current_scope->state;
-    if (state->disabled || lis_opencl_current_scope->precision<0) return 0;
+    if(lis_opencl_performance_auto()){
+        if(!lis_opencl_auto_matrix(A->n,A->nnz)){
+            if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: auto size gate selected=cpu rows=%d nnz=%d\n",(int)A->n,(int)A->nnz);
+            return 0;
+        }
+        if(lis_opencl_current_scope->precision==3){
+            lis_cl_api probe={0};int mode=-1,multi=getenv("LIS_OPENCL_DEVICES")!=NULL;
+            if(lis_cl_load(&probe)){
+                mode=lis_opencl_auto_precision(&probe,multi);
+                if(!multi && !ilu && !amg && isfinite(solver->tol) && solver->tol>=1e-8 &&
+                   lis_opencl_select_gpu_precision(&probe,-2,1).device)mode=2;
+                lis_cl_unload(&probe);
+            }
+            lis_opencl_current_scope->precision=mode;
+            if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: performance auto precision=%s\n",mode==0?"fp64":mode==2?"mixed":"cpu");
+        }
+    }
+    if (state->disabled || lis_opencl_current_scope->precision<0 ||
+       (!lis_opencl_current_scope->precision && getenv("LIS_OPENCL_DEVICES"))) return 0;
     if(lis_opencl_current_scope->precision>0) {
         int mode=lis_opencl_current_scope->precision;
         accepted=lis_opencl_fp32_serial_dispatch(solver,method,mode,diagonal,budget,&iter,&resid);
@@ -381,6 +438,10 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
         return 1;
     }
     state->cache_allowed=1;
+    if(!ilu && !amg && !getenv("LIS_OPENCL_DEVICES") && lis_opencl_policy_on("LIS_OPENCL_ADAPTIVE",1) &&
+       !lis_opencl_fp64_proxy(state,A,r->value,diagonal)){
+        lis_opencl_state_destroy(state);state->disabled=1;return 0;
+    }
     if (ilu) {
         LIS_PRECON pc=solver->precon;
         uint16_t **hl=NULL,**hu=NULL;

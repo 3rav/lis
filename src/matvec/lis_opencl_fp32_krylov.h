@@ -341,6 +341,37 @@ static inline int lis_opencl_fp32_host_residual(int n,const int *ptr,const int *
  * original (not rounded) matrix. Budget is shared across corrections.
  * Non-progress, conversion failure, breakdown or inadequate accuracy
  * rejects the whole trial and leaves x/iterations/residual untouched. */
+static inline int lis_fp32_proxy(lis_opencl_fp32_state *owner,int n,int nnz,const int *ptr,const int *idx,
+    const double *val,const double *r,const double *diag,double scale,
+    const float *af,const float *rhs,const float *df)
+{
+    lis_opencl_state *s=&owner->inner;cl_mem in=NULL,z=NULL,q=NULL,d=NULL;
+    size_t sizes[3],bytes;int i,rep,ok=0;double cpu,gpu=-1,norm,times[3];
+    cpu=lis_opencl_cpu_proxy(n,nnz,ptr,idx,val,r,diag,scale);
+    if(cpu<=0 || !lis_opencl_fp32_init(owner) ||
+       !lis_opencl_size_mul((uintmax_t)n+1,sizeof(int),&sizes[0]) ||
+       !lis_opencl_size_mul(nnz,sizeof(int),&sizes[1]) ||
+       !lis_opencl_size_mul(nnz,sizeof(float),&sizes[2]) ||
+       !lis_opencl_size_mul(n,sizeof(float),&bytes))goto done;
+    for(i=0;i<3;++i)if(!lis_opencl_reserve(s,i,sizes[i]))goto done;
+    if(!lis_opencl_upload_matrix(s,0,ptr) || !lis_opencl_upload_matrix(s,1,idx) || !lis_opencl_upload_matrix(s,2,af))goto done;
+    in=lis_fp32_work_get(s,bytes,rhs);z=lis_fp32_work_get(s,bytes,NULL);q=lis_fp32_work_get(s,bytes,NULL);
+    if(!in || !z || !q)goto done;
+    if(df){d=lis_fp32_work_get(s,bytes,df);if(!d)goto done;}
+    for(rep=-1;rep<3;++rep){
+        double start=lis_opencl_proxy_now(),end;
+        if(!lis_opencl_fp32_apply_diag(owner,n,d,in,z) || !lis_opencl_spmv_device(s,n,z,q) ||
+           !lis_opencl_fp32_nrm2(owner,n,q,&norm) || !isfinite(norm) || s->cl.clFinish(s->queue)!=CL_SUCCESS)goto done;
+        end=lis_opencl_proxy_now();if(start<0 || end<=start)goto done;
+        if(rep>=0)times[rep]=end-start;
+    }
+    gpu=lis_opencl_proxy_median(times[0],times[1],times[2]);ok=lis_opencl_proxy_gpu(cpu,gpu);
+done:
+    if(s->queue && s->cl.clFinish(s->queue)!=CL_SUCCESS)ok=0;
+    lis_fp32_command_clear(s);lis_fp32_work_end(s,ok);
+    if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: adaptive FP32 pilot cpu_proxy_s=%.9g gpu_proxy_s=%.9g selected=%s\n",cpu,gpu,ok?"gpu":"cpu");
+    return ok;
+}
 static inline int lis_opencl_fp32_certified_trial_ex(int mode,int method,int n,int nnz,
     const int *ptr,const int *idx,const double *val,const double *b,
     const double *diagonal,double *x,double bnrm,double tol,int budget,int restart,
@@ -399,6 +430,8 @@ static inline int lis_opencl_fp32_certified_trial_ex(int mode,int method,int n,i
         }
         inner_norm=lis_fp32_norm_value(&acc); }
         if(!isfinite(inner_norm) || inner_norm<=0) goto done;
+        if(step==0 && !setup && !devices && lis_opencl_policy_on("LIS_OPENCL_ADAPTIVE",1) &&
+           !lis_fp32_proxy(&owner,n,nnz,ptr,idx,val,r,diagonal,scale,af,rhs,df))goto done;
         memset(dx,0,fb);
         inner_tol=lis_fp32_inner_target(mode,tol,relative);
         if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: FP32 correction %d outer_before=%.9g inner_target=%.9g outer_target=%.9g\n",step+1,relative,inner_tol,tol);

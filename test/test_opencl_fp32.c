@@ -250,6 +250,9 @@ static int test_fp32_certified(void)
       CHECK(lis_fp32_norm_add(&b,1e-300) && lis_fp32_norm_add(&b,1e-300));
       CHECK(fabs(lis_fp32_norm_value(&b)/hypot(1e-300,1e-300)-1)<1e-15);
       CHECK(!lis_fp32_norm_add(&b,INFINITY)); }
+    CHECK(lis_opencl_auto_matrix(8192,65536) && !lis_opencl_auto_matrix(8191,65536) && !lis_opencl_auto_matrix(8192,65535));
+    CHECK(lis_opencl_proxy_gpu(1,0.5) && !lis_opencl_proxy_gpu(1,0.9) && !lis_opencl_proxy_gpu(1,NAN));
+    CHECK(lis_opencl_proxy_median(3,1,2)==2);
     CHECK(fabs(lis_fp32_inner_target(1,1e-5,1.0)-5e-6)<1e-15);
     CHECK(lis_fp32_inner_target(1,1e-12,1.0)==1e-6);
     CHECK(lis_fp32_inner_target(2,1e-10,1.0)==1e-4);

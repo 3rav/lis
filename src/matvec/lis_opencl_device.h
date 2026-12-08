@@ -337,3 +337,87 @@ static inline int lis_opencl_auto_precision(const lis_cl_api *cl,int multi)
     if(lis_opencl_select_gpu_precision(cl,-2,1).device)return 2;
     return -1;
 }
+
+/* Opt-in serial performance profile. Explicit switches always override
+ * its defaults; MPI retains the existing collective opt-in contract. */
+static inline int lis_opencl_performance_auto(void)
+{
+#ifndef USE_MPI
+    const char *v=getenv("LIS_OPENCL");
+    return v && !strcmp(v,"auto");
+#else
+    return 0;
+#endif
+}
+static inline int lis_opencl_policy_on(const char *name,int auto_default)
+{
+    const char *v=getenv(name);
+    return v?!strcmp(v,"1"):(auto_default && lis_opencl_performance_auto());
+}
+static inline int lis_opencl_auto_matrix(int n,int nnz)
+{return n>=8192 && nnz>=65536;}
+static inline int lis_opencl_proxy_gpu(double cpu,double gpu)
+{return isfinite(cpu) && isfinite(gpu) && cpu>0 && gpu>0 && gpu<0.8*cpu;}
+static inline double lis_opencl_proxy_median(double a,double b,double c)
+{
+    double q;
+    if(a>b){q=a;a=b;b=q;}if(b>c){q=b;b=c;c=q;}if(a>b)b=a;return b;
+}
+#include <time.h>
+static inline double lis_opencl_proxy_now(void)
+{
+#ifdef _WIN32
+    LARGE_INTEGER count,freq;
+    if(!QueryPerformanceFrequency(&freq) || freq.QuadPart<=0 || !QueryPerformanceCounter(&count))return -1;
+    return (double)count.QuadPart/(double)freq.QuadPart;
+#else
+    struct timespec ts;
+#ifdef CLOCK_MONOTONIC
+    if(clock_gettime(CLOCK_MONOTONIC,&ts)!=0)return -1;
+#else
+    if(timespec_get(&ts,TIME_UTC)!=TIME_UTC)return -1;
+#endif
+    return (double)ts.tv_sec+1e-9*(double)ts.tv_nsec;
+#endif
+}
+/* Native FP64 identity/Jacobi + SpMV + stable norm proxy. The temporary
+ * vectors never alias LIS state. OpenMP uses the current host team. */
+static inline double lis_opencl_cpu_proxy(int n,int nnz,const int *ptr,const int *idx,
+    const double *val,const double *r,const double *diag,double scale)
+{
+    double *z=NULL,*ax=NULL,times[3],result=-1;size_t bytes;int i,j,rep;
+    if(n<=0 || nnz<=0 || !ptr || !idx || !val || !r || !isfinite(scale) || scale<=0 ||
+       ptr[0]!=0 || ptr[n]!=nnz || !lis_opencl_size_mul(n,sizeof(double),&bytes))return -1;
+    for(i=0;i<n;++i)if(ptr[i]<0 || ptr[i]>ptr[i+1] || ptr[i+1]>nnz ||
+        !isfinite(r[i]) || (diag && !isfinite(diag[i])))return -1;
+    for(j=0;j<nnz;++j)if(idx[j]<0 || idx[j]>=n || !isfinite(val[j]))return -1;
+    z=malloc(bytes);ax=malloc(bytes);if(!z || !ax)goto done;
+    for(rep=-1;rep<3;++rep){
+        double start=lis_opencl_proxy_now(),end,s=0,ssq=0;
+#ifdef _OPENMP
+#pragma omp parallel for
+#endif
+        for(i=0;i<n;++i)z[i]=(r[i]/scale)*(diag?diag[i]:1);
+#ifdef _OPENMP
+#pragma omp parallel for
+#endif
+        for(i=0;i<n;++i){
+            int k;double a=0;
+            for(k=ptr[i];k<ptr[i+1];++k)a+=val[k]*z[idx[k]];
+            ax[i]=a;
+        }
+        for(i=0;i<n;++i){
+            double v=fabs(ax[i]),q;
+            if(!isfinite(v))goto done;
+            if(v>s){q=s/v;ssq=1+ssq*q*q;s=v;}
+            else if(v>0){q=v/s;ssq+=q*q;}
+        }
+        if(!isfinite(s*sqrt(ssq)))goto done;
+        end=lis_opencl_proxy_now();
+        if(start<0 || end<=start)goto done;
+        if(rep>=0)times[rep]=end-start;
+    }
+    result=lis_opencl_proxy_median(times[0],times[1],times[2]);
+done:
+    free(z);free(ax);return result;
+}

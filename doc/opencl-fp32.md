@@ -247,3 +247,24 @@ Whole rows, at least one row per device and nonempty slices are required.
 MPI may use distinct weights on each rank; collective certification
 remains unchanged. The feature does not imply a performance gain on
 heterogeneous devices because host staging and halo costs remain.
+
+## Serial automatic performance profile
+
+`LIS_OPENCL=auto` activates eligible resident CG/BiCGSTAB/GMRES/FGMRES
+without separate method flags unless explicitly disabled. It leaves small
+matrices (below 8192 rows or 65536 nonzeros) on CPU. Omitted precision or
+`LIS_OPENCL_PRECISION=auto` selects mixed for identity/Jacobi at tolerance
+at least 1e-8 when FP32 is available; otherwise capability-based FP64/mixed
+selection applies. Explicit precision always wins. On identity/Jacobi the
+warm CPU and selected GPU paths each run one warmup and three timed
+preconditioner+SpMV+norm proxies; GPU must beat CPU by 20%. The CPU proxy
+uses the current OpenMP team and original FP64 data. It is not a prediction
+of complete solve time or iteration count, and includes neither setup cost
+nor multi-device transfers. Invalid measurements select CPU. Existing FP64
+ILU pilot is enabled by default; FP32 ILU/MFAMG and multi-device paths are
+not timed by this proxy. Automatic mode enables bounded context, CSR and
+work caches and structure tuning-cache policy unless explicitly overridden.
+`LIS_OPENCL_ADAPTIVE=0` bypasses timing, `LIS_OPENCL=1` retains the previous
+manual semantics. MPI remains explicitly enabled. All numerical acceptance
+checks remain unchanged. The profile is opt-in and thresholds/heuristics
+require physical hardware tuning; no performance gain is asserted.
