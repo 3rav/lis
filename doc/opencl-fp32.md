@@ -154,3 +154,16 @@ binary16 host coefficients are decoded into FP32 without a device FP16
 requirement. Dense terminal remains CPU FP64. Grouped arbitrary row maps,
 star and sparse terminals remain CPU. Standalone numerical tests exercise
 fixed blocks and transactional rejection of an invalid pivot.
+
+## MPI with explicit multiple devices per rank
+
+FP32 and mixed MPI trials accept `LIS_OPENCL_DEVICES=0,1` (or another
+valid list per rank). After the MPI_FLOAT halo exchange, the complete
+local plus ghost vector is staged to each device. Row slices use
+rectangular CSR, independent contexts and transactional output. Every
+rank votes on local completion before continuing. Device assignment is
+explicit; LIS does not reserve devices across ranks or predict speedup.
+FP64 certification still exchanges original double candidates. Missing
+or failed secondary devices cause collective CPU fallback. Software
+CI may share devices across ranks; physical disjoint multi-GPU remains
+unqualified.

@@ -44,7 +44,7 @@ static int lis_opencl_fp32_multi_boundary(int n,int count,int k)
     return (n/count)*k+(k<n%count?k:n%count);
 }
 
-static int lis_opencl_fp32_multi_spmv(lis_opencl_fp32_multi *p,int n,int nnz,
+static int lis_opencl_fp32_multi_spmv_local(lis_opencl_fp32_multi *p,int n,int np,int nnz,
     const int *ptr,const int *idx,const float *val,const float *x,float *y,
     const char *selection)
 {
@@ -52,12 +52,12 @@ static int lis_opencl_fp32_multi_spmv(lis_opencl_fp32_multi *p,int n,int nnz,
     int count=lis_opencl_fp32_multi_parse(selection,ord),i,j,lo,hi,first,last,k;
     int *row=NULL;
     size_t sizes[5],width;
-    if(p->disabled || count<2 || n<count || n==INT_MAX || nnz<=0 || !ptr || !idx || !val || !x || !y ||
-       (size_t)n>=SIZE_MAX/sizeof(int) || (size_t)n>SIZE_MAX/sizeof(float) ||
+    if(p->disabled || count<2 || n<count || np<n || n==INT_MAX || nnz<=0 || !ptr || !idx || !val || !x || !y ||
+       (size_t)n>=SIZE_MAX/sizeof(int) || (size_t)np>SIZE_MAX/sizeof(float) ||
        (size_t)nnz>SIZE_MAX/sizeof(float) || ptr[0]!=0 || ptr[n]!=nnz) return 0;
     for(i=0;i<n;++i) if(ptr[i]<0 || ptr[i]>ptr[i+1] || ptr[i+1]>nnz) return 0;
-    for(i=0;i<nnz;++i) if(idx[i]<0 || idx[i]>=n || !isfinite(val[i])) return 0;
-    for(i=0;i<n;++i) if(!isfinite(x[i])) return 0;
+    for(i=0;i<nnz;++i) if(idx[i]<0 || idx[i]>=np || !isfinite(val[i])) return 0;
+    for(i=0;i<np;++i) if(!isfinite(x[i])) return 0;
     /* Empty slices are a property of this matrix, not a device failure.
      * Reject before touching the cached states so another matrix can retry. */
     for(i=0;i<count;++i)
@@ -84,7 +84,7 @@ static int lis_opencl_fp32_multi_spmv(lis_opencl_fp32_multi *p,int n,int nnz,
         sizes[0]=((size_t)(hi-lo)+1)*sizeof(int);
         sizes[1]=(size_t)(last-first)*sizeof(int);
         sizes[2]=(size_t)(last-first)*sizeof(float);
-        sizes[3]=(size_t)n*sizeof(float);
+        sizes[3]=(size_t)np*sizeof(float);
         sizes[4]=(size_t)(hi-lo)*sizeof(float);
         for(k=0;k<5;++k) if(!lis_opencl_reserve(s,k,sizes[k])) goto fail;
         if(!lis_opencl_upload_matrix(s,0,row) ||
@@ -115,6 +115,10 @@ fail:
     lis_opencl_fp32_multi_destroy(p);p->disabled=1;
     return 0;
 }
+
+static inline int lis_opencl_fp32_multi_spmv(lis_opencl_fp32_multi *p,int n,int nnz,
+    const int *ptr,const int *idx,const float *val,const float *x,float *y,const char *selection)
+{ return lis_opencl_fp32_multi_spmv_local(p,n,n,nnz,ptr,idx,val,x,y,selection); }
 
 /* Host-staged adapter for resident vector recurrences. No peer copies. */
 typedef struct {

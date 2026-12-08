@@ -11,6 +11,12 @@ typedef struct {
     cl_kernel gather,scatter,split;
     int overlap;
     size_t exchanges,overlapped;
+    lis_opencl_fp32_multi multi;
+    const char *devices;
+    const int *ptr,*idx;
+    const float *val;
+    int nnz;
+    float *multi_x,*multi_y;
 } lis_opencl_halo;
 
 static int lis_opencl_mpi_vote(MPI_Comm comm,int local)
@@ -28,6 +34,8 @@ static void lis_opencl_halo_destroy(lis_opencl_state *s,lis_opencl_halo *h)
     if(h->ri_dev) s->cl.clReleaseMemObject(h->ri_dev);
     if(h->send_dev) s->cl.clReleaseMemObject(h->send_dev);
     if(h->recv_dev) s->cl.clReleaseMemObject(h->recv_dev);
+    lis_opencl_fp32_multi_destroy(&h->multi);
+    free(h->multi_x);free(h->multi_y);
     free(h->counts);free(h->send);free(h->recv);
 }
 
@@ -117,7 +125,12 @@ static int lis_opencl_mpi_spmv(lis_opencl_state *s,lis_opencl_halo *h,cl_mem x,c
     if(!lis_opencl_mpi_vote(h->comm,ok))return 0;
     if(h->nr) ok=s->cl.clEnqueueWriteBuffer(s->queue,h->recv_dev,CL_TRUE,0,(size_t)h->nr*sizeof(float),h->recv,0,NULL,NULL)==CL_SUCCESS &&
         lis_opencl_halo_kernel(s,h->scatter,h->nr,h->ri_dev,h->recv_dev,x);
-    ok=ok && lis_opencl_spmv_device(s,h->n,x,y);
+    if(ok && h->devices){
+        size_t inbytes=(size_t)h->np*sizeof(float),outbytes=(size_t)h->n*sizeof(float);
+        ok=s->cl.clEnqueueReadBuffer(s->queue,x,CL_TRUE,0,inbytes,h->multi_x,0,NULL,NULL)==CL_SUCCESS &&
+           lis_opencl_fp32_multi_spmv_local(&h->multi,h->n,h->np,h->nnz,h->ptr,h->idx,h->val,h->multi_x,h->multi_y,h->devices) &&
+           s->cl.clEnqueueWriteBuffer(s->queue,y,CL_TRUE,0,outbytes,h->multi_y,0,NULL,NULL)==CL_SUCCESS;
+    }else if(ok)ok=lis_opencl_spmv_device(s,h->n,x,y);
     if(!lis_opencl_mpi_vote(h->comm,ok))return 0;
     ++h->exchanges;return 1;
 }
@@ -363,6 +376,7 @@ static int lis_opencl_fp32_mpi_trial(LIS_SOLVER solver,int method,int mode,const
     int restart=solver->options[LIS_OPTIONS_RESTART],rootrestart=restart;
     size_t fb,db,ab,pi,ai,nb;
     h.comm=A->comm;
+    h.devices=getenv("LIS_OPENCL_DEVICES");
     if(MPI_Bcast(root,2,MPI_DOUBLE,0,h.comm)!=MPI_SUCCESS || MPI_Bcast(&rootrestart,1,MPI_INT,0,h.comm)!=MPI_SUCCESS)return 0;
     ok=n>0 && np>=n && nnz>0 && budget>0 && budget<INT_MAX && A->ptr && A->index && A->value &&
        solver->x->value && solver->b->value && isfinite(bnrm) && bnrm>0 && isfinite(tol) && tol>=0 &&
@@ -381,6 +395,13 @@ static int lis_opencl_fp32_mpi_trial(LIS_SOLVER solver,int method,int mode,const
     if(ok)ok=lis_opencl_reserve(s,0,pi) && lis_opencl_reserve(s,1,ai) && lis_opencl_reserve(s,2,ab) &&
         lis_opencl_upload_matrix(s,0,A->ptr) && lis_opencl_upload_matrix(s,1,A->index) && lis_opencl_upload_matrix(s,2,af) &&
         lis_opencl_halo_setup(s,&h,A);
+    if(ok && h.devices){
+        long ord[LIS_OPENCL_MULTI_LIMIT];size_t inbytes;
+        int count=lis_opencl_fp32_multi_parse(h.devices,ord);
+        ok=count>=2 && count<=n && lis_opencl_size_mul(np,sizeof(float),&inbytes);
+        if(ok){h.multi_x=malloc(inbytes);h.multi_y=malloc(fb);ok=h.multi_x && h.multi_y;}
+        h.ptr=A->ptr;h.idx=A->index;h.val=af;h.nnz=nnz;
+    }
     if(ok && diagonal){d=lis_fp32_upload_double(s,n,diagonal);ok=d!=NULL;}
     if(ok){size_t sb,rb;ok=lis_opencl_size_mul(h.ns?h.ns:1,sizeof(double),&sb) && lis_opencl_size_mul(h.nr?h.nr:1,sizeof(double),&rb);
         if(ok){send=malloc(sb);recv=malloc(rb);ok=send && recv;}}
@@ -408,8 +429,8 @@ static int lis_opencl_fp32_mpi_trial(LIS_SOLVER solver,int method,int mode,const
         relative=norm*bnrm;if(!isfinite(relative))goto done;
         if(relative<=tol){
             memcpy(solver->x->value,candidate,nb);*iterations=used;*residual=relative;accepted=1;
-            if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: MPI resident %s certified rank=%d iterations=%d (%s) halo=%zu\n",
-                method==0?"CG":method==1?"BiCGSTAB":method==2?"GMRES":"FGMRES",(int)A->my_rank,used,mode==1?"FP32":"mixed",h.exchanges);
+            if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: MPI resident %s certified rank=%d iterations=%d (%s) halo=%zu local_devices=%d\n",
+                method==0?"CG":method==1?"BiCGSTAB":method==2?"GMRES":"FGMRES",(int)A->my_rank,used,mode==1?"FP32":"mixed",h.exchanges,h.devices?h.multi.count:1);
             break;
         }
         if(norm>=0.9*old)goto done;

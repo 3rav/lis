@@ -124,6 +124,35 @@ jobs:
               test "$(grep -c "MPI resident $method certified" /tmp/mpi-krylov.log)" = 4
             done
           done
+      - name: Two software devices per MPI rank and collective slice failure
+        run: |
+          export OMP_NUM_THREADS=1 POCL_MAX_PTHREAD_COUNT=2 POCL_DEVICES='pthread pthread' LIS_OPENCL=1 LIS_OPENCL_MPI_CG=1 LIS_OPENCL_MPI_BICGSTAB=1 LIS_OPENCL_MPI_GMRES=1 LIS_OPENCL_DEVICE=0 LIS_OPENCL_PRECISION=mixed LIS_OPENCL_VERBOSE=1
+          cc -std=c11 -O2 -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_fp32.c -ldl -lm -o /tmp/fp32-probe
+          /tmp/fp32-probe --require-device >/tmp/mpi-device-probe.log 2>&1 || { cat /tmp/mpi-device-probe.log; exit 1; }
+          cat /tmp/mpi-device-probe.log
+          if grep -q 'PASS: actual two-device FP32 CSR partition' /tmp/mpi-device-probe.log; then
+            export LIS_OPENCL_DEVICES=0,1
+            timeout 90s mpirun -n 2 /tmp/fp32-mpi --cg >/tmp/mpi-multi-cg.log 2>&1 || { cat /tmp/mpi-multi-cg.log; exit 1; }
+            cat /tmp/mpi-multi-cg.log
+            test "$(grep -c 'MPI resident CG certified.*local_devices=2' /tmp/mpi-multi-cg.log)" = 4
+            timeout 90s mpirun -n 2 /tmp/fp32-mpi --krylov >/tmp/mpi-multi-krylov.log 2>&1 || { cat /tmp/mpi-multi-krylov.log; exit 1; }
+            cat /tmp/mpi-multi-krylov.log
+            for method in BiCGSTAB GMRES FGMRES; do
+              test "$(grep -c "MPI resident $method certified.*local_devices=2" /tmp/mpi-multi-krylov.log)" = 4
+            done
+          else
+            grep 'SKIP: second compatible FP32 device absent' /tmp/mpi-device-probe.log
+          fi
+          cat >/tmp/multi-rank-env <<'EOF'
+          #!/bin/sh
+          if test "$OMPI_COMM_WORLD_RANK" = 0; then unset LIS_OPENCL_DEVICES; else export LIS_OPENCL_DEVICES=0,999999; fi
+          exec /tmp/fp32-mpi --cg
+          EOF
+          chmod +x /tmp/multi-rank-env
+          timeout 90s mpirun -n 2 /tmp/multi-rank-env >/tmp/mpi-multi-fail.log 2>&1 || { cat /tmp/mpi-multi-fail.log; exit 1; }
+          cat /tmp/mpi-multi-fail.log
+          test "$(grep -c 'collective CPU fallback' /tmp/mpi-multi-fail.log)" = 4
+          if grep -q 'MPI resident .* certified' /tmp/mpi-multi-fail.log; then exit 1; fi
       - name: Collective fallback after rank-local device failure
         run: |
           export OMP_NUM_THREADS=1 POCL_MAX_PTHREAD_COUNT=2 LIS_OPENCL=1 LIS_OPENCL_MPI_CG=1 LIS_OPENCL_MPI_BICGSTAB=1 LIS_OPENCL_MPI_GMRES=1 LIS_OPENCL_PRECISION=mixed LIS_OPENCL_VERBOSE=1

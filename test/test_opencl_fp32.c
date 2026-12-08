@@ -109,6 +109,12 @@ static int test_fp32_multi(void)
     CHECK(y[0]==-1 && y[1]==0 && y[2]==22 && y[3]==-8);
     x[0]=3;CHECK(lis_opencl_fp32_multi_spmv(&m,4,5,p,j,a,x,y,"0,1"));
     CHECK(y[0]==3 && m.device[0].matrix_uploads==3 && m.device[1].matrix_uploads==3);
+    {
+        int rp[]={0,2,4},ci[]={0,2,1,3};
+        float a[]={3,-1,4,0.5f},vx[]={1,2,3,4},out[]={99,99};
+        CHECK(lis_opencl_fp32_multi_spmv_local(&m,2,4,4,rp,ci,a,vx,out,"0,1"));
+        CHECK(out[0]==0 && out[1]==10);
+    }
     puts("PASS: actual two-device FP32 CSR partition and exact cache");
 done:
     lis_cl_unload(&cl);lis_opencl_fp32_multi_destroy(&m);return !rc;
