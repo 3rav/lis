@@ -420,8 +420,8 @@ static int lis_opencl_fp32_mpi_trial(LIS_SOLVER solver,int method,int mode,const
         if(!lis_opencl_mpi_norm(h.comm,ok,local,&inner_norm) || inner_norm<=0)goto done;
         if(method>=2) {
             int m=restart;if(m>A->gn)m=A->gn;if(m>budget-used)m=budget-used;
-            ok=lis_fp32_mpi_inner_gmres(&owner,&h,rhs,dx,d,1/inner_norm,mode==1?1e-6:1e-4,budget-used,m,&iter);
-        } else ok=lis_fp32_mpi_inner_cg(&owner,&h,method,rhs,dx,d,1/inner_norm,mode==1?1e-6:1e-4,budget-used,&iter);
+            ok=lis_fp32_mpi_inner_gmres(&owner,&h,rhs,dx,d,1/inner_norm,lis_fp32_inner_target(mode,tol,relative),budget-used,m,&iter);
+        } else ok=lis_fp32_mpi_inner_cg(&owner,&h,method,rhs,dx,d,1/inner_norm,lis_fp32_inner_target(mode,tol,relative),budget-used,&iter);
         if(!lis_opencl_mpi_vote(h.comm,ok && iter>0 && iter<=budget-used))goto done;
         used+=iter;ok=1;
         for(i=0;i<n;++i){candidate[i]+=scale*(double)dx[i];if(!isfinite(candidate[i]))ok=0;}

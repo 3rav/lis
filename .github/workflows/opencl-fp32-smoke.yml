@@ -1,7 +1,7 @@
 name: OpenCL FP32 foundation
 on:
   push:
-    branches: [opencl-upstream-integration-fp32, opencl-review-r2-05-fp32]
+    branches: [opencl-upstream-integration-fp32, opencl-review-r2-05-fp32, opencl-perf-fp32]
   pull_request:
     paths:
       - 'src/matvec/lis_opencl_fp32.h'
@@ -101,6 +101,27 @@ jobs:
           LIS_OPENCL_PRECISION=mixed LIS_OPENCL_DEVICES=0,999999 /tmp/krylov
           if python3 tools/qualify_opencl_fp32.py --test-dir test --out /tmp/qualification-must-reject-pocl; then exit 1; fi
           python3 -c 'import json; d=json.load(open("/tmp/qualification-must-reject-pocl/summary.json")); assert not d["passed"] and any("non-GPU device" in x for x in d["errors"])'
+      - name: Reproduce shifted Poisson CG benchmark with strict original residual
+        run: |
+          make -C test bench_opencl_native
+          python3 - <<'PY'
+          n=128
+          N=n*n
+          with open("/tmp/poisson.mtx","w") as f:
+              f.write("%%MatrixMarket matrix coordinate real general\n")
+              f.write(f"{N} {N} {5*N-4*n}\n")
+              for i in range(N):
+                  f.write(f"{i+1} {i+1} 4.1\n")
+                  for j in (i-1 if i%n else -1,i+1 if i%n<n-1 else -1,i-n if i>=n else -1,i+n if i<N-n else -1):
+                      if j>=0: f.write(f"{i+1} {j+1} -1\n")
+          PY
+          export OMP_NUM_THREADS=1 POCL_MAX_PTHREAD_COUNT=2 LIS_OPENCL=1 LIS_OPENCL_CG=1 LIS_OPENCL_DEVICE=0 LIS_OPENCL_VERBOSE=1
+          for precision in fp32 mixed; do
+            LIS_OPENCL_PRECISION=$precision test/bench_opencl_native /tmp/poisson.mtx known cg jacobi 1e-5 >/tmp/poisson-$precision.csv 2>/tmp/poisson-$precision.log
+            cat /tmp/poisson-$precision.csv /tmp/poisson-$precision.log
+            grep 'resident CG certified' /tmp/poisson-$precision.log
+            if grep -q 'retrying on CPU' /tmp/poisson-$precision.log; then exit 1; fi
+          done
   mpi-fp32:
     runs-on: ubuntu-latest
     timeout-minutes: 30

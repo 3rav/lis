@@ -183,3 +183,17 @@ with explicit `--precision fp64|fp32|mixed|auto --require-gpu` and a tolerance
 appropriate to the numerical task. CPU and resident timings are comparable
 only at the same tolerance and matrix/RHS. Physical GPU performance is not
 inferred from PoCL CI. No external Python packages or numerical libraries.
+
+## Adaptive inner tolerance and performance diagnostics
+
+The FP32/mixed recurrence target is now `max(floor, min(0.1, 0.5*tol/relative))`,
+where `relative` is the current original FP64 residual and floors are
+1e-6 (FP32) and 1e-4 (mixed). Serial inner solves return finite private
+corrections after recurrence convergence, even when the independently
+computed rounded-operator residual is above the inner target. The original
+FP64 residual and requested LIS tolerance remain the sole final acceptance
+criterion; nonprogress and iteration budgets remain enforced. Verbose logs
+show each correction's target, iteration count and original residual.
+The benchmark CI includes a smaller shifted Poisson reproduction. This
+change does not introduce persistent FP32 context caching, nor claim a
+physical GPU speedup until hardware retesting.

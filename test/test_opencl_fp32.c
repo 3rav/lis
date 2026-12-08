@@ -191,6 +191,11 @@ static int test_fp32_certified(void)
     int p[]={0,2,5,7},j[]={0,1,0,1,2,1,2};
     double a[]={4,-1,-1,4,-1,-1,3},b[]={2,4,7},d[]={.25,.25,1.0/3};
     double x[3],res; int method,pc,i,it,rc=0;
+    CHECK(fabs(lis_fp32_inner_target(1,1e-5,1.0)-5e-6)<1e-15);
+    CHECK(lis_fp32_inner_target(1,1e-12,1.0)==1e-6);
+    CHECK(lis_fp32_inner_target(2,1e-10,1.0)==1e-4);
+    CHECK(fabs(lis_fp32_inner_target(2,1e-5,1e-4)-0.05)<1e-12);
+    CHECK(lis_fp32_inner_target(2,1e-5,1.1e-5)==0.1);
     for(method=0;method<4;++method) for(pc=0;pc<2;++pc) {
         x[0]=0.1;x[1]=-0.2;x[2]=0.3;it=-1;res=-1;
         CHECK(lis_opencl_fp32_certified_trial(2,method,3,7,p,j,a,b,pc?d:NULL,x,1.0,1e-11,200,3,&it,&res));

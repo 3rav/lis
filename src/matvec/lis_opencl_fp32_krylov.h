@@ -2,6 +2,16 @@
  * Included after the typed vector API. */
 #ifndef LIS_OPENCL_FP32_KRYLOV_H
 #define LIS_OPENCL_FP32_KRYLOV_H
+
+/* Inner recurrence target is not the final acceptance criterion.
+ * Spend at most half the remaining relative residual allowance on
+ * the correction, with the original precision-dependent floor. */
+static inline double lis_fp32_inner_target(int mode,double tol,double relative)
+{
+    double floor=mode==1?1e-6:1e-4;
+    if(!isfinite(tol) || tol<0 || !isfinite(relative) || relative<=0)return floor;
+    return fmax(floor,fmin(0.1,0.5*(tol/relative)));
+}
 static inline int lis_opencl_fp32_krylov_trial(lis_opencl_fp32_state *owner, int bicgstab,
     int n, int nnz, const int *ptr, const int *idx, const float *val,
     const float *b, const float *r0, const float *diagonal, float *x,
@@ -124,7 +134,12 @@ certify:
         certified=hypot(certified,b[i]-ax);
     }
     certified*=bnrm;
-    if (!isfinite(certified) || certified>tol) goto done;
+    if (!isfinite(certified)) goto done;
+    /* This is a private correction against the rounded operator.
+     * Recurrence convergence has already been checked. The caller
+     * alone accepts/rejects the original double operator residual. */
+    if(lis_opencl_verbose() && certified>tol)
+        fprintf(stderr,"LIS OpenCL: FP32 inner rounded residual %.9g exceeds recurrence target %.9g; checking original FP64 operator\n",certified,tol);
     memcpy(x,candidate,bytes);
     *iterations=iter;
     *residual=certified;
@@ -277,7 +292,12 @@ certify:
         certified=hypot(certified,b[i]-ax);
     }
     certified*=bnrm;
-    if (!isfinite(certified) || certified>tol) goto done;
+    if (!isfinite(certified)) goto done;
+    /* This is a private correction against the rounded operator.
+     * Recurrence convergence has already been checked. The caller
+     * alone accepts/rejects the original double operator residual. */
+    if(lis_opencl_verbose() && certified>tol)
+        fprintf(stderr,"LIS OpenCL: FP32 inner rounded residual %.9g exceeds recurrence target %.9g; checking original FP64 operator\n",certified,tol);
     memcpy(x,candidate,bytes);
     *iterations=iter; *residual=certified; ok=1;
 done:
@@ -372,16 +392,18 @@ static inline int lis_opencl_fp32_certified_trial_ex(int mode,int method,int n,i
         }
         if(!isfinite(inner_norm) || inner_norm<=0) goto done;
         memset(dx,0,fb);
-        /* Tighten the inner target near final convergence, but do not
-         * demand unachievable single-precision accuracy. */
-        inner_tol=mode==1?1e-6:1e-4;
+        inner_tol=lis_fp32_inner_target(mode,tol,relative);
+        if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: FP32 correction %d outer_before=%.9g inner_target=%.9g outer_target=%.9g\n",step+1,relative,inner_tol,tol);
         if(method>=2)
             accepted=lis_opencl_fp32_gmres_trial(&owner,n,nnz,ptr,idx,af,rhs,rhs,df,dx,
                 1.0/inner_norm,inner_tol,budget-used,restart,&iter,&inner_res);
         else
             accepted=lis_opencl_fp32_krylov_trial(&owner,method,n,nnz,ptr,idx,af,rhs,rhs,df,dx,
                 1.0/inner_norm,inner_tol,budget-used,&iter,&inner_res);
-        if(!accepted || iter<=0 || iter>budget-used) goto done;
+        if(!accepted || iter<=0 || iter>budget-used) {
+            if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: FP32 inner solve rejected (correction=%d remaining_budget=%d)\n",step+1,budget-used);
+            goto done;
+        }
         used+=iter;
         for(i=0;i<n;++i) {
             candidate[i]+=scale*(double)dx[i];
@@ -390,14 +412,19 @@ static inline int lis_opencl_fp32_certified_trial_ex(int mode,int method,int n,i
         if(!lis_opencl_fp32_host_residual(n,ptr,idx,val,b,candidate,r,&norm)) goto done;
         relative=norm*bnrm;
         if(!isfinite(relative)) goto done;
+        if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: FP32 correction %d inner_iterations=%d inner_rounded=%.9g outer_after=%.9g outer_target=%.9g\n",step+1,iter,inner_res,relative,tol);
         if(relative<=tol) {
             memcpy(x,candidate,db);
             *iterations=used; *residual=relative; ok=1;
             if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: %s corrections=%d inner_iterations=%d\n",mode==1?"FP32":"mixed",step+1,used);
             break;
         }
-        if(norm>=0.9*old) goto done;
+        if(norm>=0.9*old) {
+            if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: FP32 correction insufficient progress\n");
+            goto done;
+        }
     }
+    if(!ok && lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: FP32 original residual target not reached within correction/iteration budget\n");
 done:
     lis_opencl_fp32_multi_adapter_drop(&multi);
     if(drop) drop(pc,&owner);
