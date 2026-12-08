@@ -99,7 +99,7 @@ static inline cl_program lis_fp32_offline_program(lis_opencl_state *s,const char
     static const struct {const char *name;cl_uint args;} required[]={
         {"csr_spmv",6},{"csr_spmv_group32",7},{"lis_fused32",8},{"lis_vec_update",5},
         {"lis_vec_reduce",6},{"lis_jacobi",4},{"lis_ilu_level32",7},{"lis_ilu_map32",6},
-        {"lis_amg_smooth32",7},{"lis_halo_gather32",4},{"lis_halo_scatter32",4}
+        {"lis_amg_smooth32",7},{"lis_amg_block32",11},{"lis_halo_gather32",4},{"lis_halo_scatter32",4}
     };
     FILE *f=NULL;unsigned char *data=NULL;long length;cl_uint bits=0,args;
     char versions[4096]={0};uint32_t hash=UINT32_C(2166136261),stored;

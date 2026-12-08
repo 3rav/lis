@@ -135,7 +135,24 @@ static int test_fp32_preconditioners(void)
     CHECK(lis_opencl_fp32_certified_trial_ex(2,3,3,7,p,j,a,b,NULL,x,1,1e-11,200,3,&it,&res,&ap,
         lis_fp32_amg_setup,lis_fp32_amg_apply,lis_fp32_amg_drop));
     for(i=0;i<3;++i) CHECK(fabs(x[i]-(i+1))<1e-10);
-    puts("PASS: native FP32 triangular and scalar MFAMG correction kernels");
+    {
+        double lu[]={4,-1,-0.25,3.75,3,0,0,0};
+        int piv[]={0,1,0,0},valid[]={1,1};
+        int pp[]={0,1,2,3},rank[]={1},offset[]={0,1};
+        v.level[0].block_size=2;v.level[0].block_count=2;v.level[0].block_lu=lu;
+        v.level[0].block_pivots=piv;v.level[0].block_valid=valid;
+        v.level[0].aggregate_count=1;v.level[0].aggregate_rank=rank;
+        v.level[0].aggregate_offset=offset;v.level[0].prolong_row_ptr=pp;
+        memset(x,0,sizeof(x));it=-1;res=-1;
+        CHECK(lis_opencl_fp32_certified_trial_ex(2,3,3,7,p,j,a,b,NULL,x,1,1e-11,200,3,&it,&res,&ap,
+            lis_fp32_amg_setup,lis_fp32_amg_apply,lis_fp32_amg_drop));
+        for(i=0;i<3;++i)CHECK(fabs(x[i]-(i+1))<1e-10);
+        piv[0]=9;memset(x,0,sizeof(x));it=-1;res=-1;
+        CHECK(!lis_opencl_fp32_certified_trial_ex(2,3,3,7,p,j,a,b,NULL,x,1,1e-11,200,3,&it,&res,&ap,
+            lis_fp32_amg_setup,lis_fp32_amg_apply,lis_fp32_amg_drop));
+        CHECK(x[0]==0 && x[1]==0 && x[2]==0 && it==-1 && res==-1);
+    }
+    puts("PASS: native FP32 triangular, scalar and fixed-block MFAMG correction kernels");
 done:
     return !rc;
 }

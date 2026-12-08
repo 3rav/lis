@@ -144,3 +144,13 @@ execution failure rejects the trial. Plans are cleared before vector
 release and reduction reallocation. Actual extension use is distinguished
 from portable fallback by counters. Offline FP32 compilation/validation
 is included in the existing opt-in SPIR-V CI job.
+
+## FP32 fixed-block MFAMG and transfers
+
+Supports contiguous blocks of width 2–16, including a partial final
+block, validated pivoted LU and scalar fallback for invalid blocks.
+Multivector aggregate transfers follow native offsets/ranks; packed
+binary16 host coefficients are decoded into FP32 without a device FP16
+requirement. Dense terminal remains CPU FP64. Grouped arbitrary row maps,
+star and sparse terminals remain CPU. Standalone numerical tests exercise
+fixed blocks and transactional rejection of an invalid pivot.

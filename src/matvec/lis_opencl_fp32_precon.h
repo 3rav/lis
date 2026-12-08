@@ -158,17 +158,16 @@ static inline int lis_fp32_ilu_apply(void *ctx,lis_opencl_fp32_state *owner,int 
     return !p->work || lis_fp32_ilu_map(s,p->map,n,1,p->out_map,p->out_scale,x,z);
 }
 
-/* Scalar weighted-Jacobi MFAMG with rank-one transfers and the native
- * CPU FP64 dense terminal solve. Reject grouped, block, packed and star
- * modes rather than reinterpret their hierarchy. */
+/* Fixed scalar/block smoothing and multivector transfers. Grouped
+ * layouts remain excluded by the native exporter. */
 typedef struct {
-    int n,nc;float omega;
-    cl_mem ptr,idx,val,diag,pp,pi,pv,rp,ri,rv,b,x,ax;
+    int n,nc,block_size,block_count;float omega;
+    cl_mem ptr,idx,val,diag,pp,pi,pv,rp,ri,rv,b,x,ax,lu,piv,valid;
 } lis_fp32_amg_level;
 typedef struct {
     const lis_opencl_mfamg_view *view;
     lis_fp32_amg_level level[LIS_OPENCL_MFAMG_MAX_LEVELS];
-    cl_kernel smooth;
+    cl_kernel smooth,block;
 } lis_opencl_fp32_amg;
 static inline void lis_fp32_amg_drop(void *ctx,lis_opencl_fp32_state *owner)
 {
@@ -176,43 +175,106 @@ static inline void lis_fp32_amg_drop(void *ctx,lis_opencl_fp32_state *owner)
     if(!p)return;if(s->queue)s->cl.clFinish(s->queue);
     for(i=0;i<LIS_OPENCL_MFAMG_MAX_LEVELS;++i) {
         lis_fp32_amg_level *l=&p->level[i];
-        cl_mem m[]={l->ptr,l->idx,l->val,l->diag,l->pp,l->pi,l->pv,l->rp,l->ri,l->rv,l->b,l->x,l->ax};
+        cl_mem m[]={l->ptr,l->idx,l->val,l->diag,l->pp,l->pi,l->pv,l->rp,l->ri,l->rv,l->b,l->x,l->ax,l->lu,l->piv,l->valid};
         for(j=0;j<(int)(sizeof(m)/sizeof(*m));++j) if(m[j])s->cl.clReleaseMemObject(m[j]);
         memset(l,0,sizeof(*l));
     }
     if(p->smooth)s->cl.clReleaseKernel(p->smooth);p->smooth=NULL;
+    if(p->block)s->cl.clReleaseKernel(p->block);p->block=NULL;
+}
+static inline double lis_fp32_half_value(uint16_t h)
+{
+    unsigned exp=(h>>10)&31u,m=h&1023u;double v;
+    if(exp==31u)return m?NAN:((h&0x8000u)?-INFINITY:INFINITY);
+    v=exp?ldexp((double)(1024u+m),(int)exp-25):ldexp((double)m,-24);
+    return h&0x8000u?-v:v;
+}
+static inline int lis_fp32_coeff(const double *d,const uint16_t *half,size_t i,float *out)
+{
+    double v=half?lis_fp32_half_value(half[i]):d[i];
+    return lis_opencl_fp32_convert(&v,out,1);
 }
 static inline int lis_fp32_amg_transfer(lis_opencl_state *s,lis_fp32_amg_level *l,const lis_opencl_mfamg_level_view *a)
 {
-    int i,k,ag,col,ok=0,*pp=NULL,*rp=NULL,*ri=NULL,*next=NULL,*pc=NULL;float *rv=NULL,*pv=NULL;
-    size_t ni,pi,ci,nf;
-    if(!a->aggregate || !a->prolong ||
-       a->diagonal_half || a->prolong_half || a->block_size || a->nc<=0 || a->nc>=a->n ||
-       !lis_opencl_size_mul(a->n,sizeof(int),&ni) || !lis_opencl_size_mul((uintmax_t)a->n+1,sizeof(int),&pi) ||
-       !lis_opencl_size_mul((uintmax_t)a->nc+1,sizeof(int),&ci) || !lis_opencl_size_mul(a->n,sizeof(float),&nf)) return 0;
-    pp=malloc(pi);rp=calloc(1,ci);ri=malloc(ni);next=malloc(ci);pc=malloc(ni);rv=malloc(nf);pv=malloc(nf);
+    int i,j,k,ag,rank,base,nnz,ok=0,*pp=NULL,*rp=NULL,*ri=NULL,*next=NULL,*pc=NULL;
+    float *rv=NULL,*pv=NULL;
+    size_t pi,ci,ai,af;
+    if(!a->aggregate || (!a->prolong && !a->prolong_half) || a->nc<=0 || a->nc>=a->n ||
+       !lis_opencl_size_mul((uintmax_t)a->n+1,sizeof(int),&pi) ||
+       !lis_opencl_size_mul((uintmax_t)a->nc+1,sizeof(int),&ci))return 0;
+    if(a->prolong_row_ptr){
+        if(!a->aggregate_rank || !a->aggregate_offset || a->aggregate_count<=0 ||
+           a->aggregate_offset[a->aggregate_count]!=a->nc || a->prolong_row_ptr[0]!=0)return 0;
+        nnz=a->prolong_row_ptr[a->n];
+    }else nnz=a->n;
+    if(nnz<=0 || !lis_opencl_size_mul(nnz,sizeof(int),&ai) || !lis_opencl_size_mul(nnz,sizeof(float),&af))return 0;
+    pp=malloc(pi);rp=calloc(1,ci);ri=malloc(ai);next=malloc(ci);pc=malloc(ai);rv=malloc(af);pv=malloc(af);
     if(!pp || !rp || !ri || !next || !pc || !rv || !pv)goto done;
-    if(a->prolong_row_ptr && (!a->aggregate_rank || !a->aggregate_offset || a->aggregate_count<=0 ||
-       a->prolong_row_ptr[0]!=0 || a->prolong_row_ptr[a->n]!=a->n))goto done;
     for(i=0;i<a->n;++i){
-        ag=a->aggregate[i];col=ag;
+        ag=a->aggregate[i];
         if(a->prolong_row_ptr){
-            if(ag<0 || ag>=a->aggregate_count || a->aggregate_rank[ag]!=1 ||
-               a->prolong_row_ptr[i]!=i || a->prolong_row_ptr[i+1]!=i+1)goto done;
-            col=a->aggregate_offset[ag];
+            if(ag<0 || ag>=a->aggregate_count)goto done;
+            rank=a->aggregate_rank[ag];base=a->aggregate_offset[ag];pp[i]=a->prolong_row_ptr[i];
+            if(rank<0 || base<0 || base>a->nc || rank>a->nc-base ||
+               pp[i]<0 || pp[i]>nnz || rank>nnz-pp[i] || a->prolong_row_ptr[i+1]!=pp[i]+rank)goto done;
+        }else{
+            if(ag<0 || ag>=a->nc)goto done;
+            rank=1;base=ag;pp[i]=i;
         }
-        if(col<0 || col>=a->nc)goto done;
-        pp[i]=i;pc[i]=col;++rp[col+1];
+        for(j=0;j<rank;++j){
+            k=pp[i]+j;pc[k]=base+j;++rp[pc[k]+1];
+            if(!lis_fp32_coeff(a->prolong,a->prolong_half,k,&pv[k]))goto done;
+        }
     }
-    if(!lis_opencl_fp32_convert(a->prolong,pv,a->n))goto done;
-    pp[a->n]=a->n;
+    pp[a->n]=nnz;
     for(i=0;i<a->nc;++i){rp[i+1]+=rp[i];next[i]=rp[i];}
-    for(i=0;i<a->n;++i){k=next[pc[i]]++;ri[k]=i;rv[k]=pv[i];}
-    l->pp=lis_fp32_buffer(s,pi,pp);l->pi=lis_fp32_buffer(s,ni,pc);l->pv=lis_fp32_buffer(s,nf,pv);
-    l->rp=lis_fp32_buffer(s,ci,rp);l->ri=lis_fp32_buffer(s,ni,ri);l->rv=lis_fp32_buffer(s,nf,rv);
+    for(i=0;i<a->n;++i)for(j=pp[i];j<pp[i+1];++j){k=next[pc[j]]++;ri[k]=i;rv[k]=pv[j];}
+    l->pp=lis_fp32_buffer(s,pi,pp);l->pi=lis_fp32_buffer(s,ai,pc);l->pv=lis_fp32_buffer(s,af,pv);
+    l->rp=lis_fp32_buffer(s,ci,rp);l->ri=lis_fp32_buffer(s,ai,ri);l->rv=lis_fp32_buffer(s,af,rv);
     ok=l->pp && l->pi && l->pv && l->rp && l->ri && l->rv;
 done:
     free(pp);free(rp);free(ri);free(next);free(pc);free(rv);free(pv);return ok;
+}
+static inline int lis_fp32_amg_block_setup(lis_opencl_state *s,lis_fp32_amg_level *l,const lis_opencl_mfamg_level_view *a)
+{
+    int bs=a->block_size,block,width,i,j,ok=0;size_t entries,bytes,pbytes,vbytes,base;
+    float *lu=NULL;
+    if(!bs)return a->block_count==0;
+    if(bs<2 || bs>16 || a->block_count!=1+(a->n-1)/bs || !a->block_pivots ||
+       !a->block_valid || (!a->block_lu && !a->block_lu_half) ||
+       !lis_opencl_size_mul(a->block_count,(size_t)bs*bs,&entries) ||
+       !lis_opencl_size_mul(entries,sizeof(float),&bytes) ||
+       !lis_opencl_size_mul(a->block_count,(size_t)bs*sizeof(int),&pbytes) ||
+       !lis_opencl_size_mul(a->block_count,sizeof(int),&vbytes))return 0;
+    lu=calloc(entries,sizeof(float));if(!lu)return 0;
+    for(block=0;block<a->block_count;++block){
+        if(!a->block_valid[block])continue;
+        width=a->n-block*bs;if(width>bs)width=bs;
+        base=(size_t)block*bs*bs;
+        for(i=0;i<width;++i){
+            int pivot=a->block_pivots[(size_t)block*bs+i];
+            if(pivot<0 || pivot>=width)goto done;
+            for(j=0;j<width;++j){
+                size_t k=base+(size_t)i*bs+j;
+                if(!lis_fp32_coeff(a->block_lu,a->block_lu_half,k,lu+k) || (i==j && lu[k]==0))goto done;
+            }
+        }
+    }
+    l->block_size=bs;l->block_count=a->block_count;
+    l->lu=lis_fp32_buffer(s,bytes,lu);l->piv=lis_fp32_buffer(s,pbytes,a->block_pivots);
+    l->valid=lis_fp32_buffer(s,vbytes,a->block_valid);ok=l->lu && l->piv && l->valid;
+done:
+    free(lu);return ok;
+}
+static inline cl_mem lis_fp32_amg_diagonal(lis_opencl_state *s,const lis_opencl_mfamg_level_view *a)
+{
+    float *diag;size_t bytes;int i;cl_mem out=NULL;
+    if((!a->diagonal && !a->diagonal_half) || !lis_opencl_size_mul(a->n,sizeof(float),&bytes) ||
+       !(diag=malloc(bytes)))return NULL;
+    for(i=0;i<a->n;++i)if(!lis_fp32_coeff(a->diagonal,a->diagonal_half,i,diag+i) || diag[i]==0)goto done;
+    out=lis_fp32_buffer(s,bytes,diag);
+done:
+    free(diag);return out;
 }
 static inline int lis_fp32_amg_setup(void *ctx,lis_opencl_fp32_state *owner)
 {
@@ -228,16 +290,16 @@ static inline int lis_fp32_amg_setup(void *ctx,lis_opencl_fp32_state *owner)
         l->n=a->n;l->nc=a->nc;
         if(i){l->b=lis_fp32_buffer(s,nf,NULL);l->x=lis_fp32_buffer(s,nf,NULL);if(!l->b || !l->x)return 0;}
         if(i==v->nlevels-1)return a->n<=64;
-        if(a->nc!=v->level[i+1].n || a->nnz<=0 || !a->ptr || !a->idx || !a->val || !a->diagonal ||
+        if(a->nc!=v->level[i+1].n || a->nnz<=0 || !a->ptr || !a->idx || !a->val || (!a->diagonal && !a->diagonal_half) ||
            a->ptr[0]!=0 || a->ptr[a->n]!=a->nnz || !lis_opencl_fp32_convert(&a->omega,&l->omega,1) ||
            !lis_opencl_size_mul((uintmax_t)a->n+1,sizeof(int),&pi) || !lis_opencl_size_mul(a->nnz,sizeof(int),&ai))return 0;
-        for(j=0;j<a->n;++j)if(a->ptr[j]<0 || a->ptr[j]>a->ptr[j+1] || a->ptr[j+1]>a->nnz ||
-            !isfinite(a->diagonal[j]) || a->diagonal[j]==0)return 0;
+        for(j=0;j<a->n;++j)if(a->ptr[j]<0 || a->ptr[j]>a->ptr[j+1] || a->ptr[j+1]>a->nnz )return 0;
         for(j=0;j<a->nnz;++j)if(a->idx[j]<0 || a->idx[j]>=a->n)return 0;
         l->ptr=lis_fp32_buffer(s,pi,a->ptr);l->idx=lis_fp32_buffer(s,ai,a->idx);
-        l->val=lis_fp32_upload_double(s,a->nnz,a->val);l->diag=lis_fp32_upload_double(s,a->n,a->diagonal);
+        l->val=lis_fp32_upload_double(s,a->nnz,a->val);l->diag=lis_fp32_amg_diagonal(s,a);
         l->ax=lis_fp32_buffer(s,nf,NULL);
-        if(!l->ptr || !l->idx || !l->val || !l->diag || !l->ax || !lis_fp32_amg_transfer(s,l,a))return 0;
+        if(!l->ptr || !l->idx || !l->val || !l->diag || !l->ax || !lis_fp32_amg_transfer(s,l,a) || !lis_fp32_amg_block_setup(s,l,a))return 0;
+        if(l->block_size && !p->block){p->block=s->cl.clCreateKernel(s->program,"lis_amg_block32",&err);if(err!=CL_SUCCESS || !p->block)return 0;}
     }
     return 0;
 }
@@ -252,6 +314,14 @@ static inline int lis_fp32_amg_smooth(lis_opencl_state *s,lis_opencl_fp32_amg *p
 {
     cl_int n=l->n,zero=initial;size_t global=n;cl_kernel k=p->smooth;
     if(!initial && !lis_fp32_csr_buffers(s,n,l->ptr,l->idx,l->val,x,l->ax))return 0;
+    if(l->block_size){
+        cl_int bs=l->block_size;k=p->block;global=l->block_count;
+        return LIS_FP32_ARG(s,k,0,n) && LIS_FP32_ARG(s,k,1,bs) && LIS_FP32_ARG(s,k,2,zero) &&
+            LIS_FP32_ARG(s,k,3,l->omega) && LIS_FP32_ARG(s,k,4,l->diag) && LIS_FP32_ARG(s,k,5,b) &&
+            LIS_FP32_ARG(s,k,6,l->ax) && LIS_FP32_ARG(s,k,7,x) && LIS_FP32_ARG(s,k,8,l->lu) &&
+            LIS_FP32_ARG(s,k,9,l->piv) && LIS_FP32_ARG(s,k,10,l->valid) &&
+            s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&global,NULL,0,NULL,NULL)==CL_SUCCESS;
+    }
     return LIS_FP32_ARG(s,k,0,n) && LIS_FP32_ARG(s,k,1,zero) && LIS_FP32_ARG(s,k,2,l->omega) &&
         LIS_FP32_ARG(s,k,3,l->diag) && LIS_FP32_ARG(s,k,4,b) && LIS_FP32_ARG(s,k,5,l->ax) &&
         LIS_FP32_ARG(s,k,6,x) && s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&global,NULL,0,NULL,NULL)==CL_SUCCESS;
