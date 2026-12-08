@@ -39,6 +39,17 @@ int main(int argc,char **argv)
     CHECK(y[0]==12 && y[1]==-3 && s.matrix_uploads==6);
     puts("PASS: actual scalar CSR, exact cache reuse, mutations and invalid index rejection");
     idx[0]=0;
+#ifdef LIS_OPENCL_IDLE_CACHE
+    if(lis_opencl_cache_enabled()) {
+        cl_context context=s.context;cl_program program=s.program;
+        lis_opencl_state_release(&s,1);
+        CHECK(lis_opencl_idle.context==context && lis_opencl_idle.program==program);
+        CHECK(lis_opencl_csr_spmv_cached(&s,4,5,ptr,idx,val,x,y));
+        CHECK(s.context==context && s.program==program && s.matrix_uploads==3);
+        CHECK(!lis_opencl_idle.context && y[0]==12 && y[1]==-3);
+        puts("PASS: idle context and program reused with fresh matrix buffers");
+    }
+#endif
     { size_t uploads=s.matrix_uploads,calls=s.spmv_scalar_calls;
       double before[4];memcpy(before,y,sizeof(y));
       s.cl.clGetEventInfo=failed_event_status;
@@ -51,5 +62,6 @@ int main(int argc,char **argv)
     puts("PASS: failed kernel event rejects output, preserves counters and disables solve offload");
 done:
     lis_opencl_state_destroy(&s);
+    lis_opencl_cache_clear();
     return rc;
 }

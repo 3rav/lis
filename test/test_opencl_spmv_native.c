@@ -20,6 +20,8 @@ int main(int argc,char **argv)
     if(lis_vector_set_all(0,x) || lis_solver_set_option("-i cg -p none -scale none -print none -maxiter 100 -tol 1e-12",solver) ||
        lis_solve(A,b,x,solver) || solver->retcode!=LIS_SUCCESS || !isfinite(solver->resid) || solver->resid>1e-12) goto done;
     for(i=0;i<3;i++) if(fabs(x->value[i]-(i+1))>1e-10 || !isfinite(x->value[i])) goto done;
+    if(lis_vector_set_all(0,x) || lis_solve(A,b,x,solver) || solver->retcode!=LIS_SUCCESS || !isfinite(solver->resid) || solver->resid>1e-12) goto done;
+    for(i=0;i<3;i++) if(fabs(x->value[i]-(i+1))>1e-10 || !isfinite(x->value[i])) goto done;
     puts("PASS: native CPU CG with optional scalar OpenCL SpMV"); rc=0;
 done:
     if(solver) lis_solver_destroy(solver);

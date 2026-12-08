@@ -123,9 +123,11 @@ void lis_opencl_solve_end(void *token)
     if (lis_opencl_suspended || !scope || scope != lis_opencl_current_scope) return;
     lis_opencl_current_scope = scope->previous;
     lis_opencl_report_spmv(&scope->state);
-    lis_opencl_state_destroy(&scope->state);
+    lis_opencl_state_release(&scope->state,1);
     free(scope);
 }
+void lis_opencl_finalize_cache(void) { lis_opencl_cache_clear(); }
+
 static int lis_opencl_dispatch_csr(LIS_MATRIX A,const LIS_SCALAR *x,LIS_SCALAR *y)
 {
     lis_opencl_scope *scope=lis_opencl_current_scope;
