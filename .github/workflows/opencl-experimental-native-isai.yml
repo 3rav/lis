@@ -1,7 +1,7 @@
 name: Experimental native ISAI
 on:
   push:
-    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental]
+    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-parilut-adaptive-prototype]
     paths:
       - 'src/matvec/lis_opencl_*.h'
       - 'src/matvec/lis_matvec_csr.c'
@@ -546,6 +546,12 @@ jobs:
           assert s.count('FSAI refresh rebuild reason=structure-or-policy')==1
           assert s.count('FSAI cache candidate')==7
           PY
+      - name: Small adaptive ParILUT candidate and seeded device sweep qualification
+        run: |
+          /tmp/isai-refresh-device --parilut-adaptive > parilut-adaptive.log 2>&1 || { cat parilut-adaptive.log; exit 1; }
+          cat parilut-adaptive.log
+          grep -q '^PARILUT adaptive original=12 .* PASS' parilut-adaptive.log
+          grep -q '^PARILUT capacity and policy rejection PASS' parilut-adaptive.log
       - name: Archive logs
         if: always()
         uses: actions/upload-artifact@v4

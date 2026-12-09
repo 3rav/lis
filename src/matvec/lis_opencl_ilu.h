@@ -801,9 +801,9 @@ static inline void lis_native_isai_cache_key(lis_opencl_state *s,const int polic
  * row. Caller supplies a row-normalized A. On success out receives the
  * combined factor only after independent host projected defect validation.
  * This intentionally does not implement a competing ParILUT fill policy. */
-static inline int lis_opencl_parilu0_numeric(lis_opencl_state *s,int n,int nnz,
+static inline int lis_opencl_parilu_numeric_seed(lis_opencl_state *s,int n,int nnz,
     const int *p,const int *j,const double *a,int sweeps,double pivot,double tol,
-    double *out,uint64_t *charged,double *defect)
+    double *out,uint64_t *charged,double *defect,const double *seed,uint64_t limit)
 {
     enum { ROW_CAP=128 };
     int i,q,k,z,sw,maxrow=0,ok=0,*diag=NULL,*status=NULL;
@@ -825,7 +825,7 @@ static inline int lis_opencl_parilu0_numeric(lis_opencl_state *s,int n,int nnz,
     /* Up to 8 binary-search comparisons for <=128 columns, plus
      * arithmetic and status checks. Include final host verification. */
     bound=(uint64_t)(sweeps+1)*nnz*((uint64_t)maxrow*12+4)+2*(uint64_t)nnz;
-    if(bound>LIS_NATIVE_ISAI_WORK)return 0;
+    if(bound>LIS_NATIVE_ISAI_WORK || bound>limit)return 0;
     *charged=bound;
     diag=malloc((size_t)n*sizeof(int));status=malloc((size_t)n*sizeof(int));
     candidate=malloc((size_t)nnz*sizeof(double));
@@ -840,8 +840,8 @@ static inline int lis_opencl_parilu0_numeric(lis_opencl_state *s,int n,int nnz,
         if(diag[i]<0 || fabs(a[diag[i]])<pivot)goto done;
     }
     for(i=0;i<n;++i)for(q=p[i];q<p[i+1];++q) {
-        candidate[q]=j[q]<i?a[q]/a[diag[j[q]]]:a[q];
-        if(!isfinite(candidate[q]))goto done;
+        candidate[q]=seed?seed[q]:(j[q]<i?a[q]/a[diag[j[q]]]:a[q]);
+        if(!isfinite(candidate[q]) || (j[q]==i && fabs(candidate[q])<pivot))goto done;
     }
     if(!lis_opencl_state_init(s))goto done;
     kernel=lis_opencl_optional_kernel(s,"lis_parilu0_sweep",&err);
@@ -906,6 +906,151 @@ done:
     for(i=0;i<7;++i)if(b[i])s->cl.clReleaseMemObject(b[i]);
     if(kernel)s->cl.clReleaseKernel(kernel);
     free(diag);free(status);free(candidate);
+    return ok;
+}
+
+static inline int lis_opencl_parilu0_numeric(lis_opencl_state *s,int n,int nnz,
+    const int *p,const int *j,const double *a,int sweeps,double pivot,double tol,
+    double *out,uint64_t *charged,double *defect)
+{
+    return lis_opencl_parilu_numeric_seed(s,n,nnz,p,j,a,sweeps,pivot,tol,out,charged,defect,NULL,LIS_NATIVE_ISAI_WORK);
+}
+
+/* Small native qualification prototype for the existing ParILUT reference:
+ * residual candidate addition, local then global magnitude truncation,
+ * independent strict L/U limits and synchronous seeded device sweeps.
+ * Deliberately bounded dense row scratch/selection map, NOT a large-scale
+ * sparse production builder. No solver dispatch or public API. */
+#define LIS_PARILUT_SMALL_N 256
+#define LIS_PARILUT_SMALL_CAP 16
+typedef struct { int row,col; double value; } lis_parilut_candidate;
+static inline int lis_parilut_before(lis_parilut_candidate a,lis_parilut_candidate b)
+{
+    double x=fabs(a.value),y=fabs(b.value);
+    return x>y || (x==y && (a.row<b.row || (a.row==b.row && a.col<b.col)));
+}
+static inline void lis_parilut_insert(lis_parilut_candidate *a,int *n,int cap,lis_parilut_candidate v)
+{
+    int p=0,k;
+    while(p<*n && !lis_parilut_before(v,a[p]))++p;
+    if(p>=cap)return;
+    if(*n<cap)++*n;
+    for(k=*n-1;k>p;--k)a[k]=a[k-1];
+    a[p]=v;
+}
+static inline int lis_opencl_parilut_small(lis_opencl_state *s,int n,int nnz,
+    const int *p,const int *j,const double *a,int cap,int fill,int sweeps,int cycles,
+    double drop,double pivot,double tol,int capacity,int *op,int *oj,double *ov,
+    int *out_nnz,uint64_t *charged,double *defect)
+{
+    int *fp=NULL,*fj=NULL,*diag=NULL;
+    double *fa=NULL,*lu=NULL,*seed=NULL,*selected=NULL;
+    lis_parilut_candidate *lower=NULL,*upper=NULL;
+    lis_parilut_candidate local_l[LIS_PARILUT_SMALL_CAP],local_u[LIS_PARILUT_SMALL_CAP];
+    double r[LIS_PARILUT_SMALL_N],old[LIS_PARILUT_SMALL_N],d[LIS_PARILUT_SMALL_N];
+    uint64_t work=0,phase=0;
+    int i,k,q,z,c,cy,lo=0,up=0,ml,mu,nl,nu,ll,uu,count,limit,ok=0;
+    double final_defect=HUGE_VAL;
+    if(!charged || !defect || !out_nnz)return 0;
+    *charged=0;*defect=HUGE_VAL;*out_nnz=0;
+    if(!s || s->disabled || n<1 || n>LIS_PARILUT_SMALL_N || nnz<n ||
+       !p || !j || !a || !op || !oj || !ov || op==p || oj==j || ov==a ||
+       cap<1 || cap>LIS_PARILUT_SMALL_CAP || fill<1 || fill>4 ||
+       sweeps<1 || sweeps>32 || cycles<0 || cycles>4 ||
+       !isfinite(drop) || drop<0. || drop>=1. ||
+       !isfinite(pivot) || pivot<=0. || pivot>=1. ||
+       !isfinite(tol) || tol<0. || tol>1. || p[0]!=0 || p[n]!=nnz)return 0;
+    limit=n*(2*cap+1);
+    if(nnz>limit || capacity<nnz)return 0;
+    for(i=0;i<n;++i){
+        int l=0,u=0,found=0;
+        if(p[i]<0 || p[i+1]<=p[i] || p[i+1]>nnz)return 0;
+        for(q=p[i];q<p[i+1];++q){
+            c=j[q];
+            if(c<0 || c>=n || (q>p[i] && c<=j[q-1]) || !isfinite(a[q]) || fabs(a[q])>1.)return 0;
+            if(c<i)++l;else if(c>i)++u;else if(fabs(a[q])>=pivot)found=1;
+        }
+        if(!found || l>cap || u>cap)return 0;
+        lo+=l;up+=u;
+    }
+    ml=fill*lo;mu=fill*up;
+    if(ml>n*cap)ml=n*cap;
+    if(mu>n*cap)mu=n*cap;
+    fp=malloc(((size_t)n+1)*sizeof(int));fj=malloc((size_t)limit*sizeof(int));
+    diag=malloc((size_t)n*sizeof(int));fa=malloc((size_t)limit*sizeof(double));
+    lu=malloc((size_t)limit*sizeof(double));seed=malloc((size_t)limit*sizeof(double));
+    selected=calloc((size_t)n*n,sizeof(double));
+    lower=malloc((size_t)(ml?ml:1)*sizeof(*lower));
+    upper=malloc((size_t)(mu?mu:1)*sizeof(*upper));
+    if(!fp || !fj || !diag || !fa || !lu || !seed || !selected || !lower || !upper)goto done;
+    memcpy(fp,p,((size_t)n+1)*sizeof(int));memcpy(fj,j,(size_t)nnz*sizeof(int));
+    memcpy(fa,a,(size_t)nnz*sizeof(double));count=nnz;
+    for(cy=0;cy<=cycles;++cy){
+        /* Intermediate patterns need a finite, bounded restricted defect;
+         * the caller's tighter tolerance applies to the final factor. */
+        if(!lis_opencl_parilu_numeric_seed(s,n,count,fp,fj,fa,sweeps,pivot,
+            cy==cycles?tol:1.,lu,&phase,&final_defect,cy?seed:NULL,LIS_NATIVE_ISAI_WORK-work)){
+            lis_native_isai_charge(&work,phase);goto done;
+        }
+        if(!lis_native_isai_charge(&work,phase))goto done;
+        if(cy==cycles)break;
+        /* Bound all dense scans, restricted products, local insertion and
+         * global insertion (quadratic worst case) before candidate work. */
+        if(!lis_native_isai_charge(&work,(uint64_t)n*n*(4*cap+16)+
+             (uint64_t)n*cap*(4*(uint64_t)(ml+mu)+8*cap+16)+
+             (uint64_t)count*(8*cap+16)))goto done;
+        for(i=0;i<n;++i){
+            diag[i]=-1;
+            for(q=fp[i];q<fp[i+1];++q)if(fj[q]==i)diag[i]=q;
+            if(diag[i]<0 || fabs(lu[diag[i]])<pivot)goto done;
+        }
+        nl=nu=0;memset(selected,0,(size_t)n*n*sizeof(double));
+        for(i=0;i<n;++i){
+            memset(r,0,(size_t)n*sizeof(double));memset(old,0,(size_t)n*sizeof(double));
+            for(q=p[i];q<p[i+1];++q)r[j[q]]=a[q];
+            for(q=fp[i];q<fp[i+1];++q)old[fj[q]]=lu[q];
+            for(q=diag[i];q<fp[i+1];++q)r[fj[q]]-=lu[q];
+            for(q=fp[i];q<diag[i];++q){
+                k=fj[q];
+                for(z=diag[k];z<fp[k+1];++z)r[fj[z]]-=lu[q]*lu[z];
+            }
+            d[i]=old[i]+r[i];
+            if(!isfinite(d[i]) || fabs(d[i])<pivot)goto done;
+            ll=uu=0;
+            for(c=0;c<n;++c){
+                lis_parilut_candidate v;
+                if(c==i)continue;
+                v.row=i;v.col=c;v.value=old[c]+(c<i?r[c]/lu[diag[c]]:r[c]);
+                if(!isfinite(v.value))goto done;
+                if(fabs(v.value)<=drop)continue;
+                if(c<i)lis_parilut_insert(local_l,&ll,cap,v);
+                else lis_parilut_insert(local_u,&uu,cap,v);
+            }
+            for(q=0;q<ll;++q)lis_parilut_insert(lower,&nl,ml,local_l[q]);
+            for(q=0;q<uu;++q)lis_parilut_insert(upper,&nu,mu,local_u[q]);
+        }
+        for(q=0;q<nl;++q)selected[(size_t)lower[q].row*n+lower[q].col]=lower[q].value;
+        for(q=0;q<nu;++q)selected[(size_t)upper[q].row*n+upper[q].col]=upper[q].value;
+        count=0;fp[0]=0;
+        for(i=0;i<n;++i){
+            q=p[i];
+            for(c=0;c<n;++c){
+                double v=c==i?d[i]:selected[(size_t)i*n+c];
+                while(q<p[i+1] && j[q]<c)++q;
+                if(c!=i && v==0.)continue;
+                if(count>=limit)goto done;
+                fj[count]=c;fa[count]=q<p[i+1] && j[q]==c?a[q]:0.;
+                seed[count++]=v;
+            }
+            fp[i+1]=count;
+        }
+    }
+    if(count>capacity)goto done;
+    memcpy(op,fp,((size_t)n+1)*sizeof(int));memcpy(oj,fj,(size_t)count*sizeof(int));
+    memcpy(ov,lu,(size_t)count*sizeof(double));*out_nnz=count;*defect=final_defect;ok=1;
+done:
+    *charged=work;
+    free(fp);free(fj);free(diag);free(fa);free(lu);free(seed);free(selected);free(lower);free(upper);
     return ok;
 }
 

@@ -2810,6 +2810,55 @@ done:
     return 0;
 #endif
 }
+static int test_parilut_adaptive(lis_opencl_state *s)
+{
+    enum { N=4,NNZ=12,MAX=N*N };
+    const int p[]={0,3,6,9,12},j[]={0,1,2,0,1,3,0,2,3,1,2,3};
+    const double a[]={1.,-.12,.15,.11,1.,-.13,-.14,1.,.12,.17,-.16,1.};
+    int op[N+1],oj[MAX],p2[N+1],j2[MAX],i,k,q,c,nz,nz2,lo=0,up=0,added=0;
+    double ov[MAX],v2[MAX],dense[MAX]={0},L[MAX]={0},U[MAX]={0},worst=0.,defect,defect2;
+    uint64_t work,work2;
+    for(i=0;i<MAX;++i)ov[i]=123.;
+    /* A capacity rejection cannot publish a partially constructed factor. */
+    if(lis_opencl_parilut_small(s,N,NNZ,p,j,a,3,2,16,1,1e-12,1e-10,1e-10,
+       NNZ,op,oj,ov,&nz,&work,&defect) || nz)return 0;
+    for(i=0;i<MAX;++i)if(ov[i]!=123.)return 0;
+    if(!lis_opencl_parilut_small(s,N,NNZ,p,j,a,3,2,16,1,1e-12,1e-10,1e-10,
+       MAX,op,oj,ov,&nz,&work,&defect) ||
+       !lis_opencl_parilut_small(s,N,NNZ,p,j,a,3,2,16,1,1e-12,1e-10,1e-10,
+       MAX,p2,j2,v2,&nz2,&work2,&defect2) ||
+       nz!=nz2 || nz<=NNZ || work!=work2 || work>LIS_NATIVE_ISAI_WORK ||
+       memcmp(op,p2,sizeof(op)) || memcmp(oj,j2,(size_t)nz*sizeof(int)) ||
+       !matches(ov,v2,nz))return 0;
+    for(i=0;i<N;++i){
+        int l=0,u=0;L[i*N+i]=1.;
+        for(q=p[i];q<p[i+1];++q)dense[i*N+j[q]]=a[q];
+        for(q=op[i];q<op[i+1];++q){
+            c=oj[q];
+            if(c<i){L[i*N+c]=ov[q];++l;}
+            else {U[i*N+c]=ov[q];if(c>i)++u;}
+            if((i==1 && c==2)||(i==2 && c==1))++added;
+        }
+        if(l>3 || u>3)return 0;
+        lo+=l;up+=u;
+    }
+    if(added!=2 || lo>8 || up>8 || !isfinite(defect) || defect>1e-10)return 0;
+    for(i=0;i<N;++i)for(c=0;c<N;++c){
+        double sum=0.;
+        for(k=0;k<N;++k)sum+=L[i*N+k]*U[k*N+c];
+        worst=fmax(worst,fabs(dense[i*N+c]-sum));
+    }
+    if(worst>1e-10)return 0;
+    printf("PARILUT adaptive original=%d selected=%d L=%d U=%d full_defect=%.17g charged=%llu PASS\n",
+       NNZ,nz,lo,up,worst,(unsigned long long)work);
+    /* A strict row cap, invalid policy and unsafe pivot are fail closed. */
+    if(lis_opencl_parilut_small(s,N,NNZ,p,j,a,1,2,16,1,1e-12,1e-10,1e-10,
+       MAX,op,oj,ov,&nz,&work,&defect) || nz)return 0;
+    if(lis_opencl_parilut_small(s,N,NNZ,p,j,a,3,5,16,1,1e-12,1e-10,1e-10,
+       MAX,op,oj,ov,&nz,&work,&defect) || nz)return 0;
+    puts("PARILUT capacity and policy rejection PASS");
+    return 1;
+}
 int main(int argc, char **argv)
 {
     int ptr[] = {0, 2, 2, 4, 5};
@@ -3020,6 +3069,9 @@ int main(int argc, char **argv)
     }
     if(argc==2 && !strcmp(argv[1],"--tns-only")) {
         CHECK(test_tns_polynomial(&s));rc=0;goto done;
+    }
+    if(argc==2 && !strcmp(argv[1],"--parilut-adaptive")) {
+        CHECK(test_parilut_adaptive(&s));rc=0;goto done;
     }
     if(argc==2 && !strcmp(argv[1],"--parilu0-only")) {
         CHECK(test_parilu0_numeric(&s));rc=0;goto done;
