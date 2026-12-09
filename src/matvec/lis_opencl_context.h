@@ -144,6 +144,7 @@ static inline void lis_opencl_cache_put(lis_opencl_state *s)
     lis_opencl_cache_put_impl(s,lis_opencl_cache_enabled(s),lis_opencl_tune_key_mode(tune));
 }
 #else
+static inline int lis_opencl_cache_enabled(const lis_opencl_state *s) { (void)s;return 0; }
 static inline void lis_opencl_cache_clear(void) {}
 static inline int lis_opencl_cache_take(lis_opencl_state *s) { (void)s;return 0; }
 static inline void lis_opencl_cache_put(lis_opencl_state *s) { (void)s; }

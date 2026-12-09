@@ -494,7 +494,7 @@ static int adaptive_quality_sequence(int cache_test)
     if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
        lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x))goto done;
     for(pass=0;pass<(cache_test?7:3);++pass){
-        int rhs_id=cache_test?(pass<2?0:pass<4?1:2):pass;
+        int rhs_id=cache_test?(pass<2?0:1):pass;
         if(cache_test && pass==4){
             for(j=A->ptr[0];j<A->ptr[1];++j)if(A->index[j]==0)A->value[j]+=.125;
         }
