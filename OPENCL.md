@@ -136,6 +136,10 @@ Krylov iterations. Resident trials avoid these repeated transfers.
 Do not enable experimental paths as production performance defaults
 without measured, certified CPU/GPU timings.
 
+## Optional FP64 weighted multi-device CSR partition
+
+The existing FP32 weighted nonzero partition helper is shared with FP64, preserving FP32 settings and default behavior. With the existing explicit device selection (for example `LIS_OPENCL_DEVICES=0,1`), set `LIS_OPENCL_FP64_MULTI_WEIGHTS=3,1` to target a 3:1 ratio of nonzeros in device ordinal order. Positive integer weights are bounded to 1..1000000. Alternatively `auto` uses compute units times clock frequency as a coarse metadata heuristic, not measured FP64 throughput; unavailable metadata retains equal rows. Unset preserves the existing equal-row policy. Contiguous CSR rows are never split; choose the nearest cumulative nonzero boundary, retain at least one row per device, and reject slices with no nonzeros. Weights are fixed for the solve-local multi-device state. Existing device error handling and staged output publication remain unchanged. This does not add dynamic load balancing, CPU/GPU cooperative execution, MPI partitioning or resident multi-device Krylov. Host tests cover skewed rows, tie boundaries, invalid inputs, INT_MAX scale and empty slices; the existing actual two-device test additionally checks weighted 8/2 nnz partition and reuse when compatible devices exist. PoCL without a second device cannot qualify physical multi-GPU performance.
+
 ## SpMV and fused vector tuning
 
 `LIS_OPENCL_SPMV=scalar` (default) assigns one work-item to each CSR row.
