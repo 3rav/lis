@@ -557,6 +557,53 @@ static int test_recycle_dynamic(lis_opencl_state *s)
     return 1;
 }
 
+/* Exercise the exact operator adapter used by the native FP64 dispatch.
+ * Always reject an unavailable ordinal without touching x or basis.
+ * If a second device exists, require a certified augmented solve using
+ * actual row partitions, not a single-device fallback. */
+static int test_recycle_multi(lis_opencl_state *s)
+{
+    enum { N=4 };
+    const int ptr[]={0,1,2,3,4},idx[]={0,1,2,3};
+    const double a[]={1,2,3,4},b[]={1,1,1,1},initial[]={0,0,0,0};
+    const double want[]={1,0.5,1.0/3,0.25};
+    double x[N],zc[N]={99,99,99,99},cc[N]={99,99,99,99};
+    double *zp[]={zc},*cp[]={cc},res;
+    lis_opencl_multi multi={0};
+    lis_opencl_multi_adapter adapter={0};
+    lis_opencl_recycle_export snap={0};
+    lis_cl_api cl={0};
+    int i,it,updates,have_two=0,ok=0;
+    adapter.multi=&multi;adapter.n=N;adapter.nnz=N;adapter.ptr=ptr;
+    adapter.idx=idx;adapter.val=a;adapter.selection="0,999999999";
+    snap.capacity=1;snap.zu=zp;snap.c=cp;
+    snap.op.ctx=&adapter;snap.op.multiply=lis_opencl_multi_multiply;
+    memcpy(x,initial,sizeof(x));it=-1;updates=-1;res=99;
+    if(lis_opencl_gmres_trial_recycle_export(s,N,N,ptr,idx,a,b,b,NULL,x,0.5,1e-12,
+        150,3,&it,&res,0,NULL,1,test_recycle_choose_first,&updates,&snap) ||
+       memcmp(x,initial,sizeof(x)) || it!=-1 || updates!=-1 || res!=99 || snap.count!=0)goto done;
+    for(i=0;i<N;++i)if(zc[i]!=99 || cc[i]!=99)goto done;
+    lis_opencl_multi_destroy(&multi);
+    if(lis_cl_load(&cl)) {
+        have_two=lis_opencl_select_gpu_ordinal(&cl,1).device!=NULL;
+        lis_cl_unload(&cl);
+    }
+    if(!have_two) {
+        puts("SKIP: FP64 multi-device recycle success needs a second eligible device");
+        ok=1;goto done;
+    }
+    adapter.selection="0,1";
+    if(!lis_opencl_gmres_trial_recycle_export(s,N,N,ptr,idx,a,b,b,NULL,x,0.5,1e-12,
+        150,3,&it,&res,0,NULL,1,test_recycle_choose_first,&updates,&snap) ||
+       updates<1 || it<=3 || res>1e-12 || snap.count!=1 || multi.count!=2)goto done;
+    for(i=0;i<N;++i)if(!(fabs(x[i]-want[i])<=2e-12/a[i]+16*DBL_EPSILON*fabs(want[i])))goto done;
+    puts("PASS: actual multi-device FP64 augmented recycle trial");
+    ok=1;
+done:
+    lis_opencl_multi_adapter_drop(&adapter);lis_opencl_multi_destroy(&multi);
+    return ok;
+}
+
 static int test_gmres_update(lis_opencl_state *s)
 {
     enum { N=513, K=128 };
@@ -2771,6 +2818,7 @@ int main(int argc, char **argv)
     CHECK(test_recycle_trial(&s));
     CHECK(test_recycle_pencil(&s));
     CHECK(test_recycle_dynamic(&s));
+    CHECK(test_recycle_multi(&s));
     CHECK(test_gmres_update(&s));
     CHECK(test_cgs2(&s));
     { double before[4];size_t uploads=s.matrix_uploads;

@@ -540,8 +540,7 @@ static int lis_opencl_gcrodr_requested(LIS_SOLVER solver)
     return enabled && !strcmp(enabled,"1") && lis_opencl_requested() &&
         lis_opencl_current_scope && lis_opencl_current_scope->precision>=0 &&
         lis_opencl_current_scope->precision<=2 && solver &&
-        (!getenv("LIS_OPENCL_DEVICES") || lis_opencl_current_scope->precision>0) &&
-        (lis_opencl_current_scope->precision==0 ||
+        ((!getenv("LIS_OPENCL_DEVICES") && lis_opencl_current_scope->precision==0) ||
          solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_NONE ||
          solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_JACOBI) &&
         (solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_NONE ||
@@ -587,11 +586,27 @@ static int lis_opencl_recycle_setup_mfamg(lis_opencl_state *state,LIS_SOLVER sol
     return lis_opencl_amg_setup(state,&view);
 }
 
+/* Multi-device recycling is deliberately limited to identity/Jacobi.
+ * The partitioned operator is attached only for the lifetime of a trial. */
+static int lis_opencl_recycle_multi_setup(lis_opencl_recycle_export *snap,
+    lis_opencl_multi_adapter *a,LIS_MATRIX A)
+{
+    const char *devices=getenv("LIS_OPENCL_DEVICES");
+    long ord[LIS_OPENCL_MULTI_LIMIT];
+    if(!devices || lis_opencl_current_scope->precision!=0)return 1;
+    if(!lis_opencl_multi_parse(devices,ord))return 0;
+    a->multi=&lis_opencl_current_scope->multi;
+    a->n=A->n;a->nnz=A->nnz;a->ptr=A->ptr;a->idx=A->index;a->val=A->value;a->selection=devices;
+    snap->op.ctx=a;snap->op.multiply=lis_opencl_multi_multiply;
+    return 1;
+}
+
 int lis_opencl_try_gcrodr(LIS_SOLVER solver,LIS_VECTOR r,int target,double bnrm)
 {
     LIS_MATRIX A;
     lis_opencl_state *state;
     lis_opencl_recycle_export snap={0};
+    lis_opencl_multi_adapter multi={0};
     const double *seed[LIS_OPENCL_GMRES_LIMIT],*seedw[LIS_OPENCL_GMRES_LIMIT];
     double *zc[LIS_OPENCL_GMRES_LIMIT],*cc[LIS_OPENCL_GMRES_LIMIT],*uc[LIS_OPENCL_GMRES_LIMIT];
     const double *diagonal=NULL;
@@ -646,6 +661,7 @@ int lis_opencl_try_gcrodr(LIS_SOLVER solver,LIS_VECTOR r,int target,double bnrm)
     snap.capacity=target;snap.zu=zc;snap.c=cc;
     if(ilu || amg) {snap.w=uc;snap.seedw=seedw;snap.domain_pencil=1;}
     else snap.u=uc;
+    if(!lis_opencl_recycle_multi_setup(&snap,&multi,A))return 0;
     if(lis_opencl_current_scope->precision>0)
         accepted=lis_opencl_fp32_serial_recycle_dispatch(solver,lis_opencl_current_scope->precision,1,diagonal,
             budget,target,old,seed,seedw,uc,zc,cc,&snap.count,&snap.updates,&snap.rejects,&iter,&resid);
@@ -653,6 +669,7 @@ int lis_opencl_try_gcrodr(LIS_SOLVER solver,LIS_VECTOR r,int target,double bnrm)
         solver->b->value,r->value,diagonal,solver->x->value,bnrm,solver->tol,budget,
         solver->options[LIS_OPTIONS_RESTART],&iter,&resid,old,seed,
         target,lis_opencl_harmonic_select,NULL,&snap);
+    lis_opencl_multi_adapter_drop(&multi);
     if(!accepted) {
         lis_opencl_state_destroy(state);state->disabled=1;
         if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: GCRO-DR trial rejected; retrying on CPU\n");
@@ -687,6 +704,7 @@ int lis_opencl_try_fgcrodr(LIS_SOLVER solver,LIS_VECTOR r,int target,int old,
     LIS_MATRIX A;
     lis_opencl_state *state;
     lis_opencl_recycle_export snap={0};
+    lis_opencl_multi_adapter multi={0};
     const double *diagonal=NULL;
     double resid;
     int iter,budget,accepted;
@@ -725,6 +743,7 @@ int lis_opencl_try_fgcrodr(LIS_SOLVER solver,LIS_VECTOR r,int target,int old,
         lis_opencl_state_destroy(state);state->disabled=1;return 0;
     }
     snap.capacity=target;snap.w=w;snap.zu=z;snap.c=c;snap.seedw=seedw;
+    if(!lis_opencl_recycle_multi_setup(&snap,&multi,A))return 0;
     if(lis_opencl_current_scope->precision>0)
         accepted=lis_opencl_fp32_serial_recycle_dispatch(solver,lis_opencl_current_scope->precision,0,diagonal,
             budget,target,old,seed,seedw,w,z,c,&snap.count,&snap.updates,&snap.rejects,&iter,&resid);
@@ -732,6 +751,7 @@ int lis_opencl_try_fgcrodr(LIS_SOLVER solver,LIS_VECTOR r,int target,int old,
         solver->b->value,r->value,diagonal,solver->x->value,solver->bnrm,solver->tol,budget,
         solver->options[LIS_OPTIONS_RESTART],&iter,&resid,old,seed,
         target,lis_opencl_harmonic_select,NULL,&snap);
+    lis_opencl_multi_adapter_drop(&multi);
     if(!accepted) {
         lis_opencl_state_destroy(state);state->disabled=1;
         if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: FGCRO-DR trial rejected; retrying on CPU\n");

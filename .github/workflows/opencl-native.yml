@@ -146,6 +146,10 @@ jobs:
           OMP_NUM_THREADS: "1"
         run: |
           for devices in '0,0' '0,999999'; do
+            LIS_OPENCL_PRECISION=fp64 LIS_OPENCL_DEVICES=$devices /tmp/opencl-cg --recycle
+            if LIS_OPENCL_PRECISION=fp64 LIS_OPENCL_DEVICES=$devices /tmp/opencl-cg --recycle --require-resident; then
+              echo 'Unexpected FP64 certification with invalid device selection'; exit 1
+            fi
             for mode in fp32 mixed; do
               LIS_OPENCL_PRECISION=$mode LIS_OPENCL_DEVICES=$devices /tmp/opencl-cg --recycle-$mode
               if LIS_OPENCL_PRECISION=$mode LIS_OPENCL_DEVICES=$devices /tmp/opencl-cg --recycle-$mode --require-resident; then
