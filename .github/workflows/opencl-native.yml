@@ -133,6 +133,19 @@ jobs:
           test "$(grep -c 'resident FGMRES certified' /tmp/opencl-cg.log)" = 7
           test "$(grep -c 'ILU storage fp32' /tmp/opencl-cg.log)" = 3
           test "$(grep -c 'ILU storage fp16' /tmp/opencl-cg.log)" = 3
+      - name: Address and undefined behavior checks for experimental OpenCL paths
+        env:
+          LIS_OPENCL: "1"
+          LIS_OPENCL_VERBOSE: "1"
+          OMP_NUM_THREADS: "1"
+          ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1
+        run: |
+          cc -std=c11 -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/opencl-csr-sanitized
+          /tmp/opencl-csr-sanitized --tns-only
+          /tmp/opencl-csr-sanitized --fsai-only
+          /tmp/opencl-csr-sanitized --spmm-only
+          /tmp/opencl-csr-sanitized
       - name: Native GCRO-DR persistent sequence with strict resident witness
         env:
           LIS_OPENCL: "1"
