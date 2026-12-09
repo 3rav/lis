@@ -28,7 +28,7 @@ def digest(path):
     return h.hexdigest()
 
 
-def read_result(stdout, stderr, requested, method, tol, returncode):
+def read_result(stdout, stderr, requested, method, tol, returncode, spmv=None):
     rows = list(csv.DictReader(io.StringIO(stdout)))
     if len(rows) != 1:
         raise ValueError("benchmark must print one CSV record")
@@ -46,6 +46,14 @@ def read_result(stdout, stderr, requested, method, tol, returncode):
     resident = bool(re.search(r"LIS OpenCL: resident " + label +
                              r" certified in [0-9]+ iterations", stderr))
     row["actual"] = ("resident-opencl" if resident else "fallback-or-unconfirmed") if requested == "opencl" else "cpu"
+    if requested == "opencl" and spmv == "sell":
+        counters = re.findall(r"^LIS OpenCL: SELL launches=(\d+) builds=(\d+) fallback=(\d+) ",
+                              stderr, re.M)
+        devices = re.findall(r"^LIS OpenCL: device type=(\w+) ", stderr, re.M)
+        sell = bool(counters) and sum(int(c[0]) for c in counters) > 0
+        sell = sell and all(int(c[2]) == 0 for c in counters)
+        resident = resident and sell and bool(devices) and all(d == "GPU" for d in devices)
+        row["actual"] = "resident-opencl-sell" if resident else "fallback-or-unconfirmed"
     row["valid"] = valid and (requested == "cpu" or resident)
     return row
 
@@ -61,6 +69,8 @@ def main():
     p.add_argument("--repeats", type=int, default=5)
     p.add_argument("--threads", type=int, default=1)
     p.add_argument("--timeout", type=float, default=600)
+    p.add_argument("--spmv", choices=("scalar", "group", "auto", "sell"),
+                   help="override LIS_OPENCL_SPMV; SELL timings require actual GPU launches without fallback")
     p.add_argument("--out", type=Path, default=Path("opencl-benchmark"))
     args = p.parse_args()
     if args.repeats < 1 or args.threads < 1 or not math.isfinite(args.tol) or args.tol <= 0 or not math.isfinite(args.timeout) or args.timeout <= 0:
@@ -77,6 +87,8 @@ def main():
         env.pop(key, None)
     env.update(OMP_NUM_THREADS=str(args.threads), LIS_OPENCL_VERBOSE="1",
                LIS_OPENCL_CG="1", LIS_OPENCL_BICGSTAB="1", LIS_OPENCL_GMRES="1")
+    if args.spmv:
+        env["LIS_OPENCL_SPMV"] = args.spmv
     cmd = [str(args.binary.resolve()), str(args.matrix.resolve()),
            args.rhs if args.rhs == "known" else str(Path(args.rhs).resolve()),
            args.solver, args.precon, format(args.tol, ".17g")]
@@ -97,7 +109,8 @@ def main():
                                      text=True, capture_output=True, timeout=args.timeout)
                 prefix.with_suffix(".csv").write_text(run.stdout)
                 prefix.with_suffix(".log").write_text(run.stderr)
-                row = read_result(run.stdout, run.stderr, mode, args.solver, args.tol, run.returncode)
+                row = read_result(run.stdout, run.stderr, mode, args.solver, args.tol, run.returncode,
+                                  env.get("LIS_OPENCL_SPMV"))
                 if row["precon"] != args.precon:
                     raise ValueError("unexpected preconditioner")
                 row["repeat"] = repeat + 1
@@ -117,7 +130,7 @@ def main():
     summary = dict(metadata=metadata, errors=errors, speedup=None)
     if not errors and len(rows) == 2 * args.repeats:
         cpu = statistics.median(float(row["wall_s"]) for row in rows if row["actual"] == "cpu")
-        gpu = statistics.median(float(row["wall_s"]) for row in rows if row["actual"] == "resident-opencl")
+        gpu = statistics.median(float(row["wall_s"]) for row in rows if row["actual"] in ("resident-opencl", "resident-opencl-sell"))
         summary.update(cpu_median_s=cpu, opencl_median_s=gpu, speedup=cpu/gpu)
     (args.out / "summary.json").write_text(json.dumps(summary, indent=2, allow_nan=False) + "\n")
     print(json.dumps(summary, indent=2, allow_nan=False))
