@@ -808,6 +808,85 @@ jobs:
               assert 'trial rejected' not in s
               print(f'PASS: adaptive {label} 12 certified solves, 9 hits, age expiry and matrix invalidation')
           PY
+      - name: FSAI complete solve sequence cost
+        run: |
+          for mode in cpu jacobi fsai auto; do
+            log="fsai-cost-$mode.log"
+            case "$mode" in
+              cpu) LIS_OPENCL=0 LIS_OPENCL_CONTEXT_CACHE=0 /tmp/native-isai --fsai-cost --cpu > "$log" 2>&1 || { cat "$log"; exit 1; };;
+              jacobi) LIS_OPENCL_CONTEXT_CACHE=0 /tmp/native-isai --fsai-cost > "$log" 2>&1 || { cat "$log"; exit 1; };;
+              fsai) LIS_OPENCL_CONTEXT_CACHE=0 LIS_OPENCL_FSAI_CAP=3 /tmp/native-isai --fsai-cost > "$log" 2>&1 || { cat "$log"; exit 1; };;
+              auto) LIS_OPENCL_CONTEXT_CACHE=0 LIS_OPENCL_PRECON_AUTO=fsai /tmp/native-isai --fsai-cost > "$log" 2>&1 || { cat "$log"; exit 1; };;
+            esac
+            cat "$log"
+          done
+          python3 - <<'PY'
+          import math,re
+          for mode in ('cpu','jacobi','fsai','auto'):
+              s=open(f'fsai-cost-{mode}.log').read()
+              rows=re.findall(r'^FSAI_COST rows=64 variant=(\d+) wall_s=(\S+) forward_error=(\S+) iterations=(\d+) certification=([01])$',s,re.M)
+              res=re.findall(r'^NATIVE_FSAI rows=64 asymmetric=0 method=fgmres iterations=(\d+) residual=(\S+) certification=([01]) PASS$',s,re.M)
+              assert len(rows)==len(res)==6 and [int(r[0]) for r in rows]==[0,0,0,1,1,1]
+              assert all(math.isfinite(float(r[1])) and float(r[1])>0 and 0<=float(r[2])<=1e-8 and int(r[3])>0 for r in rows)
+              assert all(math.isfinite(float(r[1])) and 0<=float(r[1])<=1e-10 for r in res)
+              assert [r[3] for r in rows]==[r[0] for r in res]
+              assert all(int(r[-1])==(mode!='cpu') for r in rows+res)
+              assert s.count('resident FGMRES certified')==(0 if mode=='cpu' else 6)
+              assert 'context cache hit' not in s and 'trial rejected' not in s
+              if mode=='auto':
+                  choices=re.findall(r'adaptive FSAI selected=(fsai|jacobi) .*selected_iter=(\d+)',s)
+                  assert len(choices)==6 and [r[1] for r in choices]==[r[3] for r in rows]
+              elif mode=='fsai':
+                  assert s.count('native FSAI selected cap=3')==6
+              else:
+                  assert 'native FSAI selected' not in s
+              wall=[float(r[1]) for r in rows]
+              print(f'FSAI_COST_SUMMARY mode={mode} total_s={sum(wall):.9g} first_s={wall[0]:.9g} subsequent_mean_s={sum(wall[1:])/5:.9g} iterations={sum(int(r[3]) for r in rows)} certified={sum(int(r[-1]) for r in rows)}')
+          print('PASS: 24 complete FSAI/Jacobi solve cost observations')
+          PY
+      - name: FSAI retained context complete solve sequence cost
+        run: |
+          for mode in jacobi fsai retained; do
+            log="fsai-warm-$mode.log"
+            case "$mode" in
+              jacobi) LIS_OPENCL_CONTEXT_CACHE=1 /tmp/native-isai --fsai-cost > "$log" 2>&1 || { cat "$log"; exit 1; };;
+              fsai) LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_FSAI_CACHE=0 LIS_OPENCL_FSAI_CAP=3 /tmp/native-isai --fsai-cost > "$log" 2>&1 || { cat "$log"; exit 1; };;
+              retained) LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_PRECON_AUTO=fsai-cache /tmp/native-isai --fsai-cost > "$log" 2>&1 || { cat "$log"; exit 1; };;
+            esac
+            cat "$log"
+          done
+          python3 - <<'PY'
+          import math,re
+          for mode in ('jacobi','fsai','retained'):
+              s=open(f'fsai-warm-{mode}.log').read()
+              rows=re.findall(r'^FSAI_COST rows=64 variant=(\d+) wall_s=(\S+) forward_error=(\S+) iterations=(\d+) certification=([01])$',s,re.M)
+              res=re.findall(r'^NATIVE_FSAI rows=64 asymmetric=0 method=fgmres iterations=(\d+) residual=(\S+) certification=([01]) PASS$',s,re.M)
+              assert len(rows)==len(res)==6 and [int(r[0]) for r in rows]==[0,0,0,1,1,1]
+              assert all(math.isfinite(float(r[1])) and float(r[1])>0 and 0<=float(r[2])<=1e-8 and int(r[3])>0 for r in rows)
+              assert all(math.isfinite(float(r[1])) and 0<=float(r[1])<=1e-10 for r in res)
+              assert [r[3] for r in rows]==[r[0] for r in res]
+              assert all(int(r[-1])==1 for r in rows+res)
+              assert s.count('resident FGMRES certified')==6
+              assert s.count('context cache hit')==5 and 'trial rejected' not in s
+              if mode=='retained':
+                  events=re.findall(r'adaptive FSAI cache (miss|hit)',s)
+                  assert events==['miss','hit','hit','miss','hit','hit'],events
+                  choices=re.findall(r'adaptive FSAI selected=(fsai|jacobi) .*selected_iter=(\d+)',s)
+                  hits=re.findall(r'adaptive FSAI cache hit selected=(fsai|jacobi) age=(\d+) iterations=(\d+) total_s=(\S+)',s)
+                  assert len(choices)==2 and len(hits)==4
+                  assert [int(r[1]) for r in hits]==[1,2,1,2]
+                  assert [r[0] for r in hits]==[choices[0][0]]*2+[choices[1][0]]*2
+                  assert [choices[0][1],hits[0][2],hits[1][2],choices[1][1],hits[2][2],hits[3][2]]==[r[3] for r in rows]
+                  assert all(math.isfinite(float(r[3])) and float(r[3])>0 for r in hits)
+              elif mode=='fsai':
+                  assert s.count('native FSAI selected cap=3')==6
+                  assert 'exact FSAI cache hit' not in s
+              else:
+                  assert 'native FSAI selected' not in s
+              wall=[float(r[1]) for r in rows]
+              print(f'FSAI_WARM_SUMMARY mode={mode} total_s={sum(wall):.9g} first_s={wall[0]:.9g} mutation_s={wall[3]:.9g} repeat_mean_s={sum(wall[i] for i in (1,2,4,5))/4:.9g} iterations={sum(int(r[3]) for r in rows)} certified={sum(int(r[-1]) for r in rows)}')
+          print('PASS: 18 retained-context FSAI/Jacobi solve cost observations')
+          PY
       - name: BF16 flexible recycling with packed refresh and storage invalidation
         env:
           LIS_OPENCL_RECYCLE: '1'

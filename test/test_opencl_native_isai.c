@@ -681,7 +681,7 @@ static int tns_sequence(int require)
 static int fsai_trial(int n,int asymmetric,const char *method,int require,int variant)
 {
     LIS_MATRIX A=NULL;LIS_VECTOR b=NULL,x=NULL;LIS_SOLVER solver=NULL;
-    double a[64][64]={{0}},want[64],rhs[64]={0},rn=0.,bn=0.;
+    double a[64][64]={{0}},want[64],rhs[64]={0},rn=0.,bn=0.,err=0.,wn=0.,started,wall;
     char opt[256];int i,j,rc=1;
     unsigned long before=lis_opencl_certified_count(),delta;
     if(n>64 || n<3)goto done;
@@ -700,16 +700,23 @@ static int fsai_trial(int n,int asymmetric,const char *method,int require,int va
        lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x) || lis_solver_create(&solver))goto done;
     for(i=0;i<n;++i)if(lis_vector_set_value(LIS_INS_VALUE,i,rhs[i],b))goto done;
     snprintf(opt,sizeof(opt),"-i %s -p jacobi -scale none -print none -initx_zeros true -restart 30 -maxiter 300 -maxiter_noimp 0 -tol 1e-10",method);
-    if(lis_vector_set_all(0.,x) || lis_solver_set_option(opt,solver) || lis_solve(A,b,x,solver) ||
-       solver->retcode!=LIS_SUCCESS || !isfinite(solver->resid) || solver->resid>1e-10)goto done;
+    if(lis_vector_set_all(0.,x) || lis_solver_set_option(opt,solver))goto done;
+    started=lis_wtime();
+    if(lis_solve(A,b,x,solver) || solver->retcode!=LIS_SUCCESS ||
+       !isfinite(solver->resid) || solver->resid>1e-10)goto done;
+    wall=lis_wtime()-started;
     for(i=0;i<n;++i){
         double v=0.;
         if(!isfinite(x->value[i]))goto done;
         for(j=0;j<n;++j)v+=a[i][j]*x->value[j];
         rn=hypot(rn,rhs[i]-v);bn=hypot(bn,rhs[i]);
+        err=hypot(err,x->value[i]-want[i]);wn=hypot(wn,want[i]);
     }
     delta=lis_opencl_certified_count()-before;
-    if(!(bn>0.) || !isfinite(rn) || rn/bn>1e-10 || delta!=(unsigned long)require)goto done;
+    if(!(bn>0.) || !isfinite(rn) || rn/bn>1e-10 || delta!=(unsigned long)require ||
+       !(wn>0.) || !isfinite(err) || err/wn>1e-8 || !isfinite(wall) || wall<=0.)goto done;
+    printf("FSAI_COST rows=%d variant=%d wall_s=%.17g forward_error=%.17g iterations=%d certification=%lu\n",
+        n,variant,wall,err/wn,(int)solver->iter,delta);
     printf("NATIVE_FSAI rows=%d asymmetric=%d method=%s iterations=%d residual=%.17g certification=%lu PASS\n",
         n,asymmetric,method,(int)solver->iter,rn/bn,delta);
     rc=0;
@@ -725,6 +732,12 @@ static int fsai_sequence(int require)
     rc|=fsai_trial(64,0,"fgmres",require,0);
     rc|=fsai_trial(24,1,"fgmres",0,0);
     rc|=fsai_trial(24,0,"gmres",0,0);
+    return rc;
+}
+static int fsai_cost_sequence(int require)
+{
+    int rc=0,i;
+    for(i=0;i<6;++i)rc|=fsai_trial(64,0,"fgmres",require,i<3?0:1);
     return rc;
 }
 static int fsai_adaptive_cache_sequence(void)
@@ -777,6 +790,7 @@ int main(int argc,char **argv)
 {
     int require=1,rc=0,m,s,r,cache=0,refresh=0,recycle=0,ras=0,automatic=0,block=0,pencil=0,pencil_iter=0,tns=0,fsai=0,parilut=0,adaptive_quality=0;
     if(argc>1 && !strcmp(argv[1],"--fsai-adaptive-cache")){fsai=4;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
+    if(argc>1 && !strcmp(argv[1],"--fsai-cost")){fsai=5;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--fsai-refresh")){fsai=3;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--fsai-cache")){fsai=2;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--fsai")){fsai=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
@@ -804,6 +818,7 @@ int main(int argc,char **argv)
     if(argc>1 && !strcmp(argv[1],"--cpu")){require=0;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(lis_initialize(&argc,&argv))return 1;
     if(fsai==4)rc=fsai_adaptive_cache_sequence();
+    else if(fsai==5)rc=fsai_cost_sequence(require);
     else if(fsai==3)rc=fsai_refresh_sequence();
     else if(fsai==2)rc=fsai_cache_sequence();
     else if(fsai)rc=fsai_sequence(require);
