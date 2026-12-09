@@ -396,3 +396,8 @@ Explicit block3-lu/block6-lu, same bounded canonical finite CSR and serial real 
 ### Block LU single-SpMV follow-up (experimental)
 
 The pivoted block inverse setup retains only the original inverse CSR; no identity CSR is uploaded. Explicit single-stage state is cleared by ordinary FSAI teardown and excluded from inverse-cache publication. The existing CSR kernel writes directly to a disjoint output; aliasing uses the private scratch buffer followed by the existing device vector copy (still two kernel enqueues for aliasing, only one SpMV). Actual SpMV and completed-application counters remain distinct; failures reject the trial. Original block inverse gates and physical residual certification are unchanged. Direct tests check the absent identity buffers, input preservation, one SpMV per action and cleanup; native CI requires one SpMV per certified FGMRES direction. Timing benefit is unmeasured pending qualification.
+
+
+### Integrated connected cost regression (experimental)
+
+Reuse exact qualified 432/864-row canonical SPD fixture, six solves per mode, CPU/scalar Jacobi/FSAI/SPD block Jacobi/single-SpMV pivoted LU (60 observations). All original residual, forward-error, context and selection gates unchanged; only LU factor launch expectation becomes one per direction while FSAI and SPD block retain two. Historical paired reference remains a60c2b4. No timing threshold or hardware claim.

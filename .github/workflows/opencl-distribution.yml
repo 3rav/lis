@@ -1,7 +1,7 @@
 name: OpenCL Autotools and source archive
 on:
   push:
-    branches: [opencl-upstream-v2.1.27-dist-reviewed, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-adaptive-precon-runtime, feature/opencl-v40-multi-staging, feature/opencl-v40-block-multi-staging, feature/opencl-v40-lu-staging]
+    branches: [opencl-upstream-v2.1.27-dist-reviewed, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-adaptive-precon-runtime, feature/opencl-v40-multi-staging, feature/opencl-v40-block-multi-staging, feature/opencl-v40-lu-staging, feature/opencl-v40-lu-cost-staging]
   workflow_dispatch:
 permissions:
   contents: read

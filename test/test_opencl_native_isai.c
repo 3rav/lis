@@ -944,10 +944,79 @@ static int block_lu_sequence(int require)
     rc|=block_jacobi_trial(bs,1,0,5,"fgmres",require);
     return rc;
 }
+/* Connected synthetic node-major SPD graph, not an assembled element
+ * matrix. Stronger intra-node coupling and weaker inter-node edges.
+ * All modes see the same CSR, starting iterate and manufactured RHS. */
+static int block_jacobi_cost(int bs,int require)
+{
+    enum {SIDE=12,NODES=SIDE*SIDE,MAX=NODES*6};
+    int n=NODES*bs,i,j,k,node,dof,pass,rc=1;
+    LIS_MATRIX A=NULL;LIS_VECTOR b=NULL,x=NULL;LIS_SOLVER solver=NULL;
+    double want[MAX],rhs[MAX],rn,bn,err,wn,ax,started,elapsed;
+    unsigned long before,delta;
+    const char *opt="-i fgmres -p jacobi -scale none -print none -initx_zeros true -restart 30 -maxiter 300 -maxiter_noimp 0 -tol 1e-10";
+    if(bs!=3 && bs!=6)return 1;
+    if(lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,n))goto done;
+    for(i=0;i<n;++i){
+        node=i/bs;dof=i%bs;
+        /* Insert in ascending column order: the restricted-row
+         * builders require canonical CSR, unlike scalar Jacobi. */
+        if(node>=SIDE && lis_matrix_set_value(LIS_INS_VALUE,i,i-SIDE*bs,-.25,A))goto done;
+        if(node%SIDE && lis_matrix_set_value(LIS_INS_VALUE,i,i-bs,-.25,A))goto done;
+        for(k=0;k<bs;++k){
+            double v=k==dof?1.8+.65*(bs-1)+.025*(node%7)+.02*dof:-.65+.02*abs(k-dof);
+            if(lis_matrix_set_value(LIS_INS_VALUE,i,node*bs+k,v,A))goto done;
+        }
+        if(node%SIDE!=SIDE-1 && lis_matrix_set_value(LIS_INS_VALUE,i,i+bs,-.25,A))goto done;
+        if(node<NODES-SIDE && lis_matrix_set_value(LIS_INS_VALUE,i,i+SIDE*bs,-.25,A))goto done;
+    }
+    if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
+       lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x))goto done;
+    for(i=0;i<n;++i)for(j=A->ptr[i]+1;j<A->ptr[i+1];++j)
+        if(A->index[j]<=A->index[j-1]){
+            fprintf(stderr,"BLOCK_COST noncanonical fixture row=%d\n",i);goto done;
+        }
+    for(pass=0;pass<6;++pass){
+        if(pass==3)for(i=0;i<n;++i)for(j=A->ptr[i];j<A->ptr[i+1];++j)
+            if(A->index[j]==i)A->value[j]+=.125;
+        for(i=0;i<n;++i)want[i]=sin(.071*(i+1+(pass>=3)))+.25*cos(.13*(i+2));
+        for(i=0;i<n;++i){
+            rhs[i]=0.;
+            for(j=A->ptr[i];j<A->ptr[i+1];++j)rhs[i]+=A->value[j]*want[A->index[j]];
+            if(lis_vector_set_value(LIS_INS_VALUE,i,rhs[i],b))goto done;
+        }
+        if(lis_solver_create(&solver) || lis_vector_set_all(0.,x) ||
+           lis_solver_set_option((char *)opt,solver))goto done;
+        before=lis_opencl_certified_count();started=lis_wtime();
+        if(lis_solve(A,b,x,solver) || solver->retcode!=LIS_SUCCESS ||
+           !isfinite(solver->resid) || solver->resid>1e-10)goto done;
+        elapsed=lis_wtime()-started;delta=lis_opencl_certified_count()-before;
+        rn=bn=err=wn=0.;
+        for(i=0;i<n;++i){
+            ax=0.;
+            for(j=A->ptr[i];j<A->ptr[i+1];++j)ax+=A->value[j]*x->value[A->index[j]];
+            rn=hypot(rn,rhs[i]-ax);bn=hypot(bn,rhs[i]);
+            err=hypot(err,x->value[i]-want[i]);wn=hypot(wn,want[i]);
+        }
+        if(!(bn>0. && wn>0. && rn/bn<=1e-10 && err/wn<=1e-8) ||
+           !isfinite(elapsed) || elapsed<=0. || delta!=(unsigned long)require || solver->iter<=1)goto done;
+        printf("BLOCK_COST dof=%d rows=%d pass=%d iterations=%d residual=%.17g forward_error=%.17g solve_s=%.17g certification=%lu PASS\n",
+            bs,n,pass,(int)solver->iter,rn/bn,err/wn,elapsed,delta);
+        if(fflush(stdout)==EOF)goto done;
+        lis_solver_destroy(solver);solver=NULL;
+    }
+    rc=0;
+done:
+    if(solver)lis_solver_destroy(solver);if(b)lis_vector_destroy(b);if(x)lis_vector_destroy(x);
+    if(rc)fprintf(stderr,"BLOCK_COST fixture failed dof=%d expected_certification=%d\n",bs,require);
+    if(A)lis_matrix_destroy(A);return rc;
+}
 int main(int argc,char **argv)
 {
     int require=1,rc=0,m,s,r,cache=0,refresh=0,recycle=0,ras=0,automatic=0,block=0,pencil=0,pencil_iter=0,tns=0,fsai=0,parilut=0,adaptive_quality=0;
     if(argc>1 && !strcmp(argv[1],"--auto-precon-multi-long")){adaptive_quality=15;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
+    if(argc>1 && !strcmp(argv[1],"--block-cost3")){fsai=8;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
+    if(argc>1 && !strcmp(argv[1],"--block-cost6")){fsai=9;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--block-lu")){fsai=11;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--block-jacobi-local")){fsai=10;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--block-jacobi")){fsai=7;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
@@ -985,7 +1054,8 @@ int main(int argc,char **argv)
     if(argc>1 && !strcmp(argv[1],"--cache")){cache=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--cpu")){require=0;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(lis_initialize(&argc,&argv))return 1;
-    if(fsai==11)rc=block_lu_sequence(require);
+    if(fsai==8 || fsai==9)rc=block_jacobi_cost(fsai==8?3:6,require);
+    else if(fsai==11)rc=block_lu_sequence(require);
     else if(fsai==10)rc=block_jacobi_local_sequence(require);
     else if(fsai==7)rc=block_jacobi_sequence(require);
     else if(fsai==6)rc=fsai_execution_policy_sequence();
