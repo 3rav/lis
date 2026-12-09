@@ -1,7 +1,7 @@
 name: OpenCL FP32 foundation
 on:
   push:
-    branches: [opencl-upstream-integration-fp32, opencl-review-r2-05-fp32, opencl-perf-fp32, opencl-perf-v2.1.27, opencl-perf-v2.1.27-reduce-sync, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration]
+    branches: [opencl-upstream-integration-fp32, opencl-review-r2-05-fp32, opencl-perf-fp32, opencl-perf-v2.1.27, opencl-perf-v2.1.27-reduce-sync, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-distributed-sell]
   pull_request:
     paths:
       - 'src/matvec/lis_opencl_fp32.h'
@@ -141,6 +141,9 @@ jobs:
           LIS_OPENCL_PRECISION=mixed LIS_OPENCL_DEVICE=999999 /tmp/fp32-precon
           POCL_DEVICES='pthread pthread' /tmp/fp32-multi --require-device > /tmp/multi-probe.log 2>&1 || { cat /tmp/multi-probe.log; exit 1; }
           cat /tmp/multi-probe.log
+          POCL_DEVICES='pthread pthread' LIS_OPENCL_FP32_SPMV=sell LIS_OPENCL_SELL_C=16 LIS_OPENCL_SELL_SIGMA=64 LIS_OPENCL_TEST_DISTRIBUTED_SELL=1 LIS_OPENCL_FP32_MULTI_WEIGHTS=3,1 /tmp/fp32-multi --require-device >/tmp/multi-sell32.log 2>&1 || { cat /tmp/multi-sell32.log; exit 1; }
+          cat /tmp/multi-sell32.log
+          grep -E '^PASS: actual two-device FP32 SELL weighted slices|^SKIP: second compatible FP32 device absent for SELL' /tmp/multi-sell32.log
           if grep -q 'PASS: actual two-device FP32 CSR partition' /tmp/multi-probe.log; then
             POCL_DEVICES='pthread pthread' LIS_OPENCL_FP32_MULTI_WEIGHTS=3,1 /tmp/fp32-multi --require-device >/tmp/weighted.log 2>&1 || { cat /tmp/weighted.log; exit 1; }
             cat /tmp/weighted.log
@@ -229,6 +232,19 @@ jobs:
             cat /tmp/mpi-krylov.log
             for method in BiCGSTAB GMRES FGMRES; do
               test "$(grep -c "MPI resident $method certified" /tmp/mpi-krylov.log)" = 4
+            done
+          done
+      - name: Require actual SELL in collective FP32 and mixed resident solves
+        run: |
+          export OMP_NUM_THREADS=1 POCL_MAX_PTHREAD_COUNT=2 LIS_OPENCL=1 LIS_OPENCL_MPI_CG=1 LIS_OPENCL_MPI_BICGSTAB=1 LIS_OPENCL_MPI_GMRES=1 LIS_OPENCL_DEVICE=0 LIS_OPENCL_VERBOSE=1 LIS_OPENCL_FP32_SPMV=sell LIS_OPENCL_SELL_C=16 LIS_OPENCL_SELL_SIGMA=64
+          for precision in fp32 mixed; do
+            export LIS_OPENCL_PRECISION=$precision
+            for mode in cg krylov; do
+              timeout 90s mpirun -n 2 /tmp/fp32-mpi --sell-$mode >/tmp/mpi-sell-$precision-$mode.log 2>&1 || { cat /tmp/mpi-sell-$precision-$mode.log; exit 1; }
+              cat /tmp/mpi-sell-$precision-$mode.log
+              expected=4; if test "$mode" = krylov; then expected=12; fi
+              test "$(grep -c 'MPI resident .* certified' /tmp/mpi-sell-$precision-$mode.log)" = "$expected"
+              test "$(grep -Ec 'FP32 SELL launches=[1-9][0-9]* builds=1 refreshes=0 fallback=0 cache_hits=0$' /tmp/mpi-sell-$precision-$mode.log)" = "$expected"
             done
           done
       - name: Two software devices per MPI rank and collective slice failure

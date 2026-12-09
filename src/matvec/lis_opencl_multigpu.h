@@ -133,6 +133,8 @@ static int lis_opencl_multi_spmv(lis_opencl_multi *p,int n,int nnz,
         lis_opencl_state *s=&p->device[i];
         if(s->cl.clEnqueueReadBuffer(s->queue,s->buffers[4],CL_TRUE,0,s->sizes[4],
             s->result,0,NULL,NULL)!=CL_SUCCESS) goto fail;
+        for(j=0;j<(int)(s->sizes[4]/sizeof(double));++j)
+            if(!isfinite(((const double *)s->result)[j]))goto fail;
     }
     /* Commit only when every device succeeded, including x==y callers. */
     for(i=0;i<count;++i) {

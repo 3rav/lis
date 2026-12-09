@@ -2334,6 +2334,41 @@ static int test_multi_policy(void)
     return lis_opencl_multi_boundary(INT_MAX,16,16)==INT_MAX;
 }
 
+static int test_distributed_sell(void)
+{
+    enum {N=256,NNZ=2*N};
+    lis_opencl_multi p={0};lis_cl_api cl={0};
+    int ptr[N+1],idx[NNZ],i,j,pass,have_two=0,ok=0;
+    double a[NNZ],x[N],y[N],ref;
+    if(lis_cl_load(&cl)){have_two=lis_opencl_select_gpu_ordinal(&cl,1).device!=NULL;lis_cl_unload(&cl);}
+    if(!have_two){puts("SKIP: second compatible FP64 device absent for SELL");return 1;}
+    for(i=0;i<N;++i){
+        ptr[i]=2*i;idx[2*i]=i;idx[2*i+1]=(i+N/2)%N;
+        a[2*i]=4.;a[2*i+1]=-1.;x[i]=(i%13-6)*.125;
+    }
+    ptr[N]=NNZ;
+    for(pass=0;pass<4;++pass){
+        if(pass==1)x[0]+=2.;
+        if(pass==2)a[0]+=1.;
+        if(pass==3)idx[1]=N/2+1;
+        if(!lis_opencl_multi_spmv(&p,N,NNZ,ptr,idx,a,x,y,"0,1"))goto done;
+        for(i=0;i<N;++i){ref=0.;for(j=ptr[i];j<ptr[i+1];++j)ref+=a[j]*x[idx[j]];if(y[i]!=ref)goto done;}
+        for(i=0;i<2;++i){
+            lis_opencl_state *s=&p.device[i];
+            if(s->sell_calls!=(size_t)pass+1 || s->sell_fallbacks ||
+               s->sell_builds!=(size_t)(i==0 && pass==3?2:1) ||
+               s->sell_refreshes!=(size_t)(i==0 && pass>=2?1:0) ||
+               s->matrix_uploads!=(size_t)(i==0?(pass>=3?5:pass>=2?4:3):3))goto done;
+        }
+    }
+    for(i=0;i<N;++i)y[i]=123.;
+    if(lis_opencl_multi_spmv(&p,N,NNZ,ptr,idx,a,x,y,"0,999999") || !p.disabled)goto done;
+    for(i=0;i<N;++i)if(y[i]!=123.)goto done;
+    puts("PASS: actual two-device FP64 SELL weighted slices, refresh, rebuild and transactional failure");
+    ok=1;
+done:
+    lis_opencl_multi_destroy(&p);return ok;
+}
 static int test_multi_runtime(void)
 {
     const int ptr[]={0,2,4,6,8,10},idx[]={0,4,1,3,2,0,3,1,4,2};
@@ -3483,6 +3518,9 @@ int main(int argc, char **argv)
     CHECK(s.c_version == selected.c_version);
     if(argc==2 && !strcmp(argv[1],"--resident-block-primitives")) {
         CHECK(test_resident_block_primitives(&s));rc=0;goto done;
+    }
+    if(argc==2 && !strcmp(argv[1],"--distributed-sell")) {
+        CHECK(test_distributed_sell());rc=0;goto done;
     }
     if(argc==2 && !strcmp(argv[1],"--block-sell-only")) {
         CHECK(test_block_sell());rc=0;goto done;
