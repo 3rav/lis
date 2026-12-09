@@ -1,7 +1,7 @@
 name: Experimental native ISAI
 on:
   push:
-    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-adaptive-precon-runtime, feature/opencl-adaptive-fea-cost, feature/opencl-adaptive-local-benchmark, feature/opencl-adaptive-fsai]
+    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-adaptive-precon-runtime, feature/opencl-adaptive-fea-cost, feature/opencl-adaptive-local-benchmark, feature/opencl-adaptive-fsai, feature/opencl-adaptive-multi-full-solve]
     paths:
       - 'src/matvec/lis_opencl_*.h'
       - 'src/matvec/lis_matvec_csr.c'
@@ -808,6 +808,43 @@ jobs:
               assert 'trial rejected' not in s
               print(f'PASS: adaptive {label} 12 certified solves, 9 hits, age expiry and matrix invalidation')
           PY
+      - name: Multi-candidate full-solve oracle and CPU recovery
+        run: |
+          for fixture in isai parilut; do
+            log="adaptive-multi-$fixture.log"
+            LIS_OPENCL_PRECON_AUTO=multi LIS_OPENCL_CONTEXT_CACHE=0 /tmp/native-isai "--auto-precon-$fixture-quality" > "$log" 2>&1 || { cat "$log"; exit 1; }
+            cat "$log"
+          done
+          python3 - <<'PY'
+          import math,re
+          for fixture in ('isai','parilut'):
+              s=open(f'adaptive-multi-{fixture}.log').read()
+              candidates=re.findall(r'adaptive multi candidate=(\S+) total_s=(\S+) iterations=(\d+) applications=(\d+) residual=(\S+)',s)
+              choices=re.findall(r'adaptive multi selected=(\S+) selected_iter=(\d+)',s)
+              rows=re.findall(r'^ADAPTIVE_QUALITY rows=256 pass=\d+ iterations=(\d+) original_residual=(\S+) PASS$',s,re.M)
+              cert=re.findall(r'adaptive multi certified iterations=(\d+)',s)
+              assert len(candidates)==15 and len(choices)==len(rows)==len(cert)==3
+              assert s.count('resident FGMRES certified')==3 and 'trial rejected' not in s
+              for i,(choice,iteration) in enumerate(choices):
+                  group=candidates[5*i:5*i+5]
+                  assert [r[0] for r in group]==['exact-first','tns','isai','parilut','exact-last']
+                  assert all(math.isfinite(float(t)) and float(t)>0 and int(k)==int(a)>0 and math.isfinite(float(r)) and 0<=float(r)<=1e-8 for _,t,k,a,r in group)
+                  times=[float(r[1]) for r in group]
+                  best=min(range(1,4),key=lambda j:times[j])
+                  selected=best if times[best]<.9*min(times[0],times[4]) else 4
+                  assert choice==('exact' if selected==4 else group[selected][0])
+                  assert iteration==group[selected][2]==rows[i][0]==cert[i]
+                  assert math.isfinite(float(rows[i][1])) and 0<=float(rows[i][1])<=1e-8
+              print(f'PASS: multi {fixture} 15 private trials, 3 certified publications')
+          PY
+          LIS_OPENCL_PRECON_AUTO=multi LIS_OPENCL_TRIAL_MAXITER=1 /tmp/native-isai --auto-precon-isai-quality --cpu > adaptive-multi-budget.log 2>&1 || { cat adaptive-multi-budget.log; exit 1; }
+          cat adaptive-multi-budget.log
+          test "$(grep -c '^ADAPTIVE_QUALITY .* PASS$' adaptive-multi-budget.log)" = 3
+          test "$(grep -c 'FGMRES trial rejected' adaptive-multi-budget.log)" = 3
+          ! grep -Eq 'adaptive multi candidate=|adaptive multi selected=|resident FGMRES certified' adaptive-multi-budget.log
+          LIS_OPENCL_PRECON_AUTO=multi LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE=bf16 /tmp/native-isai --auto-precon-isai-quality --cpu > adaptive-multi-conflict.log 2>&1 || { cat adaptive-multi-conflict.log; exit 1; }
+          test "$(grep -c '^ADAPTIVE_QUALITY .* PASS$' adaptive-multi-conflict.log)" = 3
+          ! grep -Eq 'adaptive multi candidate=|adaptive multi selected=|resident FGMRES certified' adaptive-multi-conflict.log
       - name: BF16 flexible recycling with packed refresh and storage invalidation
         env:
           LIS_OPENCL_RECYCLE: '1'
