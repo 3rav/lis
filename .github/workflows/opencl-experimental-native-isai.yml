@@ -355,6 +355,10 @@ jobs:
           assert s.count('FGCRO-DR trial rejected')==1
           assert len(re.findall(r'exact recycle cache hit count=',s))==6
           PY
+      - name: Sequence advisory and hardware evidence parser regressions
+        run: |
+          python3 test/test_opencl_tools.py
+          python3 tools/qualify_opencl_recycling.py --self-test
       - name: Archive logs
         if: always()
         uses: actions/upload-artifact@v4

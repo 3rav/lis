@@ -65,6 +65,48 @@ def audit(log, status, expected, precision="fp64", mpi=False, devices=0, cache=F
     return errors
 
 
+def audit_native(log, status, kind, storage="fp64", lanes=1):
+    """Strict physical-GPU qualification of native experimental fixtures."""
+    errors=[]
+    if status != 0:errors.append(f"process exit {status}")
+    if not gpu_only(log):errors.append("physical GPU evidence missing")
+    if kind=="packed":
+        if len(re.findall(r"^NATIVE_ISAI ",log,re.M))!=12 or log.count("resident FGMRES certified")!=12:
+            errors.append("missing native solve certificates")
+        if log.count(f"native ISAI storage={storage} lanes={lanes} ")!=12:
+            errors.append("wrong storage or lanes")
+        counters=re.findall(r"native ISAI applications=(\d+) spmv_launches=(\d+)",log)
+        if len(counters)!=12 or any(int(a)<=0 or int(b)!=2*int(a) for a,b in counters):
+            errors.append("missing inverse application witnesses")
+        if "trial rejected" in log:errors.append("unexpected fallback")
+    elif kind=="refresh":
+        required={"resident FGMRES certified":10,"exact ISAI cache hit":3,
+                  "ISAI numeric refresh accepted":2,"ISAI numeric refresh rejected; rebuilding":2}
+        if storage=="fp64":required["ISAI device refresh accepted; inverse values resident"]=2
+        else:required["ISAI device refresh accepted; inverse values resident"]=0
+        if len(re.findall(r"^NATIVE_ISAI ",log,re.M))!=10 or any(log.count(k)!=v for k,v in required.items()):
+            errors.append("missing refresh or certification evidence")
+    elif kind=="recycle":
+        required={"resident FGCRO-DR certified":8,"resident GCRO-DR certified":0,
+                  "FGCRO-DR trial rejected":1,"exact ISAI cache hit":3,
+                  "combined ISAI/recycle cache candidate":7,"exact recycle cache hit count=":6}
+        if len(re.findall(r"^RECYCLE_ISAI ",log,re.M))!=9 or any(log.count(k)!=v for k,v in required.items()):
+            errors.append("missing combined recycling or expected rejection evidence")
+        if storage=="bf16" and (log.count("native ISAI storage=bf16 ")!=4 or
+                                log.count("native ISAI storage=fp16 ")!=4):
+            errors.append("missing BF16 storage change evidence")
+    elif kind=="block":
+        if log.count("block SpMM completed rows=7")!=7 or len(re.findall(r"^BLOCK_SPMM .* PASS$",log,re.M))!=8:
+            errors.append("missing actual block products or alias fallback")
+    elif kind=="pencil":
+        if log.count("block SpMM completed rows=6 rhs=6")!=4 or any(
+            not re.search(r"^BLOCK_PENCIL kind="+k+r" positive="+n+r" .* PASS$",log,re.M)
+            for k,n in (("frequency","6"),("buckling","4"))):
+            errors.append("missing original-pencil certificates")
+    else:errors.append("unknown native qualification case")
+    return errors
+
+
 def self_test():
     gpu = "LIS OpenCL: device type=GPU vendor=test name=card driver=1\n"
     s = "LIS OpenCL: resident GCRO-DR certified in 3 iterations recycle=1 updates=1\n"
@@ -88,6 +130,16 @@ def self_test():
     cases += [(not audit(mpi, 0, exp, precision="mixed", mpi=True), "MPI two-rank witness"),
               (bool(audit(mpi.replace("rank=1", "rank=0"), 0, exp, precision="mixed", mpi=True)),
                "missing rank rejected")]
+    packed=gpu+("NATIVE_ISAI rows=12 residual=1e-10\n"
+                "LIS OpenCL: resident FGMRES certified in 3 iterations\n"
+                "LIS OpenCL: native ISAI storage=bf16 lanes=4 local=4\n"
+                "LIS OpenCL: native ISAI applications=3 spmv_launches=6\n")*12
+    cases += [(not audit_native(packed,0,"packed","bf16",4),"BF16 native witness"),
+              (bool(audit_native(packed.replace("type=GPU","type=CPU"),0,"packed","bf16",4)),"native software rejected"),
+              (bool(audit_native(packed,0,"packed","fp16",4)),"wrong storage rejected"),
+              (bool(audit_native(packed.replace("launches=6","launches=5"),0,"packed","bf16",4)),"wrong inverse launches rejected"),
+              (bool(audit_native(packed,1,"packed","bf16",4)),"native exit failure rejected"),
+              (bool(audit_native(gpu,0,"pencil")),"missing pencil evidence rejected")]
     for ok, label in cases:
         print(("PASS" if ok else "FAIL")+": "+label)
     return 0 if all(ok for ok, _ in cases) else 1
@@ -96,6 +148,7 @@ def self_test():
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--test-dir", type=Path, default=Path("test"), help="serial test binaries")
+    p.add_argument("--native-isai",type=Path,help="optional compiled test_opencl_native_isai executable")
     p.add_argument("--mpi-test-dir", type=Path, help="separate MPI build containing test_opencl_mpi")
     p.add_argument("--mpirun", default="mpirun")
     p.add_argument("--mpi-device", default="local-rank", help="0 permits two ranks on one GPU")
@@ -119,7 +172,8 @@ def main():
         ordinals = []
     serial = executable(a.test_dir, "test_opencl_cg")
     mpi = executable(a.mpi_test_dir, "test_opencl_mpi") if a.mpi_test_dir else None
-    for binary in (serial, mpi):
+    native=a.native_isai.resolve() if a.native_isai else None
+    for binary in (serial, mpi, native):
         if binary is not None and not binary.is_file():
             p.error(f"missing executable: {binary}")
     a.out.mkdir(parents=True, exist_ok=True)
@@ -181,11 +235,50 @@ def main():
             flag = "--recycle" if precision == "fp64" else "--recycle-"+precision
             run("mpi-"+precision, mpi, flag, {m: 8 for m in METHODS}, precision, is_mpi=True)
         run("mpi-cpu-reference", mpi, "--recycle", {}, is_mpi=True, cpu=True)
+    if native:
+        def run_native(name,kind,flag,settings,storage="fp64",lanes=1):
+            cmd=[str(native)]+([flag] if flag else [])
+            settings=dict(settings,LIS_OPENCL_PRECISION="fp64",LIS_OPENCL_GMRES="1",
+                          LIS_OPENCL_ADAPTIVE="0",LIS_OPENCL_TRIAL_MAXITER="0",
+                          LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE=storage,
+                          LIS_OPENCL_ILU_NATIVE_ISAI_LANES=str(lanes),OMP_DYNAMIC="FALSE")
+            path=a.out/(name+".log")
+            status=None;problem=None;started=time.monotonic()
+            try:
+                with path.open("wb") as stream:
+                    status=subprocess.run(cmd,env=dict(env,**settings),stdout=stream,
+                                          stderr=subprocess.STDOUT,timeout=a.timeout).returncode
+            except (OSError,subprocess.TimeoutExpired) as exc:problem=str(exc)
+            log=path.read_text(encoding="utf-8",errors="replace") if path.is_file() else ""
+            errors=audit_native(log,status,kind,storage,lanes)
+            if problem:errors.append(problem)
+            records.append(dict(name=name,command=cmd,settings=settings,exit_code=status,
+                                elapsed_s=time.monotonic()-started,log=path.name,
+                                log_sha256=digest(path) if path.is_file() else None,
+                                errors=errors,passed=not errors))
+            print(("PASS" if not errors else "FAIL")+": "+name,flush=True)
+        for storage in ("fp64","fp32","fp16","bf16"):
+            for lanes in (1,4,16):
+                run_native(f"native-{storage}-{lanes}","packed","",
+                           {"LIS_OPENCL_ILU_NATIVE_ISAI":"1"},storage,lanes)
+            run_native("refresh-"+storage,"refresh","--refresh",
+                       {"LIS_OPENCL_ILU_NATIVE_ISAI":"1","LIS_OPENCL_ISAI_CACHE":"1",
+                        "LIS_OPENCL_CONTEXT_CACHE":"1","LIS_OPENCL_ISAI_REFRESH":"1",
+                        "LIS_OPENCL_ISAI_REFRESH_DEVICE":"1","LIS_OPENCL_ISAI_BUILD_THREADS":"2"},storage,4)
+        for storage in ("fp64","bf16"):
+            run_native("combined-"+storage,"recycle","--recycle-isai",
+                       {"LIS_OPENCL_ILU_NATIVE_ISAI":"1","LIS_OPENCL_ISAI_CACHE":"1",
+                        "LIS_OPENCL_RECYCLE_ISAI":"1","LIS_OPENCL_RECYCLE_CACHE":"1",
+                        "LIS_OPENCL_CONTEXT_CACHE":"1","LIS_OPENCL_ISAI_REFRESH":"1",
+                        "LIS_OPENCL_ISAI_REFRESH_MAX_PCT":"100","LIS_OPENCL_ISAI_REFRESH_DEVICE":"1",
+                        "LIS_OPENCL_ISAI_BUILD_THREADS":"2"},storage,1)
+        for kind,flag in (("block","--block-spmm"),("pencil","--pencil")):
+            run_native("native-"+kind,kind,flag,{"LIS_OPENCL_BLOCK_SPMM":"1","LIS_OPENCL_GENERIC_SPMV":"0"})
     summary = dict(passed=all(r["passed"] for r in records), device=a.device,
                    multi_devices=ordinals, mpi_device=a.mpi_device if mpi else None,
-                   binaries={str(b): digest(b) for b in (serial, mpi) if b is not None},
+                   binaries={str(b): digest(b) for b in (serial, mpi, native) if b is not None},
                    cases=records, untested=[x for x, present in
-                    (("physical serial multi-device", ordinals), ("physical MPI", mpi)) if not present])
+                    (("physical serial multi-device", ordinals), ("physical MPI", mpi), ("native ISAI and block fixtures",native)) if not present])
     (a.out / "summary.json").write_text(json.dumps(summary, indent=2)+"\n", encoding="utf-8")
     print("Qualification of requested cases: "+("PASS" if summary["passed"] else "FAIL"))
     return 0 if summary["passed"] else 1
