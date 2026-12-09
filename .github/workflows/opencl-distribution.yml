@@ -1,7 +1,7 @@
 name: OpenCL Autotools and source archive
 on:
   push:
-    branches: [opencl-upstream-v2.1.27-dist-reviewed, upstream/sell-fp64-opt-in, opencl-upstream-pr306-313-integration]
+    branches: [opencl-upstream-v2.1.27-dist-reviewed, upstream/sell-fp64-opt-in, opencl-upstream-pr306-313-integration, experimental/pr314-ilutras-integration]
   workflow_dispatch:
 permissions:
   contents: read
