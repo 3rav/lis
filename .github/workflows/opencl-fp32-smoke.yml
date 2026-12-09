@@ -1,7 +1,7 @@
 name: OpenCL FP32 foundation
 on:
   push:
-    branches: [opencl-upstream-integration-fp32, opencl-review-r2-05-fp32, opencl-perf-fp32, opencl-perf-v2.1.27, opencl-perf-v2.1.27-reduce-sync, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres]
+    branches: [opencl-upstream-integration-fp32, opencl-review-r2-05-fp32, opencl-perf-fp32, opencl-perf-v2.1.27, opencl-perf-v2.1.27-reduce-sync, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-evidence-policy]
   pull_request:
     paths:
       - 'src/matvec/lis_opencl_fp32.h'
@@ -190,6 +190,9 @@ jobs:
           test "$(grep -c 'FP32 work allocations=0 reuses=[1-9]' /tmp/profile.log)" = 2
           python3 test/test_opencl_tools.py
           python3 tools/benchmark_opencl_reuse.py test/bench_opencl_native /tmp/poisson.mtx --precision mixed --tol 1e-5 --repeats 3 --compare-cpu --allow-software --out /tmp/strict-reuse
+          python3 tools/benchmark_opencl_reuse.py test/bench_opencl_native /tmp/poisson.mtx --precision mixed --tol 1e-5 --repeats 3 --compare-cpu --sell-cache --measurement-group ci-pocl --allow-software --out /tmp/strict-sell-reuse
+          python3 tools/benchmark_opencl_reuse.py select --solves 100 /tmp/strict-sell-reuse/summary.json >/tmp/selection.json
+          python3 -c 'import json; d=json.load(open("/tmp/selection.json")); assert d["selected"]["case"]=="cpu"'
   mpi-fp32:
     runs-on: ubuntu-latest
     timeout-minutes: 30
