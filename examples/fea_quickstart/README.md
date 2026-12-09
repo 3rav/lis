@@ -31,13 +31,17 @@ See the adjacent reference driver for configuration and sanitizer flags.
 | balanced | CG / balanced Jacobi near-nullspace | SPD and positive coarse energies |
 | sequence | FGMRES / adaptive MFAMG | Geometry; adaptive hierarchy sequence |
 | contact-penalty | FGMRES / MFAMG+ILUTP | Geometry; experimental composite |
-| spd-ssor | CG / SSOR | SPD; symmetric positive preconditioner |
+| spd-ssor | CG / SSOR | SPD; symmetric positive preconditioner; cold solve only |
+| dynamic-implicit | CG / SSOR | Alias of spd-ssor for SPD mass-dominated effective tangents |
+| dynamic-implicit-jacobi | CG / Jacobi | Alias of spd for SPD mass-dominated, well-scaled effective tangents; parallel-friendly |
+| dynamic-implicit-sequence | FGMRES / Jacobi numeric refresh | Alias of sequence-jacobi; fixed CSR pattern, usable diagonal |
 | spd-amg | FGMRES / MFAMG | Suitable SPD scalar operator, explicit constant basis |
 | symmetric-indefinite | MINRES / identity | Real symmetric, nonsingular; no SPD claim |
 | indefinite-robust | FGMRES / stronger ILUTP | Indefinite or nonsymmetric; usable pivots |
 | general-low-memory | BiCGSTAB / Jacobi | General; usable diagonal; bounded Krylov storage |
 | general-fp32 | FGMRES / packed FP32 ILUTP | Real double arithmetic, reduced coefficient storage, one thread |
 | sequence-jacobi | FGMRES / Jacobi numeric refresh | Fixed-pattern numerical changes, usable diagonal |
+| contrast-robust | FGCRO-DR / column-pivoted ILUT | Cold solve using sequence-recycle options; candidate for high contrast and stiff penalty constraints | 
 | sequence-recycle | FGCRO-DR / ILUTP, AUTO SAFE | Related general systems; recycle state |
 | sequence-amg | FGMRES / adaptive MFAMG | Suitable scalar operator; explicit constant basis |
 | sequence-symbolic | FGMRES / full symbolic ND ILUTP | Structurally symmetric sorted CSR, no dynamic pivoting, bounded fill |
@@ -59,6 +63,33 @@ candidate; native sequence policy decides whether to retain it. These
 are synthetic fixed-pattern changes, not actual nonlinear FE iterations.
 No automatic classification, structural-change policy or application
 nonlinear convergence criterion is implied.
+
+### Independent audit: profile selection limits
+
+The supplied synthetic scalar audit used one OpenMP thread, 1e-8 physical
+residual acceptance, and at most 1000 iterations. It is not a GPU benchmark
+or a guarantee on actual FE models. The current driver additionally requests
+an internal tolerance of 5e-9; numerical timings and iteration counts must
+be remeasured on this revision.
+
+- Mass-dominated effective tangents (e.g. K + M/(beta dt^2) for implicit
+  dynamics without damping) can stall MFAMG coarsening. Use
+  dynamic-implicit or dynamic-implicit-jacobi only for confirmed SPD
+  tangents; dynamic-implicit-sequence uses the existing Jacobi refresh
+  policy for fixed patterns. No SSOR sequence is introduced.
+- In the audit, sequence-recycle certified all three steps on all six
+  synthetic matrix families; contrast-robust exposes the same solver
+  options for a single cold solve. Certification is a physical residual
+  test, not a forward-error guarantee for ill-conditioned matrices.
+  Check solution/energy error when possible, especially for stiff penalties.
+- Jacobi general/sequence profiles reached the iteration cap on difficult
+  contrast, penalty and indefinite examples. Do not select a Jacobi profile
+  solely because it is GPU-friendly.
+- Full symbolic ILUTP can be costly in 3D; compare wall_s (including work
+  in the solve call) rather than lis_s alone.
+
+The new profile names are numerical presets, not new solver algorithms.
+No implicit GPU dispatch, auto-classification or fallback is added.
 
 ## Translational rigid body modes
 
@@ -320,7 +351,8 @@ operator; the analysis name alone is not a certificate.
 | Penalty contact, friction, condensed mortar, tied constraints | sequence-recycle, indefinite-robust, contact-penalty | Condensed operator is not automatically a KKT system; geometry-dependent composite optional |
 | Explicit Lagrange multiplier system | saddle-point, saddle-point-small | Caller supplies true contiguous primal split; small mode <=64 |
 | Steady thermal conduction, electrostatics, diffusion | spd-amg, spd-ssor, spd | SPD after boundary conditions; explicit constant AMG basis |
-| Transient thermal, diffusion, implicit dynamics | sequence-amg, sequence-jacobi, sequence-symbolic | Application assembles effective tangent; fixed pattern only in demo |
+| Transient thermal, diffusion, implicit dynamics (stiffness-dominated) | sequence-amg, sequence-jacobi, sequence-symbolic | Application assembles effective tangent; fixed pattern only in demo |
+| Transient thermal, diffusion, implicit dynamics (mass-dominated) | dynamic-implicit, dynamic-implicit-jacobi, dynamic-implicit-sequence | Confirm SPD for CG; Jacobi sequence requires fixed pattern and usable diagonal |
 | Thermomechanical, coupled fields, flow/advection | general, general-low-memory, sequence-recycle, indefinite-robust | General nonsymmetric baseline, no automatic field split |
 | Modal vibration, free vibration | modal-lowest | Symmetric stiffness and SPD mass; zero/rigid modes may be returned |
 | Shift-invert, interior eigenvalues, buckling, implicit dynamics | symmetric-indefinite, indefinite-robust, sequence-symbolic | Linear inner solve on application-supplied effective/shifted matrix only; not outer eigensolver |
@@ -344,8 +376,8 @@ After building both drivers, run:
 python3 examples/fea_quickstart/test_profiles.py
 ```
 
-This tests all 23 scalar and three typed profile names advertised by
-the drivers, including six three-step sequences, physical residual
+This tests all 27 scalar and three typed profile names advertised by
+the drivers, including seven three-step sequences, physical residual
 and output contracts, a nonidentity SPD mass pencil with known
 eigenvalues, sorted and unsorted symbolic input, unsupported sparse
 patterns, and invalid input rejection. Tests run with one OpenMP
