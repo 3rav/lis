@@ -1,0 +1,142 @@
+{
+  "checks": {
+    "v9_row_cap": 32,
+    "v9_row_defect": 32,
+    "v9_restricted_solve": 840,
+    "v10_pattern": 32,
+    "v10_refresh_defect": 32,
+    "v12_refresh_kernel": 32,
+    "v12_pivot_reject": 32,
+    "v11_pack": 64,
+    "v10_changed_structure": 1,
+    "v10_quality_reject": 1,
+    "v9_budget_reject": 1,
+    "v9_pivot_reject": 1,
+    "factor_permutations": 2,
+    "v11_physical_solve": 6,
+    "v14_physical_solve": 2,
+    "v14_rank_reject_fallback": 2,
+    "v15_block_kernel": 8,
+    "v15_ritz_eigenvalues": 6,
+    "v15_ritz_residual": 6,
+    "v13_parilut_composition": 4
+  },
+  "runs": [
+    {
+      "matrix": "poisson",
+      "mode": "fp64",
+      "nnz_L": 669,
+      "nnz_U": 1366,
+      "iterations": 22,
+      "residual": 7.21030604682856e-10,
+      "accepted": true,
+      "recycled": false
+    },
+    {
+      "matrix": "poisson",
+      "mode": "fp32",
+      "nnz_L": 669,
+      "nnz_U": 1366,
+      "iterations": 22,
+      "residual": 7.210304484188285e-10,
+      "accepted": true,
+      "recycled": false
+    },
+    {
+      "matrix": "poisson",
+      "mode": "fp16",
+      "nnz_L": 669,
+      "nnz_U": 1366,
+      "iterations": 22,
+      "residual": 7.206192932558898e-10,
+      "accepted": true,
+      "recycled": false
+    },
+    {
+      "matrix": "poisson",
+      "mode": "recycle_changed_A",
+      "iterations": 22,
+      "residual": 4.3182574013625804e-10,
+      "accepted": true,
+      "recycled": true
+    },
+    {
+      "matrix": "convection",
+      "mode": "fp64",
+      "nnz_L": 930,
+      "nnz_U": 769,
+      "iterations": 17,
+      "residual": 4.728396790306174e-10,
+      "accepted": true,
+      "recycled": false
+    },
+    {
+      "matrix": "convection",
+      "mode": "fp32",
+      "nnz_L": 930,
+      "nnz_U": 769,
+      "iterations": 17,
+      "residual": 4.728396361131785e-10,
+      "accepted": true,
+      "recycled": false
+    },
+    {
+      "matrix": "convection",
+      "mode": "fp16",
+      "nnz_L": 930,
+      "nnz_U": 769,
+      "iterations": 17,
+      "residual": 4.728387037878847e-10,
+      "accepted": true,
+      "recycled": false
+    },
+    {
+      "matrix": "convection",
+      "mode": "recycle_changed_A",
+      "iterations": 17,
+      "residual": 2.8441112904077647e-10,
+      "accepted": true,
+      "recycled": true
+    },
+    {
+      "matrix": "poisson2d",
+      "mode": "parilut_adaptive_isai",
+      "factor_nnz": 2342,
+      "iterations": 24,
+      "residual": 5.690950411916591e-10,
+      "accepted": true,
+      "recycled": false
+    },
+    {
+      "matrix": "convection2d",
+      "mode": "parilut_adaptive_isai",
+      "factor_nnz": 2342,
+      "iterations": 23,
+      "residual": 2.650769635734075e-10,
+      "accepted": true,
+      "recycled": false
+    },
+    {
+      "matrix": "scaled_convection",
+      "mode": "parilut_adaptive_isai",
+      "factor_nnz": 2342,
+      "iterations": 23,
+      "residual": 4.214431260079711e-10,
+      "accepted": true,
+      "recycled": false
+    },
+    {
+      "matrix": "reaction",
+      "mode": "parilut_adaptive_isai",
+      "factor_nnz": 2342,
+      "iterations": 19,
+      "residual": 8.482416130220999e-10,
+      "accepted": true,
+      "recycled": false
+    }
+  ],
+  "physical_gpu": false,
+  "native_lis": false,
+  "v13_reference_used": true,
+  "numpy": "2.3.5"
+}

@@ -81,7 +81,8 @@ void lis_opencl_finalize_cache(void) { lis_opencl_cache_clear(); lis_opencl_fp32
 #ifndef USE_MPI
 /* Private per-thread witness for the strict integration test. Increment
  * only after a resident candidate has actually passed certification. */
-static _Thread_local unsigned long lis_opencl_certifications;
+static _Thread_local unsigned long lis_opencl_certifications,lis_opencl_recycle_hits;
+unsigned long lis_opencl_recycle_cache_hit_count(void) {return lis_opencl_recycle_hits;}
 unsigned long lis_opencl_certified_count(void)
 {
     return lis_opencl_certifications;
@@ -424,6 +425,15 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     }
     if (state->disabled || lis_opencl_current_scope->precision<0 ||
        (!lis_opencl_current_scope->precision && getenv("LIS_OPENCL_DEVICES"))) return 0;
+    {
+        const char *isai=getenv("LIS_OPENCL_ILU_NATIVE_ISAI");
+        if(isai && strcmp(isai,"0") &&
+           (strcmp(isai,"1") || method!=3 || precon!=LIS_PRECON_TYPE_ILUT ||
+            lis_opencl_current_scope->precision!=0 || lis_opencl_policy_on("LIS_OPENCL_ADAPTIVE",1))) {
+            if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: native ISAI unsupported configuration; using CPU\n");
+            return 0;
+        }
+    }
     if(lis_opencl_current_scope->precision>0) {
         int mode=lis_opencl_current_scope->precision;
         accepted=lis_opencl_fp32_serial_dispatch(solver,method,mode,diagonal,budget,&iter,&resid);
@@ -528,6 +538,250 @@ int lis_opencl_try_bicgstab(LIS_SOLVER solver,LIS_VECTOR r)
 int lis_opencl_try_gmres(LIS_SOLVER solver,LIS_VECTOR r,int flexible)
 { return lis_opencl_try_krylov(solver,r,flexible ? 3 : 2); }
 
+/* Experimental serial GCRO-DR/FGCRO-DR: identity, fixed Jacobi,
+ * and ordinary unpermuted FP64 ILU/ILUT. Preserve the native domain and
+ * physical recycle directions separately. Unsupported factors use CPU. */
+extern int lis_opencl_harmonic_select(int,int,const double *,const double *,int,double *);
+
+static int lis_opencl_gcrodr_requested(LIS_SOLVER solver)
+{
+    const char *enabled=getenv("LIS_OPENCL_RECYCLE");
+    const char *isai=getenv("LIS_OPENCL_ILU_NATIVE_ISAI");
+    /* The shared ILU uploader can select an approximate inverse. Until
+     * combined recycling is qualified, never change its operator implicitly. */
+    if(isai && strcmp(isai,"0")) {
+        if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: native ISAI with recycling unsupported; using CPU\n");
+        return 0;
+    }
+    return enabled && !strcmp(enabled,"1") && lis_opencl_requested() &&
+        lis_opencl_current_scope && lis_opencl_current_scope->precision>=0 &&
+        lis_opencl_current_scope->precision<=2 && solver &&
+        ((!getenv("LIS_OPENCL_DEVICES") && lis_opencl_current_scope->precision==0) ||
+         solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_NONE ||
+         solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_JACOBI) &&
+        (solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_NONE ||
+         solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_JACOBI ||
+         solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_ILU ||
+         solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_ILUT ||
+         solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_MFAMG);
+}
+
+void lis_opencl_gcrodr_prepare(LIS_SOLVER solver)
+{
+    if(lis_opencl_gcrodr_requested(solver)) lis_opencl_current_scope->cpu_only_spmv=1;
+}
+
+/* Reuse the qualified triangular kernels, restricting the first
+ * recycling integration to plain scalar factors and native serial
+ * triangular semantics. No pilot or automatic precision substitution. */
+static int lis_opencl_recycle_setup_ilu(lis_opencl_state *state,LIS_SOLVER solver)
+{
+    LIS_PRECON pc=solver->precon;
+    int n=solver->A->n;
+#ifdef _OPENMP
+    if(omp_get_max_threads()!=1) return 0;
+#endif
+    if(!pc || !pc->L || !pc->U || !pc->D || !pc->D->value ||
+       pc->L->n!=n || pc->U->n!=n || pc->D->n!=n ||
+       pc->L->bs!=1 || pc->U->bs!=1 || pc->half || pc->ilut_ras ||
+       pc->ilut_perm || pc->ilutp_colperm || pc->ilut_row_scale || pc->ilut_col_scale ||
+       pc->ilutp_fp32_l || pc->ilutp_fp32_u || pc->ilut_apply_active ||
+       solver->ilut_schur || pc->ilutp_symbolic_factor) return 0;
+    return lis_opencl_ilu_setup_packed(state,n,
+        pc->L->nnz,pc->L->index,pc->L->value,
+        pc->U->nnz,pc->U->index,pc->U->value,pc->D->value,
+        NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL);
+}
+
+/* Use the established exporter; grouped/unsupported hierarchies stay
+ * native. The callback remains valid only during the enclosing solve. */
+static int lis_opencl_recycle_setup_mfamg(lis_opencl_state *state,LIS_SOLVER solver)
+{
+    lis_opencl_mfamg_view view;
+    if(!lis_opencl_mfamg_export(solver,&view)) return 0;
+    return lis_opencl_amg_setup(state,&view);
+}
+
+/* Multi-device recycling is deliberately limited to identity/Jacobi.
+ * The partitioned operator is attached only for the lifetime of a trial. */
+static int lis_opencl_recycle_multi_setup(lis_opencl_recycle_export *snap,
+    lis_opencl_multi_adapter *a,LIS_MATRIX A)
+{
+    const char *devices=getenv("LIS_OPENCL_DEVICES");
+    long ord[LIS_OPENCL_MULTI_LIMIT];
+    if(!devices || lis_opencl_current_scope->precision!=0)return 1;
+    if(!lis_opencl_multi_parse(devices,ord))return 0;
+    a->multi=&lis_opencl_current_scope->multi;
+    a->n=A->n;a->nnz=A->nnz;a->ptr=A->ptr;a->idx=A->index;a->val=A->value;a->selection=devices;
+    snap->op.ctx=a;snap->op.multiply=lis_opencl_multi_multiply;
+    return 1;
+}
+
+int lis_opencl_try_gcrodr(LIS_SOLVER solver,LIS_VECTOR r,int target,double bnrm)
+{
+    LIS_MATRIX A;
+    lis_opencl_state *state;
+    lis_opencl_recycle_export snap={0};
+    lis_opencl_multi_adapter multi={0};
+    const double *seed[LIS_OPENCL_GMRES_LIMIT],*seedw[LIS_OPENCL_GMRES_LIMIT];
+    double *zc[LIS_OPENCL_GMRES_LIMIT],*cc[LIS_OPENCL_GMRES_LIMIT],*uc[LIS_OPENCL_GMRES_LIMIT];
+    const double *diagonal=NULL;
+    double resid;
+    int i,old,iter,budget,accepted,ilu,amg;
+    if(!lis_opencl_gcrodr_requested(solver)) return 0;
+    A=solver->A;
+    if(!A || !r || !solver->x || !solver->b || !solver->precon ||
+       solver->precon->precon_type!=solver->options[LIS_OPTIONS_PRECON] ||
+       solver->options[LIS_OPTIONS_ADDS] ||
+       solver->options[LIS_OPTIONS_SCALE]!=LIS_SCALE_NONE ||
+       solver->options[LIS_OPTIONS_OUTPUT]!=LIS_PRINT_NONE ||
+       solver->options[LIS_OPTIONS_MAXITER_NO_IMP]!=0 ||
+       solver->options[LIS_OPTIONS_CONV_COND]!=LIS_CONV_COND_NRM2_R ||
+       solver->monitor || solver->convergence || solver->nullspace_dim ||
+       solver->left_nullspace_dim || solver->near_nullspace_dim ||
+       solver->precision!=LIS_PRECISION_DOUBLE ||
+       A->matrix_type!=LIS_MATRIX_CSR || A->is_splited || A->np!=A->n ||
+       r->n!=A->n || solver->x->n!=A->n || solver->b->n!=A->n ||
+       target<=0 || target>=A->n || target>=solver->options[LIS_OPTIONS_RESTART] ||
+       solver->options[LIS_OPTIONS_RESTART]>LIS_OPENCL_GMRES_LIMIT ||
+       solver->recycle_alloc!=target || !solver->recycle_u ||
+       !solver->recycle_zu || !solver->recycle_c) return 0;
+    if(solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_JACOBI) {
+        if(!solver->precon->D || solver->precon->D->n!=A->n || !solver->precon->D->value) return 0;
+        diagonal=solver->precon->D->value;
+    }
+    ilu=solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_ILU ||
+        solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_ILUT;
+    amg=solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_MFAMG;
+    old=solver->recycle_valid?solver->recycle_dim:0;
+    if(old<0 || old>target) return 0;
+    for(i=0;i<target;++i) {
+        if(!solver->recycle_u[i] || !solver->recycle_zu[i] || !solver->recycle_c[i] ||
+           !solver->recycle_u[i]->value || !solver->recycle_zu[i]->value ||
+           !solver->recycle_c[i]->value) return 0;
+        /* Native quality/refresh has already remapped U under the current preconditioner. */
+        seed[i]=solver->recycle_zu[i]->value;
+        seedw[i]=solver->recycle_u[i]->value;
+        uc[i]=solver->recycle_u[i]->value;
+        zc[i]=solver->recycle_zu[i]->value;cc[i]=solver->recycle_c[i]->value;
+    }
+    budget=lis_opencl_trial_budget(solver->options[LIS_OPTIONS_MAXITER],getenv("LIS_OPENCL_TRIAL_MAXITER"));
+    if(!budget) return 0;
+    state=&lis_opencl_current_scope->state;
+    if(state->disabled) return 0;
+    state->cache_allowed=1;
+    if((ilu && !lis_opencl_recycle_setup_ilu(state,solver)) ||
+       (amg && !lis_opencl_recycle_setup_mfamg(state,solver))) {
+        lis_opencl_state_destroy(state);state->disabled=1;return 0;
+    }
+    snap.capacity=target;snap.zu=zc;snap.c=cc;
+    if(ilu || amg) {snap.w=uc;snap.seedw=seedw;snap.domain_pencil=1;}
+    else snap.u=uc;
+    if(!lis_opencl_recycle_multi_setup(&snap,&multi,A))return 0;
+    if(lis_opencl_current_scope->precision>0)
+        accepted=lis_opencl_fp32_serial_recycle_dispatch(solver,lis_opencl_current_scope->precision,1,diagonal,
+            budget,target,old,seed,seedw,uc,zc,cc,&snap.count,&snap.updates,&snap.rejects,&iter,&resid);
+    else accepted=lis_opencl_gmres_trial_recycle_export(state,A->n,A->nnz,A->ptr,A->index,A->value,
+        solver->b->value,r->value,diagonal,solver->x->value,bnrm,solver->tol,budget,
+        solver->options[LIS_OPTIONS_RESTART],&iter,&resid,old,seed,
+        target,lis_opencl_harmonic_select,NULL,&snap);
+    lis_opencl_multi_adapter_drop(&multi);
+    if(!accepted) {
+        lis_opencl_state_destroy(state);state->disabled=1;
+        if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: GCRO-DR trial rejected; retrying on CPU\n");
+        return 0;
+    }
+    state->profile.accepted=1;lis_opencl_recycle_hits+=state->recycle_cache_hits;
+    /* No operation capable of failing follows the committed U/ZU/C snapshot. */
+    solver->recycle_dim=snap.count;solver->recycle_valid=snap.count>0?LIS_TRUE:LIS_FALSE;
+    if(snap.updates>0) {
+        if(!old) {
+            ++solver->recycle_builds;
+            if(solver->recycle_builds==1 && solver->recycle_last_action==LIS_GCRODR_RECYCLE_NONE)
+                solver->recycle_last_action=LIS_GCRODR_RECYCLE_BUILD;
+        }
+        solver->recycle_updates+=snap.updates-(old?0:1);
+        solver->recycle_uses+=snap.updates;
+    }
+    solver->recycle_rejects+=snap.rejects;
+    solver->retcode=LIS_SUCCESS;solver->iter=iter;solver->resid=resid;solver->ptime=0;
+    ++lis_opencl_certifications;
+    if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: resident GCRO-DR certified in %d iterations recycle=%d updates=%d\n",
+        iter,snap.count,snap.updates);
+    return 1;
+}
+
+/* FGCRO-DR uses physical harmonic Ritz directions and a separately
+ * transported Arnoldi companion. The solver owns all output arrays. */
+int lis_opencl_try_fgcrodr(LIS_SOLVER solver,LIS_VECTOR r,int target,int old,
+    const double *const *seed,const double *const *seedw,
+    double **w,double **z,double **c,int *count,int *updates,int *rejects)
+{
+    LIS_MATRIX A;
+    lis_opencl_state *state;
+    lis_opencl_recycle_export snap={0};
+    lis_opencl_multi_adapter multi={0};
+    const double *diagonal=NULL;
+    double resid;
+    int iter,budget,accepted;
+    if(!lis_opencl_gcrodr_requested(solver)) return 0;
+    A=solver->A;
+    if(!A || !r || !solver->x || !solver->b || !solver->precon ||
+       solver->precon->precon_type!=solver->options[LIS_OPTIONS_PRECON] ||
+       solver->options[LIS_OPTIONS_ADDS] || solver->options[LIS_OPTIONS_SCALE]!=LIS_SCALE_NONE ||
+       solver->options[LIS_OPTIONS_OUTPUT]!=LIS_PRINT_NONE ||
+       solver->options[LIS_OPTIONS_MAXITER_NO_IMP]!=0 ||
+       solver->options[LIS_OPTIONS_CONV_COND]!=LIS_CONV_COND_NRM2_R ||
+       solver->monitor || solver->convergence || solver->nullspace_dim ||
+       solver->left_nullspace_dim || solver->near_nullspace_dim ||
+       solver->precision!=LIS_PRECISION_DOUBLE || A->matrix_type!=LIS_MATRIX_CSR ||
+       A->is_splited || A->np!=A->n || r->n!=A->n ||
+       solver->x->n!=A->n || solver->b->n!=A->n ||
+       target<=0 || target>=A->n || target>=solver->options[LIS_OPTIONS_RESTART] ||
+       solver->options[LIS_OPTIONS_RESTART]>LIS_OPENCL_GMRES_LIMIT ||
+       old<0 || old>target || !w || !z || !c || !count || !updates || !rejects) return 0;
+    if(solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_JACOBI) {
+        if(!solver->precon->D || solver->precon->D->n!=A->n || !solver->precon->D->value) return 0;
+        diagonal=solver->precon->D->value;
+    }
+    budget=lis_opencl_trial_budget(solver->options[LIS_OPTIONS_MAXITER],getenv("LIS_OPENCL_TRIAL_MAXITER"));
+    if(!budget) return 0;
+    state=&lis_opencl_current_scope->state;
+    if(state->disabled) return 0;
+    state->cache_allowed=1;
+    if((solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_ILU ||
+        solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_ILUT) &&
+       !lis_opencl_recycle_setup_ilu(state,solver)) {
+        lis_opencl_state_destroy(state);state->disabled=1;return 0;
+    }
+    if(solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_MFAMG &&
+       !lis_opencl_recycle_setup_mfamg(state,solver)) {
+        lis_opencl_state_destroy(state);state->disabled=1;return 0;
+    }
+    snap.capacity=target;snap.w=w;snap.zu=z;snap.c=c;snap.seedw=seedw;
+    if(!lis_opencl_recycle_multi_setup(&snap,&multi,A))return 0;
+    if(lis_opencl_current_scope->precision>0)
+        accepted=lis_opencl_fp32_serial_recycle_dispatch(solver,lis_opencl_current_scope->precision,0,diagonal,
+            budget,target,old,seed,seedw,w,z,c,&snap.count,&snap.updates,&snap.rejects,&iter,&resid);
+    else accepted=lis_opencl_gmres_trial_recycle_export(state,A->n,A->nnz,A->ptr,A->index,A->value,
+        solver->b->value,r->value,diagonal,solver->x->value,solver->bnrm,solver->tol,budget,
+        solver->options[LIS_OPTIONS_RESTART],&iter,&resid,old,seed,
+        target,lis_opencl_harmonic_select,NULL,&snap);
+    lis_opencl_multi_adapter_drop(&multi);
+    if(!accepted) {
+        lis_opencl_state_destroy(state);state->disabled=1;
+        if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: FGCRO-DR trial rejected; retrying on CPU\n");
+        return 0;
+    }
+    state->profile.accepted=1;lis_opencl_recycle_hits+=state->recycle_cache_hits;
+    *count=snap.count;*updates=snap.updates;*rejects=snap.rejects;
+    solver->retcode=LIS_SUCCESS;solver->iter=iter;solver->resid=resid;solver->ptime=0;
+    ++lis_opencl_certifications;
+    if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: resident FGCRO-DR certified in %d iterations recycle=%d updates=%d\n",
+        iter,snap.count,snap.updates);
+    return 1;
+}
+
 #else /* USE_MPI: collective resident Krylov */
 #include "lis_opencl_mpi.h"
 
@@ -602,6 +856,108 @@ void lis_opencl_gmres_prepare(void) { lis_opencl_mpi_prepare(2); }
 int lis_opencl_try_cg(LIS_SOLVER s,LIS_VECTOR r) { return lis_opencl_try_mpi_krylov(s,r,0); }
 int lis_opencl_try_bicgstab(LIS_SOLVER s,LIS_VECTOR r) { return lis_opencl_try_mpi_krylov(s,r,1); }
 int lis_opencl_try_gmres(LIS_SOLVER s,LIS_VECTOR r,int flexible) { return lis_opencl_try_mpi_krylov(s,r,flexible?3:2); }
+
+/* MPI recycle adapter: all ranks agree on eligibility, dimensions,
+ * precision, method and the minimum trial budget before device work. */
+static int lis_opencl_mpi_recycle_requested(void)
+{
+    const char *recycle=getenv("LIS_OPENCL_RECYCLE"),*mpi=getenv("LIS_OPENCL_MPI_RECYCLE");
+    const char *isai=getenv("LIS_OPENCL_ILU_NATIVE_ISAI");
+    /* The existing collective eligibility vote rejects any incompatible rank. */
+    if(isai && strcmp(isai,"0"))return 0;
+    return lis_opencl_requested() && recycle && !strcmp(recycle,"1") &&
+        mpi && !strcmp(mpi,"1");
+}
+void lis_opencl_gcrodr_prepare(LIS_SOLVER solver)
+{
+    int local=lis_opencl_mpi_recycle_requested(),any=0;
+    if(MPI_Allreduce(&local,&any,1,MPI_INT,MPI_MAX,solver->A->comm)==MPI_SUCCESS &&
+       any && lis_opencl_current_scope)lis_opencl_current_scope->cpu_only_spmv=1;
+}
+static int lis_opencl_try_mpi_recycle(LIS_SOLVER solver,LIS_VECTOR r,lis_opencl_mpi_recycle *recycle,int local_ok)
+{
+    LIS_MATRIX A=solver->A;lis_opencl_state *state=lis_opencl_current_scope?&lis_opencl_current_scope->state:NULL;
+    const double *diagonal=NULL;
+    int precon=solver->options[LIS_OPTIONS_PRECON],budget,iter,ok,i;
+    int config[6],root[6],minbudget,precision=lis_opencl_current_scope?lis_opencl_current_scope->precision:-1;
+    int accepted;
+    double resid;
+    ok=local_ok && lis_opencl_mpi_recycle_requested() && state && !state->disabled &&
+       precision>=0 && precision<=2 && (precision>0 || !getenv("LIS_OPENCL_DEVICES")) &&
+       r && solver->x && solver->b && solver->precon &&
+       precon==solver->precon->precon_type && (precon==LIS_PRECON_TYPE_NONE || precon==LIS_PRECON_TYPE_JACOBI) &&
+       !solver->options[LIS_OPTIONS_ADDS] && solver->options[LIS_OPTIONS_SCALE]==LIS_SCALE_NONE &&
+       solver->options[LIS_OPTIONS_OUTPUT]==LIS_PRINT_NONE && !solver->options[LIS_OPTIONS_MAXITER_NO_IMP] &&
+       solver->options[LIS_OPTIONS_CONV_COND]==LIS_CONV_COND_NRM2_R &&
+       !solver->monitor && !solver->convergence && !solver->nullspace_dim &&
+       !solver->left_nullspace_dim && !solver->near_nullspace_dim && solver->precision==LIS_PRECISION_DOUBLE &&
+       A->matrix_type==LIS_MATRIX_CSR && !A->is_splited && A->np>=A->n &&
+       solver->x->n==A->n && solver->b->n==A->n && r->n==A->n &&
+       recycle->target>0 && recycle->target<A->gn && recycle->target<solver->options[LIS_OPTIONS_RESTART] &&
+       solver->options[LIS_OPTIONS_RESTART]<=LIS_MPI_RECYCLE_LIMIT &&
+       recycle->old>=0 && recycle->old<=recycle->target && recycle->w && recycle->z && recycle->c;
+    if(ok && precon==LIS_PRECON_TYPE_JACOBI) {
+        ok=solver->precon->D && solver->precon->D->n==A->n && solver->precon->D->value;
+        if(ok)diagonal=solver->precon->D->value;
+    }
+    budget=lis_opencl_trial_budget(solver->options[LIS_OPTIONS_MAXITER],getenv("LIS_OPENCL_TRIAL_MAXITER"));
+    if(!lis_opencl_mpi_vote(A->comm,ok && budget>0))return 0;
+    config[0]=recycle->target;config[1]=recycle->old;config[2]=recycle->fixed;
+    config[3]=precon;config[4]=solver->options[LIS_OPTIONS_RESTART];config[5]=precision;memcpy(root,config,sizeof(root));
+    if(MPI_Bcast(root,6,MPI_INT,0,A->comm)!=MPI_SUCCESS)return 0;
+    ok=1;for(i=0;i<6;++i)if(config[i]!=root[i])ok=0;
+    if(!lis_opencl_mpi_vote(A->comm,ok) ||
+       MPI_Allreduce(&budget,&minbudget,1,MPI_INT,MPI_MIN,A->comm)!=MPI_SUCCESS)return 0;
+    if(precision>0)accepted=lis_opencl_fp32_mpi_recycle_dispatch(solver,precision,recycle->fixed,diagonal,minbudget,
+        recycle->target,recycle->old,recycle->seed,recycle->seedw,recycle->w,recycle->z,recycle->c,
+        &recycle->count,&recycle->updates,&recycle->rejects,&iter,&resid);
+    else accepted=lis_opencl_mpi_gmres_trial_recycle(state,solver,r,recycle->fixed?2:3,diagonal,minbudget,&iter,&resid,recycle);
+    if(!accepted) {
+        lis_opencl_state_destroy(state);state->disabled=1;
+        if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: MPI resident %s rejected; collective CPU fallback rank=%d (GPU budget=%d)\n",
+            recycle->fixed?"GCRO-DR":"FGCRO-DR",(int)A->my_rank,minbudget);
+        return 0;
+    }
+    solver->retcode=LIS_SUCCESS;solver->iter=iter;solver->resid=resid;solver->ptime=0;
+    return 1;
+}
+int lis_opencl_try_gcrodr(LIS_SOLVER solver,LIS_VECTOR r,int target,double bnrm)
+{
+    lis_opencl_mpi_recycle snap={0};
+    const double *seed[LIS_MPI_RECYCLE_LIMIT],*seedw[LIS_MPI_RECYCLE_LIMIT];
+    double *w[LIS_MPI_RECYCLE_LIMIT],*z[LIS_MPI_RECYCLE_LIMIT],*c[LIS_MPI_RECYCLE_LIMIT];
+    int i,old=solver->recycle_valid?solver->recycle_dim:0;
+    int ok=target>0 && target<=LIS_MPI_RECYCLE_LIMIT && solver->recycle_alloc==target &&
+       old>=0 && old<=target && solver->recycle_u && solver->recycle_zu && solver->recycle_c;
+    for(i=0;ok && i<target;++i) {
+        ok=solver->recycle_u[i] && solver->recycle_zu[i] && solver->recycle_c[i];
+        if(ok){w[i]=solver->recycle_u[i]->value;z[i]=solver->recycle_zu[i]->value;c[i]=solver->recycle_c[i]->value;
+            seed[i]=z[i];seedw[i]=w[i];ok=w[i] && z[i] && c[i];}
+    }
+    snap.target=target;snap.old=old;snap.fixed=1;snap.seed=seed;snap.seedw=seedw;snap.w=w;snap.z=z;snap.c=c;
+    (void)bnrm;
+    if(!lis_opencl_try_mpi_recycle(solver,r,&snap,ok))return 0;
+    solver->recycle_dim=snap.count;solver->recycle_valid=snap.count>0?LIS_TRUE:LIS_FALSE;
+    if(snap.updates) {
+        if(!old) {
+            ++solver->recycle_builds;
+            if(solver->recycle_builds==1 && solver->recycle_last_action==LIS_GCRODR_RECYCLE_NONE)
+                solver->recycle_last_action=LIS_GCRODR_RECYCLE_BUILD;
+        }
+        solver->recycle_updates+=snap.updates-(old?0:1);solver->recycle_uses+=snap.updates;
+    }
+    solver->recycle_rejects+=snap.rejects;
+    return 1;
+}
+int lis_opencl_try_fgcrodr(LIS_SOLVER solver,LIS_VECTOR r,int target,int old,
+    const double *const *seed,const double *const *seedw,double **w,double **z,double **c,
+    int *count,int *updates,int *rejects)
+{
+    lis_opencl_mpi_recycle snap={0};
+    snap.target=target;snap.old=old;snap.seed=seed;snap.seedw=seedw;snap.w=w;snap.z=z;snap.c=c;
+    if(!lis_opencl_try_mpi_recycle(solver,r,&snap,count && updates && rejects))return 0;
+    *count=snap.count;*updates=snap.updates;*rejects=snap.rejects;return 1;
+}
 
 #endif /* USE_MPI */
 

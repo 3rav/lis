@@ -1,0 +1,101 @@
+name: Experimental native ISAI
+on:
+  push:
+    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental]
+    paths:
+      - 'src/matvec/lis_opencl_*.h'
+      - 'src/matvec/lis_matvec_csr.c'
+      - 'test/test_opencl_native_isai.c'
+      - '.github/workflows/opencl-experimental-native-isai.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      OMP_NUM_THREADS: '1'
+      POCL_MAX_PTHREAD_COUNT: '4'
+      LIS_OPENCL: '1'
+      LIS_OPENCL_GMRES: '1'
+      LIS_OPENCL_CG: '1'
+      LIS_OPENCL_BICGSTAB: '1'
+      LIS_OPENCL_ADAPTIVE: '0'
+      LIS_OPENCL_VERBOSE: '1'
+      LIS_OPENCL_PRECISION: fp64
+      LIS_OPENCL_TRIAL_MAXITER: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install PoCL runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ocl-icd-libopencl1 pocl-opencl-icd
+      - name: Build native LIS with test-only CPU device selection
+        run: |
+          CPPFLAGS=-DLIS_OPENCL_TEST_CPU_DEVICE sh configure-opencl.sh --enable-omp --enable-half --disable-shared
+          make -C src -j2
+          cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/test_opencl_cg.c src/.libs/liblis.a -ldl -lm -o /tmp/opencl-cg
+          cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/test_opencl_native_isai.c src/.libs/liblis.a -ldl -lm -o /tmp/native-isai
+      - name: Existing resident defaults regression
+        run: |
+          /tmp/opencl-cg --require-resident > baseline.log 2>&1 || { cat baseline.log; exit 1; }
+          cat baseline.log
+          test "$(grep -c 'resident FGMRES certified' baseline.log)" = 7
+          ! grep -q 'native ISAI selected' baseline.log
+      - name: Native ISAI resident FGMRES on software OpenCL
+        run: |
+          LIS_OPENCL_ILU_NATIVE_ISAI=1 /tmp/native-isai > isai.log 2>&1 || { cat isai.log; exit 1; }
+          cat isai.log
+          test "$(grep -c '^NATIVE_ISAI ' isai.log)" = 12
+          test "$(grep -c 'resident FGMRES certified' isai.log)" = 12
+          test "$(grep -c 'native ISAI selected' isai.log)" = 12
+          python - <<'PY'
+          import re
+          s=open('isai.log').read()
+          counters=re.findall(r'native ISAI applications=(\d+) spmv_launches=(\d+)',s)
+          assert len(counters)==12 and all(int(a)>0 and int(b)==2*int(a) for a,b in counters)
+          assert 'trial rejected' not in s
+          PY
+      - name: Native vector and packed ISAI matrix
+        run: |
+          for storage in fp64 fp32 fp16; do
+            for lanes in 1 4 16; do
+              log="packed-$storage-$lanes.log"
+              LIS_OPENCL_ILU_NATIVE_ISAI=1 LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE="$storage" LIS_OPENCL_ILU_NATIVE_ISAI_LANES="$lanes" /tmp/native-isai > "$log" 2>&1 || { cat "$log"; exit 1; }
+              cat "$log"
+              test "$(grep -c '^NATIVE_ISAI ' "$log")" = 12
+              test "$(grep -c 'resident FGMRES certified' "$log")" = 12
+              test "$(grep -c "native ISAI storage=$storage lanes=$lanes " "$log")" = 12
+              python - "$log" <<'PY'
+          import sys,re
+          s=open(sys.argv[1]).read()
+          counters=re.findall(r'native ISAI applications=(\d+) spmv_launches=(\d+)',s)
+          assert len(counters)==12 and all(int(a)>0 and int(b)==2*int(a) for a,b in counters)
+          assert 'trial rejected' not in s
+          PY
+            done
+          done
+      - name: Rejected policy must return native CPU solutions
+        run: |
+          LIS_OPENCL_ILU_NATIVE_ISAI=1 LIS_OPENCL_ILU_NATIVE_ISAI_L_CAP=65 /tmp/native-isai --cpu > rejected.log 2>&1 || { cat rejected.log; exit 1; }
+          cat rejected.log
+          test "$(grep -c '^NATIVE_ISAI ' rejected.log)" = 12
+          ! grep -q 'resident FGMRES certified' rejected.log
+      - name: Invalid packed policies
+        run: |
+          for pair in 'fp16 3' 'bad 4'; do
+            read -r storage lanes <<< "$pair"
+            log="rejected-$storage-$lanes.log"
+            LIS_OPENCL_ILU_NATIVE_ISAI=1 LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE="$storage" LIS_OPENCL_ILU_NATIVE_ISAI_LANES="$lanes" /tmp/native-isai --cpu > "$log" 2>&1 || { cat "$log"; exit 1; }
+            cat "$log"
+            test "$(grep -c '^NATIVE_ISAI ' "$log")" = 12
+            ! grep -q 'resident FGMRES certified' "$log"
+          done
+      - name: Archive logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: experimental-native-isai-logs
+          path: '*.log'
+          if-no-files-found: warn

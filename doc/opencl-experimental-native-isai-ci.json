@@ -1,0 +1,341 @@
+{
+  "scope": "Parsed actual completed native LIS qualification on PoCL CPU. Not a physical GPU result or performance comparison.",
+  "tested_commit": "683b730baba4805468bb0b9705a970e747f027f1",
+  "run": 48257800456,
+  "job": 148143748188,
+  "job_conclusion": "success",
+  "artifact_id": 16260499813,
+  "artifact_sha256": "cb4b996b6a1f774332874156d7d5a274e63766fd3fe82101b85730b327ee7751",
+  "device": [
+    "LIS OpenCL: device type=CPU vendor=AuthenticAMD name=cpu-skylake-avx512-AMD EPYC 9V45 96-Core Processor driver=6.0+debian"
+  ],
+  "baseline_certifications": "23/23",
+  "native_isai": [
+    {
+      "rows": 64,
+      "scaled": 0,
+      "rhs": 0,
+      "iterations": 14,
+      "residual": 3.245445825891264e-9,
+      "certification": 1
+    },
+    {
+      "rows": 64,
+      "scaled": 0,
+      "rhs": 1,
+      "iterations": 14,
+      "residual": 1.8293382293034713e-9,
+      "certification": 1
+    },
+    {
+      "rows": 64,
+      "scaled": 0,
+      "rhs": 2,
+      "iterations": 14,
+      "residual": 3.245445825891264e-9,
+      "certification": 1
+    },
+    {
+      "rows": 64,
+      "scaled": 1,
+      "rhs": 0,
+      "iterations": 13,
+      "residual": 6.610556598549591e-9,
+      "certification": 1
+    },
+    {
+      "rows": 64,
+      "scaled": 1,
+      "rhs": 1,
+      "iterations": 13,
+      "residual": 5.944333544881961e-9,
+      "certification": 1
+    },
+    {
+      "rows": 64,
+      "scaled": 1,
+      "rhs": 2,
+      "iterations": 13,
+      "residual": 6.610556598549591e-9,
+      "certification": 1
+    },
+    {
+      "rows": 100,
+      "scaled": 0,
+      "rhs": 0,
+      "iterations": 15,
+      "residual": 4.859123189620507e-9,
+      "certification": 1
+    },
+    {
+      "rows": 100,
+      "scaled": 0,
+      "rhs": 1,
+      "iterations": 15,
+      "residual": 5.362017061423254e-9,
+      "certification": 1
+    },
+    {
+      "rows": 100,
+      "scaled": 0,
+      "rhs": 2,
+      "iterations": 15,
+      "residual": 4.859123189620507e-9,
+      "certification": 1
+    },
+    {
+      "rows": 100,
+      "scaled": 1,
+      "rhs": 0,
+      "iterations": 14,
+      "residual": 8.568812161623727e-9,
+      "certification": 1
+    },
+    {
+      "rows": 100,
+      "scaled": 1,
+      "rhs": 1,
+      "iterations": 15,
+      "residual": 2.907895836380867e-9,
+      "certification": 1
+    },
+    {
+      "rows": 100,
+      "scaled": 1,
+      "rhs": 2,
+      "iterations": 14,
+      "residual": 8.568812161623727e-9,
+      "certification": 1
+    }
+  ],
+  "cpu_invalid_policy_fallback": [
+    {
+      "rows": 64,
+      "scaled": 0,
+      "rhs": 0,
+      "iterations": 4,
+      "residual": 2.098339753920164e-9,
+      "certification": 0
+    },
+    {
+      "rows": 64,
+      "scaled": 0,
+      "rhs": 1,
+      "iterations": 4,
+      "residual": 7.506770178708644e-10,
+      "certification": 0
+    },
+    {
+      "rows": 64,
+      "scaled": 0,
+      "rhs": 2,
+      "iterations": 4,
+      "residual": 2.098339753920164e-9,
+      "certification": 0
+    },
+    {
+      "rows": 64,
+      "scaled": 1,
+      "rhs": 0,
+      "iterations": 4,
+      "residual": 3.001230918892133e-10,
+      "certification": 0
+    },
+    {
+      "rows": 64,
+      "scaled": 1,
+      "rhs": 1,
+      "iterations": 4,
+      "residual": 7.389284779481729e-10,
+      "certification": 0
+    },
+    {
+      "rows": 64,
+      "scaled": 1,
+      "rhs": 2,
+      "iterations": 4,
+      "residual": 3.001230918892133e-10,
+      "certification": 0
+    },
+    {
+      "rows": 100,
+      "scaled": 0,
+      "rhs": 0,
+      "iterations": 4,
+      "residual": 2.2148458624661557e-9,
+      "certification": 0
+    },
+    {
+      "rows": 100,
+      "scaled": 0,
+      "rhs": 1,
+      "iterations": 4,
+      "residual": 2.288342580581488e-9,
+      "certification": 0
+    },
+    {
+      "rows": 100,
+      "scaled": 0,
+      "rhs": 2,
+      "iterations": 4,
+      "residual": 2.2148458624661557e-9,
+      "certification": 0
+    },
+    {
+      "rows": 100,
+      "scaled": 1,
+      "rhs": 0,
+      "iterations": 4,
+      "residual": 5.827512634446273e-10,
+      "certification": 0
+    },
+    {
+      "rows": 100,
+      "scaled": 1,
+      "rhs": 1,
+      "iterations": 4,
+      "residual": 3.8756828492477444e-10,
+      "certification": 0
+    },
+    {
+      "rows": 100,
+      "scaled": 1,
+      "rhs": 2,
+      "iterations": 4,
+      "residual": 5.827512634446273e-10,
+      "certification": 0
+    }
+  ],
+  "factor_logs": [
+    "LIS OpenCL: native ISAI factor upper=0 cap=12 nnz=310 visits=10301 status=ok",
+    "LIS OpenCL: native ISAI factor upper=1 cap=24 nnz=154 visits=3338 status=ok",
+    "LIS OpenCL: native ISAI factor upper=0 cap=12 nnz=310 visits=10301 status=ok",
+    "LIS OpenCL: native ISAI factor upper=1 cap=24 nnz=154 visits=3338 status=ok",
+    "LIS OpenCL: native ISAI factor upper=0 cap=12 nnz=310 visits=10301 status=ok",
+    "LIS OpenCL: native ISAI factor upper=1 cap=24 nnz=154 visits=3338 status=ok",
+    "LIS OpenCL: native ISAI factor upper=0 cap=12 nnz=178 visits=4001 status=ok",
+    "LIS OpenCL: native ISAI factor upper=1 cap=24 nnz=323 visits=10273 status=ok",
+    "LIS OpenCL: native ISAI factor upper=0 cap=12 nnz=178 visits=4001 status=ok",
+    "LIS OpenCL: native ISAI factor upper=1 cap=24 nnz=323 visits=10273 status=ok",
+    "LIS OpenCL: native ISAI factor upper=0 cap=12 nnz=178 visits=4001 status=ok",
+    "LIS OpenCL: native ISAI factor upper=1 cap=24 nnz=323 visits=10273 status=ok",
+    "LIS OpenCL: native ISAI factor upper=0 cap=12 nnz=522 visits=19143 status=ok",
+    "LIS OpenCL: native ISAI factor upper=1 cap=24 nnz=252 visits=6154 status=ok",
+    "LIS OpenCL: native ISAI factor upper=0 cap=12 nnz=522 visits=19143 status=ok",
+    "LIS OpenCL: native ISAI factor upper=1 cap=24 nnz=252 visits=6154 status=ok",
+    "LIS OpenCL: native ISAI factor upper=0 cap=12 nnz=522 visits=19143 status=ok",
+    "LIS OpenCL: native ISAI factor upper=1 cap=24 nnz=252 visits=6154 status=ok",
+    "LIS OpenCL: native ISAI factor upper=0 cap=12 nnz=262 visits=5885 status=ok",
+    "LIS OpenCL: native ISAI factor upper=1 cap=24 nnz=544 visits=21346 status=ok",
+    "LIS OpenCL: native ISAI factor upper=0 cap=12 nnz=262 visits=5885 status=ok",
+    "LIS OpenCL: native ISAI factor upper=1 cap=24 nnz=544 visits=21346 status=ok",
+    "LIS OpenCL: native ISAI factor upper=0 cap=12 nnz=262 visits=5885 status=ok",
+    "LIS OpenCL: native ISAI factor upper=1 cap=24 nnz=544 visits=21346 status=ok"
+  ],
+  "selection_logs": [
+    "LIS OpenCL: native ISAI selected L_cap=12 U_cap=24 target_pct=20 exact_factor_uploads=0",
+    "LIS OpenCL: native ISAI selected L_cap=12 U_cap=24 target_pct=20 exact_factor_uploads=0",
+    "LIS OpenCL: native ISAI selected L_cap=12 U_cap=24 target_pct=20 exact_factor_uploads=0",
+    "LIS OpenCL: native ISAI selected L_cap=12 U_cap=24 target_pct=20 exact_factor_uploads=0",
+    "LIS OpenCL: native ISAI selected L_cap=12 U_cap=24 target_pct=20 exact_factor_uploads=0",
+    "LIS OpenCL: native ISAI selected L_cap=12 U_cap=24 target_pct=20 exact_factor_uploads=0",
+    "LIS OpenCL: native ISAI selected L_cap=12 U_cap=24 target_pct=20 exact_factor_uploads=0",
+    "LIS OpenCL: native ISAI selected L_cap=12 U_cap=24 target_pct=20 exact_factor_uploads=0",
+    "LIS OpenCL: native ISAI selected L_cap=12 U_cap=24 target_pct=20 exact_factor_uploads=0",
+    "LIS OpenCL: native ISAI selected L_cap=12 U_cap=24 target_pct=20 exact_factor_uploads=0",
+    "LIS OpenCL: native ISAI selected L_cap=12 U_cap=24 target_pct=20 exact_factor_uploads=0",
+    "LIS OpenCL: native ISAI selected L_cap=12 U_cap=24 target_pct=20 exact_factor_uploads=0"
+  ],
+  "applications_and_spmv_launches": [
+    [
+      14,
+      28
+    ],
+    [
+      14,
+      28
+    ],
+    [
+      14,
+      28
+    ],
+    [
+      13,
+      26
+    ],
+    [
+      13,
+      26
+    ],
+    [
+      13,
+      26
+    ],
+    [
+      15,
+      30
+    ],
+    [
+      15,
+      30
+    ],
+    [
+      15,
+      30
+    ],
+    [
+      14,
+      28
+    ],
+    [
+      15,
+      30
+    ],
+    [
+      14,
+      28
+    ]
+  ],
+  "steps": [
+    {
+      "name": "Set up job",
+      "conclusion": "success"
+    },
+    {
+      "name": "Run actions/checkout@v4",
+      "conclusion": "success"
+    },
+    {
+      "name": "Install PoCL runtime",
+      "conclusion": "success"
+    },
+    {
+      "name": "Build native LIS with test-only CPU device selection",
+      "conclusion": "success"
+    },
+    {
+      "name": "Existing resident defaults regression",
+      "conclusion": "success"
+    },
+    {
+      "name": "Native ISAI resident FGMRES on software OpenCL",
+      "conclusion": "success"
+    },
+    {
+      "name": "Rejected policy must return native CPU solutions",
+      "conclusion": "success"
+    },
+    {
+      "name": "Archive logs",
+      "conclusion": "success"
+    },
+    {
+      "name": "Post Run actions/checkout@v4",
+      "conclusion": "success"
+    },
+    {
+      "name": "Complete job",
+      "conclusion": "success"
+    }
+  ]
+}

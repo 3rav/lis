@@ -1,7 +1,7 @@
 name: OpenCL Autotools and source archive
 on:
   push:
-    branches: [opencl-upstream-v2.1.27-dist-reviewed]
+    branches: [opencl-upstream-v2.1.27-dist-reviewed, feature/opencl-unified-experimental]
   workflow_dispatch:
 permissions:
   contents: read

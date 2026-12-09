@@ -1,0 +1,22 @@
+# Unified experimental OpenCL integration — 2026-12-09
+
+## Provenance and scope
+
+Current foundation: 42b30fb1a8d374557e303523e85b0a0880c8805c (upstream PR #305, not merged).
+The original ISAI and recycling bases have the identical Git tree `7e13fda30262b78de2b539d9c1530f8d9b77aac3`.
+Source snapshots: ISAI `8847f5f5656af5f52d3aa886be57f8b1582de16f` (15 commits, 29 paths); recycling and hardware qualification tool `931eec5cac9efc980b5f9f29725c6f442b7485ea` (19 commits, 18 paths). The original branches and all historical reports remain intact.
+
+The port copies changed Git blobs, with three overlapping source files reconciled by replaying the ISAI insertion against the recycling snapshot after verifying its reconstruction against the original base. The existing native solver, cache and reference implementations are retained. The experimental branch does not imply qualification of the combined tree. The five existing focused OpenCL workflows also target this branch.
+
+## Safety boundary
+
+Standalone native ISAI retains its existing FP64 resident FGMRES/ILUT opt-in restrictions. Native GCRO-DR and FGCRO-DR retain their existing exact-factor, identity/Jacobi and supported MFAMG restrictions. A nonzero or invalid LIS_OPENCL_ILU_NATIVE_ISAI value rejects the native recycling dispatch, including via the collective MPI eligibility vote. The CPU solver remains available. This prevents a shared ILU uploader from silently changing the operator used by fixed GCRO-DR, or introducing unqualified flexible ISAI recycling. No combined ISAI/recycling performance or correctness claim is made.
+
+Historical CI reports describe their original commits only. The new combined commit must pass the native, ISAI, reference, FP32 and distribution workflows. PoCL is a CPU OpenCL runtime; physical GPU and multi-GPU hardware qualification, full solve speedup, and combined ISAI/recycling remain open. No private FEA inputs are used.
+
+## Next gates
+
+1. Confirm combined CI, including isolated native ISAI, native recycling, rejection with both flags enabled and mixed-rank MPI rejection.
+2. Recover earlier inverse-cache and parallel-row prototypes if available; implement exact-key cache, deterministic row construction and bounded numeric refresh incrementally using the existing ownership contracts.
+3. Qualify flexible recycling with ISAI first. Preserve historical physical Z and independent residual and basis certification. Fixed GCRO-DR remains excluded until its actual preconditioner relation is established.
+4. Reuse existing block API and eigen/reference tools; no second recycling or block solver engine.

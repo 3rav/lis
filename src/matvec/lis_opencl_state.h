@@ -14,6 +14,11 @@ typedef struct {
     lis_opencl_tri tri[2];
     cl_mem diag, in_map, out_map, in_scale, out_scale, work;
     cl_kernel level, map, batch, cooperative;
+    cl_kernel isai_kernel;
+    cl_mem isai_csr[2][3],isai_tmp[2],isai_scale[2];
+    int isai_enabled,isai_nnz[2],isai_storage,isai_lanes;
+    size_t isai_local,isai_payload[2];
+    size_t isai_applies,isai_launches;
     int n, ready, batch_hybrid, batch_auto, batch_decided, cooperative_enabled;
     size_t full_local[2],hybrid_local[2],cooperative_local,cooperative_launches;
     size_t direct_applies,direct_level_launches;
@@ -163,11 +168,34 @@ static inline void lis_opencl_tune_snapshot_free(lis_opencl_tune_snapshot *t)
     memset(t,0,sizeof(*t));
 }
 
+/* Optional exact recycle cache: device vectors belong to the same
+ * exclusively owned context as the compiled program. A bytewise host
+ * key never retains borrowed matrix/solver addresses. */
+enum { LIS_OPENCL_RECYCLE_LIMIT=128 };
+typedef struct {
+    cl_mem c[LIS_OPENCL_RECYCLE_LIMIT],z[LIS_OPENCL_RECYCLE_LIMIT],w[LIS_OPENCL_RECYCLE_LIMIT];
+    unsigned char *key;
+    size_t bytes;
+    int n,nnz,count,companion;
+} lis_opencl_recycle_cache;
+static inline void lis_opencl_recycle_cache_release(lis_cl_api *cl,lis_opencl_recycle_cache *r)
+{
+    int i;
+    for(i=0;i<r->count;++i) {
+        if(r->c[i]) cl->clReleaseMemObject(r->c[i]);
+        if(r->z[i]) cl->clReleaseMemObject(r->z[i]);
+        if(r->w[i]) cl->clReleaseMemObject(r->w[i]);
+    }
+    free(r->key);memset(r,0,sizeof(*r));
+}
+
 typedef struct {
     lis_cl_api cl;
     lis_opencl_profile profile;
     int cache_allowed;
     lis_opencl_tune_snapshot prior_tune;
+    lis_opencl_recycle_cache recycle;
+    size_t recycle_cache_hits;
     lis_opencl_ilu ilu;
     lis_opencl_amg amg;
     cl_device_id device;

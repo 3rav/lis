@@ -1,7 +1,7 @@
 name: OpenCL native validation
 on:
   push:
-    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed]
+    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, feature/opencl-recycling-stage6, feature/opencl-unified-experimental]
   workflow_dispatch:
     inputs:
       build_spirv:
@@ -86,6 +86,91 @@ jobs:
           test "$(grep -c 'resident FGMRES certified' /tmp/opencl-cg.log)" = 7
           test "$(grep -c 'ILU storage fp32' /tmp/opencl-cg.log)" = 3
           test "$(grep -c 'ILU storage fp16' /tmp/opencl-cg.log)" = 3
+      - name: Native GCRO-DR persistent sequence with strict resident witness
+        env:
+          LIS_OPENCL: "1"
+          LIS_OPENCL_RECYCLE: "1"
+          OMP_NUM_THREADS: "1"
+          LIS_OPENCL_VERBOSE: "1"
+        run: |
+          /tmp/opencl-cg --recycle --require-resident
+          LIS_OPENCL=0 /tmp/opencl-cg --recycle
+          LIS_OPENCL_TRIAL_MAXITER=1 /tmp/opencl-cg --recycle
+      - name: Native recycling with ordinary FP64 ILU and ILUT
+        env:
+          LIS_OPENCL: "1"
+          LIS_OPENCL_RECYCLE: "1"
+          OMP_NUM_THREADS: "1"
+          LIS_OPENCL_VERBOSE: "1"
+        run: |
+          /tmp/opencl-cg --recycle-factors --require-resident
+          LIS_OPENCL=0 /tmp/opencl-cg --recycle-factors
+          LIS_OPENCL_TRIAL_MAXITER=1 /tmp/opencl-cg --recycle-factors
+      - name: Reject unqualified native ISAI and recycling combinations
+        env:
+          LIS_OPENCL: "1"
+          LIS_OPENCL_RECYCLE: "1"
+          LIS_OPENCL_VERBOSE: "1"
+          OMP_NUM_THREADS: "1"
+        run: |
+          LIS_OPENCL_ILU_NATIVE_ISAI=0 /tmp/opencl-cg --recycle-factors --require-resident
+          for option in 1 invalid; do
+            LIS_OPENCL_ILU_NATIVE_ISAI=$option /tmp/opencl-cg --recycle-factors > /tmp/recycle-isai-$option.log 2>&1 || { cat /tmp/recycle-isai-$option.log; exit 1; }
+            cat /tmp/recycle-isai-$option.log
+            grep -q 'native ISAI with recycling unsupported' /tmp/recycle-isai-$option.log
+            if grep -Eq 'resident (F?GCRO-DR) certified|native ISAI applications=' /tmp/recycle-isai-$option.log; then exit 1; fi
+          done
+      - name: Exact device recycle cache and changed-value invalidation
+        env:
+          LIS_OPENCL: "1"
+          LIS_OPENCL_RECYCLE: "1"
+          LIS_OPENCL_RECYCLE_CACHE: "1"
+          LIS_OPENCL_CONTEXT_CACHE: "1"
+          LIS_OPENCL_VERBOSE: "1"
+          OMP_NUM_THREADS: "1"
+        run: |
+          /tmp/opencl-cg --recycle-cache --require-resident
+          LIS_OPENCL=0 /tmp/opencl-cg --recycle-cache
+      - name: Native recycling with supported MFAMG V-cycles
+        env:
+          LIS_OPENCL: "1"
+          LIS_OPENCL_RECYCLE: "1"
+          OMP_NUM_THREADS: "1"
+          LIS_OPENCL_VERBOSE: "1"
+        run: |
+          /tmp/opencl-cg --recycle-mfamg --require-resident
+          LIS_OPENCL=0 /tmp/opencl-cg --recycle-mfamg
+          LIS_OPENCL_TRIAL_MAXITER=1 /tmp/opencl-cg --recycle-mfamg
+      - name: Native FP32 and mixed recycling against original FP64 operator
+        env:
+          LIS_OPENCL: "1"
+          LIS_OPENCL_RECYCLE: "1"
+          LIS_OPENCL_VERBOSE: "1"
+          OMP_NUM_THREADS: "1"
+        run: |
+          LIS_OPENCL_PRECISION=fp32 /tmp/opencl-cg --recycle-fp32 --require-resident
+          LIS_OPENCL_PRECISION=mixed /tmp/opencl-cg --recycle-mixed --require-resident
+          LIS_OPENCL=0 /tmp/opencl-cg --recycle-fp32
+          LIS_OPENCL_PRECISION=mixed LIS_OPENCL_TRIAL_MAXITER=1 /tmp/opencl-cg --recycle-mixed
+      - name: Reject invalid multi-device recycling and retain CPU fallback
+        env:
+          LIS_OPENCL: "1"
+          LIS_OPENCL_RECYCLE: "1"
+          LIS_OPENCL_VERBOSE: "1"
+          OMP_NUM_THREADS: "1"
+        run: |
+          for devices in '0,0' '0,999999'; do
+            LIS_OPENCL_PRECISION=fp64 LIS_OPENCL_DEVICES=$devices /tmp/opencl-cg --recycle
+            if LIS_OPENCL_PRECISION=fp64 LIS_OPENCL_DEVICES=$devices /tmp/opencl-cg --recycle --require-resident; then
+              echo 'Unexpected FP64 certification with invalid device selection'; exit 1
+            fi
+            for mode in fp32 mixed; do
+              LIS_OPENCL_PRECISION=$mode LIS_OPENCL_DEVICES=$devices /tmp/opencl-cg --recycle-$mode
+              if LIS_OPENCL_PRECISION=$mode LIS_OPENCL_DEVICES=$devices /tmp/opencl-cg --recycle-$mode --require-resident; then
+                echo 'Unexpected certified solve with invalid device selection'; exit 1
+              fi
+            done
+          done
       - name: Device-resident CGS2 coefficient updates
         env:
           LIS_OPENCL: "1"
@@ -295,6 +380,49 @@ jobs:
           cat /tmp/mpi-krylov-fail.log
           test "$(grep -c 'collective CPU fallback' /tmp/mpi-krylov-fail.log)" = 12
           if grep -q 'MPI resident .* certified' /tmp/mpi-krylov-fail.log; then exit 1; fi
+
+      - name: Require MPI recycling with global harmonic selection and collective fallback
+        run: |
+          LIS_OPENCL=0 timeout 90s mpirun -n 2 /tmp/opencl-mpi --recycle
+          export LIS_OPENCL=1 LIS_OPENCL_RECYCLE=1 LIS_OPENCL_MPI_RECYCLE=1 LIS_OPENCL_DEVICE=0 LIS_OPENCL_VERBOSE=1 POCL_MAX_PTHREAD_COUNT=2
+          for mode in 0 1; do
+            export LIS_OPENCL_MPI_OVERLAP=$mode
+            timeout 90s mpirun -n 2 /tmp/opencl-mpi --recycle > /tmp/mpi-recycle-$mode.log 2>&1 || { cat /tmp/mpi-recycle-$mode.log; exit 1; }
+            cat /tmp/mpi-recycle-$mode.log
+            for method in GCRO-DR FGCRO-DR; do
+              test "$(grep -c "MPI resident $method certified" /tmp/mpi-recycle-$mode.log)" = 8
+            done
+          done
+          timeout 90s mpirun -n 2 /tmp/opencl-mpi-rank-env LIS_OPENCL_TEST_MPI_FAIL_ITER 0 2 --recycle > /tmp/mpi-recycle-fail.log 2>&1 || { cat /tmp/mpi-recycle-fail.log; exit 1; }
+          cat /tmp/mpi-recycle-fail.log
+          if grep -q 'MPI resident .* certified' /tmp/mpi-recycle-fail.log; then exit 1; fi
+          timeout 90s mpirun -n 2 /tmp/opencl-mpi-rank-env LIS_OPENCL_MPI_RECYCLE 1 0 --recycle > /tmp/mpi-recycle-opt.log 2>&1 || { cat /tmp/mpi-recycle-opt.log; exit 1; }
+          if grep -q 'MPI resident .* certified' /tmp/mpi-recycle-opt.log; then exit 1; fi
+
+      - name: Reject mixed-rank native ISAI and recycling requests collectively
+        run: |
+          export LIS_OPENCL=1 LIS_OPENCL_RECYCLE=1 LIS_OPENCL_MPI_RECYCLE=1 LIS_OPENCL_VERBOSE=1 LIS_OPENCL_DEVICE=0 LIS_OPENCL_PRECISION=fp64 POCL_MAX_PTHREAD_COUNT=2
+          timeout 90s mpirun -n 2 /tmp/opencl-mpi-rank-env LIS_OPENCL_ILU_NATIVE_ISAI 1 0 --recycle > /tmp/mpi-recycle-isai.log 2>&1 || { cat /tmp/mpi-recycle-isai.log; exit 1; }
+          cat /tmp/mpi-recycle-isai.log
+          if grep -q 'MPI resident .* certified' /tmp/mpi-recycle-isai.log; then exit 1; fi
+
+      - name: Require MPI binary32 and mixed recycling with original FP64 certification
+        run: |
+          export LIS_OPENCL=1 LIS_OPENCL_RECYCLE=1 LIS_OPENCL_MPI_RECYCLE=1 LIS_OPENCL_DEVICE=0 LIS_OPENCL_VERBOSE=1 POCL_MAX_PTHREAD_COUNT=2
+          for mode in fp32 mixed; do
+            export LIS_OPENCL_PRECISION=$mode
+            timeout 90s mpirun -n 2 /tmp/opencl-mpi --recycle-$mode > /tmp/mpi-recycle-$mode.log 2>&1 || { cat /tmp/mpi-recycle-$mode.log; exit 1; }
+            cat /tmp/mpi-recycle-$mode.log
+            for method in GCRO-DR FGCRO-DR; do
+              test "$(grep -c "MPI resident $method certified" /tmp/mpi-recycle-$mode.log)" = 8
+            done
+            LIS_OPENCL=0 timeout 90s mpirun -n 2 /tmp/opencl-mpi --recycle-$mode
+            timeout 90s mpirun -n 2 /tmp/opencl-mpi-rank-env LIS_OPENCL_TEST_MPI_FAIL_ITER 0 2 --recycle-$mode > /tmp/mpi-recycle-fail-$mode.log 2>&1 || { cat /tmp/mpi-recycle-fail-$mode.log; exit 1; }
+            cat /tmp/mpi-recycle-fail-$mode.log
+            if grep -q 'MPI resident .* certified' /tmp/mpi-recycle-fail-$mode.log; then exit 1; fi
+          done
+          timeout 90s mpirun -n 2 /tmp/opencl-mpi-rank-env LIS_OPENCL_PRECISION fp32 mixed --recycle-mixed > /tmp/mpi-recycle-mode.log 2>&1 || { cat /tmp/mpi-recycle-mode.log; exit 1; }
+          if grep -q 'MPI resident .* certified' /tmp/mpi-recycle-mode.log; then exit 1; fi
 
   spirv-offline:
     if: github.event_name == 'workflow_dispatch' && inputs.build_spirv
