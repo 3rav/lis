@@ -666,6 +666,8 @@ static int adaptive_quality_sequence(int cache_test,int require)
             pass,solve_s,check_s,err/wn,(int)solver->iter);
         if(grid)printf("ADAPTIVE_GRID rows=%d pass=%d iterations=%d original_residual=%.17g certification=%d PASS\n",n,pass,(int)solver->iter,res/norm,expected);
         else printf("ADAPTIVE_QUALITY rows=%d pass=%d iterations=%d original_residual=%.17g PASS\n",n,pass,(int)solver->iter,res/norm);
+        /* Keep stdout records intact when verbose stderr shares the CI log. */
+        if(fflush(stdout)==EOF)goto done;
         lis_solver_destroy(solver);solver=NULL;
     }
     rc=0;
