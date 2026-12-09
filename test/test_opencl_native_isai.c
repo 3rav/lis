@@ -600,8 +600,8 @@ static int adaptive_quality_sequence(int cache_test,int require)
     static const char *const cross_policies[]={"tns-cache","isai-cache","parilut-cache","tns-revalidate","tns-cache"};
     const char *policy=getenv("LIS_OPENCL_PRECON_AUTO");
     /* ParILUT's strict sparse builder rejects the stronger grid.
-     * Use the qualified weak stencil, with native ILUT dropping the
-     * small off-diagonals, so one direction cannot solve the system. */
+     * Use the qualified weak stencil and bound the native ILUT fill
+     * rate (not the drop tolerance, which only drops new fill). */
     int parilut_recovery=recovery_test && policy && !strcmp(policy,"parilut-cache");
     int grid=cache_test==3 || cache_test==4 || (recovery_test && !parilut_recovery),n=grid?N:256;
     int weak=cache_test==5 || cache_test==6 || alternative_cache || execution_test || cross_policy || parilut_recovery;
@@ -650,7 +650,7 @@ static int adaptive_quality_sequence(int cache_test,int require)
             rhs[i]=0.;for(j=A->ptr[i];j<A->ptr[i+1];++j)rhs[i]+=A->value[j]*want[A->index[j]];
             if(lis_vector_set_value(LIS_INS_VALUE,i,rhs[i],b))goto done;
         }
-        if(snprintf(options,sizeof(options),"-i fgmres -p ilut -scale none -print none -initx_zeros true -restart 30 -maxiter 300 -maxiter_noimp 0 -tol 1e-8 -ilut_drop %s -ilut_rate 8 -ilut_rcm 0 -ilut_row_scale 0 -ilut_equil 0 -ilutp 0",weak && !parilut_recovery?"1e-8":"0.005")>=(int)sizeof(options))goto done;
+        if(snprintf(options,sizeof(options),"-i fgmres -p ilut -scale none -print none -initx_zeros true -restart 30 -maxiter 300 -maxiter_noimp 0 -tol 1e-8 -ilut_drop %s -ilut_rate %s -ilut_rcm 0 -ilut_row_scale 0 -ilut_equil 0 -ilutp 0",weak?"1e-8":"0.005",parilut_recovery?"0.5":"8")>=(int)sizeof(options))goto done;
         if(lis_solver_create(&solver) || lis_vector_set_all(0.,x) ||
            lis_solver_set_option(options,solver))goto done;
         before=lis_opencl_certified_count();
