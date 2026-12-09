@@ -225,6 +225,23 @@ static void lis_opencl_ilu_destroy(lis_opencl_state *s)
     memset(p,0,sizeof(*p));
 }
 
+static inline void lis_opencl_block_ilu0_device_free(lis_opencl_state *s,
+    lis_opencl_block_ilu0_device *d)
+{
+    int k;
+    for(k=0;k<2;++k){
+        free(d->offset[k]);
+        if(d->order[k])s->cl.clReleaseMemObject(d->order[k]);
+    }
+    if(d->p)s->cl.clReleaseMemObject(d->p);
+    if(d->j)s->cl.clReleaseMemObject(d->j);
+    if(d->diag)s->cl.clReleaseMemObject(d->diag);
+    if(d->v)s->cl.clReleaseMemObject(d->v);
+    if(d->inv)s->cl.clReleaseMemObject(d->inv);
+    if(d->kernel)s->cl.clReleaseKernel(d->kernel);
+    memset(d,0,sizeof(*d));
+}
+
 static void lis_opencl_fsai_destroy(lis_opencl_state *s)
 {
     int i,j;
@@ -442,6 +459,7 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
     lis_opencl_fsai_cache_publish(s,finished);
     lis_opencl_ilu_destroy(s);
     lis_opencl_fsai_destroy(s);
+    lis_opencl_block_ilu0_device_free(s,&s->block_ilu0);
     lis_opencl_amg_destroy(s);
     lis_opencl_sell_cache_publish(s,finished);
     lis_opencl_sell_invalidate(s);

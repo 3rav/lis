@@ -11,6 +11,14 @@ typedef struct {
     int batch_hybrid;
 } lis_opencl_tri;
 typedef struct {
+    int n,bs,blocks,levels[2],width[2];
+    int *offset[2];
+    cl_mem order[2],p,j,diag,v,inv;
+    cl_kernel kernel;
+    size_t applies,launches;
+} lis_opencl_block_ilu0_device;
+
+typedef struct {
     lis_opencl_tri tri[2];
     cl_mem diag, in_map, out_map, in_scale, out_scale, work;
     cl_kernel level, map, batch, cooperative;
@@ -261,6 +269,7 @@ typedef struct {
         int n,ready,cap,nnz,single_stage;
         size_t applies,launches;
     } fsai;
+    lis_opencl_block_ilu0_device block_ilu0;
     lis_opencl_amg amg;
     cl_device_id device;
     cl_context context;

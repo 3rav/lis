@@ -1,7 +1,7 @@
 name: Experimental native ISAI
 on:
   push:
-    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-adaptive-precon-runtime, feature/opencl-adaptive-fea-cost, feature/opencl-adaptive-local-benchmark, feature/opencl-adaptive-fsai, feature/opencl-precon-execution-key, feature/opencl-precon-policy-isolation, feature/opencl-adaptive-multi-full-solve, feature/opencl-adaptive-multi-cache, feature/opencl-v40-multi-staging, feature/opencl-adaptive-multi-amortization, feature/opencl-block-jacobi-3-6, feature/opencl-block-jacobi-local-spd, feature/opencl-v40-block-multi-staging, feature/opencl-v40-lu-staging, feature/opencl-v40-lu-cost-staging]
+    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-adaptive-precon-runtime, feature/opencl-adaptive-fea-cost, feature/opencl-adaptive-local-benchmark, feature/opencl-adaptive-fsai, feature/opencl-precon-execution-key, feature/opencl-precon-policy-isolation, feature/opencl-adaptive-multi-full-solve, feature/opencl-adaptive-multi-cache, feature/opencl-v40-multi-staging, feature/opencl-adaptive-multi-amortization, feature/opencl-block-jacobi-3-6, feature/opencl-block-jacobi-local-spd, feature/opencl-v40-block-multi-staging, feature/opencl-v40-lu-staging, feature/opencl-v40-lu-cost-staging, feature/opencl-v40-block-ilu0-staging]
     paths:
       - 'src/matvec/lis_opencl_*.h'
       - 'src/matvec/lis_matvec_csr.c'
@@ -42,6 +42,26 @@ jobs:
           make -C src -j2
           cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/test_opencl_cg.c src/.libs/liblis.a -ldl -lm -o /tmp/opencl-cg
           cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/test_opencl_native_isai.c src/.libs/liblis.a -ldl -lm -o /tmp/native-isai
+      - name: Sparse block ILU0 host factor and independent action
+        run: |
+          cc -std=c11 -O2 -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/block-ilu0-host
+          /tmp/block-ilu0-host --block-ilu0-host > block-ilu0-host.log 2>&1 || { cat block-ilu0-host.log; exit 1; }
+          cat block-ilu0-host.log
+          test "$(grep -c '^BLOCK_ILU0_HOST .* PASS$' block-ilu0-host.log)" = 4
+          grep -Fx 'PASS: sparse block ILU0 host exact-chain, dropped-fill, alias, work and numeric rejection' block-ilu0-host.log
+          cc -std=c11 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/block-ilu0-host-san
+          /tmp/block-ilu0-host-san --block-ilu0-host > block-ilu0-host-san.log 2>&1 || { cat block-ilu0-host-san.log; exit 1; }
+          cat block-ilu0-host-san.log
+          test "$(grep -c '^BLOCK_ILU0_HOST .* PASS$' block-ilu0-host-san.log)" = 4
+      - name: Sparse block ILU0 device level action and alias
+        run: |
+          cc -std=c11 -O2 -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/block-ilu0-device
+          /tmp/block-ilu0-device --block-ilu0-device > block-ilu0-device.log 2>&1 || { cat block-ilu0-device.log; exit 1; }
+          cat block-ilu0-device.log
+          for bs in 3 6; do
+            grep -Fx "BLOCK_ILU0_DEVICE dof=$bs shape=0 levels=4/4 width=1/1 applications=2 launches=16 PASS" block-ilu0-device.log
+            grep -Fx "BLOCK_ILU0_DEVICE dof=$bs shape=1 levels=3/3 width=2/2 applications=2 launches=12 PASS" block-ilu0-device.log
+          done
       - name: Existing resident defaults regression
         run: |
           /tmp/opencl-cg --require-resident > baseline.log 2>&1 || { cat baseline.log; exit 1; }
@@ -1259,6 +1279,33 @@ jobs:
                   wall=[float(r[6]) for r in rows]
                   print(f'BLOCK_COST_SUMMARY dof={bs} rows={n} mode={mode} total_s={sum(wall):.9g} first_s={wall[0]:.9g} mutation_s={wall[3]:.9g} repeat_mean_s={sum(wall[i] for i in (1,2,4,5))/4:.9g} iterations={sum(int(r[3]) for r in rows)} max_residual={max(float(r[4]) for r in rows):.9g}')
           print('PASS: 60 complete connected block preconditioner cost observations including single-SpMV LU')
+          PY
+      - name: Native sparse block ILU0 FGMRES and transactional recovery
+        run: |
+          for bs in 3 6; do
+            log="block-ilu0-$bs.log"
+            LIS_OPENCL_PRECON_AUTO="block$bs-ilu0" LIS_OPENCL_CONTEXT_CACHE=1 /tmp/native-isai --block-ilu0 > "$log" 2>&1 || { cat "$log"; exit 1; }
+            cat "$log"
+          done
+          python3 - <<'PY'
+          import math,re
+          for bs in (3,6):
+              s=open(f'block-ilu0-{bs}.log').read()
+              rows=re.findall(r'^BLOCK_ILU0_SOLVE dof=(\d+) rows=(\d+) coupled=(\d+) asymmetric=(\d+) method=(\w+) iterations=(\d+) residual=(\S+) forward_error=(\S+) solve_s=(\S+) certification=(\d+) PASS$',s,re.M)
+              assert len(rows)==9,rows
+              assert [int(r[9]) for r in rows]==[1,1,1,0,0,0,0,1,0],rows
+              assert all(int(b)==bs and int(n) in (24,25) and int(i)>0 and math.isfinite(float(r)) and 0<=float(r)<=1e-10 and math.isfinite(float(e)) and 0<=float(e)<=1e-8 and math.isfinite(float(t)) and float(t)>0 for b,n,c,a,m,i,r,e,t,z in rows)
+              cert=re.findall(r'native block ILU0 certified dof=(\d+) iterations=(\d+) applications=(\d+) level_launches=(\d+)',s)
+              assert len(cert)==4 and s.count('resident FGMRES certified')==4,cert
+              selected=re.findall(r'native block ILU0 selected dof=(\d+) blocks=(\d+) nnzb=(\d+) levels_L=(\d+) levels_U=(\d+) dropped=(\d+) pivot_swaps=(\d+)',s)
+              assert len(selected)==5,selected
+              assert all(int(b)==bs and int(n)==24//bs and int(nnz)>=int(n) and int(l)>0 and int(u)>0 for b,n,nnz,l,u,d,p in selected)
+              assert [int(x[5])>0 for x in selected]==[False,False,True,True,True],selected
+              kept=[selected[k] for k in (0,1,2,4)]
+              assert all(int(b)==bs and int(i)==int(a)==int(r[5]) and int(k)==int(i)*(int(t[3])+int(t[4])) for (b,i,a,k),r,t in zip(cert,[r for r in rows if r[9]=='1'],kept)),cert
+              assert [int(x[1]) for x in cert[:2]]==[1,1] and all(int(x[1])>1 for x in cert[2:]),cert
+              assert s.count('FGMRES trial rejected')==1 and 'exact FSAI cache hit' not in s
+              print(f'PASS: block ILU0 {bs} DOF, four resident and five CPU solutions')
           PY
       - name: BF16 flexible recycling with packed refresh and storage invalidation
         env:

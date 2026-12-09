@@ -401,3 +401,18 @@ The pivoted block inverse setup retains only the original inverse CSR; no identi
 ### Integrated connected cost regression (experimental)
 
 Reuse exact qualified 432/864-row canonical SPD fixture, six solves per mode, CPU/scalar Jacobi/FSAI/SPD block Jacobi/single-SpMV pivoted LU (60 observations). All original residual, forward-error, context and selection gates unchanged; only LU factor launch expectation becomes one per direction while FSAI and SPD block retain two. Historical paired reference remains a60c2b4. No timing threshold or hardware claim.
+
+
+### Sparse block ILU(0) host reference (experimental, no runtime policy)
+
+Construct the original node-pair pattern from canonical finite scalar CSR (3/6 contiguous DOF), store dense small blocks only for existing node pairs, and perform block Gaussian elimination in natural node order: L_ij=A_ij*inv(U_jj), subtract L_ij*U_jk only when the target block exists. Unit block L, general block U, reused pivoted LU inverse safety and both-product checks for every Schur diagonal. No dense global allocation; n<=8192, nnz<=262144, at most 1048576 dense stored block coefficients, bounded numeric block work (200M charged units), transactional output. Private host forward/back substitution checks finite output and supports alias via scratch. No production solver selection, device kernels, cache or API change. Independent dense test products on tiny nonsymmetric block chains (exact) and cycles (nonzero dropped fill, exact retained entries), manufactured factor action, alias/input preservation, budget and noncanonical/nonfinite/singular/ill-conditioned rejection; optimized and ASan/UBSan tests. Future device schedule and independent original-system FGMRES certification are separate stages.
+
+
+### Sparse block ILU(0) device level action (experimental)
+
+Standalone device object (not yet a solver policy). Upload shared sparse block pattern, L/U blocks and checked Schur inverses, two independently sorted exact triangular node-level orders. Limit 512 levels per sweep. One optional FP64 OpenCL kernel per nonempty level, one work-item per node; in-order queue orders levels, no atomics, no busy waiting or host vector transfers in apply. Forward action reads original RHS only at its own node and lower dependencies from output; backward reads output and writes its dense block only after private arithmetic, so exact buffer alias is safe. Failure leaves trial output private/undefined; no runtime publication. Direct tests compare actual device action to qualified host reference on nonsymmetric chain and diamond, check width two, input preservation, alias, level-cap and wrong-size rejection, actual launches and cleanup. Default kernel program excludes the new optional kernel; no API/solver selection changes.
+
+
+### Explicit sparse block ILU(0) resident FGMRES (experimental)
+
+Opt-in block3-ilu0/block6-ilu0; same serial real FP64 FGMRES, unscaled scalar Jacobi native fallback and policy conflict guards as block LU. Solve-owned device object destroyed before context release; host factors released immediately after immutable upload, no factor or decision retention. Actual preconditioner dispatch uses block level sweeps and the existing transactional physical residual certificate. CG/BiCGSTAB and custom/recycled GMRES paths reject this object. Tests require exact one-direction diagonal and coupled block chain, multi-direction cyclic dropped-fill witness, singular/nondivisible/GMRES/budget/conflict native CPU solutions, restored resident after budget rejection, independent residual/forward error and actual level launch counts. No default, ABI, hardware performance or assembled FEA claim.
