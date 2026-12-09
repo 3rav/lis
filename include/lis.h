@@ -1826,6 +1826,16 @@ extern LIS_INT lis_vector_export_real64_tolerant(
      extern LIS_INT lis_solve_sequence(LIS_MATRIX A, LIS_VECTOR b, LIS_VECTOR x, LIS_SOLVER solver);
      extern LIS_INT lis_solve_sequence_with_precon_matrix(LIS_MATRIX A, LIS_MATRIX precon_A, LIS_VECTOR b, LIS_VECTOR x, LIS_SOLVER solver);
      extern LIS_INT lis_solver_reset_sequence(LIS_SOLVER solver);
+    /* Experimental serial real FP64/int32 OpenCL resource session.
+     * Begin/end on the same thread, outside solves, with stable OpenCL
+     * environment settings. No existing public struct layout changes.
+     * Unsupported builds return LIS_ERR_NOT_IMPLEMENTED. Stats are
+     * cumulative for completed attached scopes; output pointers optional. */
+    extern LIS_INT lis_opencl_session_begin(void);
+    extern LIS_INT lis_opencl_session_end(void);
+    extern LIS_INT lis_opencl_session_get_stats(uint64_t *solves,
+        uint64_t *csr_uploads,uint64_t *sell_builds,uint64_t *sell_refreshes,
+        uint64_t *sell_launches,uint64_t *sell_fallbacks);
 	extern LIS_INT lis_solve_setup(LIS_MATRIX A, LIS_SOLVER solver);
 	extern LIS_INT lis_solve_kernel(LIS_MATRIX A, LIS_VECTOR b, LIS_VECTOR x, LIS_SOLVER solver, LIS_PRECON precon);
 	extern LIS_PRECON_REGISTER *precon_register_top;
