@@ -1,4 +1,5 @@
 /* Native experimental ISAI: independent physical residual, strict certification. */
+#define _POSIX_C_SOURCE 200809L
 #ifdef HAVE_CONFIG_H
 #include "lis_config.h"
 #endif
@@ -6,8 +7,9 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 extern unsigned long lis_opencl_certified_count(void);
-static int trial(int m,int scaled,int rhs,int require)
+static int trial(int m,int scaled,int rhs,int require,int changed)
 {
     int n=m*m,i,j,rc=1;
     LIS_MATRIX A=NULL;LIS_VECTOR b=NULL,x=NULL;LIS_SOLVER solver=NULL;
@@ -16,7 +18,7 @@ static int trial(int m,int scaled,int rhs,int require)
     char opt[256];
     if(n>100)return 1;
     for(i=0;i<n;++i){
-        a[i][i]=4.2;
+        a[i][i]=4.2+(changed && i==0?.125:0.);
         if(i%m)a[i][i-1]=-1.5;
         if(i%m!=m-1)a[i][i+1]=-.5;
         if(i>=m)a[i][i-m]=-1.;
@@ -53,11 +55,37 @@ done:
     if(rc)fprintf(stderr,"FAIL native ISAI m=%d scaled=%d rhs=%d require=%d\n",m,scaled,rhs,require);
     return rc;
 }
+static int cache_sequence(void)
+{
+    int rc=0;
+    /* Same factor bytes across independent solver/matrix allocations. */
+    rc|=trial(8,0,0,1,0);rc|=trial(8,0,1,1,0);
+    /* Change one diagonal value, then hold the new factors fixed. */
+    rc|=trial(8,0,0,1,1);rc|=trial(8,0,1,1,1);
+    /* Policy invalidation, including the packed scale buffer layout. */
+    if(setenv("LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE","fp16",1))return 1;
+    rc|=trial(8,0,0,1,1);rc|=trial(8,0,1,1,1);
+    if(setenv("LIS_OPENCL_ILU_NATIVE_ISAI_LANES","4",1))return 1;
+    rc|=trial(8,0,0,1,1);rc|=trial(8,0,1,1,1);
+    /* A rejected cached trial must not publish the inverse. */
+    if(setenv("LIS_OPENCL_TRIAL_MAXITER","1",1))return 1;
+    rc|=trial(8,0,2,0,1);
+    if(setenv("LIS_OPENCL_TRIAL_MAXITER","0",1))return 1;
+    rc|=trial(8,0,2,1,1);
+    /* Explicit disable must not hit or republish a prior key. */
+    if(setenv("LIS_OPENCL_ISAI_CACHE","0",1))return 1;
+    rc|=trial(8,0,0,1,1);
+    if(setenv("LIS_OPENCL_ISAI_CACHE","1",1))return 1;
+    rc|=trial(8,0,0,1,1);
+    return rc;
+}
 int main(int argc,char **argv)
 {
-    int require=1,rc=0,m,s,r;
+    int require=1,rc=0,m,s,r,cache=0;
+    if(argc>1 && !strcmp(argv[1],"--cache")){cache=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--cpu")){require=0;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(lis_initialize(&argc,&argv))return 1;
-    for(m=8;m<=10;m+=2)for(s=0;s<2;++s)for(r=0;r<3;++r)rc|=trial(m,s,r,require);
+    if(cache)rc=cache_sequence();
+    else for(m=8;m<=10;m+=2)for(s=0;s<2;++s)for(r=0;r<3;++r)rc|=trial(m,s,r,require,0);
     lis_finalize();return rc;
 }

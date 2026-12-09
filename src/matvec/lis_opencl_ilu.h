@@ -186,7 +186,8 @@ static inline void lis_opencl_ilu_batch_prepare(lis_opencl_state *s)
  * Native U stores reciprocal diagonal; L has implicit unit diagonal.
  * Recompute the restricted solution after each added dependency. A row
  * may reach its cap before the target; final physical certification is
- * mandatory. No change to native factors, no cross-solve inverse cache. */
+ * mandatory. Native factors remain authoritative; optional exact cache
+ * retains immutable inverse buffers only after physical certification. */
 #define LIS_NATIVE_ISAI_CAP 64
 #define LIS_NATIVE_ISAI_WORK UINT64_C(200000000)
 #define LIS_NATIVE_ISAI_BYTES (UINT64_C(256)*1024*1024)
@@ -350,6 +351,93 @@ done:
         upper,cap,p->isai_nnz[upper],(unsigned long long)visits,ok?"ok":"rejected");
     free(mp);free(mj);free(mv);free(packed);free(scale);return ok;
 }
+/* Exact byte stream: policy, reciprocal diagonal, then each factor row's
+ * count, column indices and coefficients in native order. Maps and scales
+ * outside the factors are freshly validated/uploaded by setup_packed.
+ * The bounded walker supports sizing, matching and writing without a
+ * temporary key allocation on hits; no address or hash is an identity. */
+static inline int lis_native_isai_key_part(unsigned char *key,size_t *offset,
+    size_t limit,const void *src,size_t bytes,int write)
+{
+    if(*offset>limit || bytes>limit-*offset || (bytes && !src))return 0;
+    if(key && bytes) {
+        if(write)memcpy(key+*offset,src,bytes);
+        else if(memcmp(key+*offset,src,bytes))return 0;
+    }
+    *offset+=bytes;return 1;
+}
+static inline size_t lis_native_isai_key(unsigned char *key,size_t limit,int write,
+    const int policy[6],const int *lc,int *const *li,double *const *lv,
+    const int *uc,int *const *ui,double *const *uv,const double *di)
+{
+    int n=policy[0],k,i;
+    size_t off=0;
+    if(n<=0 || (size_t)n>limit/sizeof(double) || !lc || !li || !lv ||
+       !uc || !ui || !uv || !di)return 0;
+    if(!lis_native_isai_key_part(key,&off,limit,policy,6*sizeof(int),write) ||
+       !lis_native_isai_key_part(key,&off,limit,di,(size_t)n*sizeof(double),write))return 0;
+    for(k=0;k<2;++k) {
+        const int *counts=k?uc:lc;
+        int *const *idx=k?ui:li;
+        double *const *val=k?uv:lv;
+        for(i=0;i<n;++i) {
+            int m=counts[i];
+            if(m<0 || m>(k?n-1-i:i) || (size_t)m>limit/sizeof(double) ||
+               !lis_native_isai_key_part(key,&off,limit,&m,sizeof(m),write) ||
+               !lis_native_isai_key_part(key,&off,limit,idx[i],(size_t)m*sizeof(int),write) ||
+               !lis_native_isai_key_part(key,&off,limit,val[i],(size_t)m*sizeof(double),write))return 0;
+        }
+    }
+    return off;
+}
+static inline int lis_native_isai_cache_take(lis_opencl_state *s,const int policy[6],
+    const int *lc,int *const *li,double *const *lv,
+    const int *uc,int *const *ui,double *const *uv,const double *di)
+{
+    lis_opencl_isai_cache *c=&s->isai_cache;
+    lis_opencl_ilu *p=&s->ilu;
+    int k,j;
+    if(!lis_opencl_isai_cache_requested(s) || !c->key ||
+       c->bytes>LIS_OPENCL_ISAI_CACHE_BYTES ||
+       lis_native_isai_key(c->key,c->bytes,0,policy,lc,li,lv,uc,ui,uv,di)!=c->bytes)goto miss;
+    for(k=0;k<2;++k) {
+        for(j=0;j<3;++j)if(!c->csr[k][j])goto miss;
+        if((p->isai_storage || p->isai_lanes>1) && !c->scale[k])goto miss;
+    }
+    for(k=0;k<2;++k) {
+        for(j=0;j<3;++j){p->isai_csr[k][j]=c->csr[k][j];c->csr[k][j]=NULL;}
+        p->isai_scale[k]=c->scale[k];c->scale[k]=NULL;
+        p->isai_nnz[k]=c->nnz[k];p->isai_payload[k]=c->payload[k];
+    }
+    if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: exact ISAI cache hit\n");
+    return 1;
+miss:
+    lis_opencl_isai_cache_release(&s->cl,c);
+    if(lis_opencl_isai_cache_requested(s) && lis_opencl_verbose())
+        fprintf(stderr,"LIS OpenCL: exact ISAI cache miss\n");
+    return 0;
+}
+static inline void lis_native_isai_cache_key(lis_opencl_state *s,const int policy[6],
+    const int *lc,int *const *li,double *const *lv,
+    const int *uc,int *const *ui,double *const *uv,const double *di)
+{
+    lis_opencl_isai_cache *c=&s->isai_cache;
+    lis_opencl_ilu *p=&s->ilu;
+    size_t limit=LIS_OPENCL_ISAI_CACHE_BYTES,bytes;
+    if(!lis_opencl_isai_cache_requested(s) || p->isai_payload[0]>=limit)return;
+    limit-=p->isai_payload[0];
+    if(p->isai_payload[1]>=limit)return;
+    limit-=p->isai_payload[1];
+    bytes=lis_native_isai_key(NULL,limit,0,policy,lc,li,lv,uc,ui,uv,di);
+    if(!bytes)return;
+    c->key=malloc(bytes);
+    if(!c->key)return; /* optional; the ordinary ISAI trial remains valid */
+    if(lis_native_isai_key(c->key,bytes,1,policy,lc,li,lv,uc,ui,uv,di)!=bytes) {
+        free(c->key);c->key=NULL;return;
+    }
+    c->bytes=bytes;
+}
+
 static inline int lis_native_isai_prepare(lis_opencl_state *s,int n,
     const int *lc,int *const *li,double *const *lv,
     const int *uc,int *const *ui,double *const *uv,const double *di)
@@ -360,7 +448,7 @@ static inline int lis_native_isai_prepare(lis_opencl_state *s,int n,
     int pct=lis_native_isai_option(getenv("LIS_OPENCL_ILU_NATIVE_ISAI_TARGET_PCT"),20,0,100);
     const char *storage=getenv("LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE");
     int lanes=lis_native_isai_option(getenv("LIS_OPENCL_ILU_NATIVE_ISAI_LANES"),1,1,64);
-    uint64_t bytes;cl_int err;
+    uint64_t bytes;cl_int err;int policy[6];
     if(lanes<1 || (lanes&(lanes-1)))return 0;
     if(!storage || !strcmp(storage,"fp64"))p->isai_storage=0;
     else if(!strcmp(storage,"fp32"))p->isai_storage=1;
@@ -384,8 +472,13 @@ static inline int lis_native_isai_prepare(lis_opencl_state *s,int n,
         p->isai_kernel=s->cl.clCreateKernel(s->program,"csr_spmv",&err);
         if(err!=CL_SUCCESS || !p->isai_kernel)return 0;
     }
-    if(!lis_native_isai_factor(s,n,0,l,pct*.01,lc,li,lv,di) ||
-       !lis_native_isai_factor(s,n,1,u,pct*.01,uc,ui,uv,di))return 0;
+    policy[0]=n;policy[1]=l;policy[2]=u;policy[3]=pct;
+    policy[4]=p->isai_storage;policy[5]=lanes;
+    if(!lis_native_isai_cache_take(s,policy,lc,li,lv,uc,ui,uv,di)) {
+        if(!lis_native_isai_factor(s,n,0,l,pct*.01,lc,li,lv,di) ||
+           !lis_native_isai_factor(s,n,1,u,pct*.01,uc,ui,uv,di))return 0;
+        lis_native_isai_cache_key(s,policy,lc,li,lv,uc,ui,uv,di);
+    }
     for(int k=0;k<2;++k){
         p->isai_tmp[k]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,(size_t)n*sizeof(double),NULL,&err);
         if(err!=CL_SUCCESS || !p->isai_tmp[k])return 0;

@@ -2,8 +2,8 @@
  * Private implementation fragment; included only by lis_matvec_opencl.h.
  */
 /* One idle entry for the process. A solver exclusively owns the context
- * while using it; no queue, kernels or factors are cached. Optional
- * certified recycle vectors carry exact content keys. A try-lock never
+ * while using it; no queue or kernels are cached. Optional certified
+ * recycle vectors and immutable ISAI inverse buffers carry exact content keys. A try-lock never
  * waits behind a driver call. */
 #ifdef LIS_CL_CONTEXT_CACHE
 typedef struct {
@@ -14,6 +14,7 @@ typedef struct {
     int api_version,c_version;
     lis_opencl_tune_snapshot tune;
     lis_opencl_recycle_cache recycle;
+    lis_opencl_isai_cache isai;
 } lis_opencl_idle_context;
 static lis_opencl_idle_context lis_opencl_idle;
 static atomic_flag lis_opencl_idle_lock=ATOMIC_FLAG_INIT;
@@ -26,6 +27,7 @@ static inline void lis_opencl_cache_unlock(void)
 static inline void lis_opencl_idle_release(lis_opencl_idle_context *c)
 {
     lis_opencl_recycle_cache_release(&c->cl,&c->recycle);
+    lis_opencl_isai_cache_release(&c->cl,&c->isai);
     if(c->optional_program) c->cl.clReleaseProgram(c->optional_program);
     if(c->program) c->cl.clReleaseProgram(c->program);
     if(c->context) c->cl.clReleaseContext(c->context);
@@ -63,7 +65,7 @@ static inline int lis_opencl_cache_take_impl(lis_opencl_state *s,int enabled)
     lis_cl_unload(&s->cl);s->cl=c.cl;
     s->context=c.context;s->program=c.program;s->optional_program=c.optional_program;
     s->optional_checked=c.optional_program!=NULL;s->prior_tune=c.tune;
-    s->recycle=c.recycle;
+    s->recycle=c.recycle;s->isai_cache=c.isai;
     if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: context cache hit\n");
     return 1;
 }
@@ -95,6 +97,7 @@ static inline void lis_opencl_cache_put_impl(lis_opencl_state *s,int enabled,int
         }
     }
     c.recycle=s->recycle;memset(&s->recycle,0,sizeof(s->recycle));
+    c.isai=s->isai_cache;memset(&s->isai_cache,0,sizeof(s->isai_cache));
     old=lis_opencl_idle;lis_opencl_idle=c;
     memset(&s->cl,0,sizeof(s->cl));s->context=NULL;s->program=s->optional_program=NULL;
     lis_opencl_cache_unlock();
@@ -221,11 +224,50 @@ static void lis_opencl_amg_destroy(lis_opencl_state *s)
     memset(p,0,sizeof(*p));
 }
 
+static inline int lis_opencl_isai_cache_requested(const lis_opencl_state *s)
+{
+#ifdef LIS_CL_CONTEXT_CACHE
+    const char *opt=getenv("LIS_OPENCL_ISAI_CACHE");
+    return opt && !strcmp(opt,"1") && lis_opencl_cache_enabled(s);
+#else
+    (void)s;return 0;
+#endif
+}
+
+/* Called after clFinish and before destroying solve-local ILU resources.
+ * Never retain an unaccepted or unused inverse. Do not retain both
+ * recycling and inverse payloads in the single idle context. */
+static inline void lis_opencl_isai_cache_publish(lis_opencl_state *s,int finished)
+{
+    lis_opencl_isai_cache *c=&s->isai_cache;
+    lis_opencl_ilu *p=&s->ilu;
+    int k,j;
+    if(!finished || s->disabled || !s->profile.accepted || !p->ready ||
+       !p->isai_enabled || !p->isai_applies || !c->key ||
+       !lis_opencl_isai_cache_requested(s) ||
+       c->bytes>LIS_OPENCL_ISAI_CACHE_BYTES ||
+       p->isai_payload[0]>LIS_OPENCL_ISAI_CACHE_BYTES-c->bytes ||
+       p->isai_payload[1]>LIS_OPENCL_ISAI_CACHE_BYTES-c->bytes-p->isai_payload[0]) {
+        lis_opencl_isai_cache_release(&s->cl,c);return;
+    }
+    for(k=0;k<2;++k) {
+        for(j=0;j<3;++j) {
+            c->csr[k][j]=p->isai_csr[k][j];p->isai_csr[k][j]=NULL;
+        }
+        c->scale[k]=p->isai_scale[k];p->isai_scale[k]=NULL;
+        c->nnz[k]=p->isai_nnz[k];c->payload[k]=p->isai_payload[k];
+    }
+    lis_opencl_recycle_cache_release(&s->cl,&s->recycle);
+    if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: ISAI cache candidate key=%zu payload=%zu\n",
+        c->bytes,c->payload[0]+c->payload[1]);
+}
+
 static void lis_opencl_state_destroy(lis_opencl_state *s)
 {
     int i,finished=1;
     double started=lis_opencl_profile_now(&s->profile);
     if (s->queue) finished=s->cl.clFinish(s->queue)==CL_SUCCESS;
+    lis_opencl_isai_cache_publish(s,finished);
     lis_opencl_ilu_destroy(s);
     lis_opencl_amg_destroy(s);
     for (i = 0; i < 5; ++i)
@@ -260,6 +302,7 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
     if (s->queue && s->cl.clReleaseCommandQueue(s->queue)!=CL_SUCCESS) finished=0;
     if(finished) lis_opencl_cache_put(s);
     lis_opencl_recycle_cache_release(&s->cl,&s->recycle);
+    lis_opencl_isai_cache_release(&s->cl,&s->isai_cache);
     if (s->optional_program) s->cl.clReleaseProgram(s->optional_program);
     if (s->program) s->cl.clReleaseProgram(s->program);
     if (s->context) s->cl.clReleaseContext(s->context);

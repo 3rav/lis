@@ -189,6 +189,26 @@ static inline void lis_opencl_recycle_cache_release(lis_cl_api *cl,lis_opencl_re
     free(r->key);memset(r,0,sizeof(*r));
 }
 
+/* One optional immutable inverse snapshot. The active ILU owns its buffers
+ * during a trial; an idle context owns them only after certification.
+ * Limit host key plus retained device payload independently of solve scratch. */
+#define LIS_OPENCL_ISAI_CACHE_BYTES (64u*1024u*1024u)
+typedef struct {
+    unsigned char *key;
+    size_t bytes,payload[2];
+    cl_mem csr[2][3],scale[2];
+    int nnz[2];
+} lis_opencl_isai_cache;
+static inline void lis_opencl_isai_cache_release(lis_cl_api *cl,lis_opencl_isai_cache *c)
+{
+    int k,j;
+    for(k=0;k<2;++k) {
+        for(j=0;j<3;++j)if(c->csr[k][j])cl->clReleaseMemObject(c->csr[k][j]);
+        if(c->scale[k])cl->clReleaseMemObject(c->scale[k]);
+    }
+    free(c->key);memset(c,0,sizeof(*c));
+}
+
 typedef struct {
     lis_cl_api cl;
     lis_opencl_profile profile;
@@ -196,6 +216,7 @@ typedef struct {
     lis_opencl_tune_snapshot prior_tune;
     lis_opencl_recycle_cache recycle;
     size_t recycle_cache_hits;
+    lis_opencl_isai_cache isai_cache;
     lis_opencl_ilu ilu;
     lis_opencl_amg amg;
     cl_device_id device;

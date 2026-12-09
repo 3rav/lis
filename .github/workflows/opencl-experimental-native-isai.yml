@@ -92,6 +92,30 @@ jobs:
             test "$(grep -c '^NATIVE_ISAI ' "$log")" = 12
             ! grep -q 'resident FGMRES certified' "$log"
           done
+      - name: Exact inverse cache, invalidation and rejected trial
+        env:
+          LIS_OPENCL_ILU_NATIVE_ISAI: '1'
+          LIS_OPENCL_ISAI_CACHE: '1'
+          LIS_OPENCL_CONTEXT_CACHE: '1'
+          LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE: fp64
+          LIS_OPENCL_ILU_NATIVE_ISAI_LANES: '1'
+        run: |
+          /tmp/native-isai --cache > cache.log 2>&1 || { cat cache.log; exit 1; }
+          cat cache.log
+          python - <<'PY'
+          import re
+          s=open('cache.log').read()
+          assert len(re.findall(r'^NATIVE_ISAI ',s,re.M))==12
+          assert s.count('resident FGMRES certified')==11
+          assert s.count('exact ISAI cache hit')==5
+          assert s.count('exact ISAI cache miss')==6
+          assert s.count('native ISAI factor upper=')==14
+          assert s.count('ISAI cache candidate')==10
+          assert s.count('FGMRES trial rejected')==1
+          events=re.findall(r'exact ISAI cache (hit|miss)|native ISAI factor upper=(0|1)|FGMRES trial rejected',s)
+          actual=[a if a else 'build'+b if b else 'reject' for a,b in events]
+          assert actual==['miss','build0','build1','hit']*4+['hit','reject','miss','build0','build1','build0','build1','miss','build0','build1'],actual
+          PY
       - name: Archive logs
         if: always()
         uses: actions/upload-artifact@v4
