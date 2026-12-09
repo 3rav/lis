@@ -58,6 +58,13 @@
 extern void *lis_opencl_block_solve_begin(void);
 extern void lis_opencl_block_solve_end(void *);
 extern LIS_INT lis_opencl_block_solve_product(void *,LIS_MATRIX,LIS_INT,LIS_VECTOR [],LIS_VECTOR [],int);
+#define LIS_BLOCK_FGMRES_RESIDENT 1
+extern int lis_opencl_block_fgmres_trial(void *,LIS_MATRIX,int,LIS_VECTOR [],LIS_VECTOR [],
+    LIS_VECTOR [],const double *,int,int,double,LIS_INT *,LIS_INT *,double *,
+    LIS_INT (*)(LIS_INT,LIS_INT,LIS_INT,
+      LIS_SCALAR [LIS_BLOCK_FGMRES_MAX_RHS+LIS_BLOCK_FGMRES_MAX_RESTART][LIS_BLOCK_FGMRES_MAX_RESTART],
+      LIS_SCALAR [LIS_BLOCK_FGMRES_MAX_RHS+LIS_BLOCK_FGMRES_MAX_RESTART][LIS_BLOCK_FGMRES_MAX_RHS],
+      LIS_SCALAR [LIS_BLOCK_FGMRES_MAX_RESTART][LIS_BLOCK_FGMRES_MAX_RHS],LIS_INT *,LIS_INT *));
 #define LIS_BLOCK_WORK_BEGIN() lis_opencl_block_solve_begin()
 #define LIS_BLOCK_WORK_END(t) lis_opencl_block_solve_end(t)
 #define LIS_BLOCK_WORK_PRODUCT(t,a,k,x,y,p) lis_opencl_block_solve_product(t,a,k,x,y,p)
@@ -2452,6 +2459,12 @@ LIS_INT lis_solve_block_fgmres(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
     for(j=0;j<k;j++)if(relative_residual[j]>tol)active++;
     if(!active){err=LIS_SUCCESS;goto done;}
     if(!max_directions){err=LIS_MAXITER;goto done;}
+#ifdef LIS_BLOCK_FGMRES_RESIDENT
+    if(!precon && active==k && lis_opencl_block_fgmres_trial(block_workspace,a,k,b,x,r,bn,
+        max_directions,restart,tol,directions,block_matvecs,relative_residual,lis_bfg_least_squares)){
+        err=LIS_SUCCESS;goto done;
+    }
+#endif
     for(j=0;j<k;j++)
     {err=lis_vector_duplicate(a,&w[j]);if(err)goto done;}
     for(i=0;i<restart+k;i++)

@@ -105,3 +105,7 @@ context array, which must contain at least one element. It must set ierr
 and write z without modifying v or retaining/destroying either borrowed
 handle. The adapter preserves native errors and uses per-call state, not
 global callback state. See the corresponding .3f manual pages.
+
+## Experimental resident OpenCL identity path
+
+For real-double serial CSR, explicitly set `LIS_OPENCL=1 LIS_OPENCL_BLOCK_SPMM=1 LIS_OPENCL_BLOCK_FGMRES=1` (FP64). The initial resident trial handles identity preconditioning and full-rank blocks of 2–8 RHS, one bounded restart cycle, using existing device block CSR SpMM, Gram and AXPY. Guarded Cholesky QR2 normalizes each block; two block orthogonalization passes and explicit Gram checks reject loss of rank/orthogonality. The native pivoted Givens projected least-squares code is reused. Identity permits Z=V; only small Gram/coefficient blocks and the final candidate cross the device boundary after initial upload. No callback is invoked by the resident trial. A candidate is published only after independent original CSR residual checks of every RHS and successful cleanup. Unsupported cases, arbitrary callbacks, rank loss, insufficient cycle convergence or a rejected device trial use the existing native CPU algorithm from the unchanged initial iterate. Zero-budget and exact warm-start behavior remain unchanged. The trial is speculative; failed device directions do not change public CPU diagnostics. No physical GPU speed claim.
