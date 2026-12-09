@@ -404,6 +404,50 @@ jobs:
           assert len(re.findall(r'^ADAPTIVE_QUALITY rows=256 .* PASS',s,re.M))==3
           print('PASS: adaptive quality-eligible measured candidates, actual selections='+','.join(selected))
           PY
+      - name: End-to-end adaptive ILUT TNS cost comparison (cold and retained context)
+        run: |
+          for cache in 0 1; do
+            for mode in exact tns auto; do
+              log="adaptive-cost-$cache-$mode.log"
+              case "$mode" in
+                exact) env -u LIS_OPENCL_PRECON_AUTO -u LIS_OPENCL_ILU_TNS_DEGREE LIS_OPENCL_PROFILE=1 LIS_OPENCL_CONTEXT_CACHE="$cache" /tmp/native-isai --auto-precon-quality > "$log" 2>&1 || { cat "$log"; exit 1; };;
+                tns) env -u LIS_OPENCL_PRECON_AUTO LIS_OPENCL_ILU_TNS_DEGREE=4 LIS_OPENCL_PROFILE=1 LIS_OPENCL_CONTEXT_CACHE="$cache" /tmp/native-isai --auto-precon-quality > "$log" 2>&1 || { cat "$log"; exit 1; };;
+                auto) env -u LIS_OPENCL_ILU_TNS_DEGREE LIS_OPENCL_PRECON_AUTO=tns LIS_OPENCL_PROFILE=1 LIS_OPENCL_CONTEXT_CACHE="$cache" /tmp/native-isai --auto-precon-quality > "$log" 2>&1 || { cat "$log"; exit 1; };;
+              esac
+              cat "$log"
+            done
+          done
+          python3 - <<'PY'
+          import math,re
+          for cache in (0,1):
+              for mode in ('exact','tns','auto'):
+                  s=open(f'adaptive-cost-{cache}-{mode}.log').read()
+                  rows=re.findall(r'^ADAPTIVE_COST pass=(\d+) solve_s=(\S+) independent_check_s=(\S+) forward_error=(\S+) iterations=(\d+)$',s,re.M)
+                  assert len(rows)==3 and [int(r[0]) for r in rows]==[0,1,2],(cache,mode,rows)
+                  assert s.count('resident FGMRES certified')==3
+                  assert len(re.findall(r'^ADAPTIVE_QUALITY rows=256 .* PASS',s,re.M))==3
+                  assert 'trial rejected' not in s
+                  for _,wall,check,error,it in rows:
+                      assert all(math.isfinite(float(v)) for v in (wall,check,error))
+                      assert float(wall)>0 and float(check)>=0 and 0<=float(error)<=1e-7 and int(it)>0
+                  hits=s.count('context cache hit')
+                  assert hits==(2 if cache else 0),(cache,mode,hits)
+                  selections=re.findall(r'adaptive precon certified selected=(tns|exact) applications=([1-9]\d*)',s)
+                  pilots=re.findall(r'adaptive precon pilot_s=(\S+) status=completed',s)
+                  if mode=='auto':
+                      assert len(selections)==len(pilots)==3
+                      assert all(math.isfinite(float(v)) and float(v)>=0 for v in pilots)
+                      assert [int(n) for _,n in selections]==[int(r[4]) for r in rows]
+                  else:
+                      assert not selections and not pilots
+                      assert s.count('native TNS selected degree=4')==(3 if mode=='tns' else 0)
+                      if mode=='tns':
+                          applies=re.findall(r'native TNS degree=4 applications=([1-9]\d*) launches=[1-9]\d*',s)
+                          assert [int(n) for n in applies]==[int(r[4]) for r in rows]
+                  walls=[float(r[1]) for r in rows]
+                  print(f'ADAPTIVE_COST_SUMMARY cache={cache} mode={mode} first_s={walls[0]:.9g} subsequent_s={sum(walls[1:])/2:.9g} total_s={sum(walls):.9g} iterations={sum(int(r[4]) for r in rows)} context_hits={hits} pilot_s={sum(map(float,pilots)):.9g}')
+          print('PASS: 18 independent certified full-solve cost observations')
+          PY
       - name: BF16 flexible recycling with packed refresh and storage invalidation
         env:
           LIS_OPENCL_RECYCLE: '1'

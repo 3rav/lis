@@ -383,6 +383,7 @@ static int lis_opencl_precon_auto_tns(lis_opencl_state *s,LIS_MATRIX A,
     double *rhs=NULL,*z=NULL,quality[2][2]={{HUGE_VAL,HUGE_VAL},{HUGE_VAL,HUGE_VAL}},
         time[2]={0.,0.},samples[3],started,setup=-1.,end,norm,defect,ax,med;
     cl_mem in=NULL,out=NULL;cl_int err;
+    double pilot_started=lis_opencl_spmv_tune_now();
     size_t bytes,applies=p->direct_applies,levels=p->direct_level_launches,
         batches=p->direct_batch_launches,batched=p->direct_batched_levels,coop=p->cooperative_launches;
     if(n<=0 || n>8192 || A->nnz<=0 || A->nnz>262144 || expected<8 ||
@@ -449,7 +450,11 @@ done:
     if(out && s->cl.clReleaseMemObject(out)!=CL_SUCCESS)ok=0;
     if(!chosen || !ok){if(!lis_opencl_tns_drop_candidate(s))ok=0;}
     else p->tns_enabled=1;
-    free(rhs);free(z);return ok;
+    free(rhs);free(z);
+    end=lis_opencl_spmv_tune_now();
+    if(lis_opencl_verbose() && isfinite(pilot_started) && pilot_started>=0. && isfinite(end) && end>=pilot_started)
+        fprintf(stderr,"LIS OpenCL: adaptive precon pilot_s=%.9g status=%s\n",end-pilot_started,ok?"completed":"rejected");
+    return ok;
 }
 
 /* Called only after the native initial-residual helper succeeded. */

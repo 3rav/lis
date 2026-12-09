@@ -575,7 +575,7 @@ static int adaptive_quality_sequence(void)
 {
     enum {N=256};
     LIS_MATRIX A=NULL;LIS_VECTOR b=NULL,x=NULL;LIS_SOLVER solver=NULL;
-    double want[N],rhs[N],res,norm,ax;int i,j,pass,rc=1;
+    double want[N],rhs[N],res,norm,ax,started,solve_s,check_s,err,wn;int i,j,pass,rc=1;
     unsigned long before;
     if(lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,N))goto done;
     for(i=0;i<N;++i){
@@ -594,15 +594,23 @@ static int adaptive_quality_sequence(void)
         if(lis_solver_create(&solver) || lis_vector_set_all(0.,x) ||
            lis_solver_set_option("-i fgmres -p ilut -scale none -print none -initx_zeros true -restart 30 -maxiter 300 -maxiter_noimp 0 -tol 1e-8 -ilut_drop 0.005 -ilut_rate 8 -ilut_rcm 0 -ilut_row_scale 0 -ilut_equil 0 -ilutp 0",solver))goto done;
         before=lis_opencl_certified_count();
+        started=lis_wtime();
         if(lis_solve(A,b,x,solver) || solver->retcode!=LIS_SUCCESS ||
            lis_opencl_certified_count()-before!=1 || !isfinite(solver->resid) ||
            solver->resid>1e-8)goto done;
-        res=norm=0.;
+        solve_s=lis_wtime()-started;
+        started=lis_wtime();
+        res=norm=err=wn=0.;
         for(i=0;i<N;++i){
             ax=0.;for(j=A->ptr[i];j<A->ptr[i+1];++j)ax+=A->value[j]*x->value[A->index[j]];
             res=hypot(res,rhs[i]-ax);norm=hypot(norm,rhs[i]);
+            err=hypot(err,x->value[i]-want[i]);wn=hypot(wn,want[i]);
         }
-        if(!(norm>0. && res/norm<=1e-8))goto done;
+        check_s=lis_wtime()-started;
+        if(!(norm>0. && res/norm<=1e-8 && wn>0. && err/wn<=1e-7) ||
+           !isfinite(solve_s) || solve_s<=0. || !isfinite(check_s) || check_s<0.)goto done;
+        printf("ADAPTIVE_COST pass=%d solve_s=%.17g independent_check_s=%.17g forward_error=%.17g iterations=%d\n",
+            pass,solve_s,check_s,err/wn,(int)solver->iter);
         printf("ADAPTIVE_QUALITY rows=%d pass=%d iterations=%d original_residual=%.17g PASS\n",N,pass,(int)solver->iter,res/norm);
         lis_solver_destroy(solver);solver=NULL;
     }
