@@ -1,7 +1,7 @@
 name: OpenCL native validation
 on:
   push:
-    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, feature/opencl-recycling-stage6, feature/opencl-unified-experimental]
+    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, feature/opencl-recycling-stage6, feature/opencl-unified-experimental, feature/opencl-sell-unified-port]
   workflow_dispatch:
     inputs:
       build_spirv:
@@ -29,7 +29,8 @@ jobs:
           cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/test_opencl_cg.c src/.libs/liblis.a -ldl -lm -o /tmp/opencl-cg
           if readelf -d /tmp/opencl-csr /tmp/opencl-cg | grep -i 'NEEDED.*OpenCL'; then exit 1; fi
           cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/bench_opencl_native.c src/.libs/liblis.a -ldl -lm -o /tmp/opencl-bench
-          /tmp/opencl-csr --policy-only
+          /tmp/opencl-csr
+          /tmp/opencl-csr --sell-only --policy-only
           python3 test/test_opencl_tools.py
           python3 tools/build_opencl_spirv.py /tmp/lis-kernels.cl --source-only
           for lang in CL1.2 CL2.0 CL3.0; do
