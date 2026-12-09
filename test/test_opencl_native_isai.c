@@ -156,14 +156,31 @@ static int recycle_approx_sequence(int mode)
        lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,N))goto done;
     if(mode==2 && lis_solver_set_option("-p jacobi",solver))goto done;
     for(i=0;i<N;++i) {
-        if(lis_matrix_set_value(LIS_INS_VALUE,i,i,4.2+0.03*i,A) ||
+        if(mode==2) {
+            /* FSAI requires canonical sorted, exactly symmetric CSR.
+             * RCO->CSR preserves insertion order; insert by column. */
+            for(j=0;j<N;++j) {
+                double v=0.;
+                if(i==j)v=4.2+0.03*i;
+                else if(i/4==j/4 && abs(i-j)==1)v=-1.;
+                else if(abs(i-j)==4)v=-0.9;
+                if(v && lis_matrix_set_value(LIS_INS_VALUE,i,j,v,A))goto done;
+            }
+        }else if(lis_matrix_set_value(LIS_INS_VALUE,i,i,4.2+0.03*i,A) ||
            (i%4 && lis_matrix_set_value(LIS_INS_VALUE,i,i-1,-1.0,A)) ||
-           (i%4!=3 && lis_matrix_set_value(LIS_INS_VALUE,i,i+1,mode==2?-1.0:-0.8,A)) ||
+           (i%4!=3 && lis_matrix_set_value(LIS_INS_VALUE,i,i+1,-0.8,A)) ||
            (i>=4 && lis_matrix_set_value(LIS_INS_VALUE,i,i-4,-0.9,A)) ||
-           (i<12 && lis_matrix_set_value(LIS_INS_VALUE,i,i+4,mode==2?-0.9:-0.7,A)))goto done;
+           (i<12 && lis_matrix_set_value(LIS_INS_VALUE,i,i+4,-0.7,A)))goto done;
     }
     if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
        lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x))goto done;
+    if(mode==2) {
+        for(i=0;i<N;++i)for(j=A->ptr[i]+1;j<A->ptr[i+1];++j)
+            if(A->index[j-1]>=A->index[j]) {
+                fprintf(stderr,"FAIL FSAI recycling fixture is not canonical CSR: row %d\n",i);
+                goto done;
+            }
+    }
     for(step=0;step<9;++step) {
         unsigned long before=lis_opencl_certified_count(),hits=lis_opencl_recycle_cache_hit_count();
         unsigned long delta,hit_delta;
