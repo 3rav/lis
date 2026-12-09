@@ -2410,6 +2410,12 @@ static int test_context_cache(void)
     }
     lis_opencl_cache_put_impl(&a,1,1);
     if(!a.context || lis_opencl_idle.context) goto done; /* rejected never stored */
+    /* A rejected trial cannot publish even a pre-existing SELL cache. */
+    a.sell_cache.bytes=64;
+    a.sell_cache.key[0]=malloc(4);
+    if(!a.sell_cache.key[0])goto done;
+    lis_opencl_cache_put_impl(&a,1,1);
+    if(!a.sell_cache.key[0] || lis_opencl_idle.context)goto done;
     a.profile.accepted=1;
     lis_opencl_cache_put_impl(&a,1,1);
     if(a.context || a.program || a.shadow[0] || !lis_opencl_idle.context) goto done;
@@ -2417,6 +2423,10 @@ static int test_context_cache(void)
     if(lis_opencl_cache_take_impl(&b,1) || !lis_opencl_idle.context) goto done;
     b.api_version=200;
     if(!lis_opencl_cache_take_impl(&b,1) || !b.context || !b.optional_program || lis_opencl_idle.context) goto done;
+    if(a.sell_cache.key[0] || !b.sell_cache.key[0] || b.sell_cache.bytes!=64)goto done;
+    /* Synthetic accounting only: SELL must be dropped, not the existing
+     * exact tuning snapshot, when the combined idle budget is exceeded. */
+    b.sell_cache.bytes=128u*1024u*1024u;
     for(i=0;i<3;++i) {
         b.shadow[i]=malloc(4);if(!b.shadow[i]) goto done;
         memset(b.shadow[i],i,4);b.sizes[i]=4;b.valid[i]=1;
@@ -2434,7 +2444,7 @@ static int test_context_cache(void)
     lis_opencl_cache_put_impl(&b,1,2);
     if(b.shadow[0] || b.shadow[1] || !b.shadow[2] || lis_opencl_idle.tune.shadow[2]) goto done;
     c.device=b.device;c.api_version=b.api_version;c.c_version=b.c_version;
-    if(!lis_opencl_cache_take_impl(&c,1)) goto done;
+    if(!lis_opencl_cache_take_impl(&c,1) || c.sell_cache.bytes || c.sell_cache.key[0]) goto done;
     for(i=0;i<3;++i) {
         c.shadow[i]=malloc(4);if(!c.shadow[i]) goto done;
         memset(c.shadow[i],i,4);c.sizes[i]=4;c.valid[i]=1;
