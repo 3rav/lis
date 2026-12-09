@@ -490,7 +490,8 @@ jobs:
         env:
           OMP_DYNAMIC: 'FALSE'
         run: |
-          /tmp/isai-refresh-device --fsai-parallel > fsai-parallel.log 2>&1 || { cat fsai-parallel.log; exit 1; }
+          cc -std=c11 -O2 -fopenmp -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/fsai-parallel-device
+          /tmp/fsai-parallel-device --fsai-parallel > fsai-parallel.log 2>&1 || { cat fsai-parallel.log; exit 1; }
           cat fsai-parallel.log
           test "$(grep -c '^FSAI parallel .* bitwise PASS' fsai-parallel.log)" = 6
           for threads in 2 4; do
