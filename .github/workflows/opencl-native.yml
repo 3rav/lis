@@ -95,6 +95,11 @@ jobs:
           grep -q '^Resident SELL certifications: 5/5$' /tmp/fp64-tune-cache.log
           test "$(grep -c 'FP64 SELL tune baseline_s=' /tmp/fp64-tune-cache.log)" = 3
           test "$(grep -c 'FP64 SELL tune cache hit choice=' /tmp/fp64-tune-cache.log)" = 2
+          LIS_OPENCL_SPMV=sell-tune LIS_OPENCL_SELL_TUNE_CACHE=1 LIS_OPENCL_CONTEXT_CACHE=1 /tmp/opencl-cg --sell-tune-layout-cache --require-resident >/tmp/fp64-tune-layout.log 2>&1 || { cat /tmp/fp64-tune-layout.log; exit 1; }
+          cat /tmp/fp64-tune-layout.log
+          grep -q '^Resident SELL layout-cache certifications: 11/11$' /tmp/fp64-tune-layout.log
+          test "$(grep -c 'FP64 SELL tune baseline_s=' /tmp/fp64-tune-layout.log)" = 6
+          test "$(grep -c 'FP64 SELL tune cache hit choice=' /tmp/fp64-tune-layout.log)" = 5
           LIS_OPENCL_SPMV=sell-tune LIS_OPENCL_SELL_TUNE_CACHE=1 LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_TRIAL_MAXITER=1 /tmp/opencl-cg --sell-cache >/tmp/fp64-tune-reject.log 2>&1 || { cat /tmp/fp64-tune-reject.log; exit 1; }
           ! grep -q 'FP64 SELL tune cache hit choice=' /tmp/fp64-tune-reject.log
           grep -q '^Resident SELL certifications: 0/5$' /tmp/fp64-tune-reject.log
