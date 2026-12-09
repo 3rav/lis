@@ -1518,12 +1518,36 @@ done:
     *charged=work;free(root);return ok;
 }
 
+/* Exact matrix bytes, not a hash or generation hint. Thread count is
+ * intentionally excluded: the qualified builder is deterministic. */
+static inline size_t lis_opencl_fsai_key(int n,int nnz,int cap,const int *p,const int *j,
+    const double *a,unsigned char *key,size_t size,int compare)
+{
+    int policy[3]={n,nnz,cap},k;
+    size_t off=0,bytes[4];
+    const void *parts[4]={policy,p,j,a};
+    if(n<=0 || nnz<n || !p || !j || !a || cap<1 || cap>LIS_NATIVE_FSAI_CAP ||
+       (uint64_t)(n+1)*sizeof(int)+(uint64_t)nnz*(sizeof(int)+sizeof(double))+sizeof(policy)>LIS_OPENCL_ISAI_CACHE_BYTES)return 0;
+    bytes[0]=sizeof(policy);bytes[1]=((size_t)n+1)*sizeof(int);
+    bytes[2]=(size_t)nnz*sizeof(int);bytes[3]=(size_t)nnz*sizeof(double);
+    for(k=0;k<4;++k){
+        if(key){
+            if(off>size || bytes[k]>size-off)return 0;
+            if(compare){if(memcmp(key+off,parts[k],bytes[k]))return 0;}
+            else memcpy(key+off,parts[k],bytes[k]);
+        }
+        off+=bytes[k];
+    }
+    return off;
+}
+
 static inline int lis_opencl_fsai_setup(lis_opencl_state *s,int n,int nnz,
     const int *p,const int *j,const double *a,int cap)
 {
     int *gp=NULL,*gj=NULL,*tp=NULL,*tj=NULL,*next=NULL,i,k,q,nz,ok=0;
     double *gv=NULL,*tv=NULL;
-    size_t rows,capacity,bytes;
+    size_t rows,capacity,bytes,keybytes=0;
+    lis_opencl_isai_cache *cached;
     uint64_t charged=0;
     int actual=0,threads=lis_native_isai_option(getenv("LIS_OPENCL_FSAI_BUILD_THREADS"),1,1,LIS_NATIVE_ISAI_THREADS);
     cl_int err;
@@ -1538,7 +1562,21 @@ static inline int lis_opencl_fsai_setup(lis_opencl_state *s,int n,int nnz,
      * unrelated solver/runtime allocations. Bound before any allocation. */
     if(4*(uint64_t)capacity*(sizeof(int)+sizeof(double))+4*(uint64_t)rows+
        4*(uint64_t)bytes> LIS_NATIVE_ISAI_BYTES)return 0;
-    if(!lis_opencl_state_init(s))return 0;
+    if(!p || !j || !a || !lis_opencl_state_init(s))return 0;
+    cached=&s->fsai_cache;
+    if(lis_opencl_fsai_cache_requested(s)) {
+        keybytes=lis_opencl_fsai_key(n,nnz,cap,p,j,a,NULL,0,0);
+        if(keybytes && cached->key && cached->bytes==keybytes &&
+           lis_opencl_fsai_key(n,nnz,cap,p,j,a,cached->key,cached->bytes,1)==keybytes) {
+            nz=cached->nnz[0];
+            for(i=0;i<2;++i)for(k=0;k<3;++k)if(!cached->csr[i][k])goto done;
+            for(i=0;i<2;++i)for(k=0;k<3;++k){s->fsai.csr[i][k]=cached->csr[i][k];cached->csr[i][k]=NULL;}
+            if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: exact FSAI cache hit\n");
+            goto workspace;
+        }
+        if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: exact FSAI cache miss\n");
+    }
+    lis_opencl_isai_cache_release(&s->cl,cached);
     gp=malloc(rows);gj=malloc(capacity*sizeof(int));gv=malloc(capacity*sizeof(double));
     if(!gp || !gj || !gv || !lis_opencl_fsai_build(n,nnz,p,j,a,cap,gp,gj,gv,&charged,threads,&actual))goto done;
     if(lis_opencl_verbose() && threads>1)
@@ -1559,6 +1597,19 @@ static inline int lis_opencl_fsai_setup(lis_opencl_state *s,int n,int nnz,
     s->fsai.csr[1][1]=lis_opencl_const_buffer(s,(size_t)nz*sizeof(int),tj);
     s->fsai.csr[1][2]=lis_opencl_const_buffer(s,(size_t)nz*sizeof(double),tv);
     for(i=0;i<2;++i)for(k=0;k<3;++k)if(!s->fsai.csr[i][k])goto done;
+    if(keybytes) {
+        uint64_t payload=(uint64_t)rows+(uint64_t)nz*(sizeof(int)+sizeof(double));
+        if(2*payload+keybytes<=LIS_OPENCL_ISAI_CACHE_BYTES &&
+           4*(uint64_t)capacity*(sizeof(int)+sizeof(double))+4*(uint64_t)rows+
+           4*(uint64_t)bytes+keybytes<=LIS_NATIVE_ISAI_BYTES) {
+            cached->key=malloc(keybytes);
+            if(cached->key && lis_opencl_fsai_key(n,nnz,cap,p,j,a,cached->key,keybytes,0)==keybytes){
+                cached->bytes=keybytes;cached->payload[0]=cached->payload[1]=(size_t)payload;
+                cached->nnz[0]=cached->nnz[1]=nz;
+            }else lis_opencl_isai_cache_release(&s->cl,cached);
+        }
+    }
+workspace:
     s->fsai.kernel=s->cl.clCreateKernel(s->program,"csr_spmv",&err);
     if(!s->fsai.kernel || err!=CL_SUCCESS)goto done;
     s->fsai.tmp=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
@@ -1568,7 +1619,7 @@ static inline int lis_opencl_fsai_setup(lis_opencl_state *s,int n,int nnz,
         cap,nz,(unsigned long long)charged);
 done:
     free(gp);free(gj);free(gv);free(tp);free(tj);free(tv);free(next);
-    if(!ok)lis_opencl_fsai_destroy(s);
+    if(!ok){lis_opencl_fsai_destroy(s);lis_opencl_isai_cache_release(&s->cl,&s->fsai_cache);}
     return ok;
 }
 

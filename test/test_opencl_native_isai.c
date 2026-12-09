@@ -372,7 +372,7 @@ static int tns_sequence(int require)
     rc|=trial_mode(8,0,1,0,0,"fgcrodr",NULL);
     return rc;
 }
-static int fsai_trial(int n,int asymmetric,const char *method,int require)
+static int fsai_trial(int n,int asymmetric,const char *method,int require,int variant)
 {
     LIS_MATRIX A=NULL;LIS_VECTOR b=NULL,x=NULL;LIS_SOLVER solver=NULL;
     double a[64][64]={{0}},want[64],rhs[64]={0},rn=0.,bn=0.;
@@ -380,7 +380,7 @@ static int fsai_trial(int n,int asymmetric,const char *method,int require)
     unsigned long before=lis_opencl_certified_count(),delta;
     if(n>64 || n<3)goto done;
     for(i=0;i<n;++i){
-        a[i][i]=4.+.01*i;
+        a[i][i]=4.+.01*i+(variant?.125:0.);
         for(j=0;j<n;++j)if(i!=j && abs(i-j)<=2)a[i][j]=-.65/(abs(i-j));
         want[i]=sin(.23*(i+1));
     }
@@ -415,15 +415,33 @@ done:
 static int fsai_sequence(int require)
 {
     int rc=0;
-    rc|=fsai_trial(24,0,"fgmres",require);
-    rc|=fsai_trial(64,0,"fgmres",require);
-    rc|=fsai_trial(24,1,"fgmres",0);
-    rc|=fsai_trial(24,0,"gmres",0);
+    rc|=fsai_trial(24,0,"fgmres",require,0);
+    rc|=fsai_trial(64,0,"fgmres",require,0);
+    rc|=fsai_trial(24,1,"fgmres",0,0);
+    rc|=fsai_trial(24,0,"gmres",0,0);
+    return rc;
+}
+static int fsai_cache_sequence(void)
+{
+    int rc=0;
+    if(setenv("LIS_OPENCL_FSAI_CAP","3",1))return 1;
+    rc|=fsai_trial(24,0,"fgmres",1,0);
+    rc|=fsai_trial(24,0,"fgmres",1,0);
+    rc|=fsai_trial(24,0,"fgmres",1,1);
+    rc|=fsai_trial(24,0,"fgmres",1,1);
+    if(setenv("LIS_OPENCL_FSAI_CAP","8",1))return 1;
+    rc|=fsai_trial(24,0,"fgmres",1,1);
+    if(setenv("LIS_OPENCL_TRIAL_MAXITER","1",1))return 1;
+    rc|=fsai_trial(24,0,"fgmres",0,1);
+    if(setenv("LIS_OPENCL_TRIAL_MAXITER","0",1))return 1;
+    rc|=fsai_trial(24,0,"fgmres",1,1);
+    rc|=fsai_trial(24,0,"fgmres",1,1);
     return rc;
 }
 int main(int argc,char **argv)
 {
     int require=1,rc=0,m,s,r,cache=0,refresh=0,recycle=0,ras=0,automatic=0,block=0,pencil=0,tns=0,fsai=0;
+    if(argc>1 && !strcmp(argv[1],"--fsai-cache")){fsai=2;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--fsai")){fsai=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--tns")){tns=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--pencil")){pencil=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
@@ -435,7 +453,8 @@ int main(int argc,char **argv)
     if(argc>1 && !strcmp(argv[1],"--cache")){cache=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--cpu")){require=0;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(lis_initialize(&argc,&argv))return 1;
-    if(fsai)rc=fsai_sequence(require);
+    if(fsai==2)rc=fsai_cache_sequence();
+    else if(fsai)rc=fsai_sequence(require);
     else if(tns)rc=tns_sequence(require);
     else if(pencil)rc=pencil_sequence();
     else if(block)rc=block_spmm_sequence();

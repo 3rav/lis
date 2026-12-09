@@ -219,7 +219,7 @@ typedef struct {
     lis_opencl_tune_snapshot prior_tune;
     lis_opencl_recycle_cache recycle;
     size_t recycle_cache_hits;
-    lis_opencl_isai_cache isai_cache;
+    lis_opencl_isai_cache isai_cache,fsai_cache;
     lis_opencl_ilu ilu;
     struct {
         cl_mem csr[2][3],tmp;

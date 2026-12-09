@@ -503,6 +503,25 @@ jobs:
           done
           LIS_OPENCL_FSAI_CAP=3 LIS_OPENCL_FSAI_BUILD_THREADS=17 /tmp/native-isai --fsai --cpu > fsai-threads-invalid.log 2>&1 || { cat fsai-threads-invalid.log; exit 1; }
           ! grep -q 'resident .* certified' fsai-threads-invalid.log
+      - name: Exact FSAI factor cache and transactional recovery
+        env:
+          LIS_OPENCL_FSAI_CACHE: '1'
+          LIS_OPENCL_CONTEXT_CACHE: '1'
+          LIS_OPENCL_FSAI_BUILD_THREADS: '2'
+          OMP_DYNAMIC: 'FALSE'
+        run: |
+          /tmp/native-isai --fsai-cache > fsai-cache.log 2>&1 || { cat fsai-cache.log; exit 1; }
+          cat fsai-cache.log
+          python3 - <<'PY'
+          import re
+          s=open('fsai-cache.log').read()
+          assert len(re.findall(r'^NATIVE_FSAI .* PASS',s,re.M))==8
+          assert s.count('resident FGMRES certified')==7
+          assert re.findall(r'exact FSAI cache (hit|miss)',s)==['miss','hit','miss','hit','miss','hit','miss','hit']
+          assert s.count('FSAI cache candidate')==7
+          assert s.count('FSAI builder requested=2 actual=2')==4
+          assert s.count('trial rejected')==1
+          PY
       - name: Archive logs
         if: always()
         uses: actions/upload-artifact@v4
