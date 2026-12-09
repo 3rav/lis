@@ -771,7 +771,7 @@ typedef struct {
     cl_kernel kernel, spmv_group, sell_kernel;
     cl_mem sell_buffers[4]; /* offset, row map, columns, values */
     int sell_attempted, sell_c, sell_sigma, sell_slots;
-    size_t sell_calls, sell_fallbacks, sell_builds;
+    size_t sell_calls, sell_fallbacks, sell_builds, sell_local;
     size_t spmv_local;
     int spmv_policy, spmv_group_checked;
     size_t spmv_scalar_calls, spmv_group_calls;
@@ -1277,6 +1277,9 @@ static int lis_opencl_sell_prepare(lis_opencl_state *s,int n)
             if(s->sell_kernel) s->cl.clReleaseKernel(s->sell_kernel);
             s->sell_kernel=NULL; goto fail;
         }
+        /* Prefer a bounded power-of-two local width so work-groups
+         * align with the power-of-two slice width when supported. */
+        s->sell_local=lis_opencl_local_width(s,s->sell_kernel,128,1);
     }
     bytes[0]=((size_t)m.nslices+1)*sizeof(int);
     bytes[1]=(size_t)n*sizeof(int);
@@ -1307,6 +1310,8 @@ static int lis_opencl_sell_device(lis_opencl_state *s,int n,cl_mem x,cl_mem y)
     cl_kernel k;
     if(!lis_opencl_sell_prepare(s,n)) return 0;
     k=s->sell_kernel;
+    if(s->sell_local)
+        global=((global+s->sell_local-1)/s->sell_local)*s->sell_local;
     if(s->cl.clSetKernelArg(k,0,sizeof(rows),&rows)!=CL_SUCCESS ||
        s->cl.clSetKernelArg(k,1,sizeof(c),&c)!=CL_SUCCESS) goto fail;
     for(i=0;i<4;++i)
@@ -1314,8 +1319,8 @@ static int lis_opencl_sell_device(lis_opencl_state *s,int n,cl_mem x,cl_mem y)
            !=CL_SUCCESS) goto fail;
     if(s->cl.clSetKernelArg(k,6,sizeof(x),&x)!=CL_SUCCESS ||
        s->cl.clSetKernelArg(k,7,sizeof(y),&y)!=CL_SUCCESS ||
-       s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&global,NULL,0,NULL,NULL)
-           !=CL_SUCCESS) goto fail;
+       s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&global,
+           s->sell_local?&s->sell_local:NULL,0,NULL,NULL)!=CL_SUCCESS) goto fail;
     ++s->sell_calls;
     return 1;
 fail:
