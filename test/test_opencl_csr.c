@@ -2764,6 +2764,15 @@ static int test_tns_polynomial(lis_opencl_state *s)
      approx[1]=NAN;
      if(lis_opencl_adaptive_tns_choice(10.,4.,0.,64,exact,approx))goto done;}
     puts("PASS: adaptive TNS decision timing, setup cost, quality and nonfinite guards");
+    if(!lis_opencl_adaptive_short_guard(0.,1e-8) ||
+       !lis_opencl_adaptive_short_guard(5e-10,1e-8) ||
+       lis_opencl_adaptive_short_guard(2e-9,1e-8) ||
+       lis_opencl_adaptive_short_guard(-1.,1e-8) ||
+       lis_opencl_adaptive_short_guard(NAN,1e-8) ||
+       lis_opencl_adaptive_short_guard(0.,NAN) ||
+       lis_opencl_adaptive_short_guard(0.,0.) ||
+       lis_opencl_adaptive_short_guard(0.,2.))goto done;
+    puts("PASS: adaptive short guard finite conservative tolerance");
     for(i=0;i<N;++i){
         lc[i]=i;uc[i]=N-i-1;li[i]=li0[i];ui[i]=ui0[i];lv[i]=lv0[i];uv[i]=uv0[i];
         d[i]=.25+.04*i;rhs[i]=1.+.2*i;

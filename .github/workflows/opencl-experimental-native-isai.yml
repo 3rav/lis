@@ -448,6 +448,46 @@ jobs:
                   print(f'ADAPTIVE_COST_SUMMARY cache={cache} mode={mode} first_s={walls[0]:.9g} subsequent_s={sum(walls[1:])/2:.9g} total_s={sum(walls):.9g} iterations={sum(int(r[4]) for r in rows)} context_hits={hits} pilot_s={sum(map(float,pilots)):.9g}')
           print('PASS: 18 independent certified full-solve cost observations')
           PY
+      - name: Guarded runtime policy avoids unnecessary candidate preparation
+        run: |
+          for cache in 0 1; do
+            log="adaptive-guard-$cache.log"
+            LIS_OPENCL_PRECON_AUTO=tns-guarded LIS_OPENCL_CONTEXT_CACHE="$cache" LIS_OPENCL_PROFILE=1 /tmp/native-isai --auto-precon-quality > "$log" 2>&1 || { cat "$log"; exit 1; }
+            cat "$log"
+            test "$(grep -c 'adaptive precon short guard selected=exact' "$log")" = 3
+            test "$(grep -c 'adaptive precon certified selected=exact applications=1$' "$log")" = 3
+            test "$(grep -c '^ADAPTIVE_QUALITY rows=256 .* PASS' "$log")" = 3
+            ! grep -Eq 'adaptive precon selected=|native TNS selected|native TNS degree=|trial rejected' "$log"
+          done
+          LIS_OPENCL_PRECON_AUTO=tns-guarded /tmp/native-isai --auto-precon > adaptive-guard-grid.log 2>&1 || { cat adaptive-guard-grid.log; exit 1; }
+          cat adaptive-guard-grid.log
+          test "$(grep -c 'adaptive precon short guard continue' adaptive-guard-grid.log)" = 6
+          test "$(grep -Ec 'adaptive precon selected=(tns|exact) degree=4 .*expected=64$' adaptive-guard-grid.log)" = 6
+          test "$(grep -Ec 'adaptive precon certified selected=(tns|exact) applications=[1-9][0-9]*$' adaptive-guard-grid.log)" = 6
+          test "$(grep -c '^NATIVE_ISAI .*certification=1$' adaptive-guard-grid.log)" = 6
+          test "$(grep -c '^NATIVE_ISAI .*certification=0$' adaptive-guard-grid.log)" = 2
+          LIS_OPENCL_PRECON_AUTO=tns-guarded LIS_OPENCL_TRIAL_MAXITER=1 /tmp/native-isai --auto-precon --cpu > adaptive-guard-reject.log 2>&1 || { cat adaptive-guard-reject.log; exit 1; }
+          test "$(grep -c '^NATIVE_ISAI .*certification=0$' adaptive-guard-reject.log)" = 8
+          ! grep -q 'adaptive precon certified' adaptive-guard-reject.log
+          python3 - <<'PY'
+          import math,re
+          for cache in (0,1):
+              s=open(f'adaptive-guard-{cache}.log').read()
+              rows=re.findall(r'^ADAPTIVE_COST pass=(\d+) solve_s=(\S+) independent_check_s=(\S+) forward_error=(\S+) iterations=(\d+)$',s,re.M)
+              q=re.findall(r'adaptive precon short guard selected=exact defect=(\S+) tol=(\S+)',s)
+              pilots=re.findall(r'adaptive precon pilot_s=(\S+) status=completed',s)
+              assert len(rows)==len(q)==len(pilots)==3
+              assert s.count('context cache hit')==(2 if cache else 0)
+              for defect,tol in q:
+                  d,t=map(float,(defect,tol))
+                  assert math.isfinite(d) and math.isfinite(t) and 0<=d<=.1*t and 0<t<=1
+              assert all(math.isfinite(float(p)) and float(p)>=0 for p in pilots)
+              walls=[float(r[1]) for r in rows]
+              assert all(math.isfinite(x) and x>0 for x in walls)
+              assert all(int(r[4])==1 and 0<=float(r[3])<=1e-7 for r in rows)
+              print(f'ADAPTIVE_GUARD_SUMMARY cache={cache} first_s={walls[0]:.9g} subsequent_s={sum(walls[1:])/2:.9g} total_s={sum(walls):.9g} pilot_s={sum(map(float,pilots)):.9g}')
+          print('PASS: guarded short and full pilot paths, independent certification')
+          PY
       - name: BF16 flexible recycling with packed refresh and storage invalidation
         env:
           LIS_OPENCL_RECYCLE: '1'
