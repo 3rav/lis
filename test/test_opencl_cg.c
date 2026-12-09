@@ -143,12 +143,12 @@ extern LIS_INT lis_fgcrodr_validate_recycle(LIS_SOLVER,LIS_REAL *,LIS_REAL *);
 static int recycle_sequence(int strict,int jacobi,int flexible)
 {
     enum { N=6 };
-    LIS_MATRIX A[2]={NULL,NULL};
-    LIS_VECTOR b[2]={NULL,NULL},x[2]={NULL,NULL};
+    LIS_MATRIX A[3]={NULL,NULL,NULL};
+    LIS_VECTOR b[3]={NULL,NULL,NULL},x[3]={NULL,NULL,NULL};
     LIS_SOLVER solver=NULL;
-    int i,step,rc=1;
+    int i,j,step,rc=1,steps=flexible?3:2;
     char options[256];
-    LIS_UNSIGNED_INT cross=0,builds=0,uses=0,nextcross=0;
+    LIS_UNSIGNED_INT cross=0,builds=0,uses=0,nextcross=0,policy_rejects=0,prev_rejects=0;
     LIS_REAL orth=0,relation=0;
 #ifdef LIS_TEST_RESIDENT_AVAILABLE
     unsigned long before;
@@ -159,7 +159,15 @@ static int recycle_sequence(int strict,int jacobi,int flexible)
         "-maxiter_noimp 0 -tol 1e-12 -scale none -print none",flexible?"fgcrodr":"gcrodr",jacobi?"jacobi":"none",
         flexible?"-fgcrodr_k 1 -fgcrodr_intra 1":"-gcrodr_keep 1");
     if(lis_solver_create(&solver) || lis_solver_set_option(options,solver)) goto done;
-    for(step=0;step<2;++step) {
+    for(step=0;step<steps;++step) {
+        if(flexible && step==1) {
+            /* Transport is supported only within the same matrix object
+             * and structure generation. Change values and notify LIS. */
+            A[step]=A[0];
+            for(i=0;i<N;++i) for(j=A[step]->ptr[i];j<A[step]->ptr[i+1];++j)
+                if(A[step]->index[j]==i) A[step]->value[j]+=0.01;
+            if(lis_matrix_mark_values_changed(A[step])) goto done;
+        } else {
         if(lis_matrix_create(LIS_COMM_WORLD,&A[step]) || lis_matrix_set_size(A[step],0,N)) goto done;
         for(i=0;i<N;++i)
             if(lis_matrix_set_value(LIS_INS_VALUE,i,i,(double)(i+1)+0.01*step,A[step])) goto done;
@@ -167,8 +175,9 @@ static int recycle_sequence(int strict,int jacobi,int flexible)
             if(i>0 && lis_matrix_set_value(LIS_INS_VALUE,i,i-1,-0.25,A[step])) goto done;
             if(i+1<N && lis_matrix_set_value(LIS_INS_VALUE,i,i+1,-0.35,A[step])) goto done;
         }
-        if(lis_matrix_set_type(A[step],LIS_MATRIX_CSR) || lis_matrix_assemble(A[step]) ||
-           lis_vector_duplicate(A[step],&b[step]) || lis_vector_duplicate(A[step],&x[step]) ||
+        if(lis_matrix_set_type(A[step],LIS_MATRIX_CSR) || lis_matrix_assemble(A[step])) goto done;
+        }
+        if(lis_vector_duplicate(A[step],&b[step]) || lis_vector_duplicate(A[step],&x[step]) ||
            lis_vector_set_all(0.0,x[step])) goto done;
         for(i=0;i<N;++i) {
             double rhs=((double)(i+1)+0.01*step)*(1.0+i+step);
@@ -198,20 +207,31 @@ static int recycle_sequence(int strict,int jacobi,int flexible)
         }
         if(flexible) {
             if(lis_fgcrodr_get_stats(solver,&builds,NULL,&uses,NULL) || !builds || !uses ||
-               lis_fgcrodr_get_policy_stats(solver,&nextcross,NULL,NULL,NULL) ||
+               lis_fgcrodr_get_policy_stats(solver,&nextcross,NULL,NULL,&policy_rejects) ||
                lis_fgcrodr_validate_recycle(solver,&orth,&relation) ||
                !isfinite(orth) || !isfinite(relation) || orth>1e-8 || relation>1e-8) goto done;
         } else nextcross=solver->recycle_cross_uses;
-        if(step && nextcross<=cross) goto done;
-        cross=nextcross;
+        if(flexible && step==2) {
+            if(nextcross!=cross || policy_rejects<=prev_rejects) {
+                fprintf(stderr,"FAIL: different matrix object should reject old flexible basis: cross=%llu->%llu rejects=%llu->%llu\n",
+                    (unsigned long long)cross,(unsigned long long)nextcross,
+                    (unsigned long long)prev_rejects,(unsigned long long)policy_rejects);
+                goto done;
+            }
+        } else if(step && nextcross<=cross) {
+            fprintf(stderr,"FAIL: recycle transport not witnessed step=%d cross=%llu->%llu\n",step,
+                (unsigned long long)cross,(unsigned long long)nextcross);
+            goto done;
+        }
+        cross=nextcross;prev_rejects=policy_rejects;
     }
     rc=0;
 done:
     if(solver) lis_solver_destroy(solver);
-    for(step=0;step<2;++step) {
+    for(step=steps-1;step>=0;--step) {
         if(x[step]) lis_vector_destroy(x[step]);
         if(b[step]) lis_vector_destroy(b[step]);
-        if(A[step]) lis_matrix_destroy(A[step]);
+        if(A[step] && !(flexible && step==1)) lis_matrix_destroy(A[step]);
     }
     fprintf(rc?stderr:stdout,"%s: native %s recycle sequence (%s)\n",rc?"FAIL":"PASS",flexible?"FGCRO-DR":"GCRO-DR",jacobi?"Jacobi":"identity");
     return rc;
