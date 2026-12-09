@@ -1,0 +1,35 @@
+# Experimental research checkpoints v9-v15
+
+Pinned base: 0c69609c829fa924585cc06177752c5f0a7d490f (PR #305). This is an isolated research branch. No existing LIS production source, API, defaults or upstream pull requests are changed. No private FEM inputs are included.
+
+## Scope and evidence
+
+- v9: residual-driven inverse-row pattern expansion with independent L/U policies and bounded row cap/work. A row can reach its cap before satisfying the target; its defect is reported, not silently certified.
+- v10: frozen-pattern numeric refresh. Exact canonical factor structure comparison and explicit inverse-row defect bound. Failure returns no result.
+- v11: scaled FP32/FP16 storage reference, FP64 decode; no native GPU packed SpMV implementation yet. On two synthetic systems the three storage modes used identical iteration counts (22 and 17); all six physical residuals passed.
+- v12: independent-row OpenCL numeric refresh kernel for an already selected pattern. C emulation, not real GPU execution. Host integration, prevalidation, memory bounds and complete status checking are mandatory before native use.
+- v13: composition of the earlier v8 CPU ParILUT reference with adaptive ISAI. Four synthetic linear solves passed. Native factorization registration, GPU pattern creation and integration remain open.
+- v14: CPU reference for projected right-preconditioned GMRES with a supplied recycling basis. Recompute A*U and QR after matrix changes. Reject rank-deficient or failed augmented trials and retry without recycling. Not a complete GPU FGCRO-DR solver; no speedup claimed.
+- v15: row-major block sparse multiplication kernel, C emulation, generalized Ritz projection for frequency and positive buckling eigenvalues. Tests use full small subspaces, not a complete LOBPCG or shift-invert eigensolver.
+
+The local suite executed 1,136 checks, 12 recorded linear solutions (all physical relative residuals <= 1e-8, max 8.482416130220999e-10), two additional rank-deficient recycle fallback solves, and six small full-subspace eigenvalue comparisons with relative pencil residual below 1e-12. The C emulation was compiled with GCC, UBSan, warnings-as-errors and contraction disabled. The two OpenCL kernels passed Clang syntax checking under OpenCL C 1.2, 2.0 and 3.0. No native LIS compilation, real GPU certification or end-to-end performance claim is made here.
+
+## Reproduce
+
+Python 3 with NumPy 2.3.5 and SciPy 1.17.0, GCC, Clang. Use a disposable Linux environment:
+```sh
+cd tools/opencl_experimental_v9_v15
+for v in CL1.2 CL2.0 CL3.0; do clang -x cl -cl-std=$v -fsyntax-only experimental.cl || exit 1; done
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python test_research.py --out reproduced.json
+```
+
+The optional v13 composition uses the previously distributed v8 package:
+```sh
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python test_research.py --v8 /path/to/lis-safe-v8 --out reproduced-all.json
+```
+Original v8 ZIP SHA256: 72f110d33cd88fc0f142ad390b8a0f0abbf556784f7c6f809bb9b3b981213402.
+The recorded results.json includes this optional composition. The no-v8 run does not include those four checks/solves. Do not equate synthetic correctness with qualified OpenCL acceleration.
+
+## Next qualification gate
+
+First qualify the existing v8 experimental patch on the physical machine. Integrate and certify the newer stages incrementally, starting with bounded adaptive/frozen ISAI. Do not enable any new path by default or claim a performance benefit until a same-input, full-solver comparison passes independent residual certification. This environment has no OpenCL platform and cannot resolve github.com via Git; the GitHub connector can save and verify commits but cannot execute the physical GPU benchmarks.
