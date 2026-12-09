@@ -331,3 +331,32 @@ lis_psolve_mfamg_ilutp(LIS_SOLVER solver,LIS_VECTOR b,LIS_VECTOR x)
     if(err) return err;
     return lis_vector_axpy((LIS_SCALAR)1.0,state->correction,x);
 }
+
+/* Private synchronous export for the opt-in resident FGMRES composite.
+ * The children are borrowed only during setup; no new public API or ABI. */
+#if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI) && \
+    !defined(_COMPLEX) && !defined(USE_COMPLEX) && \
+    !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
+int lis_opencl_mfamg_ilutp_children(LIS_SOLVER solver,LIS_SOLVER *amg,LIS_SOLVER *ilu)
+{
+    struct LIS_MFAMG_ILUTP_STATE *state;
+    LIS_UNSIGNED_INT sg,vg;
+    if(!amg || !ilu) return 0;
+    *amg=NULL; *ilu=NULL;
+    if(!solver || !solver->precon ||
+       solver->precon->precon_type!=LIS_PRECON_TYPE_MFAMG_ILUTP ||
+       !solver->precon->user_data) return 0;
+    state=(struct LIS_MFAMG_ILUTP_STATE *)solver->precon->user_data;
+    if(!state->matrix || solver->A!=state->matrix ||
+       !state->mfamg || !state->ilutp ||
+       state->mfamg->A!=state->matrix || state->ilutp->A!=state->matrix ||
+       !state->mfamg->precon || !state->ilutp->precon ||
+       state->mfamg->precon->precon_type!=LIS_PRECON_TYPE_MFAMG ||
+       state->ilutp->precon->precon_type!=LIS_PRECON_TYPE_ILUT ||
+       state->ilutp->ilut_ras_overlap>=0 || state->ilutp->ilut_schur ||
+       lis_matrix_get_generation(state->matrix,&sg,&vg)!=LIS_SUCCESS ||
+       sg!=state->structure_generation || vg!=state->value_generation) return 0;
+    *amg=state->mfamg; *ilu=state->ilutp;
+    return 1;
+}
+#endif

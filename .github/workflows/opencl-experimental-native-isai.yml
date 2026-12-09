@@ -1386,6 +1386,40 @@ jobs:
           test "$rc" = 2
           grep -F 'ILUTP benchmark profile requires LIS_OPENCL=0' ilutp-isai-bad.log
           echo 'PASS: standalone transformed native ILUTP factors with explicit resident ISAI and independent certificate'
+      - name: Opt-in resident MFAMG and pivoted-factor ISAI residual composition
+        run: |
+          python3 - <<'PY'
+          n=144
+          with open('/tmp/mfamg-composite-A.mtx','w') as f:
+              f.write(f'%%MatrixMarket matrix coordinate real general\n{n} {n} {3*n-2}\n')
+              for i in range(1,n+1):
+                  if i>1: f.write(f'{i} {i-1} -1\n')
+                  f.write(f'{i} {i} 4\n')
+                  if i<n: f.write(f'{i} {i+1} -1\n')
+          PY
+          export OMP_NUM_THREADS=1 LIS_OPENCL=1 LIS_OPENCL_GMRES=1 LIS_OPENCL_PRECISION=fp64 LIS_OPENCL_ADAPTIVE=0 LIS_OPENCL_COMMAND_BUFFER=0 LIS_OPENCL_RECYCLE=0
+          export LIS_OPENCL_MFAMG_COMPOSITE_ISAI=1 LIS_OPENCL_MFAMG_COARSE=gpu LIS_OPENCL_ILU_NATIVE_ISAI=1 LIS_OPENCL_ILU_NATIVE_ISAI_L_CAP=4 LIS_OPENCL_ILU_NATIVE_ISAI_U_CAP=6 LIS_OPENCL_ILU_NATIVE_ISAI_TARGET_PCT=20
+          export LIS_OPENCL_BENCH_ILUTP_PROFILE=1 LIS_OPENCL_BENCH_MFAMG_BASIS=constant LIS_OPENCL_BENCH_MFAMG_SMOOTH_STEPS=1 LIS_OPENCL_BENCH_MAXITER=200 LIS_OPENCL_GMRES_TRACE=1
+          for budget in 200 1; do
+            LIS_OPENCL_TRIAL_MAXITER="$budget" /tmp/block-local-bench /tmp/mfamg-composite-A.mtx known fgmres mfamg_ilutp 1e-10 > "mfamg-isai-$budget.csv" 2> "mfamg-isai-$budget.log" || { cat "mfamg-isai-$budget.log" "mfamg-isai-$budget.csv"; exit 1; }
+            cat "mfamg-isai-$budget.log" "mfamg-isai-$budget.csv"
+          done
+          python3 - <<'PY'
+          import csv,re
+          from pathlib import Path
+          for budget in (200,1):
+              s=Path(f'mfamg-isai-{budget}.log').read_text()
+              assert re.search(r'native MFAMG\+ISAI selected levels=([2-9]|[12][0-9]|3[012]) smooth_steps=1',s),s
+              m=re.search(r'native MFAMG\+ISAI applications=(\d+) accepted=(\d+)',s)
+              assert m and int(m[1])>0 and int(m[2])==(budget==200),s
+              assert ('resident FGMRES certified' in s)==(budget==200),s
+              assert ('trial rejected; retrying on CPU' in s)==(budget==1),s
+              lines=Path(f'mfamg-isai-{budget}.csv').read_text().splitlines()
+              start=next(i for i,line in enumerate(lines) if line.startswith('requested,solver,precon,'))
+              rows=list(csv.DictReader(lines[start:]))
+              assert len(rows)==1 and rows[0]['precon']=='mfamg_ilutp' and rows[0]['status']=='0' and float(rows[0]['independent_relative_residual'])<=1e-10,rows
+          PY
+          echo 'PASS: multilevel resident MFAMG+ISAI, independent certificate and rejected-trial CPU fallback'
       - name: Controlled ISAI cache reuse benchmark (software OpenCL)
         run: |
           cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/bench_opencl_native.c src/.libs/liblis.a -ldl -lm -o /tmp/isai-benchmark

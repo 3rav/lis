@@ -223,6 +223,7 @@ void lis_opencl_solve_end(void *token)
 
 #ifndef USE_MPI /* Fully resident Krylov is serial only. */
 extern int lis_opencl_mfamg_export(LIS_SOLVER,lis_opencl_mfamg_view *);
+extern int lis_opencl_mfamg_ilutp_children(LIS_SOLVER,LIS_SOLVER *,LIS_SOLVER *);
 extern int lis_opencl_half_ilu_export(LIS_PRECON,uint16_t ***,uint16_t ***,
                                       const int16_t **,const int16_t **);
 static int lis_opencl_krylov_requested(int method)
@@ -972,6 +973,8 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     const double *diagonal = NULL;
     const char *name = method == 0 ? "CG" : method == 1 ? "BiCGSTAB" :
         method == 2 ? "GMRES" : "FGMRES";
+    LIS_SOLVER amg_solver=solver,ilu_solver=solver;
+    int composite=0;
     int iter, precon, accepted, ilu, amg, budget,tns_degree=-1,fsai_cap=0,parilut_fill=0,auto_fsai=0,auto_multi=0,block_size=0,block_local=0,block_lu=0,block_ilu0=0;
     const char *parilut=getenv("LIS_OPENCL_PARILUT_FILL");
     const char *auto_precon=getenv("LIS_OPENCL_PRECON_AUTO");
@@ -1001,6 +1004,23 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     precon = solver->options[LIS_OPTIONS_PRECON];
     ilu = precon == LIS_PRECON_TYPE_ILU || precon == LIS_PRECON_TYPE_ILUT;
     amg = precon == LIS_PRECON_TYPE_MFAMG;
+    if(precon==LIS_PRECON_TYPE_MFAMG_ILUTP) {
+        const char *opt=getenv("LIS_OPENCL_MFAMG_COMPOSITE_ISAI");
+        const char *isai=getenv("LIS_OPENCL_ILU_NATIVE_ISAI");
+        const char *adaptive=getenv("LIS_OPENCL_ADAPTIVE");
+        const char *cmd=getenv("LIS_OPENCL_COMMAND_BUFFER");
+        const char *recycle=getenv("LIS_OPENCL_RECYCLE");
+        const char *storage=getenv("LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE");
+        if(!opt || strcmp(opt,"1") || method!=3 ||
+           !isai || strcmp(isai,"1") || !adaptive || strcmp(adaptive,"0") ||
+           (cmd && strcmp(cmd,"0")) || (recycle && strcmp(recycle,"0")) ||
+           (storage && strcmp(storage,"fp64")) ||
+           lis_opencl_current_scope->precision!=0 || lis_opencl_performance_auto() ||
+           A->is_scaled || getenv("LIS_OPENCL_DEVICES") ||
+           auto_precon || parilut || fsai || tns ||
+           !lis_opencl_mfamg_ilutp_children(solver,&amg_solver,&ilu_solver)) return 0;
+        composite=ilu=amg=1;
+    }
     if (precon != solver->precon->precon_type ||
         (precon != LIS_PRECON_TYPE_NONE && precon != LIS_PRECON_TYPE_JACOBI && !ilu && !amg) ||
         (precon != LIS_PRECON_TYPE_NONE && solver->options[LIS_OPTIONS_ADDS]) ||
@@ -1033,7 +1053,7 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     {
         const char *isai=getenv("LIS_OPENCL_ILU_NATIVE_ISAI");
         if(isai && strcmp(isai,"0") &&
-           (strcmp(isai,"1") || method!=3 || precon!=LIS_PRECON_TYPE_ILUT ||
+           (strcmp(isai,"1") || method!=3 || (precon!=LIS_PRECON_TYPE_ILUT && !composite) ||
             lis_opencl_current_scope->precision!=0 || lis_opencl_policy_on("LIS_OPENCL_ADAPTIVE",1))) {
             if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: native ISAI unsupported configuration; using CPU\n");
             return 0;
@@ -1129,7 +1149,7 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
         if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: resident %s certified in %d iterations (%s)\n",name,iter,mode==1?"FP32":"mixed");
         return 1;
     }
-    state->cache_allowed=1;
+    state->cache_allowed=!composite;
     if(!ilu && !amg && !getenv("LIS_OPENCL_DEVICES") && lis_opencl_policy_on("LIS_OPENCL_ADAPTIVE",1) &&
        !lis_opencl_fp64_proxy(state,A,r->value,diagonal)){
         lis_opencl_state_destroy(state);state->disabled=1;return 0;
@@ -1147,7 +1167,7 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
         diagonal=NULL;
     }
     if (ilu) {
-        LIS_PRECON pc=solver->precon;
+        LIS_PRECON pc=ilu_solver->precon;
         uint16_t **hl=NULL,**hu=NULL;
         const int16_t *sl=NULL,*su=NULL;
         int fp32=!!(pc->ilutp_fp32_l || pc->ilutp_fp32_u);
@@ -1161,7 +1181,8 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
             pc->ilut_ras ||
             (fp32 && (!pc->ilutp_fp32_l || !pc->ilutp_fp32_u || !pc->ilut_perm || pc->half)) ||
             (pc->half && pc->ilutp_colperm && pc->ilutp_symbolic_factor) ||
-            pc->ilut_apply_active || solver->ilut_schur ||
+            pc->ilut_apply_active || ilu_solver->ilut_schur ||
+            (composite && (pc->half || fp32 || pc->ilutp_symbolic_factor)) ||
             (pc->ilutp_symbolic_factor && !pc->ilutp_symbolic_valid))
             return 0;
         if((tns_degree>=0 || parilut_fill || auto_precon) && (pc->half || fp32 || pc->ilut_perm || pc->ilutp_colperm ||
@@ -1178,7 +1199,7 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
             pc->ilutp_fp32_l,pc->ilutp_fp32_u,hl,hu,sl,su);
         if(accepted && tns_degree>=0)accepted=lis_opencl_tns_prepare(state,tns_degree);
         if(accepted && auto_precon && !auto_multi)accepted=lis_opencl_precon_auto_cached(state,solver,r->value,budget,auto_precon);
-        if(accepted && !auto_multi && lis_opencl_ilu_cpu_preferred(state,A,pc,r->value)!=0) accepted=0;
+        if(accepted && !composite && !auto_multi && lis_opencl_ilu_cpu_preferred(state,A,pc,r->value)!=0) accepted=0;
         lis_opencl_profile_stop(&state->profile,LIS_CL_PROF_PRECON,profile_started);
         if (!accepted) {
             lis_opencl_state_destroy(state);
@@ -1188,10 +1209,22 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     }
     if (amg) {
         lis_opencl_mfamg_view view;
-        if (!lis_opencl_mfamg_export(solver,&view)) return 0;
+        if (!lis_opencl_mfamg_export(amg_solver,&view) || (composite && view.star_core)) {
+            if(composite) {lis_opencl_state_destroy(state);state->disabled=1;}
+            return 0;
+        }
         lis_opencl_profile_begin(&state->profile);
         profile_started=lis_opencl_profile_now(&state->profile);
         accepted=lis_opencl_amg_setup(state,&view);
+        if(accepted && composite) {
+            /* No host coarse solve, and no silently substituted factors. */
+            accepted=state->ilu.isai_enabled &&
+                (state->amg.sparse_passes || state->amg.coarse_kernel);
+            if(accepted) {
+                state->composite_isai=1;
+                if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: native MFAMG+ISAI selected levels=%d smooth_steps=%d\n",state->amg.nlevels,state->amg.smooth_steps);
+            }
+        }
         lis_opencl_profile_stop(&state->profile,LIS_CL_PROF_PRECON,profile_started);
         if (!accepted) {
             lis_opencl_state_destroy(state);

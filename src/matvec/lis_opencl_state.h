@@ -271,6 +271,7 @@ typedef struct {
     } fsai;
     lis_opencl_block_ilu0_device block_ilu0;
     lis_opencl_amg amg;
+    int composite_isai;
     cl_device_id device;
     cl_context context;
     cl_command_queue queue;

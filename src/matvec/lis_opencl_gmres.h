@@ -647,6 +647,8 @@ static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int 
 {
     enum { LIMIT=LIS_OPENCL_GMRES_LIMIT };
     cl_mem v[LIMIT+1]={0}, z[LIMIT]={0}, dx=NULL, db=NULL, d=NULL;
+    cl_mem composite_rhs=NULL,composite_z=NULL;
+    size_t composite_applies=0;
     cl_mem rc[LIMIT]={0},rzu[LIMIT]={0},newc[LIMIT]={0},newzu[LIMIT]={0};
     cl_mem domain[LIMIT]={0},inverse_d=NULL,rw[LIMIT]={0},neww[LIMIT]={0};
     const lis_opencl_recycle_operator *op=snapshot && snapshot->op.multiply?&snapshot->op:NULL;
@@ -694,6 +696,8 @@ static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int 
         (size_t)nnz > (size_t)-1 / sizeof(cl_double)) return 0;
     /* Internal backstop: an ISAI snapshot is legal only for the flexible
      * physical basis, never the fixed domain relation or a custom operator. */
+    if(s->composite_isai && (!s->amg.ready || !s->ilu.ready || !s->ilu.isai_enabled ||
+       snapshot || op || recycle_count || recycle_target || diagonal))return 0;
     if(s->block_ilu0.kernel && (snapshot || op || recycle_count || recycle_target))return 0;
     if(s->ilu.isai_enabled && snapshot && (!flexible || op))return 0;
     if((s->ilu.tns_enabled || s->fsai.ready) && (snapshot || op || recycle_count || recycle_target) &&
@@ -776,6 +780,12 @@ static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int 
             if (err!=CL_SUCCESS || !z[i]) goto done;
         }
     }
+    if(s->composite_isai) {
+        composite_rhs=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
+        if(err!=CL_SUCCESS || !composite_rhs) goto done;
+        composite_z=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
+        if(err!=CL_SUCCESS || !composite_z) goto done;
+    }
     /* A custom operator must actually execute even when the initial
      * guess is already accurate; do not certify an unused device list. */
     if(op) {
@@ -816,8 +826,17 @@ static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int 
         for (j=0;j<m && iter<maxiter;++j) {
             double *col=h+(size_t)j*ld;
             if(lis_opencl_trial_expired(deadline)) goto done;
-            if (!lis_opencl_apply_diag(s,n,d,v[j],z[j]) ||
-                !lis_opencl_recycle_multiply(s,op,n,z[j],v[j+1])) goto done;
+            if(s->composite_isai) {
+                /* z1=M(r); r1=r-A*z1; z=z1+ISAI(r1).
+                 * All vectors are disjoint, resident and in physical order. */
+                if(!lis_opencl_amg_apply(s,n,v[j],z[j]) ||
+                   !lis_opencl_spmv_device(s,n,z[j],composite_rhs) ||
+                   !lis_opencl_vec_xpay(s,n,-1.0,v[j],composite_rhs) ||
+                   !lis_opencl_ilu_apply(s,n,composite_rhs,composite_z) ||
+                   !lis_opencl_vec_axpy(s,n,1.0,composite_z,z[j])) goto done;
+                ++composite_applies;
+            } else if(!lis_opencl_apply_diag(s,n,d,v[j],z[j])) goto done;
+            if(!lis_opencl_recycle_multiply(s,op,n,z[j],v[j+1])) goto done;
             if(recycle_count && !lis_opencl_recycle_arnoldi(s,n,recycle_count,rc,v[j+1],
                 bc+(size_t)j*bld)) goto done;
             if(cgs2 && j>=3 && !lis_opencl_cgs2(s,n,j+1,v,v[j+1],col,&norm)) {
@@ -986,12 +1005,16 @@ certify:
     if((fused || fused_calls) && lis_opencl_verbose())
         fprintf(stderr,"LIS OpenCL: GMRES/FGMRES fused AXPY/NRM2 reads=%zu\n",fused_calls);
 done:
+    if(s->composite_isai && lis_opencl_verbose())
+        fprintf(stderr,"LIS OpenCL: native MFAMG+ISAI applications=%zu accepted=%d\n",composite_applies,ok);
     if(trace) fprintf(stderr,"LIS OpenCL: GMRES trace phase=exit iter=%d budget=%d accepted=%d\n",iter,maxiter,ok);
     lis_opencl_profile_switch(&s->profile,&profile_phase,&profile_start,LIS_CL_PROF_TRIAL_CLEANUP);
     if (s->queue) s->cl.clFinish(s->queue);
     if (dx) s->cl.clReleaseMemObject(dx);
     if (db) s->cl.clReleaseMemObject(db);
     if (d) s->cl.clReleaseMemObject(d);
+    if(composite_rhs) s->cl.clReleaseMemObject(composite_rhs);
+    if(composite_z) s->cl.clReleaseMemObject(composite_z);
     if(inverse_d) s->cl.clReleaseMemObject(inverse_d);
     for (i=0;i<=LIMIT;++i) if (v[i]) s->cl.clReleaseMemObject(v[i]);
     for (i=0;i<LIMIT;++i) if (z[i]) s->cl.clReleaseMemObject(z[i]);
