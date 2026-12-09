@@ -775,6 +775,119 @@ static inline void lis_native_isai_cache_key(lis_opencl_state *s,const int polic
     c->bytes=bytes;
 }
 
+/* v26 fixed-pattern numeric primitive, not a production ILU dispatcher.
+ * A and the combined LU share sorted canonical CSR with one diagonal per
+ * row. Caller supplies a row-normalized A. On success out receives the
+ * combined factor only after independent host projected defect validation.
+ * This intentionally does not implement a competing ParILUT fill policy. */
+static inline int lis_opencl_parilu0_numeric(lis_opencl_state *s,int n,int nnz,
+    const int *p,const int *j,const double *a,int sweeps,double pivot,double tol,
+    double *out,uint64_t *charged,double *defect)
+{
+    enum { ROW_CAP=128 };
+    int i,q,k,z,sw,maxrow=0,ok=0,*diag=NULL,*status=NULL;
+    double *candidate=NULL;
+    uint64_t bound;
+    size_t global;
+    cl_mem b[7]={NULL,NULL,NULL,NULL,NULL,NULL,NULL},old=NULL,next=NULL,tmp;
+    cl_kernel kernel=NULL;cl_int err;
+    if(!charged || !defect)return 0;
+    *charged=0;*defect=HUGE_VAL;
+    if(!s || s->disabled || n<=0 || n>8192 || nnz<n || nnz>1000000 ||
+       !p || !j || !a || !out || out==a || sweeps<1 || sweeps>32 ||
+       !isfinite(pivot) || pivot<=0. || pivot>=1. ||
+       !isfinite(tol) || tol<0. || tol>1. || p[0]!=0 || p[n]!=nnz)return 0;
+    for(i=0;i<n;++i) {
+        if(p[i]<0 || p[i+1]<=p[i] || p[i+1]>nnz || p[i+1]-p[i]>ROW_CAP)return 0;
+        if(p[i+1]-p[i]>maxrow)maxrow=p[i+1]-p[i];
+    }
+    /* Up to 8 binary-search comparisons for <=128 columns, plus
+     * arithmetic and status checks. Include final host verification. */
+    bound=(uint64_t)(sweeps+1)*nnz*((uint64_t)maxrow*12+4)+2*(uint64_t)nnz;
+    if(bound>LIS_NATIVE_ISAI_WORK)return 0;
+    *charged=bound;
+    diag=malloc((size_t)n*sizeof(int));status=malloc((size_t)n*sizeof(int));
+    candidate=malloc((size_t)nnz*sizeof(double));
+    if(!diag || !status || !candidate)goto done;
+    for(i=0;i<n;++i) {
+        diag[i]=-1;status[i]=-1;
+        for(q=p[i];q<p[i+1];++q) {
+            k=j[q];
+            if(k<0 || k>=n || (q>p[i] && k<=j[q-1]) || !isfinite(a[q]) || fabs(a[q])>1.)goto done;
+            if(k==i)diag[i]=q;
+        }
+        if(diag[i]<0 || fabs(a[diag[i]])<pivot)goto done;
+    }
+    for(i=0;i<n;++i)for(q=p[i];q<p[i+1];++q) {
+        candidate[q]=j[q]<i?a[q]/a[diag[j[q]]]:a[q];
+        if(!isfinite(candidate[q]))goto done;
+    }
+    if(!lis_opencl_state_init(s))goto done;
+    kernel=lis_opencl_optional_kernel(s,"lis_parilu0_sweep",&err);
+    if(!kernel || err!=CL_SUCCESS)goto done;
+    b[0]=lis_opencl_const_buffer(s,((size_t)n+1)*sizeof(int),p);
+    b[1]=lis_opencl_const_buffer(s,(size_t)nnz*sizeof(int),j);
+    b[2]=lis_opencl_const_buffer(s,(size_t)n*sizeof(int),diag);
+    b[3]=lis_opencl_const_buffer(s,(size_t)nnz*sizeof(double),a);
+    b[4]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,(size_t)nnz*sizeof(double),candidate,&err);
+    if(!b[4] || err!=CL_SUCCESS)goto done;
+    b[5]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,(size_t)nnz*sizeof(double),NULL,&err);
+    if(!b[5] || err!=CL_SUCCESS)goto done;
+    b[6]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,(size_t)n*sizeof(int),NULL,&err);
+    if(!b[6] || err!=CL_SUCCESS)goto done;
+    for(i=0;i<7;++i)if(!b[i])goto done;
+    if(s->cl.clSetKernelArg(kernel,0,sizeof(cl_int),&n)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(kernel,1,sizeof(cl_double),&pivot)!=CL_SUCCESS)goto done;
+    for(i=0;i<4;++i)if(s->cl.clSetKernelArg(kernel,(cl_uint)i+2,sizeof(cl_mem),&b[i])!=CL_SUCCESS)goto done;
+    if(s->cl.clSetKernelArg(kernel,8,sizeof(cl_mem),&b[6])!=CL_SUCCESS)goto done;
+    old=b[4];next=b[5];global=(size_t)n;
+    for(sw=0;sw<sweeps;++sw) {
+        for(i=0;i<n;++i)status[i]=-1;
+        if(s->cl.clEnqueueWriteBuffer(s->queue,b[6],CL_TRUE,0,(size_t)n*sizeof(int),status,0,NULL,NULL)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(kernel,6,sizeof(cl_mem),&old)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(kernel,7,sizeof(cl_mem),&next)!=CL_SUCCESS ||
+           s->cl.clEnqueueNDRangeKernel(s->queue,kernel,1,NULL,&global,NULL,0,NULL,NULL)!=CL_SUCCESS ||
+           s->cl.clEnqueueReadBuffer(s->queue,b[6],CL_TRUE,0,(size_t)n*sizeof(int),status,0,NULL,NULL)!=CL_SUCCESS)goto done;
+        for(i=0;i<n;++i)if(status[i]!=0)goto done;
+        tmp=old;old=next;next=tmp;
+    }
+    if(s->cl.clEnqueueReadBuffer(s->queue,old,CL_TRUE,0,(size_t)nnz*sizeof(double),candidate,0,NULL,NULL)!=CL_SUCCESS)goto done;
+    {
+        double worst=0.;
+        /* Independent host product on the original frozen pattern,
+         * no use of the kernel's residual or status as convergence proof. */
+        for(q=0;q<nnz;++q)if(!isfinite(candidate[q]))goto done;
+        for(i=0;i<n;++i) {
+            if(fabs(candidate[diag[i]])<pivot)goto done;
+            for(q=p[i];q<p[i+1];++q) {
+                int col=j[q],stop=col<i?col:i;
+                double sum=col<i?candidate[q]*candidate[diag[col]]:candidate[q];
+                for(z=p[i];z<p[i+1] && j[z]<stop;++z) {
+                    k=j[z];
+                    /* Independent restricted product with a bounded binary search. */
+                    {
+                        int lo=diag[k],hi=p[k+1];
+                        while(lo<hi){int m=lo+(hi-lo)/2;if(j[m]<col)lo=m+1;else hi=m;}
+                        if(lo<p[k+1] && j[lo]==col)sum+=candidate[z]*candidate[lo];
+                    }
+                }
+                if(!isfinite(sum))goto done;
+                if(fabs(a[q]-sum)>worst)worst=fabs(a[q]-sum);
+            }
+        }
+        *defect=worst;
+        if(worst>tol)goto done;
+    }
+    if(s->cl.clFinish(s->queue)!=CL_SUCCESS){s->disabled=1;goto done;}
+    memcpy(out,candidate,(size_t)nnz*sizeof(double));ok=1;
+done:
+    if(!ok && s->queue && s->cl.clFinish(s->queue)!=CL_SUCCESS)s->disabled=1;
+    for(i=0;i<7;++i)if(b[i])s->cl.clReleaseMemObject(b[i]);
+    if(kernel)s->cl.clReleaseKernel(kernel);
+    free(diag);free(status);free(candidate);
+    return ok;
+}
+
 static inline int lis_native_isai_prepare(lis_opencl_state *s,int n,
     const int *lc,int *const *li,double *const *lv,
     const int *uc,int *const *ui,double *const *uv,const double *di)

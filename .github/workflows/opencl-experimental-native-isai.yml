@@ -318,6 +318,12 @@ jobs:
           grep -q '^BLOCK_PENCIL kind=buckling positive=4 .* PASS' pencil.log
           LIS_OPENCL_BLOCK_SPMM=0 /tmp/native-isai --pencil > pencil-cpu.log 2>&1 || { cat pencil-cpu.log; exit 1; }
           ! grep -q 'block SpMM completed' pencil-cpu.log
+      - name: Bounded native frozen-pattern ParILU numeric primitive
+        run: |
+          /tmp/isai-refresh-device --parilu0-only > parilu0.log 2>&1 || { cat parilu0.log; exit 1; }
+          cat parilu0.log
+          grep -q '^PARILU0 dense factor coefficients=36 .* PASS' parilu0.log
+          grep -q '^PARILU0 invalid pattern, pivot and insufficient sweep rejection PASS' parilu0.log
       - name: Archive logs
         if: always()
         uses: actions/upload-artifact@v4

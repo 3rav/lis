@@ -2576,6 +2576,43 @@ done:
     if(idx)s->cl.clReleaseMemObject(idx);
     return ok;
 }
+static int test_parilu0_numeric(lis_opencl_state *s)
+{
+    enum { N=6,NNZ=N*N };
+    int p[N+1],j[NNZ],i,k,t;
+    double a[NNZ],out[NNZ],lu[NNZ],defect;
+    uint64_t work;
+    for(i=0;i<N;++i){
+        p[i]=i*N;
+        for(k=0;k<N;++k){
+            j[i*N+k]=k;
+            a[i*N+k]=i==k?1.:.04*sin((i+1.)*(k+2.));
+            out[i*N+k]=123.;
+        }
+    }
+    p[N]=NNZ;
+    if(lis_opencl_parilu0_numeric(s,N,NNZ,p,j,a,1,1e-10,0.,out,&work,&defect))return 0;
+    for(i=0;i<NNZ;++i)if(out[i]!=123.)return 0;
+    if(!lis_opencl_parilu0_numeric(s,N,NNZ,p,j,a,32,1e-10,1e-12,out,&work,&defect) ||
+       work>LIS_NATIVE_ISAI_WORK || !isfinite(defect) || defect>1e-12)return 0;
+    /* Independent serial Doolittle factorization on the full pattern. */
+    memcpy(lu,a,sizeof(a));
+    for(k=0;k<N;++k)for(i=k+1;i<N;++i){
+        lu[i*N+k]/=lu[k*N+k];
+        for(t=k+1;t<N;++t)lu[i*N+t]-=lu[i*N+k]*lu[k*N+t];
+    }
+    if(!matches(out,lu,NNZ))return 0;
+    printf("PARILU0 dense factor coefficients=%d defect=%.17g charged=%llu PASS\n",
+        NNZ,defect,(unsigned long long)work);
+    for(i=0;i<NNZ;++i)out[i]=123.;
+    j[1]=j[0];
+    if(lis_opencl_parilu0_numeric(s,N,NNZ,p,j,a,32,1e-10,1e-12,out,&work,&defect))return 0;
+    j[1]=1;a[0]=0.;
+    if(lis_opencl_parilu0_numeric(s,N,NNZ,p,j,a,32,1e-10,1e-12,out,&work,&defect))return 0;
+    for(i=0;i<NNZ;++i)if(out[i]!=123.)return 0;
+    puts("PARILU0 invalid pattern, pivot and insufficient sweep rejection PASS");
+    return 1;
+}
 int main(int argc, char **argv)
 {
     int ptr[] = {0, 2, 2, 4, 5};
@@ -2778,6 +2815,9 @@ int main(int argc, char **argv)
     CHECK(lis_opencl_csr_spmv_cached(&s, 4, 5, ptr, idx, val, x, y));
     CHECK(s.api_version == selected.api_version);
     CHECK(s.c_version == selected.c_version);
+    if(argc==2 && !strcmp(argv[1],"--parilu0-only")) {
+        CHECK(test_parilu0_numeric(&s));rc=0;goto done;
+    }
     if(argc==2 && !strcmp(argv[1],"--isai-refresh-only")) {
         CHECK(test_isai_device_refresh(&s));
         puts("PASS: device ISAI refresh coefficients and defect rejection");
