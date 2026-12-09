@@ -273,6 +273,11 @@ export LIS_OPENCL_VERBOSE=1 OMP_NUM_THREADS=1
 ./test/test_opencl_cg --require-session
 ```
 
+The hardware qualification runner also supports
+`python3 tools/qualify_opencl.py --require-session --device 0 --out qualification-session`.
+It checks the five resident certifications, the strict test marker, the
+cache counters, and real-GPU device diagnostics.
+
 The first invocation permits CPU fallback; the second requires five
 resident certified solves, two SELL builds, two numeric-only refreshes,
 seven CSR uploads and no SELL fallback. It also checks independent
