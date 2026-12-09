@@ -574,7 +574,8 @@ done:
 static int adaptive_quality_sequence(int cache_test,int require)
 {
     enum {N=768,SIDE=16};
-    int grid=cache_test==3 || cache_test==4,n=grid?N:256,weak=cache_test==5;
+    int grid=cache_test==3 || cache_test==4,n=grid?N:256,weak=cache_test==5 || cache_test==6;
+    int tiny=cache_test==6;
     char options[512];
     LIS_MATRIX A=NULL;LIS_VECTOR b=NULL,x=NULL;LIS_SOLVER solver=NULL;
     double want[N],rhs[N],res,norm,ax,started,solve_s,check_s,err,wn;int i,j,pass,rc=1;
@@ -593,9 +594,9 @@ static int adaptive_quality_sequence(int cache_test,int require)
                 lis_matrix_set_value(LIS_INS_VALUE,i,3*node+other,-.12,A))goto done;
             if(lis_matrix_set_value(LIS_INS_VALUE,i,i,4.7+.05*(node%7)+.03*dof,A))goto done;
         }else{
-            if(i>0 && lis_matrix_set_value(LIS_INS_VALUE,i,i-1,weak?-.0006:-.06,A))goto done;
+            if(i>0 && lis_matrix_set_value(LIS_INS_VALUE,i,i-1,tiny?-.0001:weak?-.0006:-.06,A))goto done;
             if(lis_matrix_set_value(LIS_INS_VALUE,i,i,4.+(i%7)*.125,A))goto done;
-            if(i+1<n && lis_matrix_set_value(LIS_INS_VALUE,i,i+1,weak?-.0004:-.04,A))goto done;
+            if(i+1<n && lis_matrix_set_value(LIS_INS_VALUE,i,i+1,tiny?-.00008:weak?-.0004:-.04,A))goto done;
         }
     }
     if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
@@ -756,6 +757,7 @@ int main(int argc,char **argv)
     if(argc>1 && !strcmp(argv[1],"--fsai")){fsai=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--auto-precon-grid-reject")){adaptive_quality=5;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--auto-precon-grid-cost")){adaptive_quality=4;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
+    if(argc>1 && !strcmp(argv[1],"--auto-precon-parilut-quality")){adaptive_quality=7;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--auto-precon-isai-quality")){adaptive_quality=6;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--auto-precon-revalidate")){adaptive_quality=3;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--auto-precon-cache")){adaptive_quality=2;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}

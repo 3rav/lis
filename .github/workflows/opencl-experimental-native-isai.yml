@@ -701,6 +701,35 @@ jobs:
           LIS_OPENCL_PRECON_AUTO=parilut LIS_OPENCL_PARILUT_FILL=2 /tmp/native-isai --auto-precon --cpu > adaptive-parilut-incompatible.log 2>&1 || { cat adaptive-parilut-incompatible.log; exit 1; }
           test "$(grep -c '^NATIVE_ISAI .*certification=0$' adaptive-parilut-incompatible.log)" = 8
           ! grep -q 'adaptive ParILUT selected=' adaptive-parilut-incompatible.log
+      - name: Quality-eligible adaptive ParILUT witness
+        run: |
+          LIS_OPENCL_PRECON_AUTO=parilut LIS_OPENCL_CONTEXT_CACHE=1 /tmp/native-isai --auto-precon-parilut-quality > adaptive-parilut-eligible.log 2>&1 || { cat adaptive-parilut-eligible.log; exit 1; }
+          cat adaptive-parilut-eligible.log
+          python3 - <<'PY'
+          import math,re
+          s=open('adaptive-parilut-eligible.log').read()
+          rows=re.findall(r'adaptive ParILUT selected=(parilut|exact) direct_s=(\S+) parilut_s=(\S+) setup_s=(\S+) exact_q0=(\S+) exact_q1=(\S+) parilut_q0=(\S+) parilut_q1=(\S+) expected=64',s)
+          assert len(rows)==3,rows
+          for choice,*values in rows:
+              d,a,setup,e0,e1,q0,q1=map(float,values)
+              assert all(math.isfinite(v) for v in (d,a,setup,e0,e1,q0,q1))
+              assert d>0 and a>0 and setup>=0
+              assert all(0<=q<=.9 and 0<=e and q<=1.1*e+.001 for e,q in [(e0,q0),(e1,q1)]),rows
+              ratio=(a+setup/64)/d
+              if abs(ratio-.9)>1e-6:assert (choice=='parilut')==(ratio<.9),rows
+          actual=re.findall(r'adaptive ParILUT certified selected=(parilut|exact) applications=([1-9]\d*)',s)
+          assert [a for a,b in actual]==[r[0] for r in rows]
+          iterations=re.findall(r'^ADAPTIVE_QUALITY rows=256 pass=\d+ iterations=(\d+) original_residual=\S+ PASS$',s,re.M)
+          assert len(iterations)==3 and iterations==[b for a,b in actual]
+          factors=re.findall(r'native ParILUT selected fill=1 rows=256 original=(\d+) nnz=(\d+) defect=(\S+) work=([1-9]\d*)',s)
+          assert len(factors)==3 and all(int(o)==766 and int(n)==256 and 0<=float(d)<=1e-7 for o,n,d,w in factors),factors
+          schedules=re.findall(r'ILU setup schedule n=256 levels_L=(\d+) levels_U=(\d+)',s)
+          assert len(schedules)==6 and all(int(a)>128 and int(b)>128 for a,b in schedules[::2]),schedules
+          assert all(a==b=='1' for a,b in schedules[1::2]),schedules
+          assert s.count('native ParILUT applications=')==sum(a=='parilut' for a,b in actual)
+          assert 'trial rejected' not in s
+          print('PASS: quality-eligible adaptive ParILUT measured choices='+','.join(a for a,b in actual))
+          PY
       - name: BF16 flexible recycling with packed refresh and storage invalidation
         env:
           LIS_OPENCL_RECYCLE: '1'
