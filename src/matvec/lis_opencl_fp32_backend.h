@@ -837,7 +837,12 @@ static inline int lis_opencl_spmv_device(lis_opencl_state *s,int n,cl_mem x,cl_m
                 ++s->sell_fallbacks;s->sell_tune_choice=0;s->sell_tune_valid=0;pending=0;
                 r=lis_fp32_scalar_spmv(s,n,x,y);
             }
-        }else if(s->sell_tune_choice==1)r=lis_fp32_group_spmv(s,n,x,y);
+        }else if(s->sell_tune_choice==1){
+            if(!lis_fp32_group_ready(s)){
+                s->sell_tune_valid=0;s->sell_tune_choice=0;pending=0;
+                r=lis_fp32_scalar_spmv(s,n,x,y);
+            }else r=lis_fp32_group_spmv(s,n,x,y);
+        }
         else r=lis_fp32_scalar_spmv(s,n,x,y);
         if(!r)s->sell_tune_valid=0;
         if(r && pending){
