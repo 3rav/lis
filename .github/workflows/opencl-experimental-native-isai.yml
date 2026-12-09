@@ -1,7 +1,7 @@
 name: Experimental native ISAI
 on:
   push:
-    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-adaptive-precon-runtime, feature/opencl-adaptive-fea-cost, feature/opencl-adaptive-local-benchmark, feature/opencl-adaptive-fsai, feature/opencl-adaptive-multi-full-solve, feature/opencl-precon-execution-key, feature/opencl-adaptive-multi-cache, feature/opencl-block-jacobi-3-6, feature/opencl-block-jacobi-local-spd, feature/opencl-block-lu-3-6, feature/opencl-block-lu-single-spmv]
+    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-adaptive-precon-runtime, feature/opencl-adaptive-fea-cost, feature/opencl-adaptive-local-benchmark, feature/opencl-adaptive-fsai, feature/opencl-adaptive-multi-full-solve, feature/opencl-precon-execution-key, feature/opencl-adaptive-multi-cache, feature/opencl-block-jacobi-3-6, feature/opencl-block-jacobi-local-spd, feature/opencl-block-lu-3-6, feature/opencl-block-lu-single-spmv, feature/opencl-block-ilu0-host]
     paths:
       - 'src/matvec/lis_opencl_*.h'
       - 'src/matvec/lis_matvec_csr.c'
@@ -42,6 +42,17 @@ jobs:
           make -C src -j2
           cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/test_opencl_cg.c src/.libs/liblis.a -ldl -lm -o /tmp/opencl-cg
           cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/test_opencl_native_isai.c src/.libs/liblis.a -ldl -lm -o /tmp/native-isai
+      - name: Sparse block ILU0 host factor and independent action
+        run: |
+          cc -std=c11 -O2 -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/block-ilu0-host
+          /tmp/block-ilu0-host --block-ilu0-host > block-ilu0-host.log 2>&1 || { cat block-ilu0-host.log; exit 1; }
+          cat block-ilu0-host.log
+          test "$(grep -c '^BLOCK_ILU0_HOST .* PASS$' block-ilu0-host.log)" = 4
+          grep -Fx 'PASS: sparse block ILU0 host exact-chain, dropped-fill, alias, work and numeric rejection' block-ilu0-host.log
+          cc -std=c11 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/block-ilu0-host-san
+          /tmp/block-ilu0-host-san --block-ilu0-host > block-ilu0-host-san.log 2>&1 || { cat block-ilu0-host-san.log; exit 1; }
+          cat block-ilu0-host-san.log
+          test "$(grep -c '^BLOCK_ILU0_HOST .* PASS$' block-ilu0-host-san.log)" = 4
       - name: Existing resident defaults regression
         run: |
           /tmp/opencl-cg --require-resident > baseline.log 2>&1 || { cat baseline.log; exit 1; }

@@ -2086,6 +2086,182 @@ static inline int lis_opencl_block_lu_inverse(int bs,const double b[6][6],
     return 1;
 }
 
+/* Bounded host reference for true block ILU(0), not block Jacobi.
+ * The pattern is the union of original scalar entries by node pair.
+ * Unit block L and block U share one immutable sparse pattern; U's
+ * diagonal inverse is computed with the checked local pivoted LU above.
+ * No runtime policy/device publication until separately qualified. */
+#define LIS_OPENCL_BLOCK_ILU0_COEFFS 1048576
+#define LIS_OPENCL_BLOCK_ILU0_WORK UINT64_C(200000000)
+typedef struct {
+    int n,bs,blocks,nnzb,swaps;
+    int *p,*j,*diag;
+    double *v,*inv;
+    uint64_t work,dropped;
+} lis_opencl_block_ilu0;
+
+static inline void lis_opencl_block_ilu0_free(lis_opencl_block_ilu0 *f)
+{
+    if(!f)return;
+    free(f->p);free(f->j);free(f->diag);free(f->v);free(f->inv);
+    memset(f,0,sizeof(*f));
+}
+
+static inline int lis_opencl_block_ilu0_cmp(const void *a,const void *b)
+{
+    int x=*(const int *)a,y=*(const int *)b;
+    return (x>y)-(x<y);
+}
+
+static inline int lis_opencl_block_ilu0_find(const lis_opencl_block_ilu0 *f,int row,int col)
+{
+    int lo=f->p[row],hi=f->p[row+1],end=hi;
+    while(lo<hi){
+        int mid=lo+(hi-lo)/2;
+        if(f->j[mid]<col)lo=mid+1;else hi=mid;
+    }
+    return lo<end && f->j[lo]==col?lo:-1;
+}
+
+static inline int lis_opencl_block_ilu0_charge(lis_opencl_block_ilu0 *f,uint64_t limit,uint64_t cost)
+{
+    if(f->work>limit || cost>limit-f->work)return 0;
+    f->work+=cost;return 1;
+}
+
+static inline int lis_opencl_block_ilu0_mul(int bs,const double *a,const double *b,double *c)
+{
+    int i,j,k;
+    for(i=0;i<bs;++i)for(j=0;j<bs;++j){
+        double x=0.;
+        for(k=0;k<bs;++k)x+=a[i*bs+k]*b[k*bs+j];
+        if(!isfinite(x))return 0;
+        c[i*bs+j]=x;
+    }
+    return 1;
+}
+
+static inline int lis_opencl_block_ilu0_build(lis_opencl_block_ilu0 *out,int n,int nnz,
+    const int *p,const int *j,const double *a,int bs,uint64_t limit)
+{
+    lis_opencl_block_ilu0 f={0};
+    int *mark=NULL,i,k,q,r,c,cap,area,ok=0;
+    double tmp[36],b[6][6],inv[6][6];
+    uint64_t cube;
+    if(!out || out->p || out->j || out->diag || out->v || out->inv ||
+       (bs!=3 && bs!=6) || n<=0 || n>8192 || n%bs || nnz<n || nnz>262144 ||
+       !p || !j || !a || p[0]!=0 || p[n]!=nnz ||
+       !limit || limit>LIS_OPENCL_BLOCK_ILU0_WORK)return 0;
+    for(i=0;i<n;++i){
+        if(p[i]<0 || p[i+1]<=p[i] || p[i+1]>nnz)return 0;
+        for(k=p[i];k<p[i+1];++k)
+            if(j[k]<0 || j[k]>=n || (k>p[i] && j[k]<=j[k-1]) || !isfinite(a[k]))return 0;
+    }
+    f.n=n;f.bs=bs;f.blocks=n/bs;area=bs*bs;cube=(uint64_t)area*bs;
+    cap=LIS_OPENCL_BLOCK_ILU0_COEFFS/area;
+    if(cap>nnz)cap=nnz;
+    f.p=malloc(((size_t)f.blocks+1)*sizeof(int));f.j=malloc((size_t)cap*sizeof(int));
+    f.diag=malloc((size_t)f.blocks*sizeof(int));mark=calloc((size_t)f.blocks,sizeof(int));
+    if(!f.p || !f.j || !f.diag || !mark)goto done;
+    f.p[0]=0;
+    /* Sparse block union: one marker per node, sorted columns per row. */
+    for(r=0;r<f.blocks;++r){
+        for(i=r*bs;i<(r+1)*bs;++i)for(k=p[i];k<p[i+1];++k){
+            c=j[k]/bs;
+            if(mark[c]!=r+1){
+                if(f.nnzb>=cap)goto done;
+                mark[c]=r+1;f.j[f.nnzb++]=c;
+            }
+        }
+        f.p[r+1]=f.nnzb;
+        qsort(f.j+f.p[r],(size_t)(f.p[r+1]-f.p[r]),sizeof(int),lis_opencl_block_ilu0_cmp);
+        f.diag[r]=lis_opencl_block_ilu0_find(&f,r,r);
+        if(f.diag[r]<0)goto done;
+    }
+    f.v=calloc((size_t)f.nnzb*area,sizeof(double));
+    f.inv=malloc((size_t)f.blocks*area*sizeof(double));
+    if(!f.v || !f.inv)goto done;
+    for(i=0;i<n;++i)for(k=p[i];k<p[i+1];++k){
+        q=lis_opencl_block_ilu0_find(&f,i/bs,j[k]/bs);
+        if(q<0)goto done;
+        f.v[(size_t)q*area+(i%bs)*bs+j[k]%bs]=a[k];
+    }
+    for(i=0;i<f.blocks;++i)mark[i]=-1;
+    /* Block Gaussian elimination in original node order. Drop fill
+     * only at missing node pairs; never allocate a dense global matrix. */
+    for(r=0;r<f.blocks;++r){
+        for(k=f.p[r];k<f.p[r+1];++k)mark[f.j[k]]=k;
+        for(k=f.p[r];k<f.diag[r];++k){
+            int col=f.j[k],u;
+            double *lower=f.v+(size_t)k*area;
+            if(!lis_opencl_block_ilu0_charge(&f,limit,cube) ||
+               !lis_opencl_block_ilu0_mul(bs,lower,f.inv+(size_t)col*area,tmp))goto done;
+            memcpy(lower,tmp,(size_t)area*sizeof(double));
+            for(u=f.diag[col]+1;u<f.p[col+1];++u){
+                q=mark[f.j[u]];
+                if(!lis_opencl_block_ilu0_charge(&f,limit,1))goto done;
+                if(q<0){++f.dropped;continue;}
+                if(!lis_opencl_block_ilu0_charge(&f,limit,cube) ||
+                   !lis_opencl_block_ilu0_mul(bs,lower,f.v+(size_t)u*area,tmp))goto done;
+                for(i=0;i<area;++i){
+                    double *x=f.v+(size_t)q*area+i;
+                    *x-=tmp[i];if(!isfinite(*x))goto done;
+                }
+            }
+        }
+        if(!lis_opencl_block_ilu0_charge(&f,limit,8*cube))goto done;
+        for(i=0;i<bs;++i)for(c=0;c<bs;++c)b[i][c]=f.v[(size_t)f.diag[r]*area+i*bs+c];
+        if(!lis_opencl_block_lu_inverse(bs,b,inv,&f.swaps))goto done;
+        for(i=0;i<bs;++i)for(c=0;c<bs;++c)f.inv[(size_t)r*area+i*bs+c]=inv[i][c];
+        for(k=f.p[r];k<f.p[r+1];++k)mark[f.j[k]]=-1;
+    }
+    *out=f;memset(&f,0,sizeof(f));ok=1;
+done:
+    free(mark);lis_opencl_block_ilu0_free(&f);return ok;
+}
+
+/* Private host reference action, transactional also for aliased r/z.
+ * The factor is builder-owned; no device transfer or CPU solver routing. */
+static inline int lis_opencl_block_ilu0_apply_host(const lis_opencl_block_ilu0 *f,
+    const double *r,double *z)
+{
+    double *w=NULL,t[6],v;
+    int b,bs,area,i,j,k,col,ok=0;
+    if(!f || !f->p || !f->j || !f->diag || !f->v || !f->inv || !r || !z ||
+       (f->bs!=3 && f->bs!=6) || f->n<=0 || f->n>8192 || f->n%f->bs ||
+       f->blocks!=f->n/f->bs)return 0;
+    bs=f->bs;area=bs*bs;
+    w=malloc((size_t)f->n*sizeof(double));if(!w)return 0;
+    for(i=0;i<f->n;++i){if(!isfinite(r[i]))goto done;w[i]=r[i];}
+    for(b=0;b<f->blocks;++b)for(k=f->p[b];k<f->diag[b];++k){
+        const double *m=f->v+(size_t)k*area;
+        col=f->j[k];
+        for(i=0;i<bs;++i){
+            v=w[b*bs+i];
+            for(j=0;j<bs;++j)v-=m[i*bs+j]*w[col*bs+j];
+            if(!isfinite(v))goto done;
+            w[b*bs+i]=v;
+        }
+    }
+    for(b=f->blocks-1;b>=0;--b){
+        for(i=0;i<bs;++i)t[i]=w[b*bs+i];
+        for(k=f->diag[b]+1;k<f->p[b+1];++k){
+            const double *m=f->v+(size_t)k*area;
+            col=f->j[k];
+            for(i=0;i<bs;++i)for(j=0;j<bs;++j)t[i]-=m[i*bs+j]*w[col*bs+j];
+        }
+        for(i=0;i<bs;++i){
+            v=0.;
+            for(j=0;j<bs;++j)v+=f->inv[(size_t)b*area+i*bs+j]*t[j];
+            if(!isfinite(v))goto done;
+            w[b*bs+i]=v;
+        }
+    }
+    memcpy(z,w,(size_t)f->n*sizeof(double));ok=1;
+done:
+    free(w);return ok;
+}
+
 /* Explicit inverse block Jacobi via partial-pivot LU, NOT block ILU.
  * Store only the inverse CSR. Disjoint vectors use one SpMV;
  * aliasing uses private workspace and a vector copy.
