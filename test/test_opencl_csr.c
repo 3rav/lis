@@ -3051,6 +3051,73 @@ done:
     lis_opencl_block_ilu0_free(&f);lis_opencl_block_ilu0_free(&rejected);return ok;
 }
 
+/* Independent host action compared with actual OpenCL levels on a
+ * diamond (width two) and a chain (width one), including alias. */
+static int test_block_ilu0_device(lis_opencl_state *s)
+{
+    enum {MAX=24};
+    int bs,shape,n,i,j,k,bi,bj,nz,p[MAX+1],idx[MAX*MAX],ok=0,alias;
+    int order[4],offset[5],levels,width;
+    double a[MAX*MAX],rhs[MAX],want[MAX],got[MAX],copy[MAX];
+    lis_opencl_block_ilu0 f={0};
+    lis_opencl_block_ilu0_device d={0};
+    cl_mem in=NULL,out=NULL;cl_int err;
+    for(bs=3;bs<=6;bs+=3)for(shape=0;shape<2;++shape){
+        n=4*bs;nz=0;
+        for(i=0;i<n;++i){
+            p[i]=nz;bi=i/bs;rhs[i]=sin(.32*(i+1))-.1;
+            for(j=0;j<n;++j){
+                double v;bj=j/bs;
+                if(bi==bj){
+                    v=i==j?3.+.15*(i%bs):.05*(1+i%bs)-.03*(j%bs);
+                    if(bi==0 && i==0 && j==0)v=.125;
+                    if(bi==0 && i==1 && j==0)v=2.;
+                    if(bi==0 && i==0 && j==1)v=1.;
+                }else if(shape?((bi==0 && (bj==1 || bj==2)) ||
+                   (bj==0 && (bi==1 || bi==2)) ||
+                   (bi==3 && (bj==1 || bj==2)) || (bj==3 && (bi==1 || bi==2))):
+                   abs(bi-bj)==1){
+                    v=(bi<bj?.04:-.025)*(1.+.1*(i%bs)+.03*(j%bs));
+                    if(i%bs==0 && j%bs==bs-1)v=0.;
+                }else continue;
+                if(v!=0.){idx[nz]=j;a[nz++]=v;}
+            }
+        }
+        p[n]=nz;
+        if(!lis_opencl_block_ilu0_build(&f,n,nz,p,idx,a,bs,LIS_OPENCL_BLOCK_ILU0_WORK) ||
+           !lis_opencl_block_ilu0_apply_host(&f,rhs,want) || f.swaps<1 ||
+           lis_opencl_block_ilu0_schedule(&f,0,1,order,offset,&levels,&width) ||
+           !lis_opencl_block_ilu0_device_setup(s,&f,&d))goto done;
+        if(d.levels[0]!=(shape?3:4) || d.levels[1]!=(shape?3:4) ||
+           d.width[0]!=(shape?2:1) || d.width[1]!=(shape?2:1))goto done;
+        in=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,(size_t)n*sizeof(double),NULL,&err);
+        if(!in || err!=CL_SUCCESS)goto done;
+        out=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,(size_t)n*sizeof(double),NULL,&err);
+        if(!out || err!=CL_SUCCESS)goto done;
+        if(lis_opencl_block_ilu0_device_apply(s,&d,n-1,in,out) || d.applies || d.launches)goto done;
+        for(alias=0;alias<2;++alias){
+            cl_mem dst=alias?in:out;
+            if(s->cl.clEnqueueWriteBuffer(s->queue,in,CL_TRUE,0,(size_t)n*sizeof(double),rhs,0,NULL,NULL)!=CL_SUCCESS ||
+               !lis_opencl_block_ilu0_device_apply(s,&d,n,in,dst) ||
+               s->cl.clEnqueueReadBuffer(s->queue,dst,CL_TRUE,0,(size_t)n*sizeof(double),got,0,NULL,NULL)!=CL_SUCCESS ||
+               !matches(got,want,n) || d.applies!=(size_t)(alias+1) ||
+               d.launches!=(size_t)(alias+1)*(d.levels[0]+d.levels[1]))goto done;
+            if(!alias && (s->cl.clEnqueueReadBuffer(s->queue,in,CL_TRUE,0,(size_t)n*sizeof(double),copy,0,NULL,NULL)!=CL_SUCCESS ||
+               memcmp(copy,rhs,(size_t)n*sizeof(double))))goto done;
+        }
+        printf("BLOCK_ILU0_DEVICE dof=%d shape=%d levels=%d/%d width=%d/%d applications=%zu launches=%zu PASS\n",
+            bs,shape,d.levels[0],d.levels[1],d.width[0],d.width[1],d.applies,d.launches);
+        s->cl.clReleaseMemObject(in);in=NULL;s->cl.clReleaseMemObject(out);out=NULL;
+        lis_opencl_block_ilu0_device_free(s,&d);lis_opencl_block_ilu0_free(&f);
+        if(d.kernel || d.p || d.offset[0] || d.applies || d.launches)goto done;
+    }
+    ok=1;
+done:
+    if(in)s->cl.clReleaseMemObject(in);
+    if(out)s->cl.clReleaseMemObject(out);
+    lis_opencl_block_ilu0_device_free(s,&d);lis_opencl_block_ilu0_free(&f);return ok;
+}
+
 static int test_block_lu(lis_opencl_state *s)
 {
     enum {N=12,NNZ=N*N};
@@ -3778,6 +3845,9 @@ int main(int argc, char **argv)
     }
     if(argc==2 && !strcmp(argv[1],"--fsai-parallel")) {
         CHECK(test_fsai_parallel());rc=0;goto done;
+    }
+    if(argc==2 && !strcmp(argv[1],"--block-ilu0-device")) {
+        CHECK(test_block_ilu0_device(&s));rc=0;goto done;
     }
     if(argc==2 && !strcmp(argv[1],"--block-lu-only")) {
         CHECK(test_block_lu(&s));rc=0;goto done;

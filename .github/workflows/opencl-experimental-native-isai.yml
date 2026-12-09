@@ -1,7 +1,7 @@
 name: Experimental native ISAI
 on:
   push:
-    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-adaptive-precon-runtime, feature/opencl-adaptive-fea-cost, feature/opencl-adaptive-local-benchmark, feature/opencl-adaptive-fsai, feature/opencl-adaptive-multi-full-solve, feature/opencl-precon-execution-key, feature/opencl-adaptive-multi-cache, feature/opencl-block-jacobi-3-6, feature/opencl-block-jacobi-local-spd, feature/opencl-block-lu-3-6, feature/opencl-block-lu-single-spmv, feature/opencl-block-ilu0-host]
+    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-adaptive-precon-runtime, feature/opencl-adaptive-fea-cost, feature/opencl-adaptive-local-benchmark, feature/opencl-adaptive-fsai, feature/opencl-adaptive-multi-full-solve, feature/opencl-precon-execution-key, feature/opencl-adaptive-multi-cache, feature/opencl-block-jacobi-3-6, feature/opencl-block-jacobi-local-spd, feature/opencl-block-lu-3-6, feature/opencl-block-lu-single-spmv, feature/opencl-block-ilu0-host, feature/opencl-block-ilu0-device]
     paths:
       - 'src/matvec/lis_opencl_*.h'
       - 'src/matvec/lis_matvec_csr.c'
@@ -53,6 +53,15 @@ jobs:
           /tmp/block-ilu0-host-san --block-ilu0-host > block-ilu0-host-san.log 2>&1 || { cat block-ilu0-host-san.log; exit 1; }
           cat block-ilu0-host-san.log
           test "$(grep -c '^BLOCK_ILU0_HOST .* PASS$' block-ilu0-host-san.log)" = 4
+      - name: Sparse block ILU0 device level action and alias
+        run: |
+          cc -std=c11 -O2 -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/block-ilu0-device
+          /tmp/block-ilu0-device --block-ilu0-device > block-ilu0-device.log 2>&1 || { cat block-ilu0-device.log; exit 1; }
+          cat block-ilu0-device.log
+          for bs in 3 6; do
+            grep -Fx "BLOCK_ILU0_DEVICE dof=$bs shape=0 levels=4/4 width=1/1 applications=2 launches=16 PASS" block-ilu0-device.log
+            grep -Fx "BLOCK_ILU0_DEVICE dof=$bs shape=1 levels=3/3 width=2/2 applications=2 launches=12 PASS" block-ilu0-device.log
+          done
       - name: Existing resident defaults regression
         run: |
           /tmp/opencl-cg --require-resident > baseline.log 2>&1 || { cat baseline.log; exit 1; }

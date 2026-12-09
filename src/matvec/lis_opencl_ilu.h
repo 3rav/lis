@@ -2262,6 +2262,139 @@ done:
     free(w);return ok;
 }
 
+/* Exact block dependency levels, independent in each triangular sweep.
+ * Device object is explicitly owned by its caller and must be released
+ * before the solve-scoped context. No runtime policy/cache yet. */
+#define LIS_OPENCL_BLOCK_ILU0_LEVELS 512
+typedef struct {
+    int n,bs,blocks,levels[2],width[2];
+    int *offset[2];
+    cl_mem order[2],p,j,diag,v,inv;
+    cl_kernel kernel;
+    size_t applies,launches;
+} lis_opencl_block_ilu0_device;
+
+static inline void lis_opencl_block_ilu0_device_free(lis_opencl_state *s,
+    lis_opencl_block_ilu0_device *d)
+{
+    int k;
+    for(k=0;k<2;++k){
+        free(d->offset[k]);
+        if(d->order[k])s->cl.clReleaseMemObject(d->order[k]);
+    }
+    if(d->p)s->cl.clReleaseMemObject(d->p);
+    if(d->j)s->cl.clReleaseMemObject(d->j);
+    if(d->diag)s->cl.clReleaseMemObject(d->diag);
+    if(d->v)s->cl.clReleaseMemObject(d->v);
+    if(d->inv)s->cl.clReleaseMemObject(d->inv);
+    if(d->kernel)s->cl.clReleaseKernel(d->kernel);
+    memset(d,0,sizeof(*d));
+}
+
+/* Builder-owned factor pattern. Compute topological depth in natural
+ * forward/reverse order, then stable-counting-sort nodes by depth. */
+static inline int lis_opencl_block_ilu0_schedule(const lis_opencl_block_ilu0 *f,
+    int upper,int cap,int *order,int *offset,int *levels,int *width)
+{
+    int *level=NULL,*next=NULL,i,k,b,col,depth,maxlevel=0,ok=0;
+    if(!f || !f->p || !f->j || !f->diag || !order || !offset ||
+       !levels || !width || (upper!=0 && upper!=1) ||
+       cap<1 || cap>LIS_OPENCL_BLOCK_ILU0_LEVELS ||
+       f->blocks<1 || f->blocks>8192/3 || f->nnzb<f->blocks ||
+       f->p[0]!=0 || f->p[f->blocks]!=f->nnzb)return 0;
+    level=calloc((size_t)f->blocks,sizeof(int));
+    next=calloc((size_t)cap,sizeof(int));if(!level || !next)goto done;
+    for(i=0;i<f->blocks;++i){
+        b=upper?f->blocks-1-i:i;
+        if(f->p[b]<0 || f->p[b+1]>f->nnzb ||
+           f->diag[b]<f->p[b] || f->diag[b]>=f->p[b+1] ||
+           f->j[f->diag[b]]!=b)goto done;
+        depth=0;
+        for(k=upper?f->diag[b]+1:f->p[b];k<(upper?f->p[b+1]:f->diag[b]);++k){
+            col=f->j[k];
+            if(col<0 || col>=f->blocks || (upper?col<=b:col>=b))goto done;
+            if(depth<=level[col])depth=level[col]+1;
+        }
+        if(depth>=cap)goto done;
+        level[b]=depth;++next[depth];if(depth>maxlevel)maxlevel=depth;
+    }
+    *levels=maxlevel+1;*width=0;offset[0]=0;
+    for(i=0;i<*levels;++i){
+        if(next[i]>*width)*width=next[i];
+        offset[i+1]=offset[i]+next[i];next[i]=offset[i];
+    }
+    for(b=0;b<f->blocks;++b)order[next[level[b]]++]=b;
+    ok=1;
+done:
+    free(level);free(next);return ok;
+}
+
+static inline int lis_opencl_block_ilu0_device_setup(lis_opencl_state *s,
+    const lis_opencl_block_ilu0 *f,lis_opencl_block_ilu0_device *out)
+{
+    lis_opencl_block_ilu0_device d={0};
+    int *order=NULL,k,ok=0;
+    size_t ni,area;
+    cl_int err;
+    if(!s || s->disabled || !f || !out || out->kernel || out->p ||
+       !f->p || !f->j || !f->diag || !f->v || !f->inv ||
+       (f->bs!=3 && f->bs!=6) || f->n<1 || f->n>8192 ||
+       f->n%f->bs || f->blocks!=f->n/f->bs ||
+       f->nnzb<f->blocks || f->nnzb>LIS_OPENCL_BLOCK_ILU0_COEFFS/(f->bs*f->bs))return 0;
+    d.n=f->n;d.bs=f->bs;d.blocks=f->blocks;area=(size_t)f->bs*f->bs;
+    ni=(size_t)f->blocks*sizeof(int);
+    order=malloc(ni);
+    if(!order || !lis_opencl_state_init(s))goto done;
+    for(k=0;k<2;++k){
+        d.offset[k]=malloc((LIS_OPENCL_BLOCK_ILU0_LEVELS+1)*sizeof(int));
+        if(!d.offset[k] || !lis_opencl_block_ilu0_schedule(f,k,LIS_OPENCL_BLOCK_ILU0_LEVELS,
+           order,d.offset[k],&d.levels[k],&d.width[k]))goto done;
+        d.order[k]=lis_opencl_const_buffer(s,ni,order);
+        if(!d.order[k])goto done;
+    }
+    d.p=lis_opencl_const_buffer(s,ni+sizeof(int),f->p);
+    d.j=lis_opencl_const_buffer(s,(size_t)f->nnzb*sizeof(int),f->j);
+    d.diag=lis_opencl_const_buffer(s,ni,f->diag);
+    d.v=lis_opencl_const_buffer(s,(size_t)f->nnzb*area*sizeof(double),f->v);
+    d.inv=lis_opencl_const_buffer(s,(size_t)f->blocks*area*sizeof(double),f->inv);
+    if(!d.p || !d.j || !d.diag || !d.v || !d.inv)goto done;
+    d.kernel=lis_opencl_optional_kernel(s,"lis_block_ilu0_level",&err);
+    if(!d.kernel || err!=CL_SUCCESS)goto done;
+    *out=d;memset(&d,0,sizeof(d));ok=1;
+done:
+    free(order);lis_opencl_block_ilu0_device_free(s,&d);return ok;
+}
+
+/* In-order queue supplies inter-level ordering. One work-item owns a
+ * complete node; r==z is safe since it reads only its own original RHS.
+ * On enqueue failure z is private/undefined, never a published solution. */
+static inline int lis_opencl_block_ilu0_device_apply(lis_opencl_state *s,
+    lis_opencl_block_ilu0_device *d,int n,cl_mem r,cl_mem z)
+{
+    int upper,l,first;size_t global;cl_kernel k;
+    if(!s || !d || !d->kernel || n!=d->n || !r || !z)return 0;
+    k=d->kernel;
+    if(s->cl.clSetKernelArg(k,0,sizeof(d->bs),&d->bs)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,4,sizeof(d->p),&d->p)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,5,sizeof(d->j),&d->j)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,6,sizeof(d->diag),&d->diag)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,7,sizeof(d->v),&d->v)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,8,sizeof(d->inv),&d->inv)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,9,sizeof(r),&r)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,10,sizeof(z),&z)!=CL_SUCCESS)return 0;
+    for(upper=0;upper<2;++upper){
+        if(s->cl.clSetKernelArg(k,1,sizeof(upper),&upper)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,3,sizeof(d->order[upper]),&d->order[upper])!=CL_SUCCESS)return 0;
+        for(l=0;l<d->levels[upper];++l){
+            first=d->offset[upper][l];global=(size_t)(d->offset[upper][l+1]-first);
+            if(!global || s->cl.clSetKernelArg(k,2,sizeof(first),&first)!=CL_SUCCESS ||
+               lis_opencl_optional_enqueue(s,k,&global,NULL)!=CL_SUCCESS)return 0;
+            ++d->launches;
+        }
+    }
+    ++d->applies;return 1;
+}
+
 /* Explicit inverse block Jacobi via partial-pivot LU, NOT block ILU.
  * Store only the inverse CSR. Disjoint vectors use one SpMV;
  * aliasing uses private workspace and a vector copy.
