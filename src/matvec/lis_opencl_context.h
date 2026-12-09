@@ -80,8 +80,10 @@ static inline void lis_opencl_cache_put_impl(lis_opencl_state *s,int enabled,int
 {
     lis_opencl_idle_context old,c={0};
     size_t bytes=0;
-    int i,slots=save_tune==2?2:3,save=save_tune && s->tune_cached &&
-               s->tune_cached_uploads==s->matrix_uploads;
+    int i,slots=save_tune==2?2:3,save=save_tune==3?
+        (s->spmv_policy==5 && s->sell_tune_done && s->sell_tune_valid &&
+         s->sell_tune_uploads==s->matrix_uploads && !s->disabled):
+        (save_tune && s->tune_cached && s->tune_cached_uploads==s->matrix_uploads);
     if(!enabled || !s->profile.accepted || !s->context ||
        !s->program) return;
     c.cl=s->cl;c.device=s->device;c.context=s->context;c.program=s->program;
@@ -106,6 +108,12 @@ static inline void lis_opencl_cache_put_impl(lis_opencl_state *s,int enabled,int
     if(save) {
         c.tune.valid=1;c.tune.key_mode=save_tune;c.tune.fused=s->tune_cached_fused;
         c.tune.subgroup=s->subgroup_policy;c.tune.mode=s->tune_cached_mode;
+        if(save_tune==3){
+            c.tune.fused=0;c.tune.mode=s->sell_tune_mode;
+            c.tune.sell_explicit=s->sell_tune_explicit;
+            c.tune.sell_request_c=s->sell_tune_requested_c;c.tune.sell_request_sigma=s->sell_tune_requested_sigma;
+            c.tune.sell_c=s->sell_tune_c;c.tune.sell_sigma=s->sell_tune_sigma;
+        }
         for(i=0;i<3;++i) c.tune.sizes[i]=s->sizes[i];
         for(i=0;i<slots;++i) {
             c.tune.shadow[i]=s->shadow[i];s->shadow[i]=NULL;
@@ -125,7 +133,9 @@ static inline void lis_opencl_cache_put(lis_opencl_state *s)
 {
     const char *tune=getenv("LIS_OPENCL_TUNE_CACHE");
     if(!tune && lis_opencl_performance_auto())tune="structure";
-    lis_opencl_cache_put_impl(s,lis_opencl_cache_enabled(s),lis_opencl_tune_key_mode(tune));
+    const char *sell=getenv("LIS_OPENCL_SELL_TUNE_CACHE");
+    int key=s->spmv_policy==5 && sell && !strcmp(sell,"1")?3:lis_opencl_tune_key_mode(tune);
+    lis_opencl_cache_put_impl(s,lis_opencl_cache_enabled(s),key);
 }
 #else
 static inline void lis_opencl_cache_clear(void) {}

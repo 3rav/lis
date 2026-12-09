@@ -345,7 +345,7 @@ static int lis_opencl_sell_tune(lis_opencl_state *s,int n,cl_mem x,cl_mem y)
     int i,r,mode,ok=1;
     size_t scalar=s->spmv_scalar_calls,group=s->spmv_group_calls,
            vector=s->spmv_vector_calls,sell=s->sell_calls,candidates=0;
-    s->sell_tune_done=1;s->sell_tune_n=n;s->sell_tune_uploads=s->matrix_uploads;
+    s->sell_tune_done=1;s->sell_tune_n=n;s->sell_tune_uploads=s->matrix_uploads;s->sell_tune_valid=0;
     s->sell_tune_mode=0;s->sell_tune_c=s->sell_tune_sigma=0;
     lis_opencl_sell_invalidate(s);
     if((uint64_t)n*2*sizeof(double)>UINT64_C(16)*1024*1024)return 1;
@@ -378,6 +378,7 @@ static int lis_opencl_sell_tune(lis_opencl_state *s,int n,cl_mem x,cl_mem y)
         }
     }
 done:
+    s->sell_tune_valid=ok && baseline>0. && best>0. && isfinite(best);
     if(s->sell_tune_mode!=4 || s->sell_c!=s->sell_tune_c || s->sell_sigma!=s->sell_tune_sigma)
         lis_opencl_sell_invalidate(s);
     if(s->sell_tune_mode==4){s->sell_c=s->sell_tune_c;s->sell_sigma=s->sell_tune_sigma;}
@@ -392,22 +393,54 @@ done:
 fail:
     ok=0;s->sell_tune_mode=0;goto done;
 }
+/* key_mode=3 is reserved for the exact-value SELL choice. Existing
+ * structure-only and fused CG tuner entries never match this key. */
+static inline int lis_opencl_sell_tune_restore(lis_opencl_state *s,int n)
+{
+    const char *on=getenv("LIS_OPENCL_SELL_TUNE_CACHE");
+    lis_opencl_tune_snapshot *t=&s->prior_tune;
+    int mode=t->mode;
+    if(!on || strcmp(on,"1") || s->sell_tune_done ||
+       !lis_opencl_tune_snapshot_match(s,0,3) ||
+       t->sell_explicit!=s->sell_tune_explicit ||
+       t->sell_request_c!=s->sell_tune_requested_c || t->sell_request_sigma!=s->sell_tune_requested_sigma ||
+       (mode!=0 && mode!=1 && mode!=3 && mode!=4))return 0;
+    if(mode==4 && ((t->sell_c!=16 && t->sell_c!=32 && t->sell_c!=64) ||
+       t->sell_sigma<t->sell_c || t->sell_sigma>4096 || t->sell_sigma%t->sell_c))return 0;
+    if(mode==1 && (!lis_opencl_spmv_group_init(s) || (size_t)n>SIZE_MAX/s->spmv_local))return 0;
+    if(mode==3 && (!lis_opencl_spmv_vector_init(s,n) ||
+       (size_t)n>(SIZE_MAX-(s->spmv_vector_local-1))/s->spmv_vector_lanes))return 0;
+    s->sell_tune_done=s->sell_tune_valid=1;s->sell_tune_n=n;s->sell_tune_uploads=s->matrix_uploads;
+    s->sell_tune_mode=mode;s->sell_tune_c=t->sell_c;s->sell_tune_sigma=t->sell_sigma;
+    if(mode==4){s->sell_c=t->sell_c;s->sell_sigma=t->sell_sigma;}
+    return 1;
+}
 static inline int lis_opencl_spmv_device_event(lis_opencl_state *s,int n,
     cl_mem x,cl_mem y,cl_event *completion)
 {
-    int i,r;
+    int i,r,hit=0;
     if(!s || s->spmv_policy!=5)return lis_opencl_spmv_device_raw(s,n,x,y,completion);
     if(s->disabled || n<=0 || !x || !y || x==y || !s->kernel || !s->queue ||
        (size_t)n>=SIZE_MAX/sizeof(cl_int) || s->sizes[0]!=((size_t)n+1)*sizeof(cl_int))return 0;
     for(i=0;i<3;++i)if(!s->buffers[i] || !s->valid[i])return 0;
     if(!s->sell_tune_done || s->sell_tune_n!=n || s->sell_tune_uploads!=s->matrix_uploads){
         double started=lis_opencl_profile_now(&s->profile);
-        int ok=lis_opencl_sell_tune(s,n,x,y);
+        int ok=(hit=lis_opencl_sell_tune_restore(s,n)) || lis_opencl_sell_tune(s,n,x,y);
         lis_opencl_profile_stop(&s->profile,LIS_CL_PROF_TUNE,started);
         if(!ok)return 0;
     }
     r=lis_opencl_sell_tune_launch(s,n,x,y,s->sell_tune_mode,completion);
-    if(r || s->sell_tune_mode!=4)return r>0;
+    if(r>0){
+        if(hit){
+            ++s->sell_tune_hits;
+            if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: FP64 SELL tune cache hit choice=%d C=%d sigma=%d\n",
+                s->sell_tune_mode,s->sell_tune_mode==4?s->sell_tune_c:0,
+                s->sell_tune_mode==4?s->sell_tune_sigma:0);
+        }
+        return 1;
+    }
+    s->sell_tune_valid=0;
+    if(r<0 || s->sell_tune_mode!=4)return 0;
     ++s->sell_fallbacks;s->sell_tune_mode=0;
     return lis_opencl_sell_tune_launch(s,n,x,y,0,completion)>0;
 }

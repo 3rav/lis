@@ -260,3 +260,7 @@ The first native fill=2 qualification at aabb2ab rejected all six expanded facto
 ## Follow-up research integration
 
 Combines the fully qualified ParILUT adapter 6720b202178a15905ef01ff0252ec3eafd9287a5 (24 numeric sweeps, unchanged defect gate, actual fill growth) and Block SELL SpMM e32beb4dec54f691ea2f25c48b42f579a5259f67 with d0747d1e1ad15b97442290ff1fe923231af478e1. Source and regression gates retained from both branches; common CI required before claiming combined qualification. Independent branch qualifications are not physical GPU performance evidence.
+
+## Persistent FP64 measured SELL choice
+
+Explicit LIS_OPENCL_SPMV=sell-tune LIS_OPENCL_SELL_TUNE_CACHE=1 LIS_OPENCL_CONTEXT_CACHE=1 uses the existing bounded exact CSR tuning snapshot (private key_mode=3, distinct from legacy fused/structure-only modes). Context ownership verifies device/runtime; exact bytes, requested layout, subgroup policy and accepted finished solve required. Restored kernels recreated, invalid/failed choices not published, matrix upload invalidates measured choice. No mirror retained in tune mode. Five-solve CG/FGMRES sequence requires three measurements (initial, numeric and structural changes), two exact hits and no hits for rejected trials. No hardware speed claim.
