@@ -1,7 +1,7 @@
 name: Experimental native ISAI
 on:
   push:
-    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-adaptive-precon-runtime, feature/opencl-adaptive-fea-cost, feature/opencl-adaptive-local-benchmark, feature/opencl-adaptive-fsai, feature/opencl-adaptive-multi-full-solve, feature/opencl-precon-execution-key, feature/opencl-adaptive-multi-cache]
+    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-adaptive-precon-runtime, feature/opencl-adaptive-fea-cost, feature/opencl-adaptive-local-benchmark, feature/opencl-adaptive-fsai, feature/opencl-adaptive-multi-full-solve, feature/opencl-precon-execution-key, feature/opencl-adaptive-multi-cache, feature/opencl-adaptive-multi-amortization]
     paths:
       - 'src/matvec/lis_opencl_*.h'
       - 'src/matvec/lis_matvec_csr.c'
@@ -938,6 +938,66 @@ jobs:
               wall=[float(c[1]) for c in cost]
               print(f'MULTI_COST_SUMMARY mode={mode} total_s={sum(wall):.9g} first_s={wall[0]:.9g} mutation_s={wall[3]:.9g} repeat_mean_s={sum(wall[i] for i in (1,2,4,5))/4:.9g} iterations={sum(int(r[1]) for r in rows)} certified={s.count("resident FGMRES certified")}')
           print('PASS: 42 complete multi-candidate sequence observations')
+          PY
+      - name: Equal-context multi amortization across bounded decision epochs
+        run: |
+          for mode in cpu exact isai warm retained; do
+            log="adaptive-multi-long-$mode.log"
+            case "$mode" in
+              cpu) LIS_OPENCL=0 /tmp/native-isai --auto-precon-multi-long --cpu > "$log" 2>&1 || { cat "$log"; exit 1; };;
+              exact) LIS_OPENCL_CONTEXT_CACHE=1 /tmp/native-isai --auto-precon-multi-long > "$log" 2>&1 || { cat "$log"; exit 1; };;
+              isai) LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_ILU_NATIVE_ISAI=1 /tmp/native-isai --auto-precon-multi-long > "$log" 2>&1 || { cat "$log"; exit 1; };;
+              warm) LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_PRECON_AUTO=multi-warm /tmp/native-isai --auto-precon-multi-long > "$log" 2>&1 || { cat "$log"; exit 1; };;
+              retained) LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_PRECON_AUTO=multi-cache /tmp/native-isai --auto-precon-multi-long > "$log" 2>&1 || { cat "$log"; exit 1; };;
+            esac
+            cat "$log"
+          done
+          python3 - <<'PY'
+          import math,re,itertools
+          times={}
+          for mode in ('cpu','exact','isai','warm','retained'):
+              s=open(f'adaptive-multi-long-{mode}.log').read()
+              rows=re.findall(r'^ADAPTIVE_QUALITY rows=256 pass=(\d+) iterations=(\d+) original_residual=(\S+) PASS$',s,re.M)
+              cost=re.findall(r'^ADAPTIVE_COST pass=(\d+) solve_s=(\S+) independent_check_s=(\S+) forward_error=(\S+) iterations=(\d+)$',s,re.M)
+              assert len(rows)==len(cost)==20 and [int(r[0]) for r in rows]==list(range(20))
+              assert [r[1] for r in rows]==[c[4] for c in cost]
+              assert all(int(i)>0 and math.isfinite(float(r)) and 0<=float(r)<=1e-8 for _,i,r in rows)
+              assert all(math.isfinite(float(c[1])) and float(c[1])>0 and math.isfinite(float(c[3])) and 0<=float(c[3])<=1e-7 for c in cost)
+              assert s.count('resident FGMRES certified')==(0 if mode=='cpu' else 20)
+              assert s.count('context cache hit')==(0 if mode=='cpu' else 19)
+              assert 'trial rejected' not in s
+              if mode=='warm':
+                  assert s.count('adaptive multi candidate=')==100 and s.count('adaptive multi selected=')==20
+                  assert 'adaptive multi cache hit' not in s and 'adaptive multi cache miss' not in s
+              if mode=='retained':
+                  events=re.findall(r'adaptive multi cache (miss|hit)',s)
+                  assert events==(['miss']+['hit']*8+['miss'])*2,events
+                  hits=re.findall(r'adaptive multi cache hit selected=(\S+) age=(\d+) iterations=(\d+) total_s=(\S+)',s)
+                  assert len(hits)==16 and [int(h[1]) for h in hits]==list(range(1,9))*2
+                  assert s.count('adaptive multi candidate=')==20 and s.count('adaptive multi selected=')==4
+              if mode in ('warm','retained'):
+                  cert=re.findall(r'adaptive multi certified iterations=(\d+)',s)
+                  assert cert==[r[1] for r in rows]
+                  choices=re.findall(r'adaptive multi selected=(\S+) selected_iter=(\d+)|adaptive multi cache hit selected=(\S+) age=\d+ iterations=(\d+)',s)
+                  assert len(choices)==20 and [b or d for a,b,c,d in choices]==cert
+                  if mode=='retained':
+                      selected=[a or c for a,b,c,d in choices]
+                      assert all(selected[i]==selected[0] for i in range(9))
+                      assert all(selected[i]==selected[10] for i in range(10,19))
+              if mode=='isai':assert s.count('native ISAI selected')==20
+              wall=[float(c[1]) for c in cost];times[mode]=wall
+              print(f'MULTI_LONG_SUMMARY mode={mode} total_s={sum(wall):.9g} first_s={wall[0]:.9g} expiry1_s={wall[9]:.9g} mutation_s={wall[10]:.9g} expiry2_s={wall[19]:.9g} repeat_mean_s={sum(wall[i] for i in list(range(1,9))+list(range(11,19)))/16:.9g} certified={s.count("resident FGMRES certified")}')
+          # Report observed prefix crossover, not a forecast or timing gate.
+          # Age expiry at the tenth solve is included; both epochs are reported.
+          for baseline in ('cpu','exact','isai','warm'):
+              for epoch in (0,1):
+                  lo=epoch*10
+                  a=list(itertools.accumulate(times['retained'][lo:lo+10]))
+                  b=list(itertools.accumulate(times[baseline][lo:lo+10]))
+                  first=next((i+1 for i,(x,y) in enumerate(zip(a,b)) if x<=y),0)
+                  sustained=next((i+1 for i in range(10) if all(x<=y for x,y in zip(a[i:],b[i:]))),0)
+                  print(f'MULTI_AMORTIZATION baseline={baseline} epoch={epoch} first_prefix={first} sustained_prefix={sustained} retained_s={a[-1]:.9g} baseline_s={b[-1]:.9g} ratio={b[-1]/a[-1]:.9g}')
+          print('PASS: 100 equal-context multi amortization observations, 16 hits and four full comparisons')
           PY
       - name: BF16 flexible recycling with packed refresh and storage invalidation
         env:

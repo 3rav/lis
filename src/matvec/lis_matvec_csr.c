@@ -865,7 +865,7 @@ done:
  * The measured setup includes native factor upload but not the common
  * host ILUT construction or context initialization. */
 static int lis_opencl_adaptive_multi_trial(lis_opencl_state *s,LIS_SOLVER solver,
-    const double *r,int budget,int retain,int *iterations,double *residual)
+    const double *r,int budget,int retain,int warm,int *iterations,double *residual)
 {
     static const char *const names[]={"exact-first","tns","isai","parilut","exact-last"};
     LIS_MATRIX A=solver->A;LIS_PRECON pc=solver->precon;
@@ -889,7 +889,7 @@ static int lis_opencl_adaptive_multi_trial(lis_opencl_state *s,LIS_SOLVER solver
                (k>A->ptr[i] && A->index[k]<=A->index[k-1]))return 0;
     }
     bytes=(size_t)n*sizeof(double);
-    s->cache_allowed=retain;
+    s->cache_allowed=retain || warm;
     if(!lis_opencl_state_init(s) || limit<8)goto done;
     if(retain && lis_opencl_cache_enabled(s) &&
        lis_opencl_precon_key_fill(NULL,&keybytes,solver,r,budget,43)){
@@ -1040,7 +1040,7 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
         }
     }
     auto_fsai=auto_precon && (!strcmp(auto_precon,"fsai") || !strcmp(auto_precon,"fsai-cache"));
-    auto_multi=auto_precon && (!strcmp(auto_precon,"multi") || !strcmp(auto_precon,"multi-cache"));
+    auto_multi=auto_precon && (!strcmp(auto_precon,"multi") || !strcmp(auto_precon,"multi-cache") || !strcmp(auto_precon,"multi-warm"));
     if(auto_fsai){
         const char *isai=getenv("LIS_OPENCL_ILU_NATIVE_ISAI");
         const char *names[]={"LIS_OPENCL_FSAI_CACHE","LIS_OPENCL_FSAI_REFRESH",
@@ -1184,7 +1184,7 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     if(auto_fsai)
         accepted=lis_opencl_adaptive_fsai_trial(state,solver,r->value,diagonal,budget,!strcmp(auto_precon,"fsai-cache"),&iter,&resid);
     else if(auto_multi)
-        accepted=lis_opencl_adaptive_multi_trial(state,solver,r->value,budget,!strcmp(auto_precon,"multi-cache"),&iter,&resid);
+        accepted=lis_opencl_adaptive_multi_trial(state,solver,r->value,budget,!strcmp(auto_precon,"multi-cache"),!strcmp(auto_precon,"multi-warm"),&iter,&resid);
     else if (method >= 2)
         accepted = lis_opencl_gmres_trial(state,A->n,A->nnz,A->ptr,A->index,A->value,
             solver->b->value,r->value,diagonal,solver->x->value,solver->bnrm,
