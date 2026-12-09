@@ -1,0 +1,1383 @@
+{
+  "scope": "Parsed actual successful CI job reports; PoCL CPU OpenCL device, not physical GPU and not native LIS. Application-level transfer byte counters, not hardware bus measurements.",
+  "commit": "272827ad4d4f5ebdec825c61eba7e40b80c4ddb4",
+  "run": 48255645293,
+  "job": 148136569568,
+  "job_conclusion": "success",
+  "artifact_id": 16261440121,
+  "artifact_sha256": "2ff9bb44d25431da583d6d2886f131f2af9d309de1368b69d29d22029098a1a9",
+  "steps": [
+    {
+      "name": "Set up job",
+      "conclusion": "success"
+    },
+    {
+      "name": "Run actions/checkout@v4",
+      "conclusion": "success"
+    },
+    {
+      "name": "Run actions/setup-python@v5",
+      "conclusion": "success"
+    },
+    {
+      "name": "Install reference dependencies and CPU OpenCL runtime",
+      "conclusion": "success"
+    },
+    {
+      "name": "Check kernel syntax",
+      "conclusion": "success"
+    },
+    {
+      "name": "Reference and emulation checks",
+      "conclusion": "success"
+    },
+    {
+      "name": "Explicit PoCL CPU runtime diagnostic (not a GPU pass)",
+      "conclusion": "success"
+    },
+    {
+      "name": "Persistent ISAI operator and complete host GMRES solves",
+      "conclusion": "success"
+    },
+    {
+      "name": "Archive diagnostic results",
+      "conclusion": "success"
+    },
+    {
+      "name": "Post Run actions/setup-python@v5",
+      "conclusion": "success"
+    },
+    {
+      "name": "Post Run actions/checkout@v4",
+      "conclusion": "success"
+    },
+    {
+      "name": "Complete job",
+      "conclusion": "success"
+    }
+  ],
+  "reports": [
+    {
+      "checks": {
+        "v9_row_cap": 32,
+        "v9_row_defect": 32,
+        "v9_restricted_solve": 840,
+        "v10_pattern": 32,
+        "v10_refresh_defect": 32,
+        "v12_refresh_kernel": 32,
+        "v12_pivot_reject": 32,
+        "v11_pack": 64,
+        "v10_changed_structure": 1,
+        "v10_quality_reject": 1,
+        "v9_budget_reject": 1,
+        "v9_pivot_reject": 1,
+        "factor_permutations": 2,
+        "v11_physical_solve": 6,
+        "v14_physical_solve": 2,
+        "v14_rank_reject_fallback": 2,
+        "v15_block_kernel": 8,
+        "v15_ritz_eigenvalues": 6,
+        "v15_ritz_residual": 6,
+        "v13_parilut_composition": 4
+      },
+      "runs": [
+        {
+          "matrix": "poisson",
+          "mode": "fp64",
+          "nnz_L": 669,
+          "nnz_U": 1366,
+          "iterations": 22,
+          "residual": 7.210305877187524e-10,
+          "accepted": true,
+          "recycled": false
+        },
+        {
+          "matrix": "poisson",
+          "mode": "fp32",
+          "nnz_L": 669,
+          "nnz_U": 1366,
+          "iterations": 22,
+          "residual": 7.210304620529619e-10,
+          "accepted": true,
+          "recycled": false
+        },
+        {
+          "matrix": "poisson",
+          "mode": "fp16",
+          "nnz_L": 669,
+          "nnz_U": 1366,
+          "iterations": 22,
+          "residual": 7.206191875226657e-10,
+          "accepted": true,
+          "recycled": false
+        },
+        {
+          "matrix": "poisson",
+          "mode": "recycle_changed_A",
+          "iterations": 22,
+          "residual": 4.3182570509091846e-10,
+          "accepted": true,
+          "recycled": true
+        },
+        {
+          "matrix": "convection",
+          "mode": "fp64",
+          "nnz_L": 930,
+          "nnz_U": 769,
+          "iterations": 17,
+          "residual": 4.728396543367165e-10,
+          "accepted": true,
+          "recycled": false
+        },
+        {
+          "matrix": "convection",
+          "mode": "fp32",
+          "nnz_L": 930,
+          "nnz_U": 769,
+          "iterations": 17,
+          "residual": 4.728396006680515e-10,
+          "accepted": true,
+          "recycled": false
+        },
+        {
+          "matrix": "convection",
+          "mode": "fp16",
+          "nnz_L": 930,
+          "nnz_U": 769,
+          "iterations": 17,
+          "residual": 4.728387379610462e-10,
+          "accepted": true,
+          "recycled": false
+        },
+        {
+          "matrix": "convection",
+          "mode": "recycle_changed_A",
+          "iterations": 17,
+          "residual": 2.844111286868368e-10,
+          "accepted": true,
+          "recycled": true
+        },
+        {
+          "matrix": "poisson2d",
+          "mode": "parilut_adaptive_isai",
+          "factor_nnz": 2342,
+          "iterations": 24,
+          "residual": 5.690950823819438e-10,
+          "accepted": true,
+          "recycled": false
+        },
+        {
+          "matrix": "convection2d",
+          "mode": "parilut_adaptive_isai",
+          "factor_nnz": 2342,
+          "iterations": 23,
+          "residual": 2.6507697069377827e-10,
+          "accepted": true,
+          "recycled": false
+        },
+        {
+          "matrix": "scaled_convection",
+          "mode": "parilut_adaptive_isai",
+          "factor_nnz": 2342,
+          "iterations": 23,
+          "residual": 4.214430260694683e-10,
+          "accepted": true,
+          "recycled": false
+        },
+        {
+          "matrix": "reaction",
+          "mode": "parilut_adaptive_isai",
+          "factor_nnz": 2342,
+          "iterations": 19,
+          "residual": 8.482416315899539e-10,
+          "accepted": true,
+          "recycled": false
+        }
+      ],
+      "physical_gpu": false,
+      "native_lis": false,
+      "v13_reference_used": true,
+      "numpy": "2.3.5"
+    },
+    {
+      "device": {
+        "backend": "C emulation",
+        "device_type": "none"
+      },
+      "checks": {
+        "block_spmm4": 24,
+        "isai_refresh": 8,
+        "packed_fp16": 8,
+        "packed_fp32": 8,
+        "recycle_coeff": 10,
+        "recycle_z": 10,
+        "recycle_y": 10,
+        "recycle_Az": 10,
+        "half_extremes": 1
+      },
+      "max_abs_error": {
+        "block_spmm4": 0,
+        "isai_refresh": 0,
+        "packed_fp16": 0,
+        "packed_fp32": 0,
+        "recycle_coeff": 7.105427357601002e-15,
+        "recycle_z": 6.661338147750939e-16,
+        "recycle_y": 2.6645352591003757e-15,
+        "recycle_Az": 2.5368596112684827e-14,
+        "half_extremes": 0
+      },
+      "native_lis": false,
+      "physical_gpu": false
+    },
+    {
+      "policies": [
+        {
+          "matrix": "poisson2d",
+          "mode": "max_fill",
+          "nnz_L": 3005,
+          "nnz_U": 5866,
+          "work": 1422189,
+          "max_row_defect_L": 0.18959796892226957,
+          "max_row_defect_U": 0.128563895166878,
+          "iterations": 18,
+          "residual": 5.643900051367805e-10,
+          "accepted": true,
+          "recycled": false
+        },
+        {
+          "matrix": "poisson2d",
+          "mode": "adaptive",
+          "nnz_L": 1321,
+          "nnz_U": 2901,
+          "work": 444437,
+          "max_row_defect_L": 0.25,
+          "max_row_defect_U": 0.1499982828651963,
+          "iterations": 26,
+          "residual": 5.050588039191769e-10,
+          "accepted": true,
+          "recycled": false,
+          "refresh_work": 72551,
+          "rebuild_work": 447861,
+          "refresh_residual": 4.3631517661698544e-10,
+          "refresh_iterations": 26,
+          "payload_bytes": {
+            "fp64": 52720,
+            "fp32": 36856,
+            "fp16": 28412
+          }
+        },
+        {
+          "matrix": "convection2d",
+          "mode": "max_fill",
+          "nnz_L": 3005,
+          "nnz_U": 5868,
+          "work": 1447486,
+          "max_row_defect_L": 0.22614073857747333,
+          "max_row_defect_U": 0.08310699537626264,
+          "iterations": 13,
+          "residual": 4.3832483084326033e-10,
+          "accepted": true,
+          "recycled": false
+        },
+        {
+          "matrix": "convection2d",
+          "mode": "adaptive",
+          "nnz_L": 1834,
+          "nnz_U": 1517,
+          "work": 249376,
+          "max_row_defect_L": 0.24999722909392288,
+          "max_row_defect_U": 0.14953468595867536,
+          "iterations": 19,
+          "residual": 5.908959092264055e-10,
+          "accepted": true,
+          "recycled": false,
+          "refresh_work": 58674,
+          "rebuild_work": 237644,
+          "refresh_residual": 5.906371976791096e-10,
+          "refresh_iterations": 19,
+          "payload_bytes": {
+            "fp64": 42268,
+            "fp32": 29888,
+            "fp16": 23186
+          }
+        },
+        {
+          "matrix": "scaled_convection",
+          "mode": "max_fill",
+          "nnz_L": 3005,
+          "nnz_U": 5868,
+          "work": 1377126,
+          "max_row_defect_L": 1.0855071852526001,
+          "max_row_defect_U": 0.3130284658545945,
+          "iterations": 15,
+          "residual": 9.725148832578924e-10,
+          "accepted": true,
+          "recycled": false
+        },
+        {
+          "matrix": "scaled_convection",
+          "mode": "adaptive",
+          "nnz_L": 1381,
+          "nnz_U": 1881,
+          "work": 331722,
+          "max_row_defect_L": 1.0855071852526001,
+          "max_row_defect_U": 0.3130284658545945,
+          "iterations": 31,
+          "residual": 6.529694858580598e-10,
+          "accepted": true,
+          "recycled": false,
+          "refresh_work": 53034,
+          "rebuild_work": 331842,
+          "refresh_residual": 6.989784926595835e-10,
+          "refresh_iterations": 31,
+          "payload_bytes": {
+            "fp64": 41200,
+            "fp32": 29176,
+            "fp16": 22652
+          }
+        },
+        {
+          "matrix": "reaction",
+          "mode": "max_fill",
+          "nnz_L": 3005,
+          "nnz_U": 5864,
+          "work": 1030765,
+          "max_row_defect_L": 0.08090933380697782,
+          "max_row_defect_U": 0.027507776508103148,
+          "iterations": 9,
+          "residual": 5.828385002661788e-10,
+          "accepted": true,
+          "recycled": false
+        },
+        {
+          "matrix": "reaction",
+          "mode": "adaptive",
+          "nnz_L": 736,
+          "nnz_U": 1011,
+          "work": 50105,
+          "max_row_defect_L": 0.24996365330430353,
+          "max_row_defect_U": 0.14986720428064276,
+          "iterations": 20,
+          "residual": 8.449812385321633e-10,
+          "accepted": true,
+          "recycled": false,
+          "refresh_work": 22895,
+          "rebuild_work": 49993,
+          "refresh_residual": 8.482994690989209e-10,
+          "refresh_iterations": 20,
+          "payload_bytes": {
+            "fp64": 23020,
+            "fp32": 17056,
+            "fp16": 13562
+          }
+        }
+      ],
+      "recycling": [
+        {
+          "matrix": "poisson2d",
+          "rhs": "related",
+          "fresh": {
+            "iterations": 25,
+            "residual": 4.4551809330533685e-10,
+            "accepted": true,
+            "recycled": false
+          },
+          "reuse": {
+            "iterations": 26,
+            "residual": 2.6517103938876156e-11,
+            "accepted": true,
+            "recycled": true
+          }
+        },
+        {
+          "matrix": "poisson2d",
+          "rhs": "independent",
+          "fresh": {
+            "iterations": 26,
+            "residual": 4.3093793723054946e-10,
+            "accepted": true,
+            "recycled": false
+          },
+          "reuse": {
+            "iterations": 26,
+            "residual": 3.575708125754128e-10,
+            "accepted": true,
+            "recycled": true
+          }
+        },
+        {
+          "matrix": "convection2d",
+          "rhs": "related",
+          "fresh": {
+            "iterations": 19,
+            "residual": 2.847819203620736e-10,
+            "accepted": true,
+            "recycled": false
+          },
+          "reuse": {
+            "iterations": 20,
+            "residual": 1.5506781060288997e-11,
+            "accepted": true,
+            "recycled": true
+          }
+        },
+        {
+          "matrix": "convection2d",
+          "rhs": "independent",
+          "fresh": {
+            "iterations": 19,
+            "residual": 4.308277653940778e-10,
+            "accepted": true,
+            "recycled": false
+          },
+          "reuse": {
+            "iterations": 20,
+            "residual": 5.766174263444588e-10,
+            "accepted": true,
+            "recycled": true
+          }
+        },
+        {
+          "matrix": "scaled_convection",
+          "rhs": "related",
+          "fresh": {
+            "iterations": 30,
+            "residual": 5.153949319117865e-10,
+            "accepted": true,
+            "recycled": false
+          },
+          "reuse": {
+            "iterations": 34,
+            "residual": 2.7680260483291078e-11,
+            "accepted": true,
+            "recycled": true
+          }
+        },
+        {
+          "matrix": "scaled_convection",
+          "rhs": "independent",
+          "fresh": {
+            "iterations": 30,
+            "residual": 4.866111815323813e-10,
+            "accepted": true,
+            "recycled": false
+          },
+          "reuse": {
+            "iterations": 35,
+            "residual": 3.9666539978960286e-10,
+            "accepted": true,
+            "recycled": true
+          }
+        },
+        {
+          "matrix": "reaction",
+          "rhs": "related",
+          "fresh": {
+            "iterations": 21,
+            "residual": 2.590799189433715e-10,
+            "accepted": true,
+            "recycled": false
+          },
+          "reuse": {
+            "iterations": 20,
+            "residual": 1.8049829991276263e-11,
+            "accepted": true,
+            "recycled": true
+          }
+        },
+        {
+          "matrix": "reaction",
+          "rhs": "independent",
+          "fresh": {
+            "iterations": 20,
+            "residual": 9.949080154821727e-10,
+            "accepted": true,
+            "recycled": false
+          },
+          "reuse": {
+            "iterations": 20,
+            "residual": 5.239813337865151e-10,
+            "accepted": true,
+            "recycled": true
+          }
+        }
+      ],
+      "eigen": [
+        {
+          "kind": "frequency",
+          "rows": 64,
+          "subspace_width": 8,
+          "wanted": 3,
+          "accepted": true,
+          "steps": 22,
+          "lambda": [
+            0.16666666666666674,
+            0.20000000000000015,
+            0.24999999999999986
+          ],
+          "residual": [
+            6.823766600733022e-13,
+            1.2059830819429002e-11,
+            4.461174057367242e-9
+          ]
+        },
+        {
+          "kind": "buckling",
+          "rows": 64,
+          "subspace_width": 8,
+          "wanted": 3,
+          "accepted": true,
+          "steps": 44,
+          "lambda": [
+            0.16666666666666674,
+            0.20000000000000007,
+            0.2500000000000001
+          ],
+          "residual": [
+            3.2000587092696494e-13,
+            2.0219906595355326e-11,
+            9.914934176713255e-9
+          ]
+        }
+      ],
+      "physical_gpu": false,
+      "native_lis": false
+    },
+    {
+      "device": {
+        "backend": "C emulation",
+        "device_type": "none"
+      },
+      "native_lis": false,
+      "resident_krylov": false,
+      "physical_gpu": false,
+      "checks": 27,
+      "runs": [
+        {
+          "matrix": "poisson2d",
+          "precision": "fp64",
+          "rhs": "b0",
+          "accepted": true,
+          "info": 0,
+          "iterations": 25,
+          "residual": 7.461548777867067e-10,
+          "operator_calls": 27,
+          "wall_s_diagnostic": 0.036814853999999286
+        },
+        {
+          "matrix": "poisson2d",
+          "precision": "fp64",
+          "rhs": "b1",
+          "accepted": true,
+          "info": 0,
+          "iterations": 27,
+          "residual": 2.9015666565826246e-10,
+          "operator_calls": 29,
+          "wall_s_diagnostic": 0.03978113599999489
+        },
+        {
+          "matrix": "poisson2d",
+          "precision": "fp64",
+          "rhs": "minus_b0",
+          "accepted": true,
+          "info": 0,
+          "iterations": 25,
+          "residual": 7.461548777867067e-10,
+          "operator_calls": 27,
+          "wall_s_diagnostic": 0.03673355100000464
+        },
+        {
+          "matrix": "poisson2d",
+          "precision": "fp32",
+          "rhs": "b0",
+          "accepted": true,
+          "info": 0,
+          "iterations": 25,
+          "residual": 7.461549478767378e-10,
+          "operator_calls": 27,
+          "wall_s_diagnostic": 0.038734757000000286
+        },
+        {
+          "matrix": "poisson2d",
+          "precision": "fp32",
+          "rhs": "b1",
+          "accepted": true,
+          "info": 0,
+          "iterations": 27,
+          "residual": 2.901566457470054e-10,
+          "operator_calls": 29,
+          "wall_s_diagnostic": 0.04175723399999498
+        },
+        {
+          "matrix": "poisson2d",
+          "precision": "fp32",
+          "rhs": "minus_b0",
+          "accepted": true,
+          "info": 0,
+          "iterations": 25,
+          "residual": 7.461549478767378e-10,
+          "operator_calls": 27,
+          "wall_s_diagnostic": 0.03846611199999472
+        },
+        {
+          "matrix": "poisson2d",
+          "precision": "fp16",
+          "rhs": "b0",
+          "accepted": true,
+          "info": 0,
+          "iterations": 25,
+          "residual": 7.445506446998335e-10,
+          "operator_calls": 27,
+          "wall_s_diagnostic": 0.03939165399999922
+        },
+        {
+          "matrix": "poisson2d",
+          "precision": "fp16",
+          "rhs": "b1",
+          "accepted": true,
+          "info": 0,
+          "iterations": 27,
+          "residual": 2.8961837390886495e-10,
+          "operator_calls": 29,
+          "wall_s_diagnostic": 0.04255934399999717
+        },
+        {
+          "matrix": "poisson2d",
+          "precision": "fp16",
+          "rhs": "minus_b0",
+          "accepted": true,
+          "info": 0,
+          "iterations": 25,
+          "residual": 7.445506446998335e-10,
+          "operator_calls": 27,
+          "wall_s_diagnostic": 0.03919847000000232
+        },
+        {
+          "matrix": "convection2d",
+          "precision": "fp64",
+          "rhs": "b0",
+          "accepted": true,
+          "info": 0,
+          "iterations": 19,
+          "residual": 4.9024030573232e-10,
+          "operator_calls": 21,
+          "wall_s_diagnostic": 0.02778127599999891
+        },
+        {
+          "matrix": "convection2d",
+          "precision": "fp64",
+          "rhs": "b1",
+          "accepted": true,
+          "info": 0,
+          "iterations": 19,
+          "residual": 4.502078989189002e-10,
+          "operator_calls": 21,
+          "wall_s_diagnostic": 0.02761501300000191
+        },
+        {
+          "matrix": "convection2d",
+          "precision": "fp64",
+          "rhs": "minus_b0",
+          "accepted": true,
+          "info": 0,
+          "iterations": 19,
+          "residual": 4.9024030573232e-10,
+          "operator_calls": 21,
+          "wall_s_diagnostic": 0.027432991000004847
+        },
+        {
+          "matrix": "convection2d",
+          "precision": "fp32",
+          "rhs": "b0",
+          "accepted": true,
+          "info": 0,
+          "iterations": 19,
+          "residual": 4.9024023047584e-10,
+          "operator_calls": 21,
+          "wall_s_diagnostic": 0.029039874999995163
+        },
+        {
+          "matrix": "convection2d",
+          "precision": "fp32",
+          "rhs": "b1",
+          "accepted": true,
+          "info": 0,
+          "iterations": 19,
+          "residual": 4.5020787322513736e-10,
+          "operator_calls": 21,
+          "wall_s_diagnostic": 0.029050804999997126
+        },
+        {
+          "matrix": "convection2d",
+          "precision": "fp32",
+          "rhs": "minus_b0",
+          "accepted": true,
+          "info": 0,
+          "iterations": 19,
+          "residual": 4.9024023047584e-10,
+          "operator_calls": 21,
+          "wall_s_diagnostic": 0.028888720000004753
+        },
+        {
+          "matrix": "convection2d",
+          "precision": "fp16",
+          "rhs": "b0",
+          "accepted": true,
+          "info": 0,
+          "iterations": 19,
+          "residual": 4.898427654892364e-10,
+          "operator_calls": 21,
+          "wall_s_diagnostic": 0.029432978999999193
+        },
+        {
+          "matrix": "convection2d",
+          "precision": "fp16",
+          "rhs": "b1",
+          "accepted": true,
+          "info": 0,
+          "iterations": 19,
+          "residual": 4.4995867821287497e-10,
+          "operator_calls": 21,
+          "wall_s_diagnostic": 0.029623030999999855
+        },
+        {
+          "matrix": "convection2d",
+          "precision": "fp16",
+          "rhs": "minus_b0",
+          "accepted": true,
+          "info": 0,
+          "iterations": 19,
+          "residual": 4.898427654892364e-10,
+          "operator_calls": 21,
+          "wall_s_diagnostic": 0.029391571000005
+        },
+        {
+          "matrix": "scaled_convection",
+          "precision": "fp64",
+          "rhs": "b0",
+          "accepted": true,
+          "info": 0,
+          "iterations": 30,
+          "residual": 6.645186605891566e-10,
+          "operator_calls": 32,
+          "wall_s_diagnostic": 0.04409497799999684
+        },
+        {
+          "matrix": "scaled_convection",
+          "precision": "fp64",
+          "rhs": "b1",
+          "accepted": true,
+          "info": 0,
+          "iterations": 30,
+          "residual": 8.314311794848048e-10,
+          "operator_calls": 32,
+          "wall_s_diagnostic": 0.044142614999998386
+        },
+        {
+          "matrix": "scaled_convection",
+          "precision": "fp64",
+          "rhs": "minus_b0",
+          "accepted": true,
+          "info": 0,
+          "iterations": 30,
+          "residual": 6.645186605891566e-10,
+          "operator_calls": 32,
+          "wall_s_diagnostic": 0.04433017499999892
+        },
+        {
+          "matrix": "scaled_convection",
+          "precision": "fp32",
+          "rhs": "b0",
+          "accepted": true,
+          "info": 0,
+          "iterations": 30,
+          "residual": 6.645191752511712e-10,
+          "operator_calls": 32,
+          "wall_s_diagnostic": 0.04653814600000317
+        },
+        {
+          "matrix": "scaled_convection",
+          "precision": "fp32",
+          "rhs": "b1",
+          "accepted": true,
+          "info": 0,
+          "iterations": 30,
+          "residual": 8.314314152679201e-10,
+          "operator_calls": 32,
+          "wall_s_diagnostic": 0.04644545800000088
+        },
+        {
+          "matrix": "scaled_convection",
+          "precision": "fp32",
+          "rhs": "minus_b0",
+          "accepted": true,
+          "info": 0,
+          "iterations": 30,
+          "residual": 6.645191752511712e-10,
+          "operator_calls": 32,
+          "wall_s_diagnostic": 0.04628701000000035
+        },
+        {
+          "matrix": "scaled_convection",
+          "precision": "fp16",
+          "rhs": "b0",
+          "accepted": true,
+          "info": 0,
+          "iterations": 30,
+          "residual": 6.650110395987529e-10,
+          "operator_calls": 32,
+          "wall_s_diagnostic": 0.047147439999996266
+        },
+        {
+          "matrix": "scaled_convection",
+          "precision": "fp16",
+          "rhs": "b1",
+          "accepted": true,
+          "info": 0,
+          "iterations": 30,
+          "residual": 8.316979102982805e-10,
+          "operator_calls": 32,
+          "wall_s_diagnostic": 0.047005392999999174
+        },
+        {
+          "matrix": "scaled_convection",
+          "precision": "fp16",
+          "rhs": "minus_b0",
+          "accepted": true,
+          "info": 0,
+          "iterations": 30,
+          "residual": 6.650110395987529e-10,
+          "operator_calls": 32,
+          "wall_s_diagnostic": 0.04685368700000225
+        }
+      ],
+      "operators": [
+        {
+          "matrix": "poisson2d",
+          "precision": "fp64",
+          "static_payload_bytes": 68340,
+          "setup_wall_s_diagnostic": 0.0003791230000018686,
+          "calls": 87,
+          "launches": 257,
+          "upload_bytes": 0,
+          "download_bytes": 0
+        },
+        {
+          "matrix": "poisson2d",
+          "precision": "fp32",
+          "static_payload_bytes": 52476,
+          "setup_wall_s_diagnostic": 0.00499306500000074,
+          "calls": 87,
+          "launches": 257,
+          "upload_bytes": 0,
+          "download_bytes": 0
+        },
+        {
+          "matrix": "poisson2d",
+          "precision": "fp16",
+          "static_payload_bytes": 44032,
+          "setup_wall_s_diagnostic": 0.004952588999998397,
+          "calls": 87,
+          "launches": 257,
+          "upload_bytes": 0,
+          "download_bytes": 0
+        },
+        {
+          "matrix": "convection2d",
+          "precision": "fp64",
+          "static_payload_bytes": 57888,
+          "setup_wall_s_diagnostic": 0.0003263540000020271,
+          "calls": 67,
+          "launches": 197,
+          "upload_bytes": 0,
+          "download_bytes": 0
+        },
+        {
+          "matrix": "convection2d",
+          "precision": "fp32",
+          "static_payload_bytes": 45508,
+          "setup_wall_s_diagnostic": 0.0049609950000046865,
+          "calls": 67,
+          "launches": 197,
+          "upload_bytes": 0,
+          "download_bytes": 0
+        },
+        {
+          "matrix": "convection2d",
+          "precision": "fp16",
+          "static_payload_bytes": 38806,
+          "setup_wall_s_diagnostic": 0.004915038000000038,
+          "calls": 67,
+          "launches": 197,
+          "upload_bytes": 0,
+          "download_bytes": 0
+        },
+        {
+          "matrix": "scaled_convection",
+          "precision": "fp64",
+          "static_payload_bytes": 56820,
+          "setup_wall_s_diagnostic": 0.00032584999999585307,
+          "calls": 100,
+          "launches": 296,
+          "upload_bytes": 0,
+          "download_bytes": 0
+        },
+        {
+          "matrix": "scaled_convection",
+          "precision": "fp32",
+          "static_payload_bytes": 44796,
+          "setup_wall_s_diagnostic": 0.004898057000005451,
+          "calls": 100,
+          "launches": 296,
+          "upload_bytes": 0,
+          "download_bytes": 0
+        },
+        {
+          "matrix": "scaled_convection",
+          "precision": "fp16",
+          "static_payload_bytes": 38272,
+          "setup_wall_s_diagnostic": 0.005003447999996524,
+          "calls": 100,
+          "launches": 296,
+          "upload_bytes": 0,
+          "download_bytes": 0
+        }
+      ]
+    },
+    {
+      "device": {
+        "backend": "OpenCL",
+        "device_type": "CPU",
+        "name": "cpu-haswell-AMD EPYC 7763 64-Core Processor",
+        "driver": "6.0+debian"
+      },
+      "checks": {
+        "block_spmm4": 24,
+        "isai_refresh": 8,
+        "packed_fp16": 8,
+        "packed_fp32": 8,
+        "recycle_coeff": 10,
+        "recycle_z": 10,
+        "recycle_y": 10,
+        "recycle_Az": 10,
+        "half_extremes": 1
+      },
+      "max_abs_error": {
+        "block_spmm4": 0,
+        "isai_refresh": 0,
+        "packed_fp16": 0,
+        "packed_fp32": 0,
+        "recycle_coeff": 5.773159728050814e-15,
+        "recycle_z": 4.440892098500626e-16,
+        "recycle_y": 1.7763568394002505e-15,
+        "recycle_Az": 2.3203661214665772e-14,
+        "half_extremes": 0
+      },
+      "native_lis": false,
+      "physical_gpu": false
+    },
+    {
+      "device": {
+        "backend": "OpenCL",
+        "device_type": "CPU",
+        "name": "cpu-haswell-AMD EPYC 7763 64-Core Processor",
+        "driver": "6.0+debian"
+      },
+      "native_lis": false,
+      "resident_krylov": false,
+      "physical_gpu": false,
+      "checks": 45,
+      "runs": [
+        {
+          "matrix": "poisson2d",
+          "precision": "fp64",
+          "rhs": "b0",
+          "accepted": true,
+          "info": 0,
+          "iterations": 25,
+          "residual": 7.461546537211448e-10,
+          "operator_calls": 27,
+          "wall_s_diagnostic": 0.01094704899999499
+        },
+        {
+          "matrix": "poisson2d",
+          "precision": "fp64",
+          "rhs": "b1",
+          "accepted": true,
+          "info": 0,
+          "iterations": 27,
+          "residual": 2.9015669900810575e-10,
+          "operator_calls": 29,
+          "wall_s_diagnostic": 0.011899460999998723
+        },
+        {
+          "matrix": "poisson2d",
+          "precision": "fp64",
+          "rhs": "minus_b0",
+          "accepted": true,
+          "info": 0,
+          "iterations": 25,
+          "residual": 7.461546537211448e-10,
+          "operator_calls": 27,
+          "wall_s_diagnostic": 0.010476787000001764
+        },
+        {
+          "matrix": "poisson2d",
+          "precision": "fp32",
+          "rhs": "b0",
+          "accepted": true,
+          "info": 0,
+          "iterations": 25,
+          "residual": 7.461548331724436e-10,
+          "operator_calls": 27,
+          "wall_s_diagnostic": 0.01097822900000267
+        },
+        {
+          "matrix": "poisson2d",
+          "precision": "fp32",
+          "rhs": "b1",
+          "accepted": true,
+          "info": 0,
+          "iterations": 27,
+          "residual": 2.901566572184067e-10,
+          "operator_calls": 29,
+          "wall_s_diagnostic": 0.011755948999997656
+        },
+        {
+          "matrix": "poisson2d",
+          "precision": "fp32",
+          "rhs": "minus_b0",
+          "accepted": true,
+          "info": 0,
+          "iterations": 25,
+          "residual": 7.461548331724436e-10,
+          "operator_calls": 27,
+          "wall_s_diagnostic": 0.012946616000000688
+        },
+        {
+          "matrix": "poisson2d",
+          "precision": "fp16",
+          "rhs": "b0",
+          "accepted": true,
+          "info": 0,
+          "iterations": 25,
+          "residual": 7.445505662368939e-10,
+          "operator_calls": 27,
+          "wall_s_diagnostic": 0.01401665600000257
+        },
+        {
+          "matrix": "poisson2d",
+          "precision": "fp16",
+          "rhs": "b1",
+          "accepted": true,
+          "info": 0,
+          "iterations": 27,
+          "residual": 2.896184291751538e-10,
+          "operator_calls": 29,
+          "wall_s_diagnostic": 0.013291033000001562
+        },
+        {
+          "matrix": "poisson2d",
+          "precision": "fp16",
+          "rhs": "minus_b0",
+          "accepted": true,
+          "info": 0,
+          "iterations": 25,
+          "residual": 7.445505662368939e-10,
+          "operator_calls": 27,
+          "wall_s_diagnostic": 0.01184081899999967
+        },
+        {
+          "matrix": "convection2d",
+          "precision": "fp64",
+          "rhs": "b0",
+          "accepted": true,
+          "info": 0,
+          "iterations": 19,
+          "residual": 4.902403321468898e-10,
+          "operator_calls": 21,
+          "wall_s_diagnostic": 0.00775442600000531
+        },
+        {
+          "matrix": "convection2d",
+          "precision": "fp64",
+          "rhs": "b1",
+          "accepted": true,
+          "info": 0,
+          "iterations": 19,
+          "residual": 4.502079213686315e-10,
+          "operator_calls": 21,
+          "wall_s_diagnostic": 0.0075679840000049126
+        },
+        {
+          "matrix": "convection2d",
+          "precision": "fp64",
+          "rhs": "minus_b0",
+          "accepted": true,
+          "info": 0,
+          "iterations": 19,
+          "residual": 4.902403321468898e-10,
+          "operator_calls": 21,
+          "wall_s_diagnostic": 0.007665297999999154
+        },
+        {
+          "matrix": "convection2d",
+          "precision": "fp32",
+          "rhs": "b0",
+          "accepted": true,
+          "info": 0,
+          "iterations": 19,
+          "residual": 4.902402342025319e-10,
+          "operator_calls": 21,
+          "wall_s_diagnostic": 0.009763427999999408
+        },
+        {
+          "matrix": "convection2d",
+          "precision": "fp32",
+          "rhs": "b1",
+          "accepted": true,
+          "info": 0,
+          "iterations": 19,
+          "residual": 4.5020786916362663e-10,
+          "operator_calls": 21,
+          "wall_s_diagnostic": 0.007873074999999119
+        },
+        {
+          "matrix": "convection2d",
+          "precision": "fp32",
+          "rhs": "minus_b0",
+          "accepted": true,
+          "info": 0,
+          "iterations": 19,
+          "residual": 4.902402342025319e-10,
+          "operator_calls": 21,
+          "wall_s_diagnostic": 0.007661431999999024
+        },
+        {
+          "matrix": "convection2d",
+          "precision": "fp16",
+          "rhs": "b0",
+          "accepted": true,
+          "info": 0,
+          "iterations": 19,
+          "residual": 4.898428005674424e-10,
+          "operator_calls": 21,
+          "wall_s_diagnostic": 0.007598891000000663
+        },
+        {
+          "matrix": "convection2d",
+          "precision": "fp16",
+          "rhs": "b1",
+          "accepted": true,
+          "info": 0,
+          "iterations": 19,
+          "residual": 4.4995869441273195e-10,
+          "operator_calls": 21,
+          "wall_s_diagnostic": 0.008164725000000317
+        },
+        {
+          "matrix": "convection2d",
+          "precision": "fp16",
+          "rhs": "minus_b0",
+          "accepted": true,
+          "info": 0,
+          "iterations": 19,
+          "residual": 4.898428005674424e-10,
+          "operator_calls": 21,
+          "wall_s_diagnostic": 0.0076584589999981745
+        },
+        {
+          "matrix": "scaled_convection",
+          "precision": "fp64",
+          "rhs": "b0",
+          "accepted": true,
+          "info": 0,
+          "iterations": 30,
+          "residual": 6.645189437770615e-10,
+          "operator_calls": 32,
+          "wall_s_diagnostic": 0.013309687999999653
+        },
+        {
+          "matrix": "scaled_convection",
+          "precision": "fp64",
+          "rhs": "b1",
+          "accepted": true,
+          "info": 0,
+          "iterations": 30,
+          "residual": 8.314312151548363e-10,
+          "operator_calls": 32,
+          "wall_s_diagnostic": 0.013155648999997993
+        },
+        {
+          "matrix": "scaled_convection",
+          "precision": "fp64",
+          "rhs": "minus_b0",
+          "accepted": true,
+          "info": 0,
+          "iterations": 30,
+          "residual": 6.645189437770615e-10,
+          "operator_calls": 32,
+          "wall_s_diagnostic": 0.013289630000002717
+        },
+        {
+          "matrix": "scaled_convection",
+          "precision": "fp32",
+          "rhs": "b0",
+          "accepted": true,
+          "info": 0,
+          "iterations": 30,
+          "residual": 6.645190789873331e-10,
+          "operator_calls": 32,
+          "wall_s_diagnostic": 0.013591628000000355
+        },
+        {
+          "matrix": "scaled_convection",
+          "precision": "fp32",
+          "rhs": "b1",
+          "accepted": true,
+          "info": 0,
+          "iterations": 30,
+          "residual": 8.314312299130329e-10,
+          "operator_calls": 32,
+          "wall_s_diagnostic": 0.0134176210000021
+        },
+        {
+          "matrix": "scaled_convection",
+          "precision": "fp32",
+          "rhs": "minus_b0",
+          "accepted": true,
+          "info": 0,
+          "iterations": 30,
+          "residual": 6.645190789873331e-10,
+          "operator_calls": 32,
+          "wall_s_diagnostic": 0.013748341999999525
+        },
+        {
+          "matrix": "scaled_convection",
+          "precision": "fp16",
+          "rhs": "b0",
+          "accepted": true,
+          "info": 0,
+          "iterations": 30,
+          "residual": 6.650109348973442e-10,
+          "operator_calls": 32,
+          "wall_s_diagnostic": 0.013503741999997487
+        },
+        {
+          "matrix": "scaled_convection",
+          "precision": "fp16",
+          "rhs": "b1",
+          "accepted": true,
+          "info": 0,
+          "iterations": 30,
+          "residual": 8.316979883231782e-10,
+          "operator_calls": 32,
+          "wall_s_diagnostic": 0.013205511999998976
+        },
+        {
+          "matrix": "scaled_convection",
+          "precision": "fp16",
+          "rhs": "minus_b0",
+          "accepted": true,
+          "info": 0,
+          "iterations": 30,
+          "residual": 6.650109348973442e-10,
+          "operator_calls": 32,
+          "wall_s_diagnostic": 0.013384385999998472
+        }
+      ],
+      "operators": [
+        {
+          "matrix": "poisson2d",
+          "precision": "fp64",
+          "static_payload_bytes": 68340,
+          "setup_wall_s_diagnostic": 0.0005164800000017067,
+          "calls": 87,
+          "launches": 257,
+          "upload_bytes": 254708,
+          "download_bytes": 178176
+        },
+        {
+          "matrix": "poisson2d",
+          "precision": "fp32",
+          "static_payload_bytes": 52476,
+          "setup_wall_s_diagnostic": 0.005175750999995898,
+          "calls": 87,
+          "launches": 257,
+          "upload_bytes": 238844,
+          "download_bytes": 178176
+        },
+        {
+          "matrix": "poisson2d",
+          "precision": "fp16",
+          "static_payload_bytes": 44032,
+          "setup_wall_s_diagnostic": 0.008967872999996018,
+          "calls": 87,
+          "launches": 257,
+          "upload_bytes": 230400,
+          "download_bytes": 178176
+        },
+        {
+          "matrix": "convection2d",
+          "precision": "fp64",
+          "static_payload_bytes": 57888,
+          "setup_wall_s_diagnostic": 0.0004390640000053736,
+          "calls": 67,
+          "launches": 197,
+          "upload_bytes": 203296,
+          "download_bytes": 137216
+        },
+        {
+          "matrix": "convection2d",
+          "precision": "fp32",
+          "static_payload_bytes": 45508,
+          "setup_wall_s_diagnostic": 0.004992106000003105,
+          "calls": 67,
+          "launches": 197,
+          "upload_bytes": 190916,
+          "download_bytes": 137216
+        },
+        {
+          "matrix": "convection2d",
+          "precision": "fp16",
+          "static_payload_bytes": 38806,
+          "setup_wall_s_diagnostic": 0.00505872099999749,
+          "calls": 67,
+          "launches": 197,
+          "upload_bytes": 184214,
+          "download_bytes": 137216
+        },
+        {
+          "matrix": "scaled_convection",
+          "precision": "fp64",
+          "static_payload_bytes": 56820,
+          "setup_wall_s_diagnostic": 0.0005353550000037899,
+          "calls": 100,
+          "launches": 296,
+          "upload_bytes": 269812,
+          "download_bytes": 204800
+        },
+        {
+          "matrix": "scaled_convection",
+          "precision": "fp32",
+          "static_payload_bytes": 44796,
+          "setup_wall_s_diagnostic": 0.0050294760000042515,
+          "calls": 100,
+          "launches": 296,
+          "upload_bytes": 257788,
+          "download_bytes": 204800
+        },
+        {
+          "matrix": "scaled_convection",
+          "precision": "fp16",
+          "static_payload_bytes": 38272,
+          "setup_wall_s_diagnostic": 0.005122600999996507,
+          "calls": 100,
+          "launches": 296,
+          "upload_bytes": 251264,
+          "download_bytes": 204800
+        }
+      ]
+    }
+  ]
+}
