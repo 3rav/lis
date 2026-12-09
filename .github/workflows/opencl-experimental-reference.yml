@@ -37,6 +37,7 @@ jobs:
         run: |
           python test_research.py --v8 . --out ci-reference.json
           python device_check.py --out ci-emulation.json
+          python compare_policies.py --out ci-policies.json
       - name: Explicit PoCL CPU runtime diagnostic (not a GPU pass)
         run: |
           python device_check.py --device 0 --allow-cpu --out ci-opencl-cpu.json

@@ -47,3 +47,11 @@ python device_check.py --device 0 --allow-cpu --out device-software.json
 ```
 
 The driver is an isolated synthetic test harness, not a general untrusted-input OpenCL API.
+
+## Matched policy and reduced-subspace experiments
+
+`compare_policies.py --out policy-results.json` reproduces the local CPU diagnostics, using the same L/U caps (12/24) and RHS in each pair. A target-driven pattern uses 52.4–80.3% fewer stored inverse entries than the same greedy method with target zero, at the expense of more GMRES iterations in all four matrices. Frozen-pattern refresh of synthetically perturbed factors (unchanged structure, original A for final solve) uses 54.2–84.0% fewer counted coefficient visits than rebuilding. All eight policy and four frozen-refresh solves passed physical residual certification; the scaled factor can still exceed the target row defect at its cap. Stored payload (CSR pointers, indices, values and optional row exponents) is reported separately from RAM/VRAM.
+
+Recycling with a two-vector solution basis after A+0.01I improved iteration count in only one of eight matched comparisons, tied two, and worsened five. It must not be automatically enabled on this evidence. The reduced-subspace inverse iteration recovered three lowest positive eigenvalues for each of two synthetic 64-row pencils in an eight-dimensional subspace: frequency 22 iterations (max original-pencil residual 4.461174082823349e-9); signed buckling 44 iterations (9.91493425140461e-9). One-step budget tests rejected both. This is a small CPU reference using sparse LU for inverse action and dense metric validation, not native LOBPCG or a GPU eigensolver.
+
+The experimental CI workflow is restricted to this branch, uses PoCL explicitly for CPU runtime diagnostics, and never counts those as physical GPU qualification.
