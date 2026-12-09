@@ -359,10 +359,42 @@ jobs:
         run: |
           python3 test/test_opencl_tools.py
           python3 tools/qualify_opencl_recycling.py --self-test
+      - name: Controlled ISAI cache reuse benchmark (software OpenCL)
+        run: |
+          cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/bench_opencl_native.c src/.libs/liblis.a -ldl -lm -o /tmp/isai-benchmark
+          python3 - <<'PY'
+          m=24
+          rows=[]
+          for i in range(m*m):
+              row={i:4.2}
+              if i%m: row[i-1]=-1.5
+              if i%m!=m-1: row[i+1]=-.5
+              if i>=m: row[i-m]=-1.
+              if i+m<m*m: row[i+m]=-1.
+              rows.extend((i+1,j+1,v) for j,v in sorted(row.items()))
+          with open('/tmp/isai-grid.mtx','w') as f:
+              f.write('%%MatrixMarket matrix coordinate real general\n')
+              f.write(f'{m*m} {m*m} {len(rows)}\n')
+              for i,j,v in rows: f.write(f'{i} {j} {v}\n')
+          PY
+          python3 tools/benchmark_opencl_reuse.py /tmp/isai-benchmark /tmp/isai-grid.mtx --solver fgmres --precon ilut --tol 1e-8 --repeats 5 --isai-cache --compare-cpu --allow-software --sequence-solves 10 --out isai-reuse
+          python3 - <<'PY'
+          import json
+          s=json.load(open('isai-reuse/summary.json'))
+          assert s['device_type']=='CPU' and not s['physical_gpu']
+          assert s['sequence_choice']['recommended_candidate']=='cpu'
+          assert s['sequence_choice']['solves']==10
+          assert all(t>0 for t in s['sequence_choice']['estimated_seconds'].values())
+          assert s['cases']['inverse-cache-0']['inverse_builds']==10
+          assert s['cases']['inverse-cache-1']['inverse_builds']==2
+          assert s['cases']['inverse-cache-1']['inverse_hits']==4
+          PY
       - name: Archive logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: experimental-native-isai-logs
-          path: '*.log'
+          path: |
+            *.log
+            isai-reuse/
           if-no-files-found: warn
