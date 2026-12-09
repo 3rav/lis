@@ -161,6 +161,25 @@ class OfflineTools(unittest.TestCase):
         with self.assertRaises(ValueError):
             reuse.factor_evidence(gpu+cert*2,2,"tns",2,False)
 
+    def test_adaptive_evidence(self):
+        gpu="LIS OpenCL: device type=GPU vendor=test name=card driver=1\n"
+        full="LIS OpenCL: adaptive precon selected=tns degree=4 direct_s=0.1 tns_s=0.01 setup_s=0.001 exact_q0=0 exact_q1=0 tns_q0=0 tns_q1=0 expected=64\n"
+        pilot="LIS OpenCL: adaptive precon pilot_s=0.01 status=completed\n"
+        cert="LIS OpenCL: adaptive precon certified selected=tns applications=3\nLIS OpenCL: resident FGMRES certified in 3 iterations\n"
+        hit="LIS OpenCL: adaptive precon cache hit selected=tns prior_iterations=3\n"
+        fresh="LIS OpenCL: adaptive precon fresh RHS selected=tns exact_q0=0 tns_q0=0.0001\n"
+        trace=gpu+full+pilot+cert+hit+cert
+        result=reuse.adaptive_evidence(trace,2,"tns-cache",True)
+        self.assertEqual((result["full_pilots"],result["decision_hits"],result["applications"]),(1,1,[3,3]))
+        result=reuse.adaptive_evidence(gpu+full+pilot+cert+fresh+pilot+hit+cert,2,"tns-revalidate",True)
+        self.assertEqual(result["fresh_checks"],1)
+        for bad in (trace.replace("applications=3","applications=2"),trace+hit,
+                    trace.replace("status=completed","status=rejected"),trace.replace("pilot_s=0.01","pilot_s=nan"),
+                    gpu+full+cert+hit+cert,trace.replace("selected=tns prior","selected=exact prior")):
+            with self.assertRaises(ValueError):reuse.adaptive_evidence(bad,2,"tns-cache",True)
+        with self.assertRaises(ValueError):
+            reuse.adaptive_evidence(gpu+full+pilot+cert+fresh.replace("0.0001","0.1")+pilot+hit+cert,2,"tns-revalidate",True)
+
     def test_sell_cache_evidence(self):
         gpu="LIS OpenCL: device type=GPU vendor=test name=card driver=1\n"
         def trace(i,enabled=True):

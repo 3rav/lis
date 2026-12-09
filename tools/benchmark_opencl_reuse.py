@@ -130,6 +130,55 @@ def factor_evidence(log, count, kind, value, selected):
                 applications=[a for a,_ in pairs],factor_launches=[k for _,k in pairs])
 
 
+def adaptive_evidence(log, count, policy, selected):
+    """Require real certified applications, ordered decisions and finite pilot times."""
+    if policy not in ("tns","tns-guarded","tns-cache","tns-revalidate") or count<1 or "trial rejected" in log:
+        raise ValueError("invalid adaptive trial")
+    if not selected:
+        if "adaptive precon" in log:
+            raise ValueError("adaptive policy used in exact baseline")
+        return factor_evidence(log,count,"tns",4,False)
+    devices=sorted(set(re.findall(r"^LIS OpenCL: device type=([^\r\n]+)",log,re.M)))
+    if len(devices)!=1 or devices[0].split()[0] not in ("GPU","CPU"):
+        raise ValueError("missing or inconsistent runtime device identity")
+    parts=re.split(r"^LIS OpenCL: adaptive precon certified selected=(tns|exact) applications=([1-9]\d*)$",log,flags=re.M)
+    certs=re.findall(r"^LIS OpenCL: resident FGMRES certified in ([1-9]\d*) iterations$",log,re.M)
+    if len(parts)!=1+3*count or len(certs)!=count or "adaptive precon" in parts[-1]:
+        raise ValueError("missing or trailing adaptive certification")
+    choices=[];applications=[];full=hits=guards=fresh=skipped=0;pilots=[]
+    for i in range(count):
+        block,choice,n=parts[3*i:3*i+3]
+        if n!=certs[i]:
+            raise ValueError("adaptive applications do not match iterations")
+        measured=re.findall(r"^LIS OpenCL: adaptive precon selected=(tns|exact) degree=4 .*expected=\d+$",block,re.M)
+        hit=re.findall(r"^LIS OpenCL: adaptive precon cache hit selected=(tns|exact) prior_iterations=[1-9]\d*$",block,re.M)
+        guard=re.findall(r"^LIS OpenCL: adaptive precon short guard selected=(exact) .*",block,re.M)
+        q=re.findall(r"^LIS OpenCL: adaptive precon fresh RHS selected=(tns|exact) exact_q0=(\S+) tns_q0=(\S+)$",block,re.M)
+        skip=re.findall(r"^LIS OpenCL: adaptive precon skipped bounds; selected=(exact)$",block,re.M)
+        rejected=[a for a,e,b in q if a=="exact"]
+        evidence=measured+hit+guard+rejected+skip
+        if evidence!=[choice] or len(q)>1 or (hit and policy not in ("tns-cache","tns-revalidate")) or (guard and policy!="tns-guarded"):
+            raise ValueError("missing or inconsistent adaptive decision")
+        if q:
+            if policy!="tns-revalidate" or (q[0][0]=="tns" and hit!=["tns"]):
+                raise ValueError("unexpected fresh RHS witness")
+            a,e,b=q[0];e,b=float(e),float(b)
+            if a=="tns" and not (math.isfinite(e) and math.isfinite(b) and 0<=e and 0<=b<=.9 and b<=1.1*e+.001):
+                raise ValueError("invalid fresh RHS action quality")
+        times=re.findall(r"^LIS OpenCL: adaptive precon pilot_s=(\S+) status=(completed|rejected)$",block,re.M)
+        need_time=bool(measured or guard or q)
+        if len(times)!=int(need_time) or any(status!="completed" or not math.isfinite(float(v)) or float(v)<0 for v,status in times):
+            raise ValueError("missing or invalid adaptive pilot timing")
+        pilots.append(sum(float(v) for v,status in times))
+        full+=len(measured);hits+=len(hit);guards+=len(guard);fresh+=len(q);skipped+=len(skip)
+        choices.append(choice);applications.append(int(n))
+    if full+hits+guards+fresh==0:
+        raise ValueError("all adaptive trials skipped; no measured adaptive evidence")
+    return dict(device=devices[0],factor="adaptive",value=policy,choices=choices,applications=applications,
+                full_pilots=full,decision_hits=hits,short_guards=guards,fresh_checks=fresh,
+                bounds_skips=skipped,pilot_seconds=pilots)
+
+
 def sell_cache_evidence(log, count, enabled, precision, c=32, sigma=256):
     """Require actual SELL kernel launches and exact retained mirror reuse."""
     if count < 2 or precision not in ("fp64","fp32","mixed") or "trial rejected" in log:
@@ -307,6 +356,7 @@ def main():
     factor=p.add_mutually_exclusive_group()
     factor.add_argument("--tns-degree",type=int,choices=range(17),help="compare native exact ILUT and TNS with equal context reuse")
     factor.add_argument("--fsai-cap",type=int,choices=range(1,33),help="compare Jacobi and FSAI with equal context reuse")
+    factor.add_argument("--adaptive-precon",choices=("tns","tns-guarded","tns-cache","tns-revalidate"),help="compare exact ILUT and an explicit adaptive policy with equal context reuse")
     p.add_argument("--isai-storage", choices=("fp64","fp32","fp16","bf16"), default="fp64")
     p.add_argument("--isai-lanes", type=int, choices=(1,2,4,8,16,32,64), default=1)
     p.add_argument("--isai-build-threads", type=int, choices=range(1,17), default=1)
@@ -314,14 +364,14 @@ def main():
     p.add_argument("--out", type=Path, default=Path("opencl-reuse"))
     p.add_argument("--sequence-solves",type=int,help="advisory identical-matrix cost model; requires --isai-cache --compare-cpu")
     a = p.parse_args()
-    factor_kind="tns" if a.tns_degree is not None else "fsai" if a.fsai_cap is not None else None
-    factor_value=a.tns_degree if factor_kind=="tns" else a.fsai_cap
+    factor_kind="tns" if a.tns_degree is not None else "fsai" if a.fsai_cap is not None else "adaptive" if a.adaptive_precon is not None else None
+    factor_value=a.tns_degree if factor_kind=="tns" else a.fsai_cap if factor_kind=="fsai" else a.adaptive_precon
     if a.sell_cache and (a.isai_cache or factor_kind or a.tune):
         p.error("--sell-cache is a separate controlled comparison")
     if a.measurement_group is not None and (not a.measurement_group.strip() or len(a.measurement_group)>128):
         p.error("invalid measurement group")
     if factor_kind and (a.isai_cache or a.tune or a.solver!="fgmres" or a.precision!="fp64" or
-                        a.threads!=1 or a.precon!=("ilut" if factor_kind=="tns" else "jacobi")):
+                        a.threads!=1 or a.precon!=("jacobi" if factor_kind=="fsai" else "ilut")):
         p.error("factor comparison requires FP64 FGMRES, one thread and matching ILUT/Jacobi baseline; no ISAI or tuning")
     if a.sequence_solves is not None and (not 1<=a.sequence_solves<=1000000 or not a.isai_cache or not a.compare_cpu):
         p.error("--sequence-solves requires --isai-cache --compare-cpu and 1..1000000 solves")
@@ -397,7 +447,7 @@ def main():
             if factor_kind:
                 settings.update(LIS_OPENCL_CONTEXT_CACHE="1" if enabled>=0 else "0",LIS_OPENCL_TUNE_CACHE="0")
                 if enabled==1:
-                    settings["LIS_OPENCL_ILU_TNS_DEGREE" if factor_kind=="tns" else "LIS_OPENCL_FSAI_CAP"]=str(factor_value)
+                    settings[{"tns":"LIS_OPENCL_ILU_TNS_DEGREE","fsai":"LIS_OPENCL_FSAI_CAP","adaptive":"LIS_OPENCL_PRECON_AUTO"}[factor_kind]]=str(factor_value)
             with csv_path.open("wb") as out, log_path.open("wb") as log:
                 proc = subprocess.run(cmd, stdout=out, stderr=log, timeout=a.timeout, env=settings)
             log = log_path.read_text(errors="replace")
@@ -408,7 +458,8 @@ def main():
             if hits != expected_context*(a.repeats-1):
                 raise ValueError(f"unexpected context cache hits: {hits}")
             evidence = isai_cache_evidence(log,a.repeats,enabled,a.isai_storage,a.isai_lanes) if a.isai_cache and enabled>=0 else {}
-            if factor_kind and enabled>=0:evidence=factor_evidence(log,a.repeats,factor_kind,factor_value,bool(enabled))
+            if factor_kind and enabled>=0:
+                evidence=adaptive_evidence(log,a.repeats,factor_value,bool(enabled)) if factor_kind=="adaptive" else factor_evidence(log,a.repeats,factor_kind,factor_value,bool(enabled))
             if a.sell_cache and enabled>=0:evidence=sell_cache_evidence(log,a.repeats,bool(enabled),a.precision)
             if enabled>=0 and "device" not in evidence:
                 devices=sorted(set(re.findall(r"^LIS OpenCL: device type=([^\r\n]+)",log,re.M)))
@@ -432,6 +483,10 @@ def main():
             summary["physical_gpu"]=summary["device_type"]=="GPU"
             summary["factor_warm_ratio"]=baseline["warm_median_s"]/selected["warm_median_s"]
             summary["factor_cold_ratio"]=baseline["cold_s"]/selected["cold_s"]
+            if factor_kind=="adaptive":
+                totals={name:sum(float(row["wall_s"]) for row in case["samples"]) for name,case in summary["cases"].items()}
+                summary["measured_sequence_seconds"]=totals
+                summary["factor_sequence_ratio"]=totals["factor-baseline"]/totals["factor-selected"]
             if a.compare_cpu:
                 summary["cpu_to_opencl_selected_warm_ratio"]=summary["cases"]["cpu"]["warm_median_s"]/selected["warm_median_s"]
     elif not summary["errors"] and a.isai_cache:

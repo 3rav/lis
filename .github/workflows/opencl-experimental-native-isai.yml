@@ -1,7 +1,7 @@
 name: Experimental native ISAI
 on:
   push:
-    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-adaptive-precon-runtime]
+    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-adaptive-precon-runtime, feature/opencl-adaptive-local-benchmark]
     paths:
       - 'src/matvec/lis_opencl_*.h'
       - 'src/matvec/lis_matvec_csr.c'
@@ -535,6 +535,31 @@ jobs:
           assert len(rows)==12 and [int(r[0]) for r in rows]==list(range(12))
           assert all(math.isfinite(float(r[1])) and float(r[1])>0 and 0<=float(r[3])<=1e-7 for r in rows)
           print('PASS: changed RHS, age expiry and matrix invalidation; fresh TNS quality gates='+str(len(fresh)))
+          PY
+      - name: Local matrix adaptive benchmark evidence
+        run: |
+          cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/bench_opencl_native.c src/.libs/liblis.a -ldl -lm -o /tmp/adaptive-bench
+          python3 test/test_opencl_tools.py
+          python3 - <<'PY'
+          n=256
+          with open('/tmp/adaptive-K.mtx','w') as f:
+              f.write(f'%%MatrixMarket matrix coordinate real general\n{n} {n} {3*n-2}\n')
+              for i in range(n):
+                  if i:f.write(f'{i+1} {i} -0.06\n')
+                  f.write(f'{i+1} {i+1} {4+(i%7)*.125}\n')
+                  if i+1<n:f.write(f'{i+1} {i+2} -0.04\n')
+          PY
+          python3 tools/benchmark_opencl_reuse.py /tmp/adaptive-bench /tmp/adaptive-K.mtx --solver fgmres --precon ilut --tol 1e-8 --repeats 3 --adaptive-precon tns-cache --compare-cpu --allow-software --out /tmp/adaptive-local
+          python3 - <<'PY'
+          import json,math
+          s=json.load(open('/tmp/adaptive-local/summary.json'))
+          assert s['errors']==[] and s['physical_gpu'] is False
+          assert s['factor_policy']=={'kind':'adaptive','value':'tns-cache'}
+          c=s['cases']['factor-selected']
+          assert c['full_pilots']==1 and c['decision_hits']==2 and c['bounds_skips']==0
+          assert len(c['applications'])==3 and len(c['pilot_seconds'])==3
+          assert all(math.isfinite(v) and v>0 for v in s['measured_sequence_seconds'].values())
+          print('PASS: local adaptive benchmark certified samples and exact decision evidence')
           PY
       - name: BF16 flexible recycling with packed refresh and storage invalidation
         env:
