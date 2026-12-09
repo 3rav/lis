@@ -814,7 +814,20 @@ static int block_jacobi_trial(int bs,int coupled,int extra,int asymmetric,const 
             else if(coupled && abs(i-j)==bs)a[i][j]=-.2;
         }
     }
-    if(asymmetric)a[0][1]-=.1;
+    if(asymmetric==1)a[0][1]-=.1; /* invalid local symmetry */
+    if(asymmetric==2){ /* valid SPD blocks, asymmetric coupling and missing local edge */
+        a[0][bs]-=.3;a[0][1]=a[1][0]=0.;
+    }
+    if(asymmetric==3){ /* symmetric indefinite global system */
+        double energy=0.;
+        for(i=0;i<size;++i)for(j=0;j<size;++j){
+            if(abs(i-j)==bs)a[i][j]=-4.5;
+            energy+=a[i][j];
+        }
+        /* e_i^T A e_i > 0, ones^T A ones < 0: explicit witness. */
+        if(!(a[0][0]>0. && energy<0.))goto done;
+    }
+    if(asymmetric==4)a[0][1]=a[1][0]=5.; /* invalid local SPD */
     if(lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,size))goto done;
     for(i=0;i<size;++i)for(j=0;j<size;++j)if(a[i][j]){
         if(lis_matrix_set_value(LIS_INS_VALUE,i,j,a[i][j],A))goto done;
@@ -865,9 +878,28 @@ static int block_jacobi_sequence(int require)
     rc|=block_jacobi_trial(bs,1,0,0,"fgmres",require);
     return rc;
 }
+static int block_jacobi_local_sequence(int require)
+{
+    int rc=0,bs;
+    const char *policy=getenv("LIS_OPENCL_PRECON_AUTO");
+    if(!policy || (strcmp(policy,"block3-local") && strcmp(policy,"block6-local")))return 1;
+    bs=!strcmp(policy,"block3-local")?3:6;
+    rc|=block_jacobi_trial(bs,1,0,2,"fgmres",require);
+    rc|=block_jacobi_trial(bs,1,0,3,"fgmres",require);
+    rc|=block_jacobi_trial(bs,1,0,1,"fgmres",0);
+    rc|=block_jacobi_trial(bs,1,0,4,"fgmres",0);
+    rc|=block_jacobi_trial(bs,1,1,2,"fgmres",0);
+    rc|=block_jacobi_trial(bs,1,0,2,"gmres",0);
+    if(setenv("LIS_OPENCL_TRIAL_MAXITER","1",1))return 1;
+    rc|=block_jacobi_trial(bs,1,0,2,"fgmres",0);
+    if(setenv("LIS_OPENCL_TRIAL_MAXITER","0",1))return 1;
+    rc|=block_jacobi_trial(bs,1,0,2,"fgmres",require);
+    return rc;
+}
 int main(int argc,char **argv)
 {
     int require=1,rc=0,m,s,r,cache=0,refresh=0,recycle=0,ras=0,automatic=0,block=0,pencil=0,pencil_iter=0,tns=0,fsai=0,parilut=0,adaptive_quality=0;
+    if(argc>1 && !strcmp(argv[1],"--block-jacobi-local")){fsai=10;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--block-jacobi")){fsai=7;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--fsai-execution-key")){fsai=6;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--auto-precon-multi-cache")){adaptive_quality=13;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
@@ -900,7 +932,8 @@ int main(int argc,char **argv)
     if(argc>1 && !strcmp(argv[1],"--cache")){cache=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--cpu")){require=0;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(lis_initialize(&argc,&argv))return 1;
-    if(fsai==7)rc=block_jacobi_sequence(require);
+    if(fsai==10)rc=block_jacobi_local_sequence(require);
+    else if(fsai==7)rc=block_jacobi_sequence(require);
     else if(fsai==6)rc=fsai_execution_policy_sequence();
     else if(fsai==4)rc=fsai_adaptive_cache_sequence();
     else if(fsai==3)rc=fsai_refresh_sequence();

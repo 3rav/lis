@@ -1981,6 +1981,42 @@ static inline int lis_opencl_block_jacobi_setup(lis_opencl_state *s,int n,int nn
     const int *p,const int *j,const double *a,int block)
 { return (block==3 || block==6) && lis_opencl_fsai_setup_impl(s,n,nnz,p,j,a,block,block); }
 
+/* FGMRES only: require local SPD blocks, not global SPD.
+ * Validate the complete original CSR before extracting a bounded
+ * diagonal-block matrix. Existing setup independently checks local
+ * symmetry and positive Cholesky pivots; the original CSR is untouched. */
+static inline int lis_opencl_block_jacobi_local_setup(lis_opencl_state *s,int n,int nnz,
+    const int *p,const int *j,const double *a,int block)
+{
+    int *bp=NULL,*bj=NULL,i,k,nz=0,ok=0;
+    double *bv=NULL;
+    size_t capacity;
+    if((block!=3 && block!=6) || n<=0 || n>8192 || n%block ||
+       nnz<n || nnz>262144 || !p || !j || !a || p[0]!=0 || p[n]!=nnz)return 0;
+    for(i=0;i<n;++i){
+        if(p[i]<0 || p[i+1]<=p[i] || p[i+1]>nnz)return 0;
+        for(k=p[i];k<p[i+1];++k)
+            if(j[k]<0 || j[k]>=n || (k>p[i] && j[k]<=j[k-1]) || !isfinite(a[k]))return 0;
+    }
+    capacity=(size_t)n*block;
+    bp=malloc(((size_t)n+1)*sizeof(int));bj=malloc(capacity*sizeof(int));
+    bv=malloc(capacity*sizeof(double));
+    if(!bp || !bj || !bv)goto done;
+    bp[0]=0;
+    for(i=0;i<n;++i){
+        for(k=p[i];k<p[i+1];++k)if(j[k]/block==i/block){
+            if((size_t)nz>=capacity)goto done;
+            bj[nz]=j[k];bv[nz++]=a[k];
+        }
+        bp[i+1]=nz;
+    }
+    ok=lis_opencl_block_jacobi_setup(s,n,nz,bp,bj,bv,block);
+    if(ok && lis_opencl_verbose())fprintf(stderr,
+        "LIS OpenCL: native block Jacobi local-only dof=%d block_csr_nnz=%d original_nnz=%d\n",block,nz,nnz);
+done:
+    free(bp);free(bj);free(bv);return ok;
+}
+
 static inline int lis_opencl_fsai_apply(lis_opencl_state *s,int n,cl_mem r,cl_mem z)
 {
     int k;size_t global=(size_t)n;

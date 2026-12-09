@@ -1,7 +1,7 @@
 name: Experimental native ISAI
 on:
   push:
-    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-adaptive-precon-runtime, feature/opencl-adaptive-fea-cost, feature/opencl-adaptive-local-benchmark, feature/opencl-adaptive-fsai, feature/opencl-adaptive-multi-full-solve, feature/opencl-precon-execution-key, feature/opencl-adaptive-multi-cache, feature/opencl-block-jacobi-3-6]
+    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-adaptive-precon-runtime, feature/opencl-adaptive-fea-cost, feature/opencl-adaptive-local-benchmark, feature/opencl-adaptive-fsai, feature/opencl-adaptive-multi-full-solve, feature/opencl-precon-execution-key, feature/opencl-adaptive-multi-cache, feature/opencl-block-jacobi-3-6, feature/opencl-block-jacobi-local-spd]
     paths:
       - 'src/matvec/lis_opencl_*.h'
       - 'src/matvec/lis_matvec_csr.c'
@@ -969,6 +969,32 @@ jobs:
               assert s.count('FGMRES trial rejected')==1 and s.count('resident FGMRES certified')==3
               assert 'exact FSAI cache hit' not in s
               print(f'PASS: block Jacobi {bs} DOF, three resident and four CPU solutions')
+          PY
+      - name: Local SPD block Jacobi for nonsymmetric and indefinite FGMRES
+        run: |
+          for bs in 3 6; do
+            log="block-local-$bs.log"
+            LIS_OPENCL_PRECON_AUTO="block$bs-local" LIS_OPENCL_CONTEXT_CACHE=1 /tmp/native-isai --block-jacobi-local > "$log" 2>&1 || { cat "$log"; exit 1; }
+            cat "$log"
+          done
+          python3 - <<'PY'
+          import math,re
+          for bs in (3,6):
+              s=open(f'block-local-{bs}.log').read()
+              rows=re.findall(r'^BLOCK_JACOBI_SOLVE dof=(\d+) rows=(\d+) coupled=(\d+) asymmetric=(\d+) method=(\w+) iterations=(\d+) residual=(\S+) forward_error=(\S+) solve_s=(\S+) certification=(\d+) PASS$',s,re.M)
+              assert len(rows)==8 and [int(r[9]) for r in rows]==[1,1,0,0,0,0,0,1],rows
+              assert [r[3] for r in rows]==['2','3','1','4','2','2','2','2']
+              assert [r[1] for r in rows]==['24','24','24','24','25','24','24','24']
+              assert all(int(r[0])==bs and int(r[5])>1 and math.isfinite(float(r[6])) and 0<=float(r[6])<=1e-10 and math.isfinite(float(r[7])) and 0<=float(r[7])<=1e-8 and math.isfinite(float(r[8])) and float(r[8])>0 for r in rows)
+              cert=re.findall(r'native block Jacobi certified dof=(\d+) iterations=(\d+) applications=(\d+)',s)
+              assert len(cert)==3 and all(int(b)==bs and int(i)==int(a)>1 for b,i,a in cert)
+              assert [i for b,i,a in cert]==[r[5] for r in rows if r[9]=='1']
+              extracted=re.findall(r'native block Jacobi local-only dof=(\d+) block_csr_nnz=(\d+) original_nnz=(\d+)',s)
+              assert len(extracted)==4 and all(int(b)==bs and int(n)<int(orig) for b,n,orig in extracted)
+              assert [int(n) for b,n,orig in extracted]==[24*bs-2,24*bs,24*bs-2,24*bs-2]
+              assert s.count('FGMRES trial rejected')==1 and s.count('resident FGMRES certified')==3
+              assert 'exact FSAI cache hit' not in s
+              print(f'PASS: local SPD block Jacobi {bs} DOF, three resident and five CPU solutions')
           PY
       - name: BF16 flexible recycling with packed refresh and storage invalidation
         env:
