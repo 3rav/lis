@@ -136,6 +136,10 @@ Krylov iterations. Resident trials avoid these repeated transfers.
 Do not enable experimental paths as production performance defaults
 without measured, certified CPU/GPU timings.
 
+## Experimental block CSR SpMM (FP64)
+
+`LIS_OPENCL_BLOCK_SPMM=1` with `LIS_OPENCL=1` explicitly permits the existing `lis_matvec_block` API to use one row-major device product for 2–32 RHS in real-double, serial 32-bit-index CSR. Four RHS per work-item share coefficient/index loads. The transaction stages output and publishes only finite results after successful completion. Aliased input/output vectors, unsupported formats, USER operators, MPI, mixed/FP32 policies, device failure and the 256 MiB estimated payload cap retain the original scalar path. No default, ABI, block solver recurrence, or cross-solve workspace change; this is a staged operator only. PoCL tests cover tail widths, empty rows, event rejection and the public sequential alias contract. Physical GPU timings are not yet available.
+
 ## SpMV and fused vector tuning
 
 `LIS_OPENCL_SPMV=scalar` (default) assigns one work-item to each CSR row.
