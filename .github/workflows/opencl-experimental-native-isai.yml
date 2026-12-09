@@ -755,8 +755,997 @@ jobs:
           test "$(grep -c '^NATIVE_FSAI .*certification=0 PASS$' adaptive-fsai-reject.log)" = 4
           ! grep -q 'adaptive FSAI certified' adaptive-fsai-reject.log
           LIS_OPENCL_PRECON_AUTO=fsai LIS_OPENCL_FSAI_CACHE=1 /tmp/native-isai --fsai --cpu > adaptive-fsai-incompatible.log 2>&1 || { cat adaptive-fsai-incompatible.log; exit 1; }
-          test "$(grep -c '^NATIVE_FSAI .*certification=0 PASS$' adaptive-fsai-incompatible.log)" = 4
+          test "$(grep -c '^NATIVE_FSAI .*certification=0 PASS
+          LIS_OPENCL_RECYCLE_ISAI: '1'
+          LIS_OPENCL_ILU_NATIVE_ISAI: '1'
+          LIS_OPENCL_ISAI_CACHE: '1'
+          LIS_OPENCL_RECYCLE_CACHE: '1'
+          LIS_OPENCL_CONTEXT_CACHE: '1'
+          LIS_OPENCL_ISAI_REFRESH: '1'
+          LIS_OPENCL_ISAI_REFRESH_MAX_PCT: '100'
+          LIS_OPENCL_ISAI_REFRESH_DEVICE: '1'
+          LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE: bf16
+          LIS_OPENCL_ILU_NATIVE_ISAI_LANES: '1'
+          LIS_OPENCL_ISAI_BUILD_THREADS: '2'
+        run: |
+          /tmp/native-isai --recycle-isai > recycle-bf16.log 2>&1 || { cat recycle-bf16.log; exit 1; }
+          cat recycle-bf16.log
+          python3 - <<'PY'
+          import re
+          s=open('recycle-bf16.log').read()
+          assert len(re.findall(r'^RECYCLE_ISAI ',s,re.M))==9
+          assert s.count('resident FGCRO-DR certified')==8
+          assert s.count('native ISAI storage=bf16 ')==4
+          assert s.count('native ISAI storage=fp16 ')==4
+          assert s.count('ISAI numeric refresh accepted')==1
+          assert 'ISAI device refresh accepted; inverse values resident' not in s
+          assert s.count('exact ISAI cache hit')==3
+          assert s.count('combined ISAI/recycle cache candidate')==7
+          assert s.count('FGCRO-DR trial rejected')==1
+          assert len(re.findall(r'exact recycle cache hit count=',s))==6
+          PY
+      - name: Sequence advisory and hardware evidence parser regressions
+        run: |
+          python3 test/test_opencl_tools.py
+          python3 tools/qualify_opencl_recycling.py --self-test
+          python3 - <<'PY'
+          import sys
+          from pathlib import Path
+          sys.path.insert(0,'tools')
+          from qualify_opencl_recycling import audit_native
+          cases=[('packed-bf16-4.log','packed','bf16',4),
+                 ('device-refresh.log','refresh','fp64',4),
+                 ('refresh-bf16.log','refresh','bf16',4),
+                 ('recycle-isai.log','recycle','fp64',1),
+                 ('recycle-bf16.log','recycle','bf16',1),
+                 ('block-spmm.log','block','fp64',1),
+                 ('pencil.log','pencil','fp64',1)]
+          for path,kind,storage,lanes in cases:
+              errors=audit_native(Path(path).read_text(),0,kind,storage,lanes)
+              assert errors==['physical GPU evidence missing'],(path,errors)
+          print('PASS: actual software logs satisfy numeric witnesses but cannot qualify physical GPU')
+          PY
+      - name: Controlled ISAI cache reuse benchmark (software OpenCL)
+        run: |
+          cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/bench_opencl_native.c src/.libs/liblis.a -ldl -lm -o /tmp/isai-benchmark
+          python3 - <<'PY'
+          m=24
+          rows=[]
+          for i in range(m*m):
+              row={i:4.2}
+              if i%m: row[i-1]=-1.5
+              if i%m!=m-1: row[i+1]=-.5
+              if i>=m: row[i-m]=-1.
+              if i+m<m*m: row[i+m]=-1.
+              rows.extend((i+1,j+1,v) for j,v in sorted(row.items()))
+          with open('/tmp/isai-grid.mtx','w') as f:
+              f.write('%%MatrixMarket matrix coordinate real general\n')
+              f.write(f'{m*m} {m*m} {len(rows)}\n')
+              for i,j,v in rows: f.write(f'{i} {j} {v}\n')
+          with open('/tmp/isai-rhs.mtx','w') as f:
+              f.write('%%MatrixMarket vector coordinate real general\n')
+              f.write(f'{m*m}\n')
+              for i in range(m*m): f.write(f'{i+1} {1.+(i%7)*.1}\n')
+          PY
+          python3 tools/benchmark_opencl_reuse.py /tmp/isai-benchmark /tmp/isai-grid.mtx --solver fgmres --precon ilut --tol 1e-8 --repeats 5 --isai-cache --compare-cpu --allow-software --sequence-solves 10 --rhs /tmp/isai-rhs.mtx --out isai-reuse
+          python3 - <<'PY'
+          import json
+          s=json.load(open('isai-reuse/summary.json'))
+          assert s['device_type']=='CPU' and not s['physical_gpu']
+          assert len(s['rhs_sha256'])==64
+          assert s['sequence_choice']['recommended_candidate']=='cpu'
+          assert s['sequence_choice']['solves']==10
+          assert all(t>0 for t in s['sequence_choice']['estimated_seconds'].values())
+          assert s['cases']['inverse-cache-0']['inverse_builds']==10
+          assert s['cases']['inverse-cache-1']['inverse_builds']==2
+          assert s['cases']['inverse-cache-1']['inverse_hits']==4
+          PY
+      - name: Native triangular Neumann polynomial and certified FGMRES
+        env:
+          LIS_OPENCL_ILU_NATIVE_ISAI: '0'
+          LIS_OPENCL_COMMAND_BUFFER: '0'
+          LIS_OPENCL_ILU_BATCH_LEVELS: '0'
+          LIS_OPENCL_RECYCLE: '1'
+        run: |
+          /tmp/isai-refresh-device --tns-only > tns-poly.log 2>&1 || { cat tns-poly.log; exit 1; }
+          cat tns-poly.log
+          test "$(grep -c '^TNS degree=.* PASS' tns-poly.log)" = 5
+          for degree in 0 2 4; do
+            log="tns-$degree.log"
+            LIS_OPENCL_ILU_TNS_DEGREE=$degree /tmp/native-isai --tns > "$log" 2>&1 || { cat "$log"; exit 1; }
+            cat "$log"
+            python3 - "$log" "$degree" <<'PY'
+          import re,sys
+          s=open(sys.argv[1]).read();d=int(sys.argv[2])
+          assert s.count('resident FGMRES certified')==6
+          assert s.count('native TNS selected degree=')==6
+          counters=re.findall(r'native TNS degree=(\d+) applications=(\d+) launches=(\d+)',s)
+          assert len(counters)==6 and all(int(k)==d and int(a)>0 and int(b)==2*(d+1)*int(a) for k,a,b in counters)
+          assert 'resident GMRES certified' not in s and 'resident FGCRO-DR certified' not in s
+          PY
+          done
+          LIS_OPENCL_ILU_TNS_DEGREE=17 /tmp/native-isai --tns --cpu > tns-rejected.log 2>&1 || { cat tns-rejected.log; exit 1; }
+          ! grep -q 'native TNS selected' tns-rejected.log
+          ! grep -q 'resident .* certified' tns-rejected.log
+      - name: Native factorized sparse approximate inverse and certified FGMRES
+        env:
+          LIS_OPENCL_ILU_NATIVE_ISAI: '0'
+          LIS_OPENCL_COMMAND_BUFFER: '0'
+        run: |
+          /tmp/isai-refresh-device --fsai-only > fsai-factor.log 2>&1 || { cat fsai-factor.log; exit 1; }
+          cat fsai-factor.log
+          test "$(grep -c '^FSAI cap=.* PASS' fsai-factor.log)" = 3
+          grep -q '^FSAI asymmetric and local non-SPD rejection PASS' fsai-factor.log
+          grep -q '^FSAI frozen changed-value row normalization PASS' fsai-factor.log
+          for cap in 1 3 8; do
+            log="fsai-$cap.log"
+            LIS_OPENCL_FSAI_CAP=$cap /tmp/native-isai --fsai > "$log" 2>&1 || { cat "$log"; exit 1; }
+            cat "$log"
+            python3 - "$log" "$cap" <<'PY'
+          import sys,re
+          s=open(sys.argv[1]).read();cap=int(sys.argv[2])
+          assert s.count('resident FGMRES certified')==2
+          assert s.count(f'native FSAI selected cap={cap} ')==2
+          counters=re.findall(r'native FSAI applications=(\d+) spmv_launches=(\d+)',s)
+          assert len(counters)==2 and all(int(a)>0 and int(b)==2*int(a) for a,b in counters)
+          assert len(re.findall(r'^NATIVE_FSAI .* certification=0 PASS',s,re.M))==2
+          assert 'resident GMRES certified' not in s
+          PY
+          done
+          LIS_OPENCL_FSAI_CAP=33 /tmp/native-isai --fsai --cpu > fsai-rejected.log 2>&1 || { cat fsai-rejected.log; exit 1; }
+          ! grep -q 'native FSAI selected' fsai-rejected.log
+          ! grep -q 'resident .* certified' fsai-rejected.log
+      - name: Controlled native TNS and FSAI cold/warm comparisons
+        run: |
+          python3 test/test_opencl_tools.py
+          python3 - <<'PY'
+          from pathlib import Path
+          s=Path('/tmp/isai-grid.mtx').read_text()
+          Path('/tmp/fsai-grid.mtx').write_text(s.replace('-1.5','-1.0').replace('-0.5','-1.0'))
+          PY
+          python3 tools/benchmark_opencl_reuse.py /tmp/isai-benchmark /tmp/isai-grid.mtx --rhs /tmp/isai-rhs.mtx --solver fgmres --precon ilut --tol 1e-8 --repeats 5 --tns-degree 2 --compare-cpu --allow-software --out tns-reuse
+          python3 tools/benchmark_opencl_reuse.py /tmp/isai-benchmark /tmp/fsai-grid.mtx --rhs /tmp/isai-rhs.mtx --solver fgmres --precon jacobi --tol 1e-8 --repeats 5 --fsai-cap 3 --compare-cpu --allow-software --out fsai-reuse
+          python3 - <<'PY'
+          import json
+          for name,kind,value in [('tns','tns',2),('fsai','fsai',3)]:
+              s=json.load(open(name+'-reuse/summary.json'))
+              assert not s['physical_gpu'] and s['device_type']=='CPU'
+              assert s['factor_policy']==dict(kind=kind,value=value)
+              assert s['cases']['factor-baseline']['context_hits']==4
+              assert s['cases']['factor-selected']['context_hits']==4
+              assert len(s['cases']['factor-selected']['factor_launches'])==5
+              assert s['factor_warm_ratio']>0
+          PY
+      - name: Deterministic parallel FSAI preparation
+        env:
+          OMP_DYNAMIC: 'FALSE'
+        run: |
+          cc -std=c11 -O2 -fopenmp -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/fsai-parallel-device
+          /tmp/fsai-parallel-device --fsai-parallel > fsai-parallel.log 2>&1 || { cat fsai-parallel.log; exit 1; }
+          cat fsai-parallel.log
+          test "$(grep -c '^FSAI parallel .* bitwise PASS' fsai-parallel.log)" = 6
+          for threads in 2 4; do
+            log="fsai-threads-$threads.log"
+            LIS_OPENCL_FSAI_CAP=3 LIS_OPENCL_FSAI_BUILD_THREADS=$threads /tmp/native-isai --fsai > "$log" 2>&1 || { cat "$log"; exit 1; }
+            cat "$log"
+            test "$(grep -c "FSAI builder requested=$threads actual=$threads" "$log")" = 2
+            test "$(grep -c 'resident FGMRES certified' "$log")" = 2
+          done
+          LIS_OPENCL_FSAI_CAP=3 LIS_OPENCL_FSAI_BUILD_THREADS=17 /tmp/native-isai --fsai --cpu > fsai-threads-invalid.log 2>&1 || { cat fsai-threads-invalid.log; exit 1; }
+          ! grep -q 'resident .* certified' fsai-threads-invalid.log
+      - name: Exact FSAI factor cache and transactional recovery
+        env:
+          LIS_OPENCL_FSAI_CACHE: '1'
+          LIS_OPENCL_CONTEXT_CACHE: '1'
+          LIS_OPENCL_FSAI_BUILD_THREADS: '2'
+          OMP_DYNAMIC: 'FALSE'
+        run: |
+          /tmp/native-isai --fsai-cache > fsai-cache.log 2>&1 || { cat fsai-cache.log; exit 1; }
+          cat fsai-cache.log
+          python3 - <<'PY'
+          import re
+          s=open('fsai-cache.log').read()
+          assert len(re.findall(r'^NATIVE_FSAI .* PASS',s,re.M))==8
+          assert s.count('resident FGMRES certified')==7
+          assert re.findall(r'exact FSAI cache (hit|miss)',s)==['miss','hit','miss','hit','miss','hit','miss','hit']
+          assert s.count('FSAI cache candidate')==7
+          assert s.count('FSAI builder requested=2 actual=2')==4
+          assert s.count('trial rejected')==1
+          PY
+      - name: FSAI frozen pattern refresh and bounded rebuild decisions
+        env:
+          LIS_OPENCL_FSAI_CACHE: '1'
+          LIS_OPENCL_CONTEXT_CACHE: '1'
+          LIS_OPENCL_FSAI_REFRESH: '1'
+          LIS_OPENCL_FSAI_BUILD_THREADS: '2'
+          OMP_DYNAMIC: 'FALSE'
+        run: |
+          /tmp/native-isai --fsai-refresh > fsai-refresh.log 2>&1 || { cat fsai-refresh.log; exit 1; }
+          cat fsai-refresh.log
+          python3 - <<'PY'
+          import re
+          s=open('fsai-refresh.log').read()
+          assert len(re.findall(r'^NATIVE_FSAI .* PASS',s,re.M))==7
+          assert s.count('resident FGMRES certified')==7
+          assert s.count('FSAI frozen refresh accepted age=1 pattern_buffers_reused=4')==1
+          assert s.count('exact FSAI cache hit')==2
+          assert s.count('exact FSAI cache miss')==5
+          assert s.count('FSAI refresh rebuild reason=age')==1
+          assert s.count('FSAI refresh rebuild reason=drift')==1
+          assert s.count('FSAI refresh rebuild reason=structure-or-policy')==1
+          assert s.count('FSAI cache candidate')==7
+          PY
+      - name: Flexible recycling with native TNS and changing polynomial degree
+        env:
+          LIS_OPENCL_RECYCLE: '1'
+          LIS_OPENCL_RECYCLE_TNS: '1'
+          LIS_OPENCL_ILU_TNS_DEGREE: '2'
+          LIS_OPENCL_ILU_NATIVE_ISAI: '0'
+          LIS_OPENCL_COMMAND_BUFFER: '0'
+          LIS_OPENCL_ILU_BATCH_LEVELS: '0'
+          LIS_OPENCL_RECYCLE_CACHE: '1'
+          LIS_OPENCL_CONTEXT_CACHE: '1'
+        run: |
+          /tmp/native-isai --recycle-tns > recycle-tns.log 2>&1 || { cat recycle-tns.log; exit 1; }
+          cat recycle-tns.log
+          python3 - <<'PY'
+          import re,math
+          s=open('recycle-tns.log').read()
+          rows=re.findall(r'^RECYCLE_TNS step=(\d+) certification=(\d+) recycle_hits=(\d+) residual=(\S+) orth=(\S+) relation=(\S+)$',s,re.M)
+          assert len(rows)==9
+          assert s.count('resident FGCRO-DR certified')==8
+          assert s.count('FGCRO-DR trial rejected')==1
+          assert s.count('exact recycle cache hit count=')==6
+          for i,(step,cert,hit,res,orth,rel) in enumerate(rows):
+              assert int(step)==i and int(cert)==int(i!=7)
+              assert int(hit)==[0,1,0,1,1,1,1,0,0][i]
+              assert all(math.isfinite(float(x)) and 0<=float(x)<=lim for x,lim in [(res,1e-10),(orth,1e-8),(rel,1e-8)])
+          counters=re.findall(r'native TNS degree=(\d+) applications=(\d+) launches=(\d+)',s)
+          assert [int(d) for d,a,k in counters]==[2,2,2,2,4,2,2,2]
+          assert all(int(a)>0 and int(k)==2*(int(d)+1)*int(a) for d,a,k in counters)
+          assert 'resident GCRO-DR certified' not in s
+          PY
+          /tmp/opencl-cg --recycle-factors > recycle-tns-fixed.log 2>&1 || { cat recycle-tns-fixed.log; exit 1; }
+          grep -q 'native TNS with recycling unsupported' recycle-tns-fixed.log
+          ! grep -q 'resident GCRO-DR certified' recycle-tns-fixed.log
+          LIS_OPENCL_RECYCLE_TNS=0 /tmp/opencl-cg --recycle-factors > recycle-tns-disabled.log 2>&1 || { cat recycle-tns-disabled.log; exit 1; }
+          ! grep -Eq 'resident (F?GCRO-DR) certified|native TNS selected' recycle-tns-disabled.log
+          LIS_OPENCL_ILU_NATIVE_ISAI=1 /tmp/opencl-cg --recycle-factors > recycle-tns-conflict.log 2>&1 || { cat recycle-tns-conflict.log; exit 1; }
+          ! grep -Eq 'resident (F?GCRO-DR) certified|native TNS selected|native ISAI applications=' recycle-tns-conflict.log
+      - name: Flexible recycling with native FSAI and joint retained cache
+        env:
+          LIS_OPENCL_RECYCLE: '1'
+          LIS_OPENCL_RECYCLE_FSAI: '1'
+          LIS_OPENCL_FSAI_CAP: '3'
+          LIS_OPENCL_FSAI_CACHE: '1'
+          LIS_OPENCL_FSAI_REFRESH: '1'
+          LIS_OPENCL_FSAI_BUILD_THREADS: '2'
+          OMP_DYNAMIC: 'FALSE'
+          LIS_OPENCL_ILU_NATIVE_ISAI: '0'
+          LIS_OPENCL_COMMAND_BUFFER: '0'
+          LIS_OPENCL_RECYCLE_CACHE: '1'
+          LIS_OPENCL_CONTEXT_CACHE: '1'
+        run: |
+          /tmp/native-isai --recycle-fsai > recycle-fsai.log 2>&1 || { cat recycle-fsai.log; exit 1; }
+          cat recycle-fsai.log
+          python3 - <<'PY'
+          import re,math
+          s=open('recycle-fsai.log').read()
+          rows=re.findall(r'^RECYCLE_FSAI step=(\d+) certification=(\d+) recycle_hits=(\d+) residual=(\S+) orth=(\S+) relation=(\S+)$',s,re.M)
+          assert len(rows)==9
+          assert s.count('resident FGCRO-DR certified')==8
+          assert s.count('FGCRO-DR trial rejected')==1
+          assert s.count('exact recycle cache hit count=')==6
+          for i,(step,cert,hit,res,orth,rel) in enumerate(rows):
+              assert int(step)==i and int(cert)==int(i!=7)
+              assert int(hit)==[0,1,0,1,1,1,1,0,0][i]
+              assert all(math.isfinite(float(x)) and 0<=float(x)<=lim for x,lim in [(res,1e-10),(orth,1e-8),(rel,1e-8)])
+          assert re.findall(r'exact FSAI cache (hit|miss)',s)==['miss','hit','miss','hit','miss','miss','hit','miss']
+          assert s.count('FSAI frozen refresh accepted age=1 pattern_buffers_reused=4')==1
+          assert s.count('combined FSAI/recycle cache candidate')==7
+          assert s.count('FSAI cache candidate')==7
+          assert [int(c) for c in re.findall(r'native FSAI selected cap=(\d+) ',s)]==[3,3,3,3,1,3,3,3]
+          counters=re.findall(r'native FSAI applications=(\d+) spmv_launches=(\d+)',s)
+          assert len(counters)==8 and all(int(a)>0 and int(k)==2*int(a) for a,k in counters)
+          assert 'resident GCRO-DR certified' not in s
+          PY
+          /tmp/opencl-cg --recycle > recycle-fsai-fixed.log 2>&1 || { cat recycle-fsai-fixed.log; exit 1; }
+          grep -q 'native FSAI with recycling unsupported' recycle-fsai-fixed.log
+          ! grep -q 'resident GCRO-DR certified' recycle-fsai-fixed.log
+          LIS_OPENCL_RECYCLE_FSAI=0 /tmp/opencl-cg --recycle > recycle-fsai-disabled.log 2>&1 || { cat recycle-fsai-disabled.log; exit 1; }
+          ! grep -Eq 'resident (F?GCRO-DR) certified|native FSAI selected' recycle-fsai-disabled.log
+          LIS_OPENCL_ILU_TNS_DEGREE=2 /tmp/opencl-cg --recycle > recycle-fsai-conflict.log 2>&1 || { cat recycle-fsai-conflict.log; exit 1; }
+          ! grep -Eq 'resident (F?GCRO-DR) certified|native FSAI selected|native TNS selected' recycle-fsai-conflict.log
+      - name: Archive logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: experimental-native-isai-logs
+          path: |
+            *.log
+            isai-reuse/
+            tns-reuse/
+            fsai-reuse/
+          if-no-files-found: warn
+ adaptive-fsai-incompatible.log)" = 4
           ! grep -q 'adaptive FSAI selected=' adaptive-fsai-incompatible.log
+      - name: Adaptive FSAI exact decision cache age and recovery
+        run: |
+          LIS_OPENCL_PRECON_AUTO=fsai-cache LIS_OPENCL_CONTEXT_CACHE=1 /tmp/native-isai --fsai-adaptive-cache > adaptive-fsai-cache.log 2>&1 || { cat adaptive-fsai-cache.log; exit 1; }
+          cat adaptive-fsai-cache.log
+          python3 - <<'PY'
+          import math,re
+          s=open('adaptive-fsai-cache.log').read()
+          events=re.findall(r'adaptive FSAI cache (miss|hit)|adaptive FSAI certified iterations=(\d+)|FGMRES trial (rejected)',s)
+          tags=[a if a else 'cert' if b else 'reject' for a,b,c in events]
+          assert tags==['miss','cert']+['hit','cert']*8+['miss','cert']+['miss','cert','hit','cert','miss','reject','miss','cert','hit','cert'],tags
+          hits=re.findall(r'adaptive FSAI cache hit selected=(fsai|jacobi) age=(\d+) iterations=(\d+) total_s=(\S+)',s)
+          assert [int(r[1]) for r in hits]==list(range(1,9))+[1,1]
+          assert all(0<int(r[2])<=64 and math.isfinite(float(r[3])) and float(r[3])>0 for r in hits)
+          assert len(re.findall(r'adaptive FSAI selected=',s))==4
+          rows=re.findall(r'^NATIVE_FSAI .*iterations=(\d+) residual=(\S+) certification=([01]) PASS
+          LIS_OPENCL_RECYCLE_ISAI: '1'
+          LIS_OPENCL_ILU_NATIVE_ISAI: '1'
+          LIS_OPENCL_ISAI_CACHE: '1'
+          LIS_OPENCL_RECYCLE_CACHE: '1'
+          LIS_OPENCL_CONTEXT_CACHE: '1'
+          LIS_OPENCL_ISAI_REFRESH: '1'
+          LIS_OPENCL_ISAI_REFRESH_MAX_PCT: '100'
+          LIS_OPENCL_ISAI_REFRESH_DEVICE: '1'
+          LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE: bf16
+          LIS_OPENCL_ILU_NATIVE_ISAI_LANES: '1'
+          LIS_OPENCL_ISAI_BUILD_THREADS: '2'
+        run: |
+          /tmp/native-isai --recycle-isai > recycle-bf16.log 2>&1 || { cat recycle-bf16.log; exit 1; }
+          cat recycle-bf16.log
+          python3 - <<'PY'
+          import re
+          s=open('recycle-bf16.log').read()
+          assert len(re.findall(r'^RECYCLE_ISAI ',s,re.M))==9
+          assert s.count('resident FGCRO-DR certified')==8
+          assert s.count('native ISAI storage=bf16 ')==4
+          assert s.count('native ISAI storage=fp16 ')==4
+          assert s.count('ISAI numeric refresh accepted')==1
+          assert 'ISAI device refresh accepted; inverse values resident' not in s
+          assert s.count('exact ISAI cache hit')==3
+          assert s.count('combined ISAI/recycle cache candidate')==7
+          assert s.count('FGCRO-DR trial rejected')==1
+          assert len(re.findall(r'exact recycle cache hit count=',s))==6
+          PY
+      - name: Sequence advisory and hardware evidence parser regressions
+        run: |
+          python3 test/test_opencl_tools.py
+          python3 tools/qualify_opencl_recycling.py --self-test
+          python3 - <<'PY'
+          import sys
+          from pathlib import Path
+          sys.path.insert(0,'tools')
+          from qualify_opencl_recycling import audit_native
+          cases=[('packed-bf16-4.log','packed','bf16',4),
+                 ('device-refresh.log','refresh','fp64',4),
+                 ('refresh-bf16.log','refresh','bf16',4),
+                 ('recycle-isai.log','recycle','fp64',1),
+                 ('recycle-bf16.log','recycle','bf16',1),
+                 ('block-spmm.log','block','fp64',1),
+                 ('pencil.log','pencil','fp64',1)]
+          for path,kind,storage,lanes in cases:
+              errors=audit_native(Path(path).read_text(),0,kind,storage,lanes)
+              assert errors==['physical GPU evidence missing'],(path,errors)
+          print('PASS: actual software logs satisfy numeric witnesses but cannot qualify physical GPU')
+          PY
+      - name: Controlled ISAI cache reuse benchmark (software OpenCL)
+        run: |
+          cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/bench_opencl_native.c src/.libs/liblis.a -ldl -lm -o /tmp/isai-benchmark
+          python3 - <<'PY'
+          m=24
+          rows=[]
+          for i in range(m*m):
+              row={i:4.2}
+              if i%m: row[i-1]=-1.5
+              if i%m!=m-1: row[i+1]=-.5
+              if i>=m: row[i-m]=-1.
+              if i+m<m*m: row[i+m]=-1.
+              rows.extend((i+1,j+1,v) for j,v in sorted(row.items()))
+          with open('/tmp/isai-grid.mtx','w') as f:
+              f.write('%%MatrixMarket matrix coordinate real general\n')
+              f.write(f'{m*m} {m*m} {len(rows)}\n')
+              for i,j,v in rows: f.write(f'{i} {j} {v}\n')
+          with open('/tmp/isai-rhs.mtx','w') as f:
+              f.write('%%MatrixMarket vector coordinate real general\n')
+              f.write(f'{m*m}\n')
+              for i in range(m*m): f.write(f'{i+1} {1.+(i%7)*.1}\n')
+          PY
+          python3 tools/benchmark_opencl_reuse.py /tmp/isai-benchmark /tmp/isai-grid.mtx --solver fgmres --precon ilut --tol 1e-8 --repeats 5 --isai-cache --compare-cpu --allow-software --sequence-solves 10 --rhs /tmp/isai-rhs.mtx --out isai-reuse
+          python3 - <<'PY'
+          import json
+          s=json.load(open('isai-reuse/summary.json'))
+          assert s['device_type']=='CPU' and not s['physical_gpu']
+          assert len(s['rhs_sha256'])==64
+          assert s['sequence_choice']['recommended_candidate']=='cpu'
+          assert s['sequence_choice']['solves']==10
+          assert all(t>0 for t in s['sequence_choice']['estimated_seconds'].values())
+          assert s['cases']['inverse-cache-0']['inverse_builds']==10
+          assert s['cases']['inverse-cache-1']['inverse_builds']==2
+          assert s['cases']['inverse-cache-1']['inverse_hits']==4
+          PY
+      - name: Native triangular Neumann polynomial and certified FGMRES
+        env:
+          LIS_OPENCL_ILU_NATIVE_ISAI: '0'
+          LIS_OPENCL_COMMAND_BUFFER: '0'
+          LIS_OPENCL_ILU_BATCH_LEVELS: '0'
+          LIS_OPENCL_RECYCLE: '1'
+        run: |
+          /tmp/isai-refresh-device --tns-only > tns-poly.log 2>&1 || { cat tns-poly.log; exit 1; }
+          cat tns-poly.log
+          test "$(grep -c '^TNS degree=.* PASS' tns-poly.log)" = 5
+          for degree in 0 2 4; do
+            log="tns-$degree.log"
+            LIS_OPENCL_ILU_TNS_DEGREE=$degree /tmp/native-isai --tns > "$log" 2>&1 || { cat "$log"; exit 1; }
+            cat "$log"
+            python3 - "$log" "$degree" <<'PY'
+          import re,sys
+          s=open(sys.argv[1]).read();d=int(sys.argv[2])
+          assert s.count('resident FGMRES certified')==6
+          assert s.count('native TNS selected degree=')==6
+          counters=re.findall(r'native TNS degree=(\d+) applications=(\d+) launches=(\d+)',s)
+          assert len(counters)==6 and all(int(k)==d and int(a)>0 and int(b)==2*(d+1)*int(a) for k,a,b in counters)
+          assert 'resident GMRES certified' not in s and 'resident FGCRO-DR certified' not in s
+          PY
+          done
+          LIS_OPENCL_ILU_TNS_DEGREE=17 /tmp/native-isai --tns --cpu > tns-rejected.log 2>&1 || { cat tns-rejected.log; exit 1; }
+          ! grep -q 'native TNS selected' tns-rejected.log
+          ! grep -q 'resident .* certified' tns-rejected.log
+      - name: Native factorized sparse approximate inverse and certified FGMRES
+        env:
+          LIS_OPENCL_ILU_NATIVE_ISAI: '0'
+          LIS_OPENCL_COMMAND_BUFFER: '0'
+        run: |
+          /tmp/isai-refresh-device --fsai-only > fsai-factor.log 2>&1 || { cat fsai-factor.log; exit 1; }
+          cat fsai-factor.log
+          test "$(grep -c '^FSAI cap=.* PASS' fsai-factor.log)" = 3
+          grep -q '^FSAI asymmetric and local non-SPD rejection PASS' fsai-factor.log
+          grep -q '^FSAI frozen changed-value row normalization PASS' fsai-factor.log
+          for cap in 1 3 8; do
+            log="fsai-$cap.log"
+            LIS_OPENCL_FSAI_CAP=$cap /tmp/native-isai --fsai > "$log" 2>&1 || { cat "$log"; exit 1; }
+            cat "$log"
+            python3 - "$log" "$cap" <<'PY'
+          import sys,re
+          s=open(sys.argv[1]).read();cap=int(sys.argv[2])
+          assert s.count('resident FGMRES certified')==2
+          assert s.count(f'native FSAI selected cap={cap} ')==2
+          counters=re.findall(r'native FSAI applications=(\d+) spmv_launches=(\d+)',s)
+          assert len(counters)==2 and all(int(a)>0 and int(b)==2*int(a) for a,b in counters)
+          assert len(re.findall(r'^NATIVE_FSAI .* certification=0 PASS',s,re.M))==2
+          assert 'resident GMRES certified' not in s
+          PY
+          done
+          LIS_OPENCL_FSAI_CAP=33 /tmp/native-isai --fsai --cpu > fsai-rejected.log 2>&1 || { cat fsai-rejected.log; exit 1; }
+          ! grep -q 'native FSAI selected' fsai-rejected.log
+          ! grep -q 'resident .* certified' fsai-rejected.log
+      - name: Controlled native TNS and FSAI cold/warm comparisons
+        run: |
+          python3 test/test_opencl_tools.py
+          python3 - <<'PY'
+          from pathlib import Path
+          s=Path('/tmp/isai-grid.mtx').read_text()
+          Path('/tmp/fsai-grid.mtx').write_text(s.replace('-1.5','-1.0').replace('-0.5','-1.0'))
+          PY
+          python3 tools/benchmark_opencl_reuse.py /tmp/isai-benchmark /tmp/isai-grid.mtx --rhs /tmp/isai-rhs.mtx --solver fgmres --precon ilut --tol 1e-8 --repeats 5 --tns-degree 2 --compare-cpu --allow-software --out tns-reuse
+          python3 tools/benchmark_opencl_reuse.py /tmp/isai-benchmark /tmp/fsai-grid.mtx --rhs /tmp/isai-rhs.mtx --solver fgmres --precon jacobi --tol 1e-8 --repeats 5 --fsai-cap 3 --compare-cpu --allow-software --out fsai-reuse
+          python3 - <<'PY'
+          import json
+          for name,kind,value in [('tns','tns',2),('fsai','fsai',3)]:
+              s=json.load(open(name+'-reuse/summary.json'))
+              assert not s['physical_gpu'] and s['device_type']=='CPU'
+              assert s['factor_policy']==dict(kind=kind,value=value)
+              assert s['cases']['factor-baseline']['context_hits']==4
+              assert s['cases']['factor-selected']['context_hits']==4
+              assert len(s['cases']['factor-selected']['factor_launches'])==5
+              assert s['factor_warm_ratio']>0
+          PY
+      - name: Deterministic parallel FSAI preparation
+        env:
+          OMP_DYNAMIC: 'FALSE'
+        run: |
+          cc -std=c11 -O2 -fopenmp -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/fsai-parallel-device
+          /tmp/fsai-parallel-device --fsai-parallel > fsai-parallel.log 2>&1 || { cat fsai-parallel.log; exit 1; }
+          cat fsai-parallel.log
+          test "$(grep -c '^FSAI parallel .* bitwise PASS' fsai-parallel.log)" = 6
+          for threads in 2 4; do
+            log="fsai-threads-$threads.log"
+            LIS_OPENCL_FSAI_CAP=3 LIS_OPENCL_FSAI_BUILD_THREADS=$threads /tmp/native-isai --fsai > "$log" 2>&1 || { cat "$log"; exit 1; }
+            cat "$log"
+            test "$(grep -c "FSAI builder requested=$threads actual=$threads" "$log")" = 2
+            test "$(grep -c 'resident FGMRES certified' "$log")" = 2
+          done
+          LIS_OPENCL_FSAI_CAP=3 LIS_OPENCL_FSAI_BUILD_THREADS=17 /tmp/native-isai --fsai --cpu > fsai-threads-invalid.log 2>&1 || { cat fsai-threads-invalid.log; exit 1; }
+          ! grep -q 'resident .* certified' fsai-threads-invalid.log
+      - name: Exact FSAI factor cache and transactional recovery
+        env:
+          LIS_OPENCL_FSAI_CACHE: '1'
+          LIS_OPENCL_CONTEXT_CACHE: '1'
+          LIS_OPENCL_FSAI_BUILD_THREADS: '2'
+          OMP_DYNAMIC: 'FALSE'
+        run: |
+          /tmp/native-isai --fsai-cache > fsai-cache.log 2>&1 || { cat fsai-cache.log; exit 1; }
+          cat fsai-cache.log
+          python3 - <<'PY'
+          import re
+          s=open('fsai-cache.log').read()
+          assert len(re.findall(r'^NATIVE_FSAI .* PASS',s,re.M))==8
+          assert s.count('resident FGMRES certified')==7
+          assert re.findall(r'exact FSAI cache (hit|miss)',s)==['miss','hit','miss','hit','miss','hit','miss','hit']
+          assert s.count('FSAI cache candidate')==7
+          assert s.count('FSAI builder requested=2 actual=2')==4
+          assert s.count('trial rejected')==1
+          PY
+      - name: FSAI frozen pattern refresh and bounded rebuild decisions
+        env:
+          LIS_OPENCL_FSAI_CACHE: '1'
+          LIS_OPENCL_CONTEXT_CACHE: '1'
+          LIS_OPENCL_FSAI_REFRESH: '1'
+          LIS_OPENCL_FSAI_BUILD_THREADS: '2'
+          OMP_DYNAMIC: 'FALSE'
+        run: |
+          /tmp/native-isai --fsai-refresh > fsai-refresh.log 2>&1 || { cat fsai-refresh.log; exit 1; }
+          cat fsai-refresh.log
+          python3 - <<'PY'
+          import re
+          s=open('fsai-refresh.log').read()
+          assert len(re.findall(r'^NATIVE_FSAI .* PASS',s,re.M))==7
+          assert s.count('resident FGMRES certified')==7
+          assert s.count('FSAI frozen refresh accepted age=1 pattern_buffers_reused=4')==1
+          assert s.count('exact FSAI cache hit')==2
+          assert s.count('exact FSAI cache miss')==5
+          assert s.count('FSAI refresh rebuild reason=age')==1
+          assert s.count('FSAI refresh rebuild reason=drift')==1
+          assert s.count('FSAI refresh rebuild reason=structure-or-policy')==1
+          assert s.count('FSAI cache candidate')==7
+          PY
+      - name: Flexible recycling with native TNS and changing polynomial degree
+        env:
+          LIS_OPENCL_RECYCLE: '1'
+          LIS_OPENCL_RECYCLE_TNS: '1'
+          LIS_OPENCL_ILU_TNS_DEGREE: '2'
+          LIS_OPENCL_ILU_NATIVE_ISAI: '0'
+          LIS_OPENCL_COMMAND_BUFFER: '0'
+          LIS_OPENCL_ILU_BATCH_LEVELS: '0'
+          LIS_OPENCL_RECYCLE_CACHE: '1'
+          LIS_OPENCL_CONTEXT_CACHE: '1'
+        run: |
+          /tmp/native-isai --recycle-tns > recycle-tns.log 2>&1 || { cat recycle-tns.log; exit 1; }
+          cat recycle-tns.log
+          python3 - <<'PY'
+          import re,math
+          s=open('recycle-tns.log').read()
+          rows=re.findall(r'^RECYCLE_TNS step=(\d+) certification=(\d+) recycle_hits=(\d+) residual=(\S+) orth=(\S+) relation=(\S+)$',s,re.M)
+          assert len(rows)==9
+          assert s.count('resident FGCRO-DR certified')==8
+          assert s.count('FGCRO-DR trial rejected')==1
+          assert s.count('exact recycle cache hit count=')==6
+          for i,(step,cert,hit,res,orth,rel) in enumerate(rows):
+              assert int(step)==i and int(cert)==int(i!=7)
+              assert int(hit)==[0,1,0,1,1,1,1,0,0][i]
+              assert all(math.isfinite(float(x)) and 0<=float(x)<=lim for x,lim in [(res,1e-10),(orth,1e-8),(rel,1e-8)])
+          counters=re.findall(r'native TNS degree=(\d+) applications=(\d+) launches=(\d+)',s)
+          assert [int(d) for d,a,k in counters]==[2,2,2,2,4,2,2,2]
+          assert all(int(a)>0 and int(k)==2*(int(d)+1)*int(a) for d,a,k in counters)
+          assert 'resident GCRO-DR certified' not in s
+          PY
+          /tmp/opencl-cg --recycle-factors > recycle-tns-fixed.log 2>&1 || { cat recycle-tns-fixed.log; exit 1; }
+          grep -q 'native TNS with recycling unsupported' recycle-tns-fixed.log
+          ! grep -q 'resident GCRO-DR certified' recycle-tns-fixed.log
+          LIS_OPENCL_RECYCLE_TNS=0 /tmp/opencl-cg --recycle-factors > recycle-tns-disabled.log 2>&1 || { cat recycle-tns-disabled.log; exit 1; }
+          ! grep -Eq 'resident (F?GCRO-DR) certified|native TNS selected' recycle-tns-disabled.log
+          LIS_OPENCL_ILU_NATIVE_ISAI=1 /tmp/opencl-cg --recycle-factors > recycle-tns-conflict.log 2>&1 || { cat recycle-tns-conflict.log; exit 1; }
+          ! grep -Eq 'resident (F?GCRO-DR) certified|native TNS selected|native ISAI applications=' recycle-tns-conflict.log
+      - name: Flexible recycling with native FSAI and joint retained cache
+        env:
+          LIS_OPENCL_RECYCLE: '1'
+          LIS_OPENCL_RECYCLE_FSAI: '1'
+          LIS_OPENCL_FSAI_CAP: '3'
+          LIS_OPENCL_FSAI_CACHE: '1'
+          LIS_OPENCL_FSAI_REFRESH: '1'
+          LIS_OPENCL_FSAI_BUILD_THREADS: '2'
+          OMP_DYNAMIC: 'FALSE'
+          LIS_OPENCL_ILU_NATIVE_ISAI: '0'
+          LIS_OPENCL_COMMAND_BUFFER: '0'
+          LIS_OPENCL_RECYCLE_CACHE: '1'
+          LIS_OPENCL_CONTEXT_CACHE: '1'
+        run: |
+          /tmp/native-isai --recycle-fsai > recycle-fsai.log 2>&1 || { cat recycle-fsai.log; exit 1; }
+          cat recycle-fsai.log
+          python3 - <<'PY'
+          import re,math
+          s=open('recycle-fsai.log').read()
+          rows=re.findall(r'^RECYCLE_FSAI step=(\d+) certification=(\d+) recycle_hits=(\d+) residual=(\S+) orth=(\S+) relation=(\S+)$',s,re.M)
+          assert len(rows)==9
+          assert s.count('resident FGCRO-DR certified')==8
+          assert s.count('FGCRO-DR trial rejected')==1
+          assert s.count('exact recycle cache hit count=')==6
+          for i,(step,cert,hit,res,orth,rel) in enumerate(rows):
+              assert int(step)==i and int(cert)==int(i!=7)
+              assert int(hit)==[0,1,0,1,1,1,1,0,0][i]
+              assert all(math.isfinite(float(x)) and 0<=float(x)<=lim for x,lim in [(res,1e-10),(orth,1e-8),(rel,1e-8)])
+          assert re.findall(r'exact FSAI cache (hit|miss)',s)==['miss','hit','miss','hit','miss','miss','hit','miss']
+          assert s.count('FSAI frozen refresh accepted age=1 pattern_buffers_reused=4')==1
+          assert s.count('combined FSAI/recycle cache candidate')==7
+          assert s.count('FSAI cache candidate')==7
+          assert [int(c) for c in re.findall(r'native FSAI selected cap=(\d+) ',s)]==[3,3,3,3,1,3,3,3]
+          counters=re.findall(r'native FSAI applications=(\d+) spmv_launches=(\d+)',s)
+          assert len(counters)==8 and all(int(a)>0 and int(k)==2*int(a) for a,k in counters)
+          assert 'resident GCRO-DR certified' not in s
+          PY
+          /tmp/opencl-cg --recycle > recycle-fsai-fixed.log 2>&1 || { cat recycle-fsai-fixed.log; exit 1; }
+          grep -q 'native FSAI with recycling unsupported' recycle-fsai-fixed.log
+          ! grep -q 'resident GCRO-DR certified' recycle-fsai-fixed.log
+          LIS_OPENCL_RECYCLE_FSAI=0 /tmp/opencl-cg --recycle > recycle-fsai-disabled.log 2>&1 || { cat recycle-fsai-disabled.log; exit 1; }
+          ! grep -Eq 'resident (F?GCRO-DR) certified|native FSAI selected' recycle-fsai-disabled.log
+          LIS_OPENCL_ILU_TNS_DEGREE=2 /tmp/opencl-cg --recycle > recycle-fsai-conflict.log 2>&1 || { cat recycle-fsai-conflict.log; exit 1; }
+          ! grep -Eq 'resident (F?GCRO-DR) certified|native FSAI selected|native TNS selected' recycle-fsai-conflict.log
+      - name: Archive logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: experimental-native-isai-logs
+          path: |
+            *.log
+            isai-reuse/
+            tns-reuse/
+            fsai-reuse/
+          if-no-files-found: warn
+,s,re.M)
+          assert len(rows)==15 and [int(r[2]) for r in rows]==[1]*12+[0,1,1]
+          assert all(math.isfinite(float(r[1])) and 0<=float(r[1])<=1e-10 for r in rows)
+          print('PASS: adaptive FSAI exact decision cache, 10 hits, age expiry, mutation and rejected trial recovery')
+          PY
+          LIS_OPENCL_PRECON_AUTO=fsai-cache LIS_OPENCL_CONTEXT_CACHE=0 /tmp/native-isai --fsai > adaptive-fsai-cache-off.log 2>&1 || { cat adaptive-fsai-cache-off.log; exit 1; }
+          test "$(grep -c 'adaptive FSAI selected=' adaptive-fsai-cache-off.log)" = 2
+          ! grep -q 'adaptive FSAI cache hit' adaptive-fsai-cache-off.log
+      - name: Adaptive ISAI and ParILUT decision retention
+        run: |
+          for policy in isai parilut; do
+            LIS_OPENCL_PRECON_AUTO="$policy-cache" LIS_OPENCL_CONTEXT_CACHE=1 /tmp/native-isai "--auto-precon-$policy-cache" > "adaptive-$policy-cache.log" 2>&1 || { cat "adaptive-$policy-cache.log"; exit 1; }
+            cat "adaptive-$policy-cache.log"
+          done
+          python3 - <<'PY'
+          import math,re
+          for policy,label in [('isai','ISAI'),('parilut','ParILUT')]:
+              s=open(f'adaptive-{policy}-cache.log').read()
+              events=re.findall(r'adaptive precon cache (miss|hit)|adaptive '+label+r' certified selected=(\w+)',s)
+              tags=[a if a else 'cert' for a,b in events]
+              assert tags==['miss','cert']+['hit','cert']*8+['miss','cert','miss','cert','hit','cert'],tags
+              hits=re.findall(r'adaptive precon cache hit selected=(\w+) prior_iterations=(\d+)',s)
+              assert len(hits)==9 and all(a in (policy,'exact') and int(b)>0 for a,b in hits)
+              checks=re.findall(r'adaptive alternative recheck operator=(\w+) selected=(\w+) exact_q0=(\S+) alternative_q0=(\S+)',s)
+              assert len(checks)==sum(a==policy for a,b in hits),checks
+              for op,choice,e,q in checks:
+                  e,q=float(e),float(q)
+                  assert op==policy and choice=='alternative' and math.isfinite(e) and math.isfinite(q)
+                  assert e>=0 and 0<=q<=.9 and q<=1.1*e+.001
+              assert s.count(f'adaptive {label} selected=')==3
+              cert=re.findall(r'adaptive '+label+r' certified selected=(\w+) applications=(\d+)',s)
+              rows=re.findall(r'^ADAPTIVE_QUALITY rows=256 pass=\d+ iterations=(\d+) original_residual=(\S+) PASS
+        env:
+          LIS_OPENCL_RECYCLE: '1'
+          LIS_OPENCL_RECYCLE_ISAI: '1'
+          LIS_OPENCL_ILU_NATIVE_ISAI: '1'
+          LIS_OPENCL_ISAI_CACHE: '1'
+          LIS_OPENCL_RECYCLE_CACHE: '1'
+          LIS_OPENCL_CONTEXT_CACHE: '1'
+          LIS_OPENCL_ISAI_REFRESH: '1'
+          LIS_OPENCL_ISAI_REFRESH_MAX_PCT: '100'
+          LIS_OPENCL_ISAI_REFRESH_DEVICE: '1'
+          LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE: bf16
+          LIS_OPENCL_ILU_NATIVE_ISAI_LANES: '1'
+          LIS_OPENCL_ISAI_BUILD_THREADS: '2'
+        run: |
+          /tmp/native-isai --recycle-isai > recycle-bf16.log 2>&1 || { cat recycle-bf16.log; exit 1; }
+          cat recycle-bf16.log
+          python3 - <<'PY'
+          import re
+          s=open('recycle-bf16.log').read()
+          assert len(re.findall(r'^RECYCLE_ISAI ',s,re.M))==9
+          assert s.count('resident FGCRO-DR certified')==8
+          assert s.count('native ISAI storage=bf16 ')==4
+          assert s.count('native ISAI storage=fp16 ')==4
+          assert s.count('ISAI numeric refresh accepted')==1
+          assert 'ISAI device refresh accepted; inverse values resident' not in s
+          assert s.count('exact ISAI cache hit')==3
+          assert s.count('combined ISAI/recycle cache candidate')==7
+          assert s.count('FGCRO-DR trial rejected')==1
+          assert len(re.findall(r'exact recycle cache hit count=',s))==6
+          PY
+      - name: Sequence advisory and hardware evidence parser regressions
+        run: |
+          python3 test/test_opencl_tools.py
+          python3 tools/qualify_opencl_recycling.py --self-test
+          python3 - <<'PY'
+          import sys
+          from pathlib import Path
+          sys.path.insert(0,'tools')
+          from qualify_opencl_recycling import audit_native
+          cases=[('packed-bf16-4.log','packed','bf16',4),
+                 ('device-refresh.log','refresh','fp64',4),
+                 ('refresh-bf16.log','refresh','bf16',4),
+                 ('recycle-isai.log','recycle','fp64',1),
+                 ('recycle-bf16.log','recycle','bf16',1),
+                 ('block-spmm.log','block','fp64',1),
+                 ('pencil.log','pencil','fp64',1)]
+          for path,kind,storage,lanes in cases:
+              errors=audit_native(Path(path).read_text(),0,kind,storage,lanes)
+              assert errors==['physical GPU evidence missing'],(path,errors)
+          print('PASS: actual software logs satisfy numeric witnesses but cannot qualify physical GPU')
+          PY
+      - name: Controlled ISAI cache reuse benchmark (software OpenCL)
+        run: |
+          cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/bench_opencl_native.c src/.libs/liblis.a -ldl -lm -o /tmp/isai-benchmark
+          python3 - <<'PY'
+          m=24
+          rows=[]
+          for i in range(m*m):
+              row={i:4.2}
+              if i%m: row[i-1]=-1.5
+              if i%m!=m-1: row[i+1]=-.5
+              if i>=m: row[i-m]=-1.
+              if i+m<m*m: row[i+m]=-1.
+              rows.extend((i+1,j+1,v) for j,v in sorted(row.items()))
+          with open('/tmp/isai-grid.mtx','w') as f:
+              f.write('%%MatrixMarket matrix coordinate real general\n')
+              f.write(f'{m*m} {m*m} {len(rows)}\n')
+              for i,j,v in rows: f.write(f'{i} {j} {v}\n')
+          with open('/tmp/isai-rhs.mtx','w') as f:
+              f.write('%%MatrixMarket vector coordinate real general\n')
+              f.write(f'{m*m}\n')
+              for i in range(m*m): f.write(f'{i+1} {1.+(i%7)*.1}\n')
+          PY
+          python3 tools/benchmark_opencl_reuse.py /tmp/isai-benchmark /tmp/isai-grid.mtx --solver fgmres --precon ilut --tol 1e-8 --repeats 5 --isai-cache --compare-cpu --allow-software --sequence-solves 10 --rhs /tmp/isai-rhs.mtx --out isai-reuse
+          python3 - <<'PY'
+          import json
+          s=json.load(open('isai-reuse/summary.json'))
+          assert s['device_type']=='CPU' and not s['physical_gpu']
+          assert len(s['rhs_sha256'])==64
+          assert s['sequence_choice']['recommended_candidate']=='cpu'
+          assert s['sequence_choice']['solves']==10
+          assert all(t>0 for t in s['sequence_choice']['estimated_seconds'].values())
+          assert s['cases']['inverse-cache-0']['inverse_builds']==10
+          assert s['cases']['inverse-cache-1']['inverse_builds']==2
+          assert s['cases']['inverse-cache-1']['inverse_hits']==4
+          PY
+      - name: Native triangular Neumann polynomial and certified FGMRES
+        env:
+          LIS_OPENCL_ILU_NATIVE_ISAI: '0'
+          LIS_OPENCL_COMMAND_BUFFER: '0'
+          LIS_OPENCL_ILU_BATCH_LEVELS: '0'
+          LIS_OPENCL_RECYCLE: '1'
+        run: |
+          /tmp/isai-refresh-device --tns-only > tns-poly.log 2>&1 || { cat tns-poly.log; exit 1; }
+          cat tns-poly.log
+          test "$(grep -c '^TNS degree=.* PASS' tns-poly.log)" = 5
+          for degree in 0 2 4; do
+            log="tns-$degree.log"
+            LIS_OPENCL_ILU_TNS_DEGREE=$degree /tmp/native-isai --tns > "$log" 2>&1 || { cat "$log"; exit 1; }
+            cat "$log"
+            python3 - "$log" "$degree" <<'PY'
+          import re,sys
+          s=open(sys.argv[1]).read();d=int(sys.argv[2])
+          assert s.count('resident FGMRES certified')==6
+          assert s.count('native TNS selected degree=')==6
+          counters=re.findall(r'native TNS degree=(\d+) applications=(\d+) launches=(\d+)',s)
+          assert len(counters)==6 and all(int(k)==d and int(a)>0 and int(b)==2*(d+1)*int(a) for k,a,b in counters)
+          assert 'resident GMRES certified' not in s and 'resident FGCRO-DR certified' not in s
+          PY
+          done
+          LIS_OPENCL_ILU_TNS_DEGREE=17 /tmp/native-isai --tns --cpu > tns-rejected.log 2>&1 || { cat tns-rejected.log; exit 1; }
+          ! grep -q 'native TNS selected' tns-rejected.log
+          ! grep -q 'resident .* certified' tns-rejected.log
+      - name: Native factorized sparse approximate inverse and certified FGMRES
+        env:
+          LIS_OPENCL_ILU_NATIVE_ISAI: '0'
+          LIS_OPENCL_COMMAND_BUFFER: '0'
+        run: |
+          /tmp/isai-refresh-device --fsai-only > fsai-factor.log 2>&1 || { cat fsai-factor.log; exit 1; }
+          cat fsai-factor.log
+          test "$(grep -c '^FSAI cap=.* PASS' fsai-factor.log)" = 3
+          grep -q '^FSAI asymmetric and local non-SPD rejection PASS' fsai-factor.log
+          grep -q '^FSAI frozen changed-value row normalization PASS' fsai-factor.log
+          for cap in 1 3 8; do
+            log="fsai-$cap.log"
+            LIS_OPENCL_FSAI_CAP=$cap /tmp/native-isai --fsai > "$log" 2>&1 || { cat "$log"; exit 1; }
+            cat "$log"
+            python3 - "$log" "$cap" <<'PY'
+          import sys,re
+          s=open(sys.argv[1]).read();cap=int(sys.argv[2])
+          assert s.count('resident FGMRES certified')==2
+          assert s.count(f'native FSAI selected cap={cap} ')==2
+          counters=re.findall(r'native FSAI applications=(\d+) spmv_launches=(\d+)',s)
+          assert len(counters)==2 and all(int(a)>0 and int(b)==2*int(a) for a,b in counters)
+          assert len(re.findall(r'^NATIVE_FSAI .* certification=0 PASS',s,re.M))==2
+          assert 'resident GMRES certified' not in s
+          PY
+          done
+          LIS_OPENCL_FSAI_CAP=33 /tmp/native-isai --fsai --cpu > fsai-rejected.log 2>&1 || { cat fsai-rejected.log; exit 1; }
+          ! grep -q 'native FSAI selected' fsai-rejected.log
+          ! grep -q 'resident .* certified' fsai-rejected.log
+      - name: Controlled native TNS and FSAI cold/warm comparisons
+        run: |
+          python3 test/test_opencl_tools.py
+          python3 - <<'PY'
+          from pathlib import Path
+          s=Path('/tmp/isai-grid.mtx').read_text()
+          Path('/tmp/fsai-grid.mtx').write_text(s.replace('-1.5','-1.0').replace('-0.5','-1.0'))
+          PY
+          python3 tools/benchmark_opencl_reuse.py /tmp/isai-benchmark /tmp/isai-grid.mtx --rhs /tmp/isai-rhs.mtx --solver fgmres --precon ilut --tol 1e-8 --repeats 5 --tns-degree 2 --compare-cpu --allow-software --out tns-reuse
+          python3 tools/benchmark_opencl_reuse.py /tmp/isai-benchmark /tmp/fsai-grid.mtx --rhs /tmp/isai-rhs.mtx --solver fgmres --precon jacobi --tol 1e-8 --repeats 5 --fsai-cap 3 --compare-cpu --allow-software --out fsai-reuse
+          python3 - <<'PY'
+          import json
+          for name,kind,value in [('tns','tns',2),('fsai','fsai',3)]:
+              s=json.load(open(name+'-reuse/summary.json'))
+              assert not s['physical_gpu'] and s['device_type']=='CPU'
+              assert s['factor_policy']==dict(kind=kind,value=value)
+              assert s['cases']['factor-baseline']['context_hits']==4
+              assert s['cases']['factor-selected']['context_hits']==4
+              assert len(s['cases']['factor-selected']['factor_launches'])==5
+              assert s['factor_warm_ratio']>0
+          PY
+      - name: Deterministic parallel FSAI preparation
+        env:
+          OMP_DYNAMIC: 'FALSE'
+        run: |
+          cc -std=c11 -O2 -fopenmp -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/fsai-parallel-device
+          /tmp/fsai-parallel-device --fsai-parallel > fsai-parallel.log 2>&1 || { cat fsai-parallel.log; exit 1; }
+          cat fsai-parallel.log
+          test "$(grep -c '^FSAI parallel .* bitwise PASS' fsai-parallel.log)" = 6
+          for threads in 2 4; do
+            log="fsai-threads-$threads.log"
+            LIS_OPENCL_FSAI_CAP=3 LIS_OPENCL_FSAI_BUILD_THREADS=$threads /tmp/native-isai --fsai > "$log" 2>&1 || { cat "$log"; exit 1; }
+            cat "$log"
+            test "$(grep -c "FSAI builder requested=$threads actual=$threads" "$log")" = 2
+            test "$(grep -c 'resident FGMRES certified' "$log")" = 2
+          done
+          LIS_OPENCL_FSAI_CAP=3 LIS_OPENCL_FSAI_BUILD_THREADS=17 /tmp/native-isai --fsai --cpu > fsai-threads-invalid.log 2>&1 || { cat fsai-threads-invalid.log; exit 1; }
+          ! grep -q 'resident .* certified' fsai-threads-invalid.log
+      - name: Exact FSAI factor cache and transactional recovery
+        env:
+          LIS_OPENCL_FSAI_CACHE: '1'
+          LIS_OPENCL_CONTEXT_CACHE: '1'
+          LIS_OPENCL_FSAI_BUILD_THREADS: '2'
+          OMP_DYNAMIC: 'FALSE'
+        run: |
+          /tmp/native-isai --fsai-cache > fsai-cache.log 2>&1 || { cat fsai-cache.log; exit 1; }
+          cat fsai-cache.log
+          python3 - <<'PY'
+          import re
+          s=open('fsai-cache.log').read()
+          assert len(re.findall(r'^NATIVE_FSAI .* PASS',s,re.M))==8
+          assert s.count('resident FGMRES certified')==7
+          assert re.findall(r'exact FSAI cache (hit|miss)',s)==['miss','hit','miss','hit','miss','hit','miss','hit']
+          assert s.count('FSAI cache candidate')==7
+          assert s.count('FSAI builder requested=2 actual=2')==4
+          assert s.count('trial rejected')==1
+          PY
+      - name: FSAI frozen pattern refresh and bounded rebuild decisions
+        env:
+          LIS_OPENCL_FSAI_CACHE: '1'
+          LIS_OPENCL_CONTEXT_CACHE: '1'
+          LIS_OPENCL_FSAI_REFRESH: '1'
+          LIS_OPENCL_FSAI_BUILD_THREADS: '2'
+          OMP_DYNAMIC: 'FALSE'
+        run: |
+          /tmp/native-isai --fsai-refresh > fsai-refresh.log 2>&1 || { cat fsai-refresh.log; exit 1; }
+          cat fsai-refresh.log
+          python3 - <<'PY'
+          import re
+          s=open('fsai-refresh.log').read()
+          assert len(re.findall(r'^NATIVE_FSAI .* PASS',s,re.M))==7
+          assert s.count('resident FGMRES certified')==7
+          assert s.count('FSAI frozen refresh accepted age=1 pattern_buffers_reused=4')==1
+          assert s.count('exact FSAI cache hit')==2
+          assert s.count('exact FSAI cache miss')==5
+          assert s.count('FSAI refresh rebuild reason=age')==1
+          assert s.count('FSAI refresh rebuild reason=drift')==1
+          assert s.count('FSAI refresh rebuild reason=structure-or-policy')==1
+          assert s.count('FSAI cache candidate')==7
+          PY
+      - name: Flexible recycling with native TNS and changing polynomial degree
+        env:
+          LIS_OPENCL_RECYCLE: '1'
+          LIS_OPENCL_RECYCLE_TNS: '1'
+          LIS_OPENCL_ILU_TNS_DEGREE: '2'
+          LIS_OPENCL_ILU_NATIVE_ISAI: '0'
+          LIS_OPENCL_COMMAND_BUFFER: '0'
+          LIS_OPENCL_ILU_BATCH_LEVELS: '0'
+          LIS_OPENCL_RECYCLE_CACHE: '1'
+          LIS_OPENCL_CONTEXT_CACHE: '1'
+        run: |
+          /tmp/native-isai --recycle-tns > recycle-tns.log 2>&1 || { cat recycle-tns.log; exit 1; }
+          cat recycle-tns.log
+          python3 - <<'PY'
+          import re,math
+          s=open('recycle-tns.log').read()
+          rows=re.findall(r'^RECYCLE_TNS step=(\d+) certification=(\d+) recycle_hits=(\d+) residual=(\S+) orth=(\S+) relation=(\S+)$',s,re.M)
+          assert len(rows)==9
+          assert s.count('resident FGCRO-DR certified')==8
+          assert s.count('FGCRO-DR trial rejected')==1
+          assert s.count('exact recycle cache hit count=')==6
+          for i,(step,cert,hit,res,orth,rel) in enumerate(rows):
+              assert int(step)==i and int(cert)==int(i!=7)
+              assert int(hit)==[0,1,0,1,1,1,1,0,0][i]
+              assert all(math.isfinite(float(x)) and 0<=float(x)<=lim for x,lim in [(res,1e-10),(orth,1e-8),(rel,1e-8)])
+          counters=re.findall(r'native TNS degree=(\d+) applications=(\d+) launches=(\d+)',s)
+          assert [int(d) for d,a,k in counters]==[2,2,2,2,4,2,2,2]
+          assert all(int(a)>0 and int(k)==2*(int(d)+1)*int(a) for d,a,k in counters)
+          assert 'resident GCRO-DR certified' not in s
+          PY
+          /tmp/opencl-cg --recycle-factors > recycle-tns-fixed.log 2>&1 || { cat recycle-tns-fixed.log; exit 1; }
+          grep -q 'native TNS with recycling unsupported' recycle-tns-fixed.log
+          ! grep -q 'resident GCRO-DR certified' recycle-tns-fixed.log
+          LIS_OPENCL_RECYCLE_TNS=0 /tmp/opencl-cg --recycle-factors > recycle-tns-disabled.log 2>&1 || { cat recycle-tns-disabled.log; exit 1; }
+          ! grep -Eq 'resident (F?GCRO-DR) certified|native TNS selected' recycle-tns-disabled.log
+          LIS_OPENCL_ILU_NATIVE_ISAI=1 /tmp/opencl-cg --recycle-factors > recycle-tns-conflict.log 2>&1 || { cat recycle-tns-conflict.log; exit 1; }
+          ! grep -Eq 'resident (F?GCRO-DR) certified|native TNS selected|native ISAI applications=' recycle-tns-conflict.log
+      - name: Flexible recycling with native FSAI and joint retained cache
+        env:
+          LIS_OPENCL_RECYCLE: '1'
+          LIS_OPENCL_RECYCLE_FSAI: '1'
+          LIS_OPENCL_FSAI_CAP: '3'
+          LIS_OPENCL_FSAI_CACHE: '1'
+          LIS_OPENCL_FSAI_REFRESH: '1'
+          LIS_OPENCL_FSAI_BUILD_THREADS: '2'
+          OMP_DYNAMIC: 'FALSE'
+          LIS_OPENCL_ILU_NATIVE_ISAI: '0'
+          LIS_OPENCL_COMMAND_BUFFER: '0'
+          LIS_OPENCL_RECYCLE_CACHE: '1'
+          LIS_OPENCL_CONTEXT_CACHE: '1'
+        run: |
+          /tmp/native-isai --recycle-fsai > recycle-fsai.log 2>&1 || { cat recycle-fsai.log; exit 1; }
+          cat recycle-fsai.log
+          python3 - <<'PY'
+          import re,math
+          s=open('recycle-fsai.log').read()
+          rows=re.findall(r'^RECYCLE_FSAI step=(\d+) certification=(\d+) recycle_hits=(\d+) residual=(\S+) orth=(\S+) relation=(\S+)$',s,re.M)
+          assert len(rows)==9
+          assert s.count('resident FGCRO-DR certified')==8
+          assert s.count('FGCRO-DR trial rejected')==1
+          assert s.count('exact recycle cache hit count=')==6
+          for i,(step,cert,hit,res,orth,rel) in enumerate(rows):
+              assert int(step)==i and int(cert)==int(i!=7)
+              assert int(hit)==[0,1,0,1,1,1,1,0,0][i]
+              assert all(math.isfinite(float(x)) and 0<=float(x)<=lim for x,lim in [(res,1e-10),(orth,1e-8),(rel,1e-8)])
+          assert re.findall(r'exact FSAI cache (hit|miss)',s)==['miss','hit','miss','hit','miss','miss','hit','miss']
+          assert s.count('FSAI frozen refresh accepted age=1 pattern_buffers_reused=4')==1
+          assert s.count('combined FSAI/recycle cache candidate')==7
+          assert s.count('FSAI cache candidate')==7
+          assert [int(c) for c in re.findall(r'native FSAI selected cap=(\d+) ',s)]==[3,3,3,3,1,3,3,3]
+          counters=re.findall(r'native FSAI applications=(\d+) spmv_launches=(\d+)',s)
+          assert len(counters)==8 and all(int(a)>0 and int(k)==2*int(a) for a,k in counters)
+          assert 'resident GCRO-DR certified' not in s
+          PY
+          /tmp/opencl-cg --recycle > recycle-fsai-fixed.log 2>&1 || { cat recycle-fsai-fixed.log; exit 1; }
+          grep -q 'native FSAI with recycling unsupported' recycle-fsai-fixed.log
+          ! grep -q 'resident GCRO-DR certified' recycle-fsai-fixed.log
+          LIS_OPENCL_RECYCLE_FSAI=0 /tmp/opencl-cg --recycle > recycle-fsai-disabled.log 2>&1 || { cat recycle-fsai-disabled.log; exit 1; }
+          ! grep -Eq 'resident (F?GCRO-DR) certified|native FSAI selected' recycle-fsai-disabled.log
+          LIS_OPENCL_ILU_TNS_DEGREE=2 /tmp/opencl-cg --recycle > recycle-fsai-conflict.log 2>&1 || { cat recycle-fsai-conflict.log; exit 1; }
+          ! grep -Eq 'resident (F?GCRO-DR) certified|native FSAI selected|native TNS selected' recycle-fsai-conflict.log
+      - name: Archive logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: experimental-native-isai-logs
+          path: |
+            *.log
+            isai-reuse/
+            tns-reuse/
+            fsai-reuse/
+          if-no-files-found: warn
+,s,re.M)
+              assert len(rows)==len(cert)==12 and [a for a,b in rows]==[b for a,b in cert]
+              assert all(math.isfinite(float(b)) and 0<=float(b)<=1e-8 for a,b in rows)
+              assert 'trial rejected' not in s
+              print(f'PASS: adaptive {label} 12 certified solves, 9 hits, age expiry and matrix invalidation')
+          PY
       - name: BF16 flexible recycling with packed refresh and storage invalidation
         env:
           LIS_OPENCL_RECYCLE: '1'

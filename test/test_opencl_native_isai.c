@@ -584,8 +584,9 @@ done:
 static int adaptive_quality_sequence(int cache_test,int require)
 {
     enum {N=768,SIDE=16};
-    int grid=cache_test==3 || cache_test==4,n=grid?N:256,weak=cache_test==5 || cache_test==6;
-    int tiny=cache_test==6;
+    int alternative_cache=cache_test==7 || cache_test==8;
+    int grid=cache_test==3 || cache_test==4,n=grid?N:256,weak=cache_test==5 || cache_test==6 || alternative_cache;
+    int tiny=cache_test==6 || cache_test==8;
     char options[512];
     LIS_MATRIX A=NULL;LIS_VECTOR b=NULL,x=NULL;LIS_SOLVER solver=NULL;
     double want[N],rhs[N],res,norm,ax,started,solve_s,check_s,err,wn;int i,j,pass,rc=1;
@@ -611,12 +612,12 @@ static int adaptive_quality_sequence(int cache_test,int require)
     }
     if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
        lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x))goto done;
-    for(pass=0;pass<(grid?6:cache_test==2?12:cache_test==1?7:3);++pass){
-        int rhs_id=cache_test==1?(pass<2?0:1):pass;
+    for(pass=0;pass<(grid?6:alternative_cache?12:cache_test==2?12:cache_test==1?7:3);++pass){
+        int rhs_id=alternative_cache?0:cache_test==1?(pass<2?0:1):pass;
         int expected=grid && cache_test==4 && pass==2?0:require;
         if(cache_test==4 && pass==2 && setenv("LIS_OPENCL_TRIAL_MAXITER","1",1))goto done;
         if(cache_test==4 && pass==3 && setenv("LIS_OPENCL_TRIAL_MAXITER","0",1))goto done;
-        if((cache_test==1 && pass==4) || (cache_test==2 && pass==10) || (grid && pass==4)){
+        if((cache_test==1 && pass==4) || (cache_test==2 && pass==10) || (grid && pass==4) || (alternative_cache && pass==10)){
             for(j=A->ptr[0];j<A->ptr[1];++j)if(A->index[j]==0)A->value[j]+=.125;
         }
         if(cache_test==1 && pass==5 && setenv("LIS_OPENCL_PRECON_AUTO","tns",1))goto done;
@@ -726,6 +727,19 @@ static int fsai_sequence(int require)
     rc|=fsai_trial(24,0,"gmres",0,0);
     return rc;
 }
+static int fsai_adaptive_cache_sequence(void)
+{
+    int rc=0,i;
+    for(i=0;i<10;++i)rc|=fsai_trial(24,0,"fgmres",1,0);
+    rc|=fsai_trial(24,0,"fgmres",1,1);
+    rc|=fsai_trial(24,0,"fgmres",1,1);
+    if(setenv("LIS_OPENCL_TRIAL_MAXITER","1",1))return 1;
+    rc|=fsai_trial(24,0,"fgmres",0,1);
+    if(setenv("LIS_OPENCL_TRIAL_MAXITER","0",1))return 1;
+    rc|=fsai_trial(24,0,"fgmres",1,1);
+    rc|=fsai_trial(24,0,"fgmres",1,1);
+    return rc;
+}
 static int fsai_cache_sequence(void)
 {
     int rc=0;
@@ -762,11 +776,14 @@ static int fsai_refresh_sequence(void)
 int main(int argc,char **argv)
 {
     int require=1,rc=0,m,s,r,cache=0,refresh=0,recycle=0,ras=0,automatic=0,block=0,pencil=0,pencil_iter=0,tns=0,fsai=0,parilut=0,adaptive_quality=0;
+    if(argc>1 && !strcmp(argv[1],"--fsai-adaptive-cache")){fsai=4;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--fsai-refresh")){fsai=3;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--fsai-cache")){fsai=2;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--fsai")){fsai=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--auto-precon-grid-reject")){adaptive_quality=5;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--auto-precon-grid-cost")){adaptive_quality=4;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
+    if(argc>1 && !strcmp(argv[1],"--auto-precon-isai-cache")){adaptive_quality=8;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
+    if(argc>1 && !strcmp(argv[1],"--auto-precon-parilut-cache")){adaptive_quality=9;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--auto-precon-parilut-quality")){adaptive_quality=7;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--auto-precon-isai-quality")){adaptive_quality=6;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--auto-precon-revalidate")){adaptive_quality=3;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
@@ -786,7 +803,8 @@ int main(int argc,char **argv)
     if(argc>1 && !strcmp(argv[1],"--cache")){cache=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--cpu")){require=0;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(lis_initialize(&argc,&argv))return 1;
-    if(fsai==3)rc=fsai_refresh_sequence();
+    if(fsai==4)rc=fsai_adaptive_cache_sequence();
+    else if(fsai==3)rc=fsai_refresh_sequence();
     else if(fsai==2)rc=fsai_cache_sequence();
     else if(fsai)rc=fsai_sequence(require);
     else if(tns)rc=tns_sequence(require);

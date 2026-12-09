@@ -497,9 +497,14 @@ static int lis_opencl_precon_auto_tns(lis_opencl_state *s,LIS_MATRIX A,
     if(revalidate){
         chosen=lis_opencl_adaptive_tns_quality(quality[0][0],quality[1][0]);
         *measured=chosen;
-        if(lis_opencl_verbose())
-            fprintf(stderr,"LIS OpenCL: adaptive precon fresh RHS selected=%s exact_q0=%.9g tns_q0=%.9g\n",
-                chosen?"tns":"exact",quality[0][0],quality[1][0]);
+        if(lis_opencl_verbose()){
+            if(isai_pc || parilut)
+                fprintf(stderr,"LIS OpenCL: adaptive alternative recheck operator=%s selected=%s exact_q0=%.9g alternative_q0=%.9g\n",
+                    parilut?"parilut":"isai",chosen?"alternative":"exact",quality[0][0],quality[1][0]);
+            else
+                fprintf(stderr,"LIS OpenCL: adaptive precon fresh RHS selected=%s exact_q0=%.9g tns_q0=%.9g\n",
+                    chosen?"tns":"exact",quality[0][0],quality[1][0]);
+        }
         goto done;
     }
     chosen=lis_opencl_adaptive_tns_choice(time[0],time[1],setup,expected,quality[0],quality[1]);
@@ -565,11 +570,12 @@ static int lis_opencl_precon_key_append(unsigned char *dst,size_t *used,const vo
 }
 
 static int lis_opencl_precon_key_fill(unsigned char *dst,size_t *used,LIS_SOLVER solver,
-    const double *r,int budget,int revalidate)
+    const double *r,int budget,int policy_tag)
 {
     LIS_MATRIX A=solver->A;LIS_PRECON pc=solver->precon;
     int n=A->n,k,i,counts[6]={A->n,A->nnz,budget,
-        solver->options[LIS_OPTIONS_RESTART],solver->options[LIS_OPTIONS_CONV_COND],revalidate};
+        solver->options[LIS_OPTIONS_RESTART],solver->options[LIS_OPTIONS_CONV_COND],policy_tag};
+    int revalidate=policy_tag==1;
     size_t ni,nd;
     *used=0;
     if(n<=0 || n>8192 || A->nnz<=0 || A->nnz>262144 ||
@@ -609,13 +615,18 @@ static int lis_opencl_precon_auto_cached(lis_opencl_state *s,LIS_SOLVER solver,
     lis_opencl_precon_snapshot *p=&s->precon_choice;
     unsigned char *key=NULL;size_t bytes=0,actual=0;
     int measured=0,ok,revalidate=!strcmp(policy,"tns-revalidate");
-    int cache=revalidate || !strcmp(policy,"tns-cache");
+    int isai=!strcmp(policy,"isai") || !strcmp(policy,"isai-cache");
+    int parilut=!strcmp(policy,"parilut") || !strcmp(policy,"parilut-cache");
+    int alt_cache=!strcmp(policy,"isai-cache") || !strcmp(policy,"parilut-cache");
+    int tag=alt_cache?(isai?2:3):revalidate;
+    int cache=revalidate || !strcmp(policy,"tns-cache") || alt_cache;
+    const char *selected_name=isai?"isai":parilut?"parilut":"tns";
     /* First narrow policy excludes cooperative dispatch and only caches
      * complete full-pilot choices with exactly matching inputs. */
     if(cache && lis_opencl_cache_enabled(s) && !s->ilu.cooperative_enabled &&
-       budget>=8 && lis_opencl_precon_key_fill(NULL,&bytes,solver,r,budget,revalidate)){
+       budget>=8 && lis_opencl_precon_key_fill(NULL,&bytes,solver,r,budget,tag)){
         key=malloc(bytes);
-        if(key && (!lis_opencl_precon_key_fill(key,&actual,solver,r,budget,revalidate) || actual!=bytes)){
+        if(key && (!lis_opencl_precon_key_fill(key,&actual,solver,r,budget,tag) || actual!=bytes)){
             free(key);key=NULL;
         }
     }
@@ -627,19 +638,20 @@ static int lis_opencl_precon_auto_cached(lis_opencl_state *s,LIS_SOLVER solver,
         /* A retained TNS decision for a changed RHS must pass the same
          * fresh action-quality gate. The sign probe was already passed
          * for this exact matrix/factors/device; no timings are reused. */
-        if(selected && revalidate){
-            ok=lis_opencl_precon_auto_tns(s,solver->A,r,budget,0,solver->tol,1,NULL,0,&measured);
-            if(!ok || !measured || !s->ilu.tns_enabled){
+        if(selected && (revalidate || alt_cache)){
+            ok=lis_opencl_precon_auto_tns(s,solver->A,r,budget,0,solver->tol,1,
+                isai?solver->precon:NULL,parilut,&measured);
+            if(!ok || !measured || !(isai?s->ilu.isai_enabled:parilut?s->ilu.parilut_enabled:s->ilu.tns_enabled)){
                 lis_opencl_precon_snapshot_free(p);
                 return ok;
             }
             ++p->age;
-            if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: adaptive precon cache hit selected=tns prior_iterations=%d\n",p->iterations);
+            if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: adaptive precon cache hit selected=%s prior_iterations=%d\n",selected_name,p->iterations);
             return 1;
         }
         if(!selected || lis_opencl_tns_prepare_impl(s,4,0)){
             ++p->age;
-            if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: adaptive precon cache hit selected=%s prior_iterations=%d\n",selected?"tns":"exact",p->iterations);
+            if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: adaptive precon cache hit selected=%s prior_iterations=%d\n",selected?selected_name:"exact",p->iterations);
             return 1;
         }
         lis_opencl_precon_snapshot_free(p);
@@ -647,9 +659,9 @@ static int lis_opencl_precon_auto_cached(lis_opencl_state *s,LIS_SOLVER solver,
     }
     lis_opencl_precon_snapshot_free(p);
     if(key && lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: adaptive precon cache miss\n");
-    ok=lis_opencl_precon_auto_tns(s,solver->A,r,budget,!strcmp(policy,"tns-guarded"),solver->tol,0,!strcmp(policy,"isai")?solver->precon:NULL,!strcmp(policy,"parilut"),&measured);
+    ok=lis_opencl_precon_auto_tns(s,solver->A,r,budget,!strcmp(policy,"tns-guarded"),solver->tol,0,isai?solver->precon:NULL,parilut,&measured);
     if(ok && key && measured){
-        p->key=key;p->bytes=bytes;p->selected=s->ilu.tns_enabled;p->ready=1;
+        p->key=key;p->bytes=bytes;p->selected=isai?s->ilu.isai_enabled:parilut?s->ilu.parilut_enabled:s->ilu.tns_enabled;p->ready=1;
     }else free(key);
     return ok;
 }
@@ -678,6 +690,34 @@ static int lis_opencl_adaptive_fsai_eligible(LIS_MATRIX A,const double *d)
     return 1;
 }
 
+/* Distinct policy namespace; reuse the bounded exact-key allocator.
+ * Include the actual Jacobi diagonal, original matrix and complete
+ * solve input. No approximate RHS equivalence or borrowed pointers. */
+static int lis_opencl_adaptive_fsai_key(unsigned char *dst,size_t *used,LIS_SOLVER solver,
+    const double *r,const double *d,int budget)
+{
+    LIS_MATRIX A=solver->A;
+    int n=A->n,counts[6]={n,A->nnz,budget,
+        solver->options[LIS_OPTIONS_RESTART],solver->options[LIS_OPTIONS_CONV_COND],42};
+    size_t nd=(size_t)n*sizeof(double);
+    *used=0;
+    if(n<=0 || n>8192 || A->nnz<n || A->nnz>262144 ||
+       !isfinite(solver->tol) || !isfinite(solver->bnrm))return 0;
+#define LIS_FSAI_KEY_ADD(p,b) do { if(!lis_opencl_precon_key_append(dst,used,(p),(b)))return 0; } while(0)
+    LIS_FSAI_KEY_ADD(counts,sizeof(counts));
+    LIS_FSAI_KEY_ADD(&solver->tol,sizeof(solver->tol));
+    LIS_FSAI_KEY_ADD(&solver->bnrm,sizeof(solver->bnrm));
+    LIS_FSAI_KEY_ADD(A->ptr,((size_t)n+1)*sizeof(int));
+    LIS_FSAI_KEY_ADD(A->index,(size_t)A->nnz*sizeof(int));
+    LIS_FSAI_KEY_ADD(A->value,(size_t)A->nnz*sizeof(double));
+    LIS_FSAI_KEY_ADD(d,nd);
+    LIS_FSAI_KEY_ADD(r,nd);
+    LIS_FSAI_KEY_ADD(solver->b->value,nd);
+    LIS_FSAI_KEY_ADD(solver->x->value,nd);
+#undef LIS_FSAI_KEY_ADD
+    return 1;
+}
+
 /* Compare fully certified private solves, not application timings.
  * Bracket the FSAI trial by two Jacobi trials on the same context.
  * Use the faster baseline (conservative against warm-up bias).
@@ -685,13 +725,15 @@ static int lis_opencl_adaptive_fsai_eligible(LIS_MATRIX A,const double *d)
  * until every trial succeeds. This expensive opt-in experiment does
  * not claim to save time on the first solve. */
 static int lis_opencl_adaptive_fsai_trial(lis_opencl_state *s,LIS_SOLVER solver,
-    const double *r,const double *d,int budget,int *iterations,double *residual)
+    const double *r,const double *d,int budget,int retain,int *iterations,double *residual)
 {
     LIS_MATRIX A=solver->A;
     int n=A->n,limit=budget<64?budget:64,mode,its[3]={0,0,0},ok=0,chosen=0;
     double *base=NULL,*candidate=NULL,*initial=solver->x->value,*out;
     double times[3]={0.,0.,0.},res[3]={0.,0.,0.},start,end;
-    size_t bytes,applies=0;
+    size_t bytes,applies=0,keybytes=0,actual=0;
+    unsigned char *key=NULL;
+    lis_opencl_precon_snapshot *p=&s->precon_choice;
     if(limit<1 || !lis_opencl_adaptive_fsai_eligible(A,d)){
         if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: adaptive FSAI ineligible; using CPU\n");
         return 0;
@@ -699,8 +741,41 @@ static int lis_opencl_adaptive_fsai_trial(lis_opencl_state *s,LIS_SOLVER solver,
     bytes=(size_t)n*sizeof(double);
     base=malloc(bytes);candidate=malloc(bytes);
     if(!base || !candidate)goto done;
-    s->cache_allowed=0;
+    s->cache_allowed=retain;
     if(!lis_opencl_state_init(s))goto done;
+    if(retain && lis_opencl_cache_enabled(s) &&
+       lis_opencl_adaptive_fsai_key(NULL,&keybytes,solver,r,d,budget)){
+        key=malloc(keybytes);
+        if(key && (!lis_opencl_adaptive_fsai_key(key,&actual,solver,r,d,budget) || actual!=keybytes)){
+            free(key);key=NULL;
+        }
+    }
+    if(key && p->certified && p->ready && p->age<8 && p->bytes==keybytes &&
+       p->key && !memcmp(key,p->key,keybytes)){
+        chosen=p->selected;
+        p->certified=0;
+        memcpy(base,initial,bytes);
+        start=lis_opencl_spmv_tune_now();
+        if(chosen && !lis_opencl_fsai_setup(s,n,A->nnz,A->ptr,A->index,A->value,3))goto done;
+        if(!lis_opencl_gmres_trial(s,n,A->nnz,A->ptr,A->index,A->value,
+                solver->b->value,r,chosen?NULL:d,base,solver->bnrm,solver->tol,limit,
+                solver->options[LIS_OPTIONS_RESTART],&its[0],&res[0]) ||
+           s->cl.clFinish(s->queue)!=CL_SUCCESS)goto done;
+        end=lis_opencl_spmv_tune_now();
+        if(!isfinite(start) || start<0. || !isfinite(end) || end<=start ||
+           its[0]<=0 || !isfinite(res[0]) || res[0]>solver->tol ||
+           (chosen && s->fsai.applies!=(size_t)its[0]))goto done;
+        if(chosen)lis_opencl_fsai_destroy(s);
+        memcpy(initial,base,bytes);
+        *iterations=its[0];*residual=res[0];ok=1;
+        ++p->age;p->certified=1;p->iterations=its[0];
+        if(lis_opencl_verbose())fprintf(stderr,
+            "LIS OpenCL: adaptive FSAI cache hit selected=%s age=%d iterations=%d total_s=%.9g\n",
+            chosen?"fsai":"jacobi",p->age,its[0],end-start);
+        goto done;
+    }
+    lis_opencl_precon_snapshot_free(p);
+    if(key && lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: adaptive FSAI cache miss\n");
     for(mode=0;mode<3;++mode){
         out=mode==1?candidate:base;
         memcpy(out,initial,bytes);
@@ -723,11 +798,16 @@ static int lis_opencl_adaptive_fsai_trial(lis_opencl_state *s,LIS_SOLVER solver,
     chosen=times[1]<.9*fmin(times[0],times[2]);
     memcpy(initial,chosen?candidate:base,bytes);
     *iterations=its[chosen?1:2];*residual=res[chosen?1:2];ok=1;
+    if(key){
+        p->key=key;key=NULL;p->bytes=keybytes;p->selected=chosen;
+        p->ready=p->certified=1;p->iterations=*iterations;
+    }
     if(lis_opencl_verbose())fprintf(stderr,
         "LIS OpenCL: adaptive FSAI selected=%s jacobi_first_s=%.9g fsai_total_s=%.9g jacobi_last_s=%.9g jacobi_first_iter=%d fsai_iter=%d jacobi_last_iter=%d fsai_applications=%zu selected_iter=%d\n",
         chosen?"fsai":"jacobi",times[0],times[1],times[2],its[0],its[1],its[2],applies,*iterations);
 done:
-    free(base);free(candidate);
+    if(!ok)lis_opencl_precon_snapshot_free(p);
+    free(key);free(base);free(candidate);
     return ok;
 }
 
@@ -806,7 +886,7 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
             return 0;
         }
     }
-    auto_fsai=auto_precon && !strcmp(auto_precon,"fsai");
+    auto_fsai=auto_precon && (!strcmp(auto_precon,"fsai") || !strcmp(auto_precon,"fsai-cache"));
     if(auto_fsai){
         const char *isai=getenv("LIS_OPENCL_ILU_NATIVE_ISAI");
         const char *names[]={"LIS_OPENCL_FSAI_CACHE","LIS_OPENCL_FSAI_REFRESH",
@@ -823,11 +903,12 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
         const char *isai=getenv("LIS_OPENCL_ILU_NATIVE_ISAI"),*cmd=getenv("LIS_OPENCL_COMMAND_BUFFER");
         const char *batch=getenv("LIS_OPENCL_ILU_BATCH_LEVELS");
         if((strcmp(auto_precon,"tns") && strcmp(auto_precon,"tns-guarded") && strcmp(auto_precon,"tns-cache") &&
-            strcmp(auto_precon,"tns-revalidate") && strcmp(auto_precon,"isai") && strcmp(auto_precon,"parilut")) || parilut || fsai || tns || method!=3 ||
+            strcmp(auto_precon,"tns-revalidate") && strcmp(auto_precon,"isai") && strcmp(auto_precon,"parilut") &&
+            strcmp(auto_precon,"isai-cache") && strcmp(auto_precon,"parilut-cache")) || parilut || fsai || tns || method!=3 ||
            precon!=LIS_PRECON_TYPE_ILUT || A->is_scaled || lis_opencl_current_scope->precision!=0 ||
            getenv("LIS_OPENCL_DEVICES") || lis_opencl_policy_on("LIS_OPENCL_ADAPTIVE",1) ||
            (isai && strcmp(isai,"0")) || (cmd && strcmp(cmd,"0")) || (batch && strcmp(batch,"0")))return 0;
-        if(!strcmp(auto_precon,"isai")){
+        if(!strcmp(auto_precon,"isai") || !strcmp(auto_precon,"isai-cache")){
             /* Initial ISAI pilot uses only the existing default FP64
              * builder; no refresh/cache or packed policy interaction. */
             const char *names[]={"LIS_OPENCL_ISAI_CACHE","LIS_OPENCL_ISAI_REFRESH","LIS_OPENCL_ISAI_REFRESH_AUTO",
@@ -943,7 +1024,7 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     lis_opencl_profile_begin(&state->profile);
     profile_started=lis_opencl_profile_now(&state->profile);
     if(auto_fsai)
-        accepted=lis_opencl_adaptive_fsai_trial(state,solver,r->value,diagonal,budget,&iter,&resid);
+        accepted=lis_opencl_adaptive_fsai_trial(state,solver,r->value,diagonal,budget,!strcmp(auto_precon,"fsai-cache"),&iter,&resid);
     else if (method >= 2)
         accepted = lis_opencl_gmres_trial(state,A->n,A->nnz,A->ptr,A->index,A->value,
             solver->b->value,r->value,diagonal,solver->x->value,solver->bnrm,
@@ -966,17 +1047,22 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     solver->iter = iter;
     solver->resid = resid;
     solver->ptime = 0.0;
-    if(auto_precon && (!strcmp(auto_precon,"tns-cache") || !strcmp(auto_precon,"tns-revalidate")) && state->precon_choice.ready && iter>0 &&
-       state->precon_choice.selected==state->ilu.tns_enabled &&
-       (state->ilu.tns_enabled?state->ilu.tns_applies:state->ilu.direct_applies)>0){
-        state->precon_choice.certified=1;state->precon_choice.iterations=iter;
+    if(auto_precon && state->precon_choice.ready && iter>0 &&
+       (!strcmp(auto_precon,"tns-cache") || !strcmp(auto_precon,"tns-revalidate") ||
+        !strcmp(auto_precon,"isai-cache") || !strcmp(auto_precon,"parilut-cache"))){
+        int selected=state->ilu.tns_enabled || state->ilu.isai_enabled || state->ilu.parilut_enabled;
+        size_t applications=state->ilu.isai_enabled?state->ilu.isai_applies:
+            state->ilu.tns_enabled?state->ilu.tns_applies:state->ilu.direct_applies;
+        if(state->precon_choice.selected==selected && applications>0){
+            state->precon_choice.certified=1;state->precon_choice.iterations=iter;
+        }
     }
     if(auto_fsai && lis_opencl_verbose())
         fprintf(stderr,"LIS OpenCL: adaptive FSAI certified iterations=%d\n",iter);
-    else if(auto_precon && !strcmp(auto_precon,"parilut") && lis_opencl_verbose())
+    else if(auto_precon && (!strcmp(auto_precon,"parilut") || !strcmp(auto_precon,"parilut-cache")) && lis_opencl_verbose())
         fprintf(stderr,"LIS OpenCL: adaptive ParILUT certified selected=%s applications=%zu\n",
             state->ilu.parilut_enabled?"parilut":"exact",state->ilu.direct_applies);
-    else if(auto_precon && !strcmp(auto_precon,"isai") && lis_opencl_verbose())
+    else if(auto_precon && (!strcmp(auto_precon,"isai") || !strcmp(auto_precon,"isai-cache")) && lis_opencl_verbose())
         fprintf(stderr,"LIS OpenCL: adaptive ISAI certified selected=%s applications=%zu\n",
             state->ilu.isai_enabled?"isai":"exact",state->ilu.isai_enabled?state->ilu.isai_applies:state->ilu.direct_applies);
     else if(auto_precon && lis_opencl_verbose())
