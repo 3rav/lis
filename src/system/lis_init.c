@@ -235,6 +235,9 @@ LIS_INT lis_finalize(void)
 {
 	LIS_DEBUG_FUNC_IN;
 
+	/* Release an idle explicit OpenCL session on the finalizing thread.
+	 * Other threads must close their own sessions before finalization. */
+	(void)lis_opencl_session_end();
 	lis_precon_register_free();
 	/*
 	if( cmd_args ) lis_args_free(cmd_args);
