@@ -610,16 +610,25 @@ static int lis_opencl_state_init_ordinal_impl(lis_opencl_state *s,long requested
         if(policy && !strcmp(policy,"group")) s->spmv_policy=1;
         else if(policy && !strcmp(policy,"auto")) s->spmv_policy=2;
         else if(policy && !strcmp(policy,"vector")) s->spmv_policy=3;
-        else if(policy && !strcmp(policy,"sell")) {
+        else if(policy && (!strcmp(policy,"sell") || !strcmp(policy,"sell-tune"))) {
             const char *c=getenv("LIS_OPENCL_SELL_C"),*sigma=getenv("LIS_OPENCL_SELL_SIGMA");
             char *end;long v;
-            s->spmv_policy=4;s->sell_c=32;s->sell_sigma=256;
+            s->spmv_policy=!strcmp(policy,"sell-tune")?5:4;
+            if(s->spmv_policy==5){
+#if defined(USE_MPI)
+                return 0;
+#endif
+                if(getenv("LIS_OPENCL_DEVICES"))return 0;
+            }
+            s->sell_c=32;s->sell_sigma=256;
             if(c){errno=0;v=strtol(c,&end,10);
                 if(errno || end==c || *end || (v!=16 && v!=32 && v!=64))return 0;
                 s->sell_c=(int)v;}
             if(sigma){errno=0;v=strtol(sigma,&end,10);
                 if(errno || end==sigma || *end || v<s->sell_c || v>4096 || v%s->sell_c)return 0;
                 s->sell_sigma=(int)v;}
+            s->sell_tune_explicit=c || sigma;
+            s->sell_tune_requested_c=s->sell_c;s->sell_tune_requested_sigma=s->sell_sigma;
         }
         else if(policy && strcmp(policy,"scalar")) {
             if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: invalid SpMV policy\n");

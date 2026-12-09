@@ -2953,6 +2953,39 @@ done:
     return ok;
 }
 
+static int test_spmv_sell_tune(void)
+{
+    enum {N=256,MAXNNZ=N*3};
+    lis_opencl_state s={0};
+    int ptr[N+1],idx[MAXNNZ],i,j,nnz=0,pass,ok=0;
+    double a[MAXNNZ],x[N],y[N],ref[N];
+    for(i=0;i<N;++i){
+        ptr[i]=nnz;x[i]=(double)(i%11-5);
+        idx[nnz]=i;a[nnz++]=4.;
+        idx[nnz]=(i+1)%N;a[nnz++]=-1.;
+        if(i%2){idx[nnz]=(i+N-1)%N;a[nnz++]=-2.;}
+    }
+    ptr[N]=nnz;
+    for(pass=0;pass<5;++pass){
+        if(pass==1)x[0]+=2.;
+        if(pass==2)a[0]+=1.;
+        if(pass==3)idx[1]=2;
+        if(pass==4)x[1]-=1.;
+        if(!lis_opencl_csr_spmv_cached(&s,N,nnz,ptr,idx,a,x,y))goto done;
+        for(i=0;i<N;++i){
+            ref[i]=0.;for(j=ptr[i];j<ptr[i+1];++j)ref[i]+=a[j]*x[idx[j]];
+        }
+        if(!matches(y,ref,N) || s.spmv_policy!=5 || !s.sell_tune_done ||
+           s.sell_tune_runs!=(size_t)(pass>=3?3:pass>=2?2:1) ||
+           s.sell_tune_uploads!=s.matrix_uploads || s.sell_cache_hits ||
+           s.spmv_scalar_calls+s.spmv_group_calls+s.spmv_vector_calls+s.sell_calls!=(size_t)pass+1)goto done;
+    }
+    if(!s.sell_tune_candidates)goto done;
+    puts("PASS: measured FP64 CSR/SELL tuning, exact output, reuse and mutation invalidation");ok=1;
+done:
+    lis_opencl_state_destroy(&s);return ok;
+}
+
 static int test_spmv_sell(lis_opencl_state *s)
 {
     enum { N=257, NP=N+2, MAXNNZ=256*12 };
@@ -3406,6 +3439,9 @@ int main(int argc, char **argv)
     CHECK(s.c_version == selected.c_version);
     if(argc==2 && !strcmp(argv[1],"--resident-block-primitives")) {
         CHECK(test_resident_block_primitives(&s));rc=0;goto done;
+    }
+    if(argc==2 && !strcmp(argv[1],"--sell-tune-only")) {
+        CHECK(test_spmv_sell_tune());rc=0;goto done;
     }
     if(argc==2 && !strcmp(argv[1],"--sell-only")) {
         CHECK(test_spmv_sell(&s));rc=0;goto done;

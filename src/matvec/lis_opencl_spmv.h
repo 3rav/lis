@@ -106,7 +106,7 @@ static inline int lis_opencl_spmv_vector_init(lis_opencl_state *s,int n)
 
 static inline int lis_opencl_spmv_allows_fusion(const lis_opencl_state *s,int n)
 {
-    return s && s->spmv_policy!=3 && s->spmv_policy!=4 && !lis_opencl_spmv_wants_group(s,n);
+    return s && s->spmv_policy!=3 && s->spmv_policy!=4 && s->spmv_policy!=5 && !lis_opencl_spmv_wants_group(s,n);
 }
 
 static int lis_opencl_sell_kernel_prepare(lis_opencl_state *s)
@@ -237,7 +237,7 @@ fail:
     return 0;
 }
 
-static inline int lis_opencl_spmv_device_event(lis_opencl_state *s, int n,
+static inline int lis_opencl_spmv_device_raw(lis_opencl_state *s, int n,
                                          cl_mem x, cl_mem y,cl_event *completion)
 {
     cl_int rows = (cl_int)n;
@@ -291,6 +291,125 @@ static inline int lis_opencl_spmv_device_event(lis_opencl_state *s, int n,
     else if(group) ++s->spmv_group_calls;
     else ++s->spmv_scalar_calls;
     return 1;
+}
+
+/* Measured FP64 SELL layout policy, distinct from the existing CG
+ * fused-path tuner. All samples use the same device input and private
+ * output; selected choice is solve-local, keyed by exact CSR uploads.
+ * No speculative SELL mirror is published by this policy. */
+static inline int lis_opencl_sell_tune_launch(lis_opencl_state *s,int n,
+    cl_mem x,cl_mem y,int mode,cl_event *event)
+{
+    int saved=s->spmv_policy,ok;
+    if(mode==4)return lis_opencl_sell_device(s,n,x,y,event);
+    s->spmv_policy=mode;
+    ok=lis_opencl_spmv_device_raw(s,n,x,y,event);
+    s->spmv_policy=saved;
+    return ok?1:-1;
+}
+static inline int lis_opencl_sell_tune_probe(lis_opencl_state *s,int n,
+    cl_mem x,cl_mem y,int mode,double *ref,double *got,double *score)
+{
+    double start,end,prep,a[3],tmp;int i,j,r;cl_event event=NULL;cl_int status,release;
+    size_t bytes=(size_t)n*sizeof(double);
+    start=lis_opencl_spmv_tune_now();
+    r=lis_opencl_sell_tune_launch(s,n,x,y,mode,&event);
+    if(r<=0){if(event)s->cl.clReleaseEvent(event);return event?-1:r;}
+    if(!event || s->cl.clFinish(s->queue)!=CL_SUCCESS ||
+       s->cl.clGetEventInfo(event,CL_EVENT_COMMAND_EXECUTION_STATUS,sizeof(status),&status,NULL)!=CL_SUCCESS ||
+       status!=CL_COMPLETE){if(event)s->cl.clReleaseEvent(event);return -1;}
+    release=s->cl.clReleaseEvent(event);event=NULL;if(release!=CL_SUCCESS)return -1;
+    end=lis_opencl_spmv_tune_now();prep=end-start;
+    if(start<0 || !isfinite(prep) || prep<=0)return 0;
+    for(i=0;i<3;++i){
+        start=lis_opencl_spmv_tune_now();
+        for(j=0;j<3;++j)if(lis_opencl_sell_tune_launch(s,n,x,y,mode,NULL)!=1)return -1;
+        if(s->cl.clFinish(s->queue)!=CL_SUCCESS)return -1;
+        end=lis_opencl_spmv_tune_now();a[i]=(end-start)/3.;
+        if(start<0 || !isfinite(a[i]) || a[i]<=0.)return 0;
+    }
+    if(s->cl.clEnqueueReadBuffer(s->queue,y,CL_TRUE,0,bytes,mode?got:ref,0,NULL,NULL)!=CL_SUCCESS)return -1;
+    for(i=0;i<n;++i){
+        if(!isfinite(ref[i]))return -1;
+        if(mode && (!isfinite(got[i]) || fabs(got[i]-ref[i])>1e-10*fmax(1.,fabs(ref[i]))))return 0;
+    }
+    if(a[0]>a[1]){tmp=a[0];a[0]=a[1];a[1]=tmp;}
+    if(a[1]>a[2]){tmp=a[1];a[1]=a[2];a[2]=tmp;}
+    *score=fmax(a[0],a[1])+prep/64.;
+    return isfinite(*score) && *score>0;
+}
+static int lis_opencl_sell_tune(lis_opencl_state *s,int n,cl_mem x,cl_mem y)
+{
+    static const int cs[]={16,32,64,32},sigmas[]={64,256,256,1024};
+    double *ref=NULL,*got=NULL,baseline=0.,best=0.,score;
+    int i,r,mode,ok=1;
+    size_t scalar=s->spmv_scalar_calls,group=s->spmv_group_calls,
+           vector=s->spmv_vector_calls,sell=s->sell_calls,candidates=0;
+    s->sell_tune_done=1;s->sell_tune_n=n;s->sell_tune_uploads=s->matrix_uploads;
+    s->sell_tune_mode=0;s->sell_tune_c=s->sell_tune_sigma=0;
+    lis_opencl_sell_invalidate(s);
+    if((uint64_t)n*2*sizeof(double)>UINT64_C(16)*1024*1024)return 1;
+    ref=malloc((size_t)n*sizeof(double));got=malloc((size_t)n*sizeof(double));
+    if(!ref || !got)goto done;
+    ++s->sell_tune_runs;
+    r=lis_opencl_sell_tune_probe(s,n,x,y,0,ref,got,&baseline);
+    if(r<0)goto fail;
+    if(!r)goto done;
+    best=baseline;
+    for(mode=1;mode<=3;mode+=2){
+        if(mode==1 && (!lis_opencl_spmv_group_init(s) || (size_t)n>SIZE_MAX/s->spmv_local))continue;
+        if(mode==3 && (!lis_opencl_spmv_vector_init(s,n) ||
+            (size_t)n>(SIZE_MAX-(s->spmv_vector_local-1))/s->spmv_vector_lanes))continue;
+        r=lis_opencl_sell_tune_probe(s,n,x,y,mode,ref,got,&score);
+        if(r<0)goto fail;
+        if(r){++candidates;if(score<best && score<.9*baseline){best=score;s->sell_tune_mode=mode;}}
+    }
+    for(i=0;i<(s->sell_tune_explicit?1:4);++i){
+        lis_opencl_sell_invalidate(s);
+        s->sell_c=s->sell_tune_explicit?s->sell_tune_requested_c:cs[i];
+        s->sell_sigma=s->sell_tune_explicit?s->sell_tune_requested_sigma:sigmas[i];
+        r=lis_opencl_sell_tune_probe(s,n,x,y,4,ref,got,&score);
+        if(r<0)goto fail;
+        if(r){
+            ++candidates;
+            if(score<best && score<.9*baseline){
+                best=score;s->sell_tune_mode=4;s->sell_tune_c=s->sell_c;s->sell_tune_sigma=s->sell_sigma;
+            }
+        }
+    }
+done:
+    if(s->sell_tune_mode!=4 || s->sell_c!=s->sell_tune_c || s->sell_sigma!=s->sell_tune_sigma)
+        lis_opencl_sell_invalidate(s);
+    if(s->sell_tune_mode==4){s->sell_c=s->sell_tune_c;s->sell_sigma=s->sell_tune_sigma;}
+    else{s->sell_c=s->sell_tune_requested_c;s->sell_sigma=s->sell_tune_requested_sigma;}
+    if(lis_opencl_verbose() && baseline>0.)
+        fprintf(stderr,"LIS OpenCL: FP64 SELL tune baseline_s=%.9g selected_s=%.9g choice=%d C=%d sigma=%d candidates=%zu\n",
+            baseline,best,s->sell_tune_mode,s->sell_tune_c,s->sell_tune_sigma,candidates);
+    s->sell_tune_candidates+=candidates;
+    /* Launch counts are actual solve calls; setup counts include probes. */
+    s->spmv_scalar_calls=scalar;s->spmv_group_calls=group;s->spmv_vector_calls=vector;s->sell_calls=sell;
+    free(ref);free(got);return ok;
+fail:
+    ok=0;s->sell_tune_mode=0;goto done;
+}
+static inline int lis_opencl_spmv_device_event(lis_opencl_state *s,int n,
+    cl_mem x,cl_mem y,cl_event *completion)
+{
+    int i,r;
+    if(!s || s->spmv_policy!=5)return lis_opencl_spmv_device_raw(s,n,x,y,completion);
+    if(s->disabled || n<=0 || !x || !y || x==y || !s->kernel || !s->queue ||
+       (size_t)n>=SIZE_MAX/sizeof(cl_int) || s->sizes[0]!=((size_t)n+1)*sizeof(cl_int))return 0;
+    for(i=0;i<3;++i)if(!s->buffers[i] || !s->valid[i])return 0;
+    if(!s->sell_tune_done || s->sell_tune_n!=n || s->sell_tune_uploads!=s->matrix_uploads){
+        double started=lis_opencl_profile_now(&s->profile);
+        int ok=lis_opencl_sell_tune(s,n,x,y);
+        lis_opencl_profile_stop(&s->profile,LIS_CL_PROF_TUNE,started);
+        if(!ok)return 0;
+    }
+    r=lis_opencl_sell_tune_launch(s,n,x,y,s->sell_tune_mode,completion);
+    if(r || s->sell_tune_mode!=4)return r>0;
+    ++s->sell_fallbacks;s->sell_tune_mode=0;
+    return lis_opencl_sell_tune_launch(s,n,x,y,0,completion)>0;
 }
 
 static inline int lis_opencl_spmv_device(lis_opencl_state *s,int n,cl_mem x,cl_mem y)

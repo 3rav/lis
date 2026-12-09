@@ -79,6 +79,16 @@ jobs:
           /tmp/opencl-csr
           /tmp/opencl-csr --resident-block-primitives
           /tmp/opencl-csr --sell-only
+          LIS_OPENCL_SPMV=sell-tune /tmp/opencl-csr --sell-tune-only >/tmp/fp64-sell-tune.log 2>&1 || { cat /tmp/fp64-sell-tune.log; exit 1; }
+          cat /tmp/fp64-sell-tune.log
+          grep -q '^PASS: measured FP64 CSR/SELL tuning' /tmp/fp64-sell-tune.log
+          grep -Eq 'FP64 SELL tune .*choice=[0134] .*candidates=[1-9][0-9]*$' /tmp/fp64-sell-tune.log
+          LIS_OPENCL_SPMV=sell-tune LIS_OPENCL_SELL_C=16 LIS_OPENCL_SELL_SIGMA=64 /tmp/opencl-csr --sell-tune-only >/tmp/fp64-sell-tune-fixed.log 2>&1 || { cat /tmp/fp64-sell-tune-fixed.log; exit 1; }
+          grep -q '^PASS: measured FP64 CSR/SELL tuning' /tmp/fp64-sell-tune-fixed.log
+          LIS_OPENCL_SPMV=sell-tune /tmp/opencl-cg --sell --require-resident >/tmp/fp64-sell-tune-solve.log 2>&1 || { cat /tmp/fp64-sell-tune-solve.log; exit 1; }
+          cat /tmp/fp64-sell-tune-solve.log
+          grep -q '^Resident SELL certifications: 2/2$' /tmp/fp64-sell-tune-solve.log
+          test "$(grep -c 'FP64 SELL tune baseline_s=' /tmp/fp64-sell-tune-solve.log)" = 2
           LIS_OPENCL_SELL_CACHE=1 LIS_OPENCL_CONTEXT_CACHE=1 /tmp/opencl-csr --sell-faults
           LIS_OPENCL_SPMV=sell LIS_OPENCL_SELL_C=32 LIS_OPENCL_SELL_SIGMA=256 /tmp/opencl-cg --sell --require-resident > /tmp/sell.log 2>&1 || { cat /tmp/sell.log; exit 1; }
           cat /tmp/sell.log
