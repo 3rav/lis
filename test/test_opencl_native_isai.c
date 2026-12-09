@@ -485,11 +485,13 @@ static int adaptive_quality_sequence(int cache_test)
     LIS_MATRIX A=NULL;LIS_VECTOR b=NULL,x=NULL;LIS_SOLVER solver=NULL;
     double want[N],rhs[N],res,norm,ax,started,solve_s,check_s,err,wn;int i,j,pass,rc=1;
     unsigned long before;
+    int weak=cache_test==5;
+    char options[512];
     if(lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,N))goto done;
     for(i=0;i<N;++i){
-        if(i>0 && lis_matrix_set_value(LIS_INS_VALUE,i,i-1,-.06,A))goto done;
+        if(i>0 && lis_matrix_set_value(LIS_INS_VALUE,i,i-1,weak?-.0006:-.06,A))goto done;
         if(lis_matrix_set_value(LIS_INS_VALUE,i,i,4.+(i%7)*.125,A))goto done;
-        if(i+1<N && lis_matrix_set_value(LIS_INS_VALUE,i,i+1,-.04,A))goto done;
+        if(i+1<N && lis_matrix_set_value(LIS_INS_VALUE,i,i+1,weak?-.0004:-.04,A))goto done;
     }
     if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
        lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x))goto done;
@@ -505,8 +507,9 @@ static int adaptive_quality_sequence(int cache_test)
             rhs[i]=0.;for(j=A->ptr[i];j<A->ptr[i+1];++j)rhs[i]+=A->value[j]*want[A->index[j]];
             if(lis_vector_set_value(LIS_INS_VALUE,i,rhs[i],b))goto done;
         }
+        if(snprintf(options,sizeof(options),"-i fgmres -p ilut -scale none -print none -initx_zeros true -restart 30 -maxiter 300 -maxiter_noimp 0 -tol 1e-8 -ilut_drop %s -ilut_rate 8 -ilut_rcm 0 -ilut_row_scale 0 -ilut_equil 0 -ilutp 0",weak?"1e-8":"0.005")>=(int)sizeof(options))goto done;
         if(lis_solver_create(&solver) || lis_vector_set_all(0.,x) ||
-           lis_solver_set_option("-i fgmres -p ilut -scale none -print none -initx_zeros true -restart 30 -maxiter 300 -maxiter_noimp 0 -tol 1e-8 -ilut_drop 0.005 -ilut_rate 8 -ilut_rcm 0 -ilut_row_scale 0 -ilut_equil 0 -ilutp 0",solver))goto done;
+           lis_solver_set_option(options,solver))goto done;
         before=lis_opencl_certified_count();
         started=lis_wtime();
         if(lis_solve(A,b,x,solver) || solver->retcode!=LIS_SUCCESS ||
@@ -642,6 +645,7 @@ int main(int argc,char **argv)
     if(argc>1 && !strcmp(argv[1],"--fsai-refresh")){fsai=3;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--fsai-cache")){fsai=2;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--fsai")){fsai=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
+    if(argc>1 && !strcmp(argv[1],"--auto-precon-isai-quality")){adaptive_quality=6;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--auto-precon-revalidate")){adaptive_quality=3;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--auto-precon-cache")){adaptive_quality=2;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--auto-precon-quality")){adaptive_quality=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
