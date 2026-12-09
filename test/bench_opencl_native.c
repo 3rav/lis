@@ -137,11 +137,12 @@ int main(int argc,char **argv)
     double bnorm=0,actual=0;
     char options[256],*end;
     int rc=1,repeat,repeats=1,maxiter=10000,restart=40,recycle_k=0,option_len;
-    int fine_factor=0,deep_merge=0;
+    int fine_factor=0,deep_merge=0,smooth_steps=1;
     const char *basis_file=getenv("LIS_OPENCL_BENCH_MFAMG_BASIS_FILE");
     const char *basis_mode=getenv("LIS_OPENCL_BENCH_MFAMG_BASIS");
     const char *fine_option=getenv("LIS_OPENCL_BENCH_MFAMG_FINE_AGG_FACTOR");
     const char *deep_option=getenv("LIS_OPENCL_BENCH_MFAMG_DEEP_MERGE");
+    const char *smooth_option=getenv("LIS_OPENCL_BENCH_MFAMG_SMOOTH_STEPS");
     const char *recycle_option=getenv("LIS_OPENCL_BENCH_RECYCLE_K");
     const char *restart_option=getenv("LIS_OPENCL_BENCH_RESTART");
     const char *limit=getenv("LIS_OPENCL_BENCH_MAXITER");
@@ -170,7 +171,7 @@ int main(int argc,char **argv)
         fprintf(stderr,"usage: %s matrix.mtx rhs.mtx|known cg|bicgstab|gmres|fgmres|fgcrodr none|jacobi|ilu|ilut|mfamg [tol]\n",argv[0]);
         return 2;
     }
-    if(basis_file || basis_mode || fine_option || deep_option) {
+    if(basis_file || basis_mode || fine_option || deep_option || smooth_option) {
         if(strcmp(argv[4],"mfamg") || (basis_file && (!*basis_file || basis_mode)) ||
            (basis_mode && strcmp(basis_mode,"constant"))) {
             fprintf(stderr,"invalid MFAMG benchmark basis configuration\n");return 2;
@@ -187,6 +188,12 @@ int main(int argc,char **argv)
                 fprintf(stderr,"invalid LIS_OPENCL_BENCH_MFAMG_DEEP_MERGE\n");return 2;
             }
             deep_merge=atoi(deep_option);
+        }
+        if(smooth_option) {
+            if(strcmp(smooth_option,"1") && strcmp(smooth_option,"2") && strcmp(smooth_option,"3")) {
+                fprintf(stderr,"invalid LIS_OPENCL_BENCH_MFAMG_SMOOTH_STEPS\n");return 2;
+            }
+            smooth_steps=atoi(smooth_option);
         }
     }
     if(recycle_option) {
@@ -263,7 +270,15 @@ int main(int argc,char **argv)
         int added=snprintf(options+option_len,sizeof(options)-(size_t)option_len,
             " -mfamg_fine_agg_factor %d -mfamg_deep_sibling_merge %d",fine_factor,deep_merge);
         if(added<0 || added>=(int)(sizeof(options)-(size_t)option_len)) goto done;
+        option_len+=added;
         fprintf(stderr,"LIS benchmark: MFAMG fine_agg_factor=%d deep_merge=%d\n",fine_factor,deep_merge);
+    }
+    if(smooth_option) {
+        int added=snprintf(options+option_len,sizeof(options)-(size_t)option_len,
+            " -mfamg_vcycle_smooth_steps %d",smooth_steps);
+        if(added<0 || added>=(int)(sizeof(options)-(size_t)option_len)) goto done;
+        option_len+=added;
+        fprintf(stderr,"LIS benchmark: MFAMG vcycle_smooth_steps=%d per_side\n",smooth_steps);
     }
     for(repeat=0;repeat<repeats;++repeat) {
     rc=1;actual=0;residual=0;iter=0;status=LIS_SUCCESS;

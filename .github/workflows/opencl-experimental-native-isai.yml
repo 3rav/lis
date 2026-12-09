@@ -1302,6 +1302,37 @@ jobs:
             grep -Fx 'invalid LIS_OPENCL_BENCH_MFAMG_BASIS_FILE or basis setup failed' mfamg-bad.log
           done
           echo 'PASS: external interpolation basis, matching coordinate/array norms, independent CPU residual and malformed input rejection'
+      - name: Explicit MFAMG V-cycle smoothing steps in local benchmark
+        run: |
+          for steps in 1 2 3; do
+            LIS_OPENCL=0 LIS_OPENCL_BENCH_MFAMG_BASIS_FILE=/tmp/mfamg-array.mtx LIS_OPENCL_BENCH_MFAMG_FINE_AGG_FACTOR=2 LIS_OPENCL_BENCH_MFAMG_DEEP_MERGE=1 LIS_OPENCL_BENCH_MFAMG_SMOOTH_STEPS="$steps" LIS_OPENCL_BENCH_MAXITER=200 /tmp/block-local-bench /tmp/mfamg-file-A.mtx known fgmres mfamg 1e-10 > "mfamg-smooth-$steps.csv" 2> "mfamg-smooth-$steps.log" || { cat "mfamg-smooth-$steps.log" "mfamg-smooth-$steps.csv"; exit 1; }
+            cat "mfamg-smooth-$steps.log" "mfamg-smooth-$steps.csv"
+            grep -Fx "LIS benchmark: MFAMG vcycle_smooth_steps=$steps per_side" "mfamg-smooth-$steps.log"
+          done
+          python3 - <<'PY'
+          import csv
+          from pathlib import Path
+          for steps in (1,2,3):
+              lines=Path(f'mfamg-smooth-{steps}.csv').read_text().splitlines()
+              start=next(i for i,line in enumerate(lines) if line.startswith('requested,solver,precon,'))
+              rows=list(csv.DictReader(lines[start:]))
+              assert len(rows)==1 and rows[0]['status']=='0' and float(rows[0]['independent_relative_residual'])<=1e-10,rows
+          PY
+          for invalid in 0 4 xyz ''; do
+            set +e
+            LIS_OPENCL=0 LIS_OPENCL_BENCH_MFAMG_SMOOTH_STEPS="$invalid" /tmp/block-local-bench /tmp/mfamg-file-A.mtx known fgmres mfamg > mfamg-smooth-bad.log 2>&1
+            rc=$?
+            set -e
+            test "$rc" = 2
+            grep -Fx 'invalid LIS_OPENCL_BENCH_MFAMG_SMOOTH_STEPS' mfamg-smooth-bad.log
+          done
+          set +e
+          LIS_OPENCL=0 LIS_OPENCL_BENCH_MFAMG_SMOOTH_STEPS=2 /tmp/block-local-bench /tmp/mfamg-file-A.mtx known fgmres jacobi > mfamg-smooth-bad.log 2>&1
+          rc=$?
+          set -e
+          test "$rc" = 2
+          grep -Fx 'invalid MFAMG benchmark basis configuration' mfamg-smooth-bad.log
+          echo 'PASS: explicit MFAMG smoothing options, independent CPU residual and invalid-option rejection'
       - name: Controlled ISAI cache reuse benchmark (software OpenCL)
         run: |
           cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/bench_opencl_native.c src/.libs/liblis.a -ldl -lm -o /tmp/isai-benchmark
