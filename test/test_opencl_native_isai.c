@@ -493,13 +493,13 @@ static int adaptive_quality_sequence(int cache_test)
     }
     if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
        lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x))goto done;
-    for(pass=0;pass<(cache_test?7:3);++pass){
-        int rhs_id=cache_test?(pass<2?0:1):pass;
-        if(cache_test && pass==4){
+    for(pass=0;pass<(cache_test==2?12:cache_test==1?7:3);++pass){
+        int rhs_id=cache_test==1?(pass<2?0:1):pass;
+        if((cache_test==1 && pass==4) || (cache_test==2 && pass==10)){
             for(j=A->ptr[0];j<A->ptr[1];++j)if(A->index[j]==0)A->value[j]+=.125;
         }
-        if(cache_test && pass==5 && setenv("LIS_OPENCL_PRECON_AUTO","tns",1))goto done;
-        if(cache_test && pass==6 && setenv("LIS_OPENCL_PRECON_AUTO","tns-cache",1))goto done;
+        if(cache_test==1 && pass==5 && setenv("LIS_OPENCL_PRECON_AUTO","tns",1))goto done;
+        if(cache_test==1 && pass==6 && setenv("LIS_OPENCL_PRECON_AUTO","tns-cache",1))goto done;
         for(i=0;i<N;++i)want[i]=sin(.17*(i+1+rhs_id))+.25*cos(.31*(i+2));
         for(i=0;i<N;++i){
             rhs[i]=0.;for(j=A->ptr[i];j<A->ptr[i+1];++j)rhs[i]+=A->value[j]*want[A->index[j]];
@@ -642,6 +642,7 @@ int main(int argc,char **argv)
     if(argc>1 && !strcmp(argv[1],"--fsai-refresh")){fsai=3;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--fsai-cache")){fsai=2;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--fsai")){fsai=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
+    if(argc>1 && !strcmp(argv[1],"--auto-precon-revalidate")){adaptive_quality=3;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--auto-precon-cache")){adaptive_quality=2;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--auto-precon-quality")){adaptive_quality=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && (!strcmp(argv[1],"--parilut") || !strcmp(argv[1],"--auto-precon"))){parilut=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
@@ -663,7 +664,7 @@ int main(int argc,char **argv)
     else if(fsai)rc=fsai_sequence(require);
     else if(tns)rc=tns_sequence(require);
     else if(parilut)rc=parilut_sequence(require);
-    else if(adaptive_quality)rc=adaptive_quality_sequence(adaptive_quality==2);
+    else if(adaptive_quality)rc=adaptive_quality_sequence(adaptive_quality-1);
     else if(pencil)rc=pencil_sequence();
     else if(pencil_iter)rc=iterative_pencil_sequence();
     else if(block)rc=block_spmm_sequence();
