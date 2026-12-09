@@ -65,3 +65,9 @@ python solve_device.py --out solve-emulation.json
 python solve_device.py --device 0 --out solve-physical.json
 python solve_device.py --device 0 --allow-cpu --out solve-software.json
 ```
+
+## Native resident FP64 ISAI integration (experimental)
+
+This branch adds a separate opt-in native path, `LIS_OPENCL_ILU_NATIVE_ISAI=1`, for serial real FP64 FGMRES+ILUT, adaptive policy off, command buffers off and unpacked native factors. It is not the v8 ranked/cache builder. It uses residual-driven restricted row solves, independent L/U caps (12/24 by default), a common target row defect percentage (20), per-factor bounded work and a 256 MiB extra payload ceiling. The selected path does not allocate exact triangular schedules or exact factor buffers. It retains native ILUT permutations/scaling, and reuses the existing FP64 CSR scalar kernel and resident FGMRES physical residual certification. The inverse is solve-scoped; no cache or mixed storage in this path yet.
+
+The separate branch-scoped native workflow builds LIS with the existing test-only CPU device selection, runs the unchanged default resident regression, then 12 independent physical residual/certification checks with and without native permutations/scaling and 12 invalid-policy CPU fallback checks. PoCL is explicitly software OpenCL, not physical GPU qualification. See actual CI outcome before relying on this path.

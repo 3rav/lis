@@ -424,6 +424,15 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     }
     if (state->disabled || lis_opencl_current_scope->precision<0 ||
        (!lis_opencl_current_scope->precision && getenv("LIS_OPENCL_DEVICES"))) return 0;
+    {
+        const char *isai=getenv("LIS_OPENCL_ILU_NATIVE_ISAI");
+        if(isai && strcmp(isai,"0") &&
+           (strcmp(isai,"1") || method!=3 || precon!=LIS_PRECON_TYPE_ILUT ||
+            lis_opencl_current_scope->precision!=0 || lis_opencl_policy_on("LIS_OPENCL_ADAPTIVE",1))) {
+            if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: native ISAI unsupported configuration; using CPU\n");
+            return 0;
+        }
+    }
     if(lis_opencl_current_scope->precision>0) {
         int mode=lis_opencl_current_scope->precision;
         accepted=lis_opencl_fp32_serial_dispatch(solver,method,mode,diagonal,budget,&iter,&resid);
