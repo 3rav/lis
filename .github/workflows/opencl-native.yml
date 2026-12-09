@@ -1,7 +1,7 @@
 name: OpenCL native validation
 on:
   push:
-    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, feature/opencl-recycling-stage6, feature/opencl-unified-experimental, feature/opencl-resident-block-primitives, feature/opencl-unified-v38b-sell-integration]
+    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, feature/opencl-recycling-stage6, feature/opencl-unified-experimental, feature/opencl-resident-block-primitives, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell]
   workflow_dispatch:
     inputs:
       build_spirv:
@@ -83,6 +83,15 @@ jobs:
           cat /tmp/sell.log
           grep -q '^Resident SELL certifications: 2/2$' /tmp/sell.log
           test "$(grep -Ec 'SELL launches=[1-9][0-9]* builds=1 refreshes=0 fallback=0 ' /tmp/sell.log)" = 2
+          LIS_OPENCL_SELL_CACHE=1 LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_SPMV=sell /tmp/opencl-cg --sell-cache --require-resident >/tmp/sell-cache.log 2>&1 || { cat /tmp/sell-cache.log; exit 1; }
+          cat /tmp/sell-cache.log
+          grep -q '^Resident SELL certifications: 5/5$' /tmp/sell-cache.log
+          test "$(grep -Ec 'SELL launches=[1-9][0-9]* builds=1 refreshes=0 fallback=0 .*cache_hits=0$' /tmp/sell-cache.log)" = 2
+          test "$(grep -Ec 'SELL launches=[1-9][0-9]* builds=0 refreshes=0 fallback=0 .*cache_hits=1$' /tmp/sell-cache.log)" = 2
+          test "$(grep -Ec 'SELL launches=[1-9][0-9]* builds=0 refreshes=1 fallback=0 .*cache_hits=1$' /tmp/sell-cache.log)" = 1
+          LIS_OPENCL_SELL_CACHE=1 LIS_OPENCL_CONTEXT_CACHE=0 LIS_OPENCL_SPMV=sell /tmp/opencl-cg --sell-cache --require-resident >/tmp/sell-cold.log 2>&1 || { cat /tmp/sell-cold.log; exit 1; }
+          cat /tmp/sell-cold.log
+          test "$(grep -Ec 'SELL launches=[1-9][0-9]* builds=1 refreshes=0 fallback=0 .*cache_hits=0$' /tmp/sell-cold.log)" = 5
           cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H examples/fea_quickstart/test_block_pcg.c src/.libs/liblis.a -ldl -lm -o /tmp/block-pcg
           LIS_OPENCL_BLOCK_SPMM=1 LIS_OPENCL_BLOCK_CG=1 /tmp/block-pcg >/tmp/resident-block.log 2>&1 || { cat /tmp/resident-block.log; exit 1; }
           cat /tmp/resident-block.log

@@ -212,6 +212,24 @@ static inline void lis_opencl_isai_cache_release(lis_cl_api *cl,lis_opencl_isai_
     free(c->key);memset(c,0,sizeof(*c));
 }
 
+/* Exact structure snapshot and SELL buffers, exclusively owned by the
+ * active state or its idle context. No borrowed matrix/solver pointers. */
+typedef struct {
+    unsigned char *key[2];
+    size_t sizes[2],bytes;
+    cl_mem buffers[4];
+    int *map;
+    double *values;
+    int n,c,sigma,slots;
+} lis_opencl_sell_cache;
+static inline void lis_opencl_sell_cache_release(lis_cl_api *cl,lis_opencl_sell_cache *c)
+{
+    int i;
+    for(i=0;i<4;++i)if(c->buffers[i])cl->clReleaseMemObject(c->buffers[i]);
+    free(c->key[0]);free(c->key[1]);free(c->map);free(c->values);
+    memset(c,0,sizeof(*c));
+}
+
 typedef struct {
     lis_cl_api cl;
     lis_opencl_profile profile;
@@ -238,7 +256,8 @@ typedef struct {
     int sell_attempted,sell_c,sell_sigma,sell_slots,sell_values_dirty;
     int *sell_csr_to_slot;
     double *sell_host_values;
-    size_t sell_calls,sell_builds,sell_refreshes,sell_fallbacks,sell_local;
+    size_t sell_calls,sell_builds,sell_refreshes,sell_fallbacks,sell_local,sell_cache_hits;
+    lis_opencl_sell_cache sell_cache;
     size_t spmv_local,spmv_vector_local,spmv_vector_lanes,spmv_vector_calls;
     int spmv_vector_checked,spmv_vector_rows;
     int tune_cached,tune_cached_fused,tune_cached_mode,tune_cached_n;

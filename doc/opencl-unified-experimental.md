@@ -222,3 +222,7 @@ Source: old experimental branch at 451b0a6181507ccc546aa048d989fe7d78f78a3a. Onl
 ## Consolidated v38b + SELL integration
 
 The existing idle context and block APIs remain authoritative. SELL is a separate operator layout within the same optional program; the block solver continues using CSR SpMM. Qualification runs both strict resident SELL scalar solves and block CG/PCG, plus native inverse/recycling, FP32 and distribution checks on the same revision. Cross-solve SELL retention and Block FGMRES remain future work.
+
+## SELL cross-solve cache (experimental)
+
+Enable explicitly with `LIS_OPENCL_SELL_CACHE=1` and existing `LIS_OPENCL_CONTEXT_CACHE=1` with FP64 SELL. The existing exclusive idle context retains the four SELL buffers, exact owned CSR row/index keys, CSR-to-slot map and packed values, but not queues or kernels. The next eligible solve compares exact structure, dimensions, C and sigma; mapped coefficient bytes determine whether a numeric refresh is needed. CSR uploads and independent physical certification are unchanged. Only a used, synchronized, accepted mirror can be published; failed or disabled trials discard it. Additional retained SELL payload <=64 MiB, and SELL is dropped if combined inverse/recycle/tuning/SELL payload exceeds 128 MiB. No new session or API. The new strict test requires five certified solves, two builds, three cache hits (one numeric refresh), and five cold builds when the context cache is disabled. Hardware performance remains unqualified.

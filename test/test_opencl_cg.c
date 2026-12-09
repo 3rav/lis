@@ -573,7 +573,7 @@ done:
 
 /* Exact manufactured solution with a full-width three-entry CSR pattern:
  * no SELL padding fallback is needed for N=128, C=32. */
-static int sell_case(int method)
+static int sell_case(int method,int step)
 {
     enum { N=128 };
     LIS_MATRIX A=NULL;LIS_VECTOR b=NULL,x=NULL;LIS_SOLVER solver=NULL;
@@ -581,10 +581,10 @@ static int sell_case(int method)
     char opt[256];int i,j,rc=1;
     if(lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,N))goto done;
     for(i=0;i<N;++i) {
-        want[i]=1.+(i%17)*.125;
-        if(lis_matrix_set_value(LIS_INS_VALUE,i,i,8.,A) ||
-           lis_matrix_set_value(LIS_INS_VALUE,i,(i+1)%N,-1.,A) ||
-           lis_matrix_set_value(LIS_INS_VALUE,i,(i+N-1)%N,-1.,A))goto done;
+        want[i]=1.+((i+step)%17)*.125;
+        if(lis_matrix_set_value(LIS_INS_VALUE,i,i,step>=2?9.:8.,A) ||
+           lis_matrix_set_value(LIS_INS_VALUE,i,(i+(step>=3?3:1))%N,-1.,A) ||
+           lis_matrix_set_value(LIS_INS_VALUE,i,(i+N-(step>=3?3:1))%N,-1.,A))goto done;
     }
     if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
        lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x) || lis_solver_create(&solver))goto done;
@@ -616,11 +616,12 @@ done:
 
 int main(int argc,char **argv)
 {
-    int method,pc,rc=0,strict=0,structure=0,sell=0,recycle=0,factors=0,cache=0,amg=0,precision=0;
+    int method,pc,rc=0,strict=0,structure=0,sell=0,sell_cache=0,recycle=0,factors=0,cache=0,amg=0,precision=0;
     unsigned int certified=0;
-    while(argc>1 && (!strcmp(argv[1],"--require-resident") || !strcmp(argv[1],"--structure-cache") || !strcmp(argv[1],"--sell") || !strcmp(argv[1],"--recycle") || !strcmp(argv[1],"--recycle-factors") || !strcmp(argv[1],"--recycle-cache") || !strcmp(argv[1],"--recycle-mfamg") || !strcmp(argv[1],"--recycle-fp32") || !strcmp(argv[1],"--recycle-mixed"))) {
+    while(argc>1 && (!strcmp(argv[1],"--require-resident") || !strcmp(argv[1],"--structure-cache") || !strcmp(argv[1],"--sell") || !strcmp(argv[1],"--sell-cache") || !strcmp(argv[1],"--recycle") || !strcmp(argv[1],"--recycle-factors") || !strcmp(argv[1],"--recycle-cache") || !strcmp(argv[1],"--recycle-mfamg") || !strcmp(argv[1],"--recycle-fp32") || !strcmp(argv[1],"--recycle-mixed"))) {
         if(!strcmp(argv[1],"--structure-cache")) structure=1;
         else if(!strcmp(argv[1],"--sell")) sell=1;
+        else if(!strcmp(argv[1],"--sell-cache")) sell_cache=1;
         else if(!strcmp(argv[1],"--recycle")) recycle=1;
         else if(!strcmp(argv[1],"--recycle-factors")) factors=1;
         else if(!strcmp(argv[1],"--recycle-cache")) cache=1;
@@ -670,12 +671,13 @@ int main(int argc,char **argv)
         rc|=recycle_sequence(strict,0,1);rc|=recycle_sequence(strict,1,1);
         lis_finalize();return rc;
     }
-    if(sell) {
-        for(method=0;method<2;++method) {
+    if(sell || sell_cache) {
+        int steps=sell_cache?5:2;
+        for(method=0;method<steps;++method) {
 #ifdef LIS_TEST_RESIDENT_AVAILABLE
             unsigned long before=lis_opencl_certified_count();
 #endif
-            int result=sell_case(method);
+            int result=sell_case(method%2,sell_cache?method:0);
             rc|=result;
 #ifdef LIS_TEST_RESIDENT_AVAILABLE
             if(!result && lis_opencl_certified_count()-before==1ul) ++certified;
@@ -683,7 +685,7 @@ int main(int argc,char **argv)
 #endif
         }
         lis_finalize();
-        printf("Resident SELL certifications: %u/2\n",certified);
+        printf("Resident SELL certifications: %u/%d\n",certified,steps);
         return rc;
     }
     if(structure) {

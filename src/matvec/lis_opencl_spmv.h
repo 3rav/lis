@@ -109,6 +109,50 @@ static inline int lis_opencl_spmv_allows_fusion(const lis_opencl_state *s,int n)
     return s && s->spmv_policy!=3 && s->spmv_policy!=4 && !lis_opencl_spmv_wants_group(s,n);
 }
 
+static int lis_opencl_sell_kernel_prepare(lis_opencl_state *s)
+{
+    cl_int err;
+    if(!s->sell_kernel) {
+        s->sell_kernel=lis_opencl_optional_kernel(s,"lis_sell_spmv",&err);
+        if(err!=CL_SUCCESS || !s->sell_kernel) {
+            if(s->sell_kernel) s->cl.clReleaseKernel(s->sell_kernel);
+            s->sell_kernel=NULL; return 0;
+        }
+        /* Prefer a bounded power-of-two local width so work-groups
+         * align with the power-of-two slice width when supported. */
+        s->sell_local=lis_opencl_local_width(s,s->sell_kernel,128,1);
+    }
+    return 1;
+}
+
+/* The CSR buffers are uploaded normally before this check. Pending cache
+ * ownership is deliberately independent of solve-local reserve/invalidate. */
+static inline int lis_opencl_sell_cache_restore(lis_opencl_state *s,int n,size_t nnz)
+{
+    lis_opencl_sell_cache *c=&s->sell_cache;
+    size_t j;int i;
+    if(!c->bytes)return 0;
+    if(!lis_opencl_sell_cache_requested(s) || c->n!=n || c->c!=s->sell_c ||
+       c->sigma!=s->sell_sigma || !c->map || !c->values || c->slots<=0)goto miss;
+    for(i=0;i<2;++i)if(!c->key[i] || c->sizes[i]!=s->sizes[i] ||
+       memcmp(c->key[i],s->shadow[i],c->sizes[i]))goto miss;
+    for(i=0;i<4;++i)if(!c->buffers[i])goto miss;
+    if(!lis_opencl_sell_kernel_prepare(s))goto miss;
+    s->sell_values_dirty=0;
+    for(j=0;j<nnz;++j)if(memcmp(&c->values[c->map[j]],s->shadow[2]+j*sizeof(double),sizeof(double))){
+        s->sell_values_dirty=1;break;
+    }
+    for(i=0;i<4;++i){s->sell_buffers[i]=c->buffers[i];c->buffers[i]=NULL;}
+    s->sell_csr_to_slot=c->map;c->map=NULL;
+    s->sell_host_values=c->values;c->values=NULL;
+    s->sell_slots=c->slots;
+    lis_opencl_sell_cache_release(&s->cl,c);
+    ++s->sell_cache_hits;
+    return 1;
+miss:
+    lis_opencl_sell_cache_release(&s->cl,c);return 0;
+}
+
 static int lis_opencl_sell_prepare(lis_opencl_state *s,int n)
 {
     lis_sell m={0};
@@ -117,6 +161,12 @@ static int lis_opencl_sell_prepare(lis_opencl_state *s,int n)
     void *host[4];
     cl_int err;
     int i;
+    if(n<=0 || !s->valid[0] || !s->valid[1] || !s->valid[2] ||
+       !s->shadow[0] || !s->shadow[1] || !s->shadow[2] ||
+       s->sizes[0]!=((size_t)n+1)*sizeof(int) ||
+       nnz>INT_MAX || s->sizes[1]%sizeof(int) ||
+       nnz>SIZE_MAX/sizeof(double) || s->sizes[2]!=nnz*sizeof(double))return 0;
+    if(!s->sell_attempted && lis_opencl_sell_cache_restore(s,n,nnz))s->sell_attempted=1;
     if(s->sell_attempted) {
         if(!s->sell_buffers[3]) return 0;
         if(!s->sell_values_dirty) return 1;
@@ -130,21 +180,10 @@ static int lis_opencl_sell_prepare(lis_opencl_state *s,int n)
         return 1;
     }
     s->sell_attempted=1;
-    if(nnz>INT_MAX || s->sizes[1]%sizeof(int) ||
-       nnz>SIZE_MAX/sizeof(double) || s->sizes[2]!=nnz*sizeof(double)) return 0;
     if(!lis_sell_pack(&m,n,(int)nnz,(const int *)s->shadow[0],
                       (const int *)s->shadow[1],(const double *)s->shadow[2],
                       s->sell_c,s->sell_sigma)) return 0;
-    if(!s->sell_kernel) {
-        s->sell_kernel=lis_opencl_optional_kernel(s,"lis_sell_spmv",&err);
-        if(err!=CL_SUCCESS || !s->sell_kernel) {
-            if(s->sell_kernel) s->cl.clReleaseKernel(s->sell_kernel);
-            s->sell_kernel=NULL; goto fail;
-        }
-        /* Prefer a bounded power-of-two local width so work-groups
-         * align with the power-of-two slice width when supported. */
-        s->sell_local=lis_opencl_local_width(s,s->sell_kernel,128,1);
-    }
+    if(!lis_opencl_sell_kernel_prepare(s))goto fail;
     bytes[0]=((size_t)m.nslices+1)*sizeof(int);
     bytes[1]=(size_t)n*sizeof(int);
     bytes[2]=(size_t)m.slots*sizeof(int);
