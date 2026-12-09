@@ -144,7 +144,7 @@ class Profiles(unittest.TestCase):
         path = matrix(Path(self.temp.name)/"mass_dominated.mtx",n*n,entries)
         for profile,count in (("spd-ssor",1),("dynamic-implicit",1),
                               ("dynamic-implicit-jacobi",1),("sequence-jacobi",3),
-                              ("dynamic-implicit-sequence",3)):
+                              ("dynamic-implicit-sequence",3),("spd-amg",1),("sequence-amg",3)):
             with self.subTest(profile=profile):
                 rows = self.records(self.invoke("fea_bench",path,profile),
                                     "profile,n,nnz,",profile,count)
@@ -175,6 +175,32 @@ class Profiles(unittest.TestCase):
                 self.assertEqual(row["status"],"0")
                 self.assertLessEqual(float(row["relative_residual"]),1e-8)
                 self.assertTrue(math.isfinite(float(row["relative_forward_error"])))
+
+    def test_contrast_2d_contract(self):
+        # Shifted weighted graph Laplacian: genuinely 2D fill, 1e6 edge
+        # contrast, SPD with lambda_min >= shift and lambda_max <= shift+8e6.
+        side, shift = 12, 100.0
+        n = side*side
+        diag = [shift]*n
+        entries = []
+        for i in range(n):
+            for j in (i-1 if i%side else -1, i-side if i>=side else -1):
+                if j<0:
+                    continue
+                w = 1e6 if i%side>=side//2 and j%side>=side//2 else 1.0
+                diag[i] += w
+                diag[j] += w
+                entries.append((i,j,-w))
+        entries += [(i,i,d) for i,d in enumerate(diag)]
+        path = matrix(Path(self.temp.name)/"contrast_2d.mtx",n,entries)
+        rows = self.records(self.invoke("fea_bench",path,"contrast-robust"),
+                            "profile,n,nnz,","contrast-robust",1)
+        row = rows[0]
+        self.assertEqual(row["certified"],"1")
+        self.assertEqual(row["status"],"0")
+        self.assertLessEqual(float(row["relative_residual"]),1e-8)
+        # Bound from kappa_2(A)*relative residual, plus roundoff margin.
+        self.assertLess(float(row["relative_forward_error"]),1e-3)
 
     def test_invalid_args(self):
         for profile,extra in (("balanced",()),("saddle-point",()),
