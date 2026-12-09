@@ -370,6 +370,65 @@ done:
     return ok;
 }
 
+/* Strict device exercise: require SELL, not a numerically successful CSR
+ * fallback. Includes empty rows, final partial slice and ghost columns. */
+static int test_spmv_sell(lis_opencl_state *s)
+{
+    enum { N=257, NP=N+2, MAXNNZ=256*12 };
+    int ptr[N+1],idx[MAXNNZ],i,j,nnz=0,pass,ok=0;
+    int previous=s->spmv_policy, old_c=s->sell_c, old_sigma=s->sell_sigma;
+    size_t calls=s->sell_calls,builds=s->sell_builds,falls=s->sell_fallbacks;
+    size_t scalar=s->spmv_scalar_calls;
+    double val[MAXNNZ],x[NP],ref[N],y[N];
+    for(i=0;i<NP;++i) x[i]=(double)(i%11-5);
+    for(i=0;i<N;++i) {
+        ptr[i]=nnz;
+        for(j=0;j<4*(i%4);++j) {
+            idx[nnz]=(i+j*17+2)%NP;
+            val[nnz]=(double)(j%7-3)*0.125;
+            ++nnz;
+        }
+    }
+    ptr[N]=nnz;
+    s->spmv_policy=3;s->sell_c=32;s->sell_sigma=256;
+    lis_opencl_sell_invalidate(s);
+    /* New vector reuses mirror; each CSR mutation must repack. */
+    for(pass=0;pass<5;++pass) {
+        if(pass==1) x[0]+=1;
+        if(pass==2) val[0]+=1;
+        if(pass==3) idx[0]=NP-1;
+        if(pass==4) ++ptr[2]; /* shift one stored entry to preceding row */
+        for(i=0;i<N;++i) {
+            ref[i]=0;
+            for(j=ptr[i];j<ptr[i+1];++j) ref[i]+=val[j]*x[idx[j]];
+        }
+        if(!lis_opencl_csr_spmv_local(s,N,NP,nnz,ptr,idx,val,x,y) ||
+           !matches(y,ref,N) || s->sell_calls!=calls+(size_t)pass+1 ||
+           s->sell_builds!=builds+(size_t)(pass>1?pass:1) ||
+           s->sell_fallbacks!=falls || s->spmv_scalar_calls!=scalar)
+            goto done;
+    }
+    /* One long row and many empty rows must exceed the padding cap.
+     * Two calls must both use scalar CSR, without a new SELL build. */
+    nnz=64;
+    for(i=0;i<N;++i) { ptr[i]=0;ref[i]=0; }
+    ptr[N]=nnz;
+    for(j=0;j<nnz;++j) ref[N-1]+=val[j]*x[idx[j]];
+    for(pass=0;pass<2;++pass)
+        if(!lis_opencl_csr_spmv_local(s,N,NP,nnz,ptr,idx,val,x,y) ||
+           !matches(y,ref,N) || s->sell_calls!=calls+5 ||
+           s->sell_builds!=builds+4 ||
+           s->sell_fallbacks!=falls+(size_t)pass+1 ||
+           s->spmv_scalar_calls!=scalar+(size_t)pass+1)
+            goto done;
+    puts("PASS: actual SELL SpMV, cache refresh and padding fallback");
+    ok=1;
+done:
+    lis_opencl_sell_invalidate(s);
+    s->spmv_policy=previous;s->sell_c=old_c;s->sell_sigma=old_sigma;
+    return ok;
+}
+
 static int test_paired_dot(lis_opencl_state *s)
 {
     enum { N=513 };
@@ -1102,6 +1161,7 @@ int main(int argc, char **argv)
     CHECK(test_paired_dot(&s));
     CHECK(test_subgroup_reductions(&s));
     CHECK(test_spmv_group(&s));
+    CHECK(test_spmv_sell(&s));
     CHECK(test_fused_updates(&s));
     /* Local row count differs from ghost-extended input length. */
     {
