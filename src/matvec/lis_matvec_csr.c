@@ -569,6 +569,50 @@ static int lis_opencl_precon_key_append(unsigned char *dst,size_t *used,const vo
     *used+=bytes;return 1;
 }
 
+/* A retained timing choice is specific to the execution policy too.
+ * Serialize bounded raw option values in a fixed order, distinguishing
+ * unset from empty. An oversized value disables retention, not the
+ * ordinary certified pilot. The idle context separately owns device,
+ * loader and program identity. No promise about external device load.
+ * Keep this list in sync with adaptive FP64 dispatch and builders. */
+static int lis_opencl_precon_execution_key(unsigned char *dst,size_t *used)
+{
+    static const char *const names[]={
+        "LIS_OPENCL","LIS_OPENCL_DEVICE","LIS_OPENCL_MIN_VERSION",
+        "LIS_OPENCL_PRECISION","LIS_OPENCL_GMRES","LIS_OPENCL_ADAPTIVE",
+        "LIS_OPENCL_SPMV","LIS_OPENCL_REDUCE","LIS_OPENCL_SELL_C","LIS_OPENCL_SELL_SIGMA",
+        "LIS_OPENCL_SELL_CACHE","LIS_OPENCL_SELL_TUNE_CACHE","LIS_OPENCL_TUNE_CACHE",
+        "LIS_OPENCL_CG_SPMV_TUNE_MAX_SECONDS","LIS_OPENCL_GMRES_DEVICE_CGS2",
+        "LIS_OPENCL_GMRES_FUSED_NORM","LIS_OPENCL_GMRES_CGS2",
+        "LIS_OPENCL_GMRES_BATCH_UPDATE","LIS_OPENCL_GMRES_REUSE_NORM",
+        "LIS_OPENCL_TRIAL_MAX_SECONDS","LIS_OPENCL_ILU_TUNE_MAX_SECONDS",
+        "LIS_OPENCL_ILU_COOPERATIVE","LIS_OPENCL_ILU_BATCH_LEVELS",
+        "LIS_OPENCL_COMMAND_BUFFER","LIS_OPENCL_ILU_NATIVE_ISAI",
+        "LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE","LIS_OPENCL_ILU_NATIVE_ISAI_LANES",
+        "LIS_OPENCL_ILU_NATIVE_ISAI_L_CAP","LIS_OPENCL_ILU_NATIVE_ISAI_U_CAP",
+        "LIS_OPENCL_ILU_NATIVE_ISAI_TARGET_PCT","LIS_OPENCL_ISAI_BUILD_THREADS",
+        "LIS_OPENCL_ISAI_CACHE","LIS_OPENCL_ISAI_REFRESH","LIS_OPENCL_ISAI_REFRESH_AUTO",
+        "LIS_OPENCL_ISAI_REFRESH_DEVICE","LIS_OPENCL_ISAI_REFRESH_MAX_PCT",
+        "LIS_OPENCL_ISAI_REFRESH_DRIFT_PCT","LIS_OPENCL_ISAI_REFRESH_MAX_AGE",
+        "LIS_OPENCL_FSAI_CACHE","LIS_OPENCL_FSAI_REFRESH","LIS_OPENCL_FSAI_REFRESH_DRIFT_PCT",
+        "LIS_OPENCL_FSAI_REFRESH_MAX_AGE","LIS_OPENCL_FSAI_BUILD_THREADS",
+        "LIS_OPENCL_PROFILE","LIS_OPENCL_VERBOSE"
+    };
+    size_t i,n;
+    for(i=0;i<sizeof(names)/sizeof(names[0]);++i){
+        const char *v=getenv(names[i]);
+        int len=-1;
+        if(v){
+            for(n=0;n<=256 && v[n];++n){}
+            if(n>256)return 0;
+            len=(int)n;
+        }
+        if(!lis_opencl_precon_key_append(dst,used,&len,sizeof(len)) ||
+           (len>0 && !lis_opencl_precon_key_append(dst,used,v,(size_t)len)))return 0;
+    }
+    return 1;
+}
+
 static int lis_opencl_precon_key_fill(unsigned char *dst,size_t *used,LIS_SOLVER solver,
     const double *r,int budget,int policy_tag)
 {
@@ -584,6 +628,7 @@ static int lis_opencl_precon_key_fill(unsigned char *dst,size_t *used,LIS_SOLVER
     ni=(size_t)n*sizeof(int);nd=(size_t)n*sizeof(double);
 #define LIS_PRECON_KEY_ADD(p,b) do { if(!lis_opencl_precon_key_append(dst,used,(p),(b)))return 0; } while(0)
     LIS_PRECON_KEY_ADD(counts,sizeof(counts));
+    if(!lis_opencl_precon_execution_key(dst,used))return 0;
     LIS_PRECON_KEY_ADD(&solver->tol,sizeof(solver->tol));
     if(!revalidate){LIS_PRECON_KEY_ADD(&solver->bnrm,sizeof(solver->bnrm));}
     LIS_PRECON_KEY_ADD(A->ptr,ni+sizeof(int));
@@ -705,6 +750,7 @@ static int lis_opencl_adaptive_fsai_key(unsigned char *dst,size_t *used,LIS_SOLV
        !isfinite(solver->tol) || !isfinite(solver->bnrm))return 0;
 #define LIS_FSAI_KEY_ADD(p,b) do { if(!lis_opencl_precon_key_append(dst,used,(p),(b)))return 0; } while(0)
     LIS_FSAI_KEY_ADD(counts,sizeof(counts));
+    if(!lis_opencl_precon_execution_key(dst,used))return 0;
     LIS_FSAI_KEY_ADD(&solver->tol,sizeof(solver->tol));
     LIS_FSAI_KEY_ADD(&solver->bnrm,sizeof(solver->bnrm));
     LIS_FSAI_KEY_ADD(A->ptr,((size_t)n+1)*sizeof(int));
@@ -814,19 +860,23 @@ done:
 /* Expensive, explicit full-solve oracle for the ILUT family.
  * Each candidate owns only one device schedule, with separate immutable
  * starting data and private results. All five trials must certify; the
- * selected solution alone is published. No retained decision/factors.
+ * selected solution alone is published. Optional retention stores only
+ * the exact-input winning mode, never the factors or solution.
  * The measured setup includes native factor upload but not the common
  * host ILUT construction or context initialization. */
 static int lis_opencl_adaptive_multi_trial(lis_opencl_state *s,LIS_SOLVER solver,
-    const double *r,int budget,int *iterations,double *residual)
+    const double *r,int budget,int retain,int *iterations,double *residual)
 {
     static const char *const names[]={"exact-first","tns","isai","parilut","exact-last"};
     LIS_MATRIX A=solver->A;LIS_PRECON pc=solver->precon;
     int n=A->n,i,k,mode,limit=budget<64?budget:64,chosen=4,ok=0,its[5]={0};
+    int hit=0,first=0,last=4;
+    lis_opencl_precon_snapshot *p=&s->precon_choice;
+    unsigned char *key=NULL;size_t keybytes=0,actual=0;
     double elapsed[5]={0.},res[5]={0.},started,end,best;
     double *outputs=NULL,*out;size_t bytes,applies;
     uint64_t entries=0;
-    if(n<=0 || n>8192 || A->nnz<n || A->nnz>262144 || limit<8 ||
+    if(n<=0 || n>8192 || A->nnz<n || A->nnz>262144 ||
        s->ilu.ready || !A->ptr || !A->index || !A->value || A->ptr[0]!=0 ||
        A->ptr[n]!=A->nnz || !pc->L->nnz || !pc->U->nnz)return 0;
     for(i=0;i<n;++i){
@@ -839,12 +889,25 @@ static int lis_opencl_adaptive_multi_trial(lis_opencl_state *s,LIS_SOLVER solver
                (k>A->ptr[i] && A->index[k]<=A->index[k-1]))return 0;
     }
     bytes=(size_t)n*sizeof(double);
+    s->cache_allowed=retain;
+    if(!lis_opencl_state_init(s) || limit<8)goto done;
+    if(retain && lis_opencl_cache_enabled(s) &&
+       lis_opencl_precon_key_fill(NULL,&keybytes,solver,r,budget,43)){
+        key=malloc(keybytes);
+        if(key && (!lis_opencl_precon_key_fill(key,&actual,solver,r,budget,43) || actual!=keybytes)){
+            free(key);key=NULL;
+        }
+    }
+    if(key && p->certified && p->ready && p->age<8 && p->bytes==keybytes &&
+       p->selected>=1 && p->selected<=4 && p->key && !memcmp(p->key,key,keybytes)){
+        hit=1;chosen=first=last=p->selected;p->certified=0;
+    }else{
+        lis_opencl_precon_snapshot_free(p);
+        if(key && lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: adaptive multi cache miss\n");
+    }
     outputs=malloc(5*bytes);
-    if(!outputs)return 0;
-    s->cache_allowed=0;
-    if(!lis_opencl_state_init(s))goto done;
-    lis_opencl_precon_snapshot_free(&s->precon_choice);
-    for(mode=0;mode<5;++mode){
+    if(!outputs)goto done;
+    for(mode=first;mode<=last;++mode){
         out=outputs+(size_t)mode*n;
         memcpy(out,solver->x->value,bytes);
         started=lis_opencl_spmv_tune_now();
@@ -871,19 +934,33 @@ static int lis_opencl_adaptive_multi_trial(lis_opencl_state *s,LIS_SOLVER solver
            its[mode]<=0 || !isfinite(res[mode]) || res[mode]>solver->tol ||
            applies!=(size_t)its[mode])goto done;
         elapsed[mode]=end-started;
-        if(lis_opencl_verbose())fprintf(stderr,
+        if(!hit && lis_opencl_verbose())fprintf(stderr,
             "LIS OpenCL: adaptive multi candidate=%s total_s=%.9g iterations=%d applications=%zu residual=%.17g\n",
             names[mode],elapsed[mode],its[mode],applies,res[mode]);
         lis_opencl_ilu_destroy(s);
     }
-    best=.9*fmin(elapsed[0],elapsed[4]);
-    for(mode=1;mode<=3;++mode)if(elapsed[mode]<best){best=elapsed[mode];chosen=mode;}
+    if(!hit){
+        best=.9*fmin(elapsed[0],elapsed[4]);
+        for(mode=1;mode<=3;++mode)if(elapsed[mode]<best){best=elapsed[mode];chosen=mode;}
+    }
     memcpy(solver->x->value,outputs+(size_t)chosen*n,bytes);
     *iterations=its[chosen];*residual=res[chosen];ok=1;
-    if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: adaptive multi selected=%s selected_iter=%d\n",
-        chosen==4?"exact":names[chosen],*iterations);
+    if(hit){
+        ++p->age;p->certified=1;p->iterations=*iterations;
+        if(lis_opencl_verbose())fprintf(stderr,
+            "LIS OpenCL: adaptive multi cache hit selected=%s age=%d iterations=%d total_s=%.9g\n",
+            chosen==4?"exact":names[chosen],p->age,*iterations,elapsed[chosen]);
+    }else{
+        if(key){
+            p->key=key;key=NULL;p->bytes=keybytes;p->selected=chosen;
+            p->ready=p->certified=1;p->iterations=*iterations;
+        }
+        if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: adaptive multi selected=%s selected_iter=%d\n",
+            chosen==4?"exact":names[chosen],*iterations);
+    }
 done:
-    free(outputs);
+    if(!ok)lis_opencl_precon_snapshot_free(p);
+    free(key);free(outputs);
     return ok;
 }
 
@@ -963,7 +1040,7 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
         }
     }
     auto_fsai=auto_precon && (!strcmp(auto_precon,"fsai") || !strcmp(auto_precon,"fsai-cache"));
-    auto_multi=auto_precon && !strcmp(auto_precon,"multi");
+    auto_multi=auto_precon && (!strcmp(auto_precon,"multi") || !strcmp(auto_precon,"multi-cache"));
     if(auto_fsai){
         const char *isai=getenv("LIS_OPENCL_ILU_NATIVE_ISAI");
         const char *names[]={"LIS_OPENCL_FSAI_CACHE","LIS_OPENCL_FSAI_REFRESH",
@@ -1107,7 +1184,7 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     if(auto_fsai)
         accepted=lis_opencl_adaptive_fsai_trial(state,solver,r->value,diagonal,budget,!strcmp(auto_precon,"fsai-cache"),&iter,&resid);
     else if(auto_multi)
-        accepted=lis_opencl_adaptive_multi_trial(state,solver,r->value,budget,&iter,&resid);
+        accepted=lis_opencl_adaptive_multi_trial(state,solver,r->value,budget,!strcmp(auto_precon,"multi-cache"),&iter,&resid);
     else if (method >= 2)
         accepted = lis_opencl_gmres_trial(state,A->n,A->nnz,A->ptr,A->index,A->value,
             solver->b->value,r->value,diagonal,solver->x->value,solver->bnrm,

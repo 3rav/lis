@@ -1,7 +1,7 @@
 name: Experimental native ISAI
 on:
   push:
-    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-adaptive-precon-runtime, feature/opencl-adaptive-fea-cost, feature/opencl-adaptive-local-benchmark, feature/opencl-adaptive-fsai, feature/opencl-adaptive-multi-full-solve]
+    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-adaptive-precon-runtime, feature/opencl-adaptive-fea-cost, feature/opencl-adaptive-local-benchmark, feature/opencl-adaptive-fsai, feature/opencl-adaptive-multi-full-solve, feature/opencl-precon-execution-key, feature/opencl-adaptive-multi-cache]
     paths:
       - 'src/matvec/lis_opencl_*.h'
       - 'src/matvec/lis_matvec_csr.c'
@@ -808,6 +808,35 @@ jobs:
               assert 'trial rejected' not in s
               print(f'PASS: adaptive {label} 12 certified solves, 9 hits, age expiry and matrix invalidation')
           PY
+      - name: Adaptive decision execution-policy key invalidation
+        run: |
+          for policy in tns-cache tns-revalidate isai-cache parilut-cache fsai-cache; do
+            log="adaptive-execution-$policy.log"
+            fixture=--auto-precon-execution-key
+            if test "$policy" = fsai-cache; then fixture=--fsai-execution-key; fi
+            LIS_OPENCL_PRECON_AUTO="$policy" LIS_OPENCL_CONTEXT_CACHE=1 /tmp/native-isai "$fixture" > "$log" 2>&1 || { cat "$log"; exit 1; }
+            cat "$log"
+          done
+          python3 - <<'PY'
+          import math,re
+          for policy in ('tns-cache','tns-revalidate','isai-cache','parilut-cache','fsai-cache'):
+              s=open(f'adaptive-execution-{policy}.log').read()
+              fsai=policy=='fsai-cache'
+              events=re.findall(r'adaptive '+('FSAI' if fsai else 'precon')+r' cache (miss|hit)',s)
+              assert events==['miss','hit']*4,(policy,events)
+              assert s.count('context cache hit')==7 and s.count('resident FGMRES certified')==8
+              assert 'trial rejected' not in s
+              if fsai:
+                  rows=re.findall(r'^NATIVE_FSAI rows=24 .*iterations=(\d+) residual=(\S+) certification=1 PASS$',s,re.M)
+                  assert len(rows)==8 and all(int(i)>0 and math.isfinite(float(r)) and 0<=float(r)<=1e-10 for i,r in rows)
+                  assert s.count('adaptive FSAI selected=')==4
+              else:
+                  rows=re.findall(r'^ADAPTIVE_QUALITY rows=256 pass=\d+ iterations=(\d+) original_residual=(\S+) PASS$',s,re.M)
+                  assert len(rows)==8 and all(int(i)>0 and math.isfinite(float(r)) and 0<=float(r)<=1e-8 for i,r in rows)
+                  label={'isai-cache':'ISAI','parilut-cache':'ParILUT'}.get(policy,'precon')
+                  assert s.count(f'adaptive {label} selected=')==4
+              print(f'PASS: {policy} 8 certified solves, four execution-policy misses and four hits')
+          PY
       - name: Multi-candidate full-solve oracle and CPU recovery
         run: |
           for fixture in isai parilut; do
@@ -845,6 +874,71 @@ jobs:
           LIS_OPENCL_PRECON_AUTO=multi LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE=bf16 /tmp/native-isai --auto-precon-isai-quality --cpu > adaptive-multi-conflict.log 2>&1 || { cat adaptive-multi-conflict.log; exit 1; }
           test "$(grep -c '^ADAPTIVE_QUALITY .* PASS$' adaptive-multi-conflict.log)" = 3
           ! grep -Eq 'adaptive multi candidate=|adaptive multi selected=|resident FGMRES certified' adaptive-multi-conflict.log
+      - name: Persistent multi-candidate decision age and recovery
+        run: |
+          LIS_OPENCL_PRECON_AUTO=multi-cache LIS_OPENCL_CONTEXT_CACHE=1 /tmp/native-isai --auto-precon-multi-cache > adaptive-multi-cache.log 2>&1 || { cat adaptive-multi-cache.log; exit 1; }
+          cat adaptive-multi-cache.log
+          python3 - <<'PY'
+          import math,re
+          s=open('adaptive-multi-cache.log').read()
+          events=re.findall(r'adaptive multi cache (miss|hit)|adaptive multi certified iterations=(\d+)|FGMRES trial (rejected)',s)
+          tags=[a if a else 'cert' if b else 'reject' for a,b,c in events]
+          assert tags==['miss','cert']+['hit','cert']*8+['miss','cert','miss','cert','hit','cert','reject','miss','cert','hit','cert'],tags
+          hits=re.findall(r'adaptive multi cache hit selected=(\S+) age=(\d+) iterations=(\d+) total_s=(\S+)',s)
+          assert len(hits)==10 and [int(r[1]) for r in hits]==list(range(1,9))+[1,1]
+          assert all(r[0] in ('exact','tns','isai','parilut') and int(r[2])>0 and math.isfinite(float(r[3])) and float(r[3])>0 for r in hits)
+          assert s.count('adaptive multi candidate=')==20 and s.count('adaptive multi selected=')==4
+          assert s.count('context cache hit')==13 and s.count('resident FGMRES certified')==14
+          rows=re.findall(r'^ADAPTIVE_QUALITY rows=256 pass=(\d+) iterations=(\d+) original_residual=(\S+) PASS$',s,re.M)
+          assert len(rows)==15 and all(int(i)>0 and math.isfinite(float(r)) and 0<=float(r)<=1e-8 for _,i,r in rows)
+          cert=re.findall(r'adaptive multi certified iterations=(\d+)',s)
+          assert cert==[r[1] for r in rows if r[0]!='12']
+          chosen=re.findall(r'adaptive multi selected=(\S+) selected_iter=(\d+)|adaptive multi cache hit selected=(\S+) age=\d+ iterations=(\d+)',s)
+          choices=[(a or c,b or d) for a,b,c,d in chosen]
+          for start,end in ((0,9),(10,12),(12,14)):
+              assert all(r==choices[start] for r in choices[start:end])
+          print('PASS: persistent multi 15 solutions, 10 hits, four full comparisons and CPU recovery')
+          PY
+      - name: Multi-candidate complete solve sequence cost
+        run: |
+          for mode in cpu exact tns isai parilut full retained; do
+            log="adaptive-multi-cost-$mode.log"
+            case "$mode" in
+              cpu) LIS_OPENCL=0 /tmp/native-isai --auto-precon-multi-cost --cpu > "$log" 2>&1 || { cat "$log"; exit 1; };;
+              exact) LIS_OPENCL_CONTEXT_CACHE=1 /tmp/native-isai --auto-precon-multi-cost > "$log" 2>&1 || { cat "$log"; exit 1; };;
+              tns) LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_ILU_TNS_DEGREE=4 /tmp/native-isai --auto-precon-multi-cost > "$log" 2>&1 || { cat "$log"; exit 1; };;
+              isai) LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_ILU_NATIVE_ISAI=1 /tmp/native-isai --auto-precon-multi-cost > "$log" 2>&1 || { cat "$log"; exit 1; };;
+              parilut) LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_PARILUT_FILL=1 /tmp/native-isai --auto-precon-multi-cost > "$log" 2>&1 || { cat "$log"; exit 1; };;
+              full) LIS_OPENCL_CONTEXT_CACHE=0 LIS_OPENCL_PRECON_AUTO=multi /tmp/native-isai --auto-precon-multi-cost > "$log" 2>&1 || { cat "$log"; exit 1; };;
+              retained) LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_PRECON_AUTO=multi-cache /tmp/native-isai --auto-precon-multi-cost > "$log" 2>&1 || { cat "$log"; exit 1; };;
+            esac
+            cat "$log"
+          done
+          python3 - <<'PY'
+          import math,re
+          for mode in ('cpu','exact','tns','isai','parilut','full','retained'):
+              s=open(f'adaptive-multi-cost-{mode}.log').read()
+              rows=re.findall(r'^ADAPTIVE_QUALITY rows=256 pass=(\d+) iterations=(\d+) original_residual=(\S+) PASS$',s,re.M)
+              cost=re.findall(r'^ADAPTIVE_COST pass=(\d+) solve_s=(\S+) independent_check_s=(\S+) forward_error=(\S+) iterations=(\d+)$',s,re.M)
+              assert len(rows)==len(cost)==6 and [int(r[0]) for r in rows]==list(range(6))
+              assert [r[1] for r in rows]==[c[4] for c in cost]
+              assert all(int(i)>0 and math.isfinite(float(r)) and 0<=float(r)<=1e-8 for _,i,r in rows)
+              assert all(math.isfinite(float(c[1])) and float(c[1])>0 and math.isfinite(float(c[3])) and 0<=float(c[3])<=1e-7 for c in cost)
+              assert s.count('resident FGMRES certified')==(0 if mode=='cpu' else 6)
+              assert s.count('context cache hit')==(0 if mode in ('cpu','full') else 5)
+              assert 'trial rejected' not in s
+              if mode=='full':assert s.count('adaptive multi candidate=')==30 and s.count('adaptive multi selected=')==6
+              if mode=='retained':
+                  assert s.count('adaptive multi candidate=')==10 and s.count('adaptive multi selected=')==2
+                  events=re.findall(r'adaptive multi cache (miss|hit)',s)
+                  assert events==['miss','hit','hit','miss','hit','hit'],events
+              if mode=='tns':assert s.count('native TNS selected degree=4')==6
+              if mode=='isai':assert s.count('native ISAI selected')==6
+              if mode=='parilut':assert s.count('native ParILUT selected')==6
+              wall=[float(c[1]) for c in cost]
+              print(f'MULTI_COST_SUMMARY mode={mode} total_s={sum(wall):.9g} first_s={wall[0]:.9g} mutation_s={wall[3]:.9g} repeat_mean_s={sum(wall[i] for i in (1,2,4,5))/4:.9g} iterations={sum(int(r[1]) for r in rows)} certified={s.count("resident FGMRES certified")}')
+          print('PASS: 42 complete multi-candidate sequence observations')
+          PY
       - name: BF16 flexible recycling with packed refresh and storage invalidation
         env:
           LIS_OPENCL_RECYCLE: '1'
