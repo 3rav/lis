@@ -14,6 +14,10 @@ typedef struct {
     lis_opencl_tri tri[2];
     cl_mem diag, in_map, out_map, in_scale, out_scale, work;
     cl_kernel level, map, batch, cooperative;
+    cl_kernel isai_kernel;
+    cl_mem isai_csr[2][3],isai_tmp[2];
+    int isai_enabled,isai_nnz[2];
+    size_t isai_applies,isai_launches;
     int n, ready, batch_hybrid, batch_auto, batch_decided, cooperative_enabled;
     size_t full_local[2],hybrid_local[2],cooperative_local,cooperative_launches;
     size_t direct_applies,direct_level_launches;
