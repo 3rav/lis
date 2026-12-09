@@ -2706,12 +2706,26 @@ done:
     lis_opencl_state_destroy(&s);return ok;
 }
 
+/* Inject a single allocation failure while keeping the real context alive. */
+static clCreateBuffer_t *test_real_create_buffer;
+static int test_buffer_calls,test_buffer_fail_at;
+static cl_mem CL_API_CALL test_fail_create_buffer(cl_context context,cl_mem_flags flags,
+    size_t bytes,void *host,cl_int *err)
+{
+    if(++test_buffer_calls==test_buffer_fail_at) {
+        if(err)*err=CL_MEM_OBJECT_ALLOCATION_FAILURE;
+        return NULL;
+    }
+    return test_real_create_buffer(context,flags,bytes,host,err);
+}
+
 static int test_tns_polynomial(lis_opencl_state *s)
 {
     enum { N=5 };
     int lc[N],uc[N],li0[N][N],ui0[N][N],*li[N],*ui[N],i,j,k,degree,upper,step,ok=0;
     double lv0[N][N],uv0[N][N],*lv[N],*uv[N],d[N],rhs[N],ref[N],old[N],next[N],got[N];
     cl_mem db=NULL,dx=NULL;cl_int err;
+    int rejected;
     for(i=0;i<N;++i){
         lc[i]=i;uc[i]=N-i-1;li[i]=li0[i];ui[i]=ui0[i];lv[i]=lv0[i];uv[i]=uv0[i];
         d[i]=.25+.04*i;rhs[i]=1.+.2*i;
@@ -2738,7 +2752,17 @@ static int test_tns_polynomial(lis_opencl_state *s)
             memcpy(ref,old,sizeof(ref));
         }
         if(!lis_opencl_ilu_setup(s,N,lc,li,lv,uc,ui,uv,d,NULL,NULL,NULL,NULL) ||
-           lis_opencl_tns_prepare(s,17) || !lis_opencl_tns_prepare(s,degree))goto done;
+           lis_opencl_tns_prepare(s,17))goto done;
+        if(degree==0) {
+            test_real_create_buffer=s->cl.clCreateBuffer;
+            test_buffer_calls=0;test_buffer_fail_at=2;
+            s->cl.clCreateBuffer=test_fail_create_buffer;
+            rejected=!lis_opencl_tns_prepare(s,degree);
+            s->cl.clCreateBuffer=test_real_create_buffer;
+            if(!rejected || test_buffer_calls!=2 || !s->ilu.ready || s->ilu.tns_enabled ||
+               s->ilu.tns_kernel || s->ilu.tns_tmp[0] || s->ilu.tns_tmp[1] || s->ilu.tns_tmp[2])goto done;
+        }
+        if(!lis_opencl_tns_prepare(s,degree) || lis_opencl_tns_prepare(s,degree))goto done;
         for(k=0;k<2;++k){
             cl_mem out=k?db:dx;
             if(s->cl.clEnqueueWriteBuffer(s->queue,db,CL_TRUE,0,sizeof(rhs),rhs,0,NULL,NULL)!=CL_SUCCESS ||
@@ -2757,6 +2781,20 @@ static int test_tns_polynomial(lis_opencl_state *s)
         printf("TNS degree=%d polynomial and alias PASS\n",degree);
         lis_opencl_ilu_destroy(s);
     }
+    /* ISAI must also release partial factors and permit a direct retry. */
+    test_real_create_buffer=s->cl.clCreateBuffer;
+    test_buffer_calls=0;test_buffer_fail_at=2;
+    s->cl.clCreateBuffer=test_fail_create_buffer;
+    rejected=!lis_native_isai_prepare(s,N,lc,li,lv,uc,ui,uv,d);
+    s->cl.clCreateBuffer=test_real_create_buffer;
+    if(!rejected || test_buffer_calls<2 || s->ilu.isai_enabled || s->ilu.isai_kernel)goto done;
+    for(i=0;i<2;++i) {
+        if(s->ilu.isai_tmp[i])goto done;
+        for(j=0;j<3;++j)if(s->ilu.isai_csr[i][j])goto done;
+    }
+    if(!lis_native_isai_prepare(s,N,lc,li,lv,uc,ui,uv,d) ||
+       lis_native_isai_prepare(s,N,lc,li,lv,uc,ui,uv,d))goto done;
+    puts("PASS: TNS and ISAI partial allocation rollback and retry");
     ok=1;
 done:
     lis_opencl_ilu_destroy(s);
@@ -2825,6 +2863,12 @@ static int test_fsai_factor(lis_opencl_state *s)
         }
     }
     p[N]=NNZ;
+    { /* Charge must reject an over-budget CSR before reading its entries. */
+      int huge[]={0,INT_MAX/2};
+      if(lis_opencl_fsai_build(1,huge[1],huge,j,a,1,gp,gj,gv,&work))goto done;
+      work=LIS_NATIVE_FSAI_WORK;
+      if(lis_native_fsai_charge(&work,1) || work!=LIS_NATIVE_FSAI_WORK)goto done;
+    }
     db=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(rhs),NULL,&err);
     if(!db || err!=CL_SUCCESS)goto done;
     dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(rhs),NULL,&err);
@@ -2870,7 +2914,16 @@ static int test_fsai_factor(lis_opencl_state *s)
     if(lis_opencl_fsai_setup(s,N,NNZ,p,j,a,3) || s->fsai.ready)goto done;
     a[N]=a[1]=10.;
     if(lis_opencl_fsai_setup(s,N,NNZ,p,j,a,N) || s->fsai.ready)goto done;
-    puts("FSAI asymmetric and local non-SPD rejection PASS");
+    a[1]=a[N]=.1;
+    test_real_create_buffer=s->cl.clCreateBuffer;
+    test_buffer_calls=0;test_buffer_fail_at=2;
+    s->cl.clCreateBuffer=test_fail_create_buffer;
+    k=lis_opencl_fsai_setup(s,N,NNZ,p,j,a,3);
+    s->cl.clCreateBuffer=test_real_create_buffer;
+    if(k || test_buffer_calls<2 || s->fsai.ready || s->fsai.kernel || s->fsai.tmp)goto done;
+    for(i=0;i<2;++i)for(k=0;k<3;++k)if(s->fsai.csr[i][k])goto done;
+    if(!lis_opencl_fsai_setup(s,N,NNZ,p,j,a,3))goto done;
+    puts("FSAI asymmetric, local non-SPD, work budget and allocation retry PASS");
     ok=1;
 done:
     lis_opencl_fsai_destroy(s);
