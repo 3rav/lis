@@ -106,6 +106,17 @@ jobs:
           /tmp/opencl-cg --recycle-factors --require-resident
           LIS_OPENCL=0 /tmp/opencl-cg --recycle-factors
           LIS_OPENCL_TRIAL_MAXITER=1 /tmp/opencl-cg --recycle-factors
+      - name: Exact device recycle cache and changed-value invalidation
+        env:
+          LIS_OPENCL: "1"
+          LIS_OPENCL_RECYCLE: "1"
+          LIS_OPENCL_RECYCLE_CACHE: "1"
+          LIS_OPENCL_CONTEXT_CACHE: "1"
+          LIS_OPENCL_VERBOSE: "1"
+          OMP_NUM_THREADS: "1"
+        run: |
+          /tmp/opencl-cg --recycle-cache --require-resident
+          LIS_OPENCL=0 /tmp/opencl-cg --recycle-cache
       - name: Device-resident CGS2 coefficient updates
         env:
           LIS_OPENCL: "1"

@@ -163,11 +163,34 @@ static inline void lis_opencl_tune_snapshot_free(lis_opencl_tune_snapshot *t)
     memset(t,0,sizeof(*t));
 }
 
+/* Optional exact recycle cache: device vectors belong to the same
+ * exclusively owned context as the compiled program. A bytewise host
+ * key never retains borrowed matrix/solver addresses. */
+enum { LIS_OPENCL_RECYCLE_LIMIT=128 };
+typedef struct {
+    cl_mem c[LIS_OPENCL_RECYCLE_LIMIT],z[LIS_OPENCL_RECYCLE_LIMIT],w[LIS_OPENCL_RECYCLE_LIMIT];
+    unsigned char *key;
+    size_t bytes;
+    int n,nnz,count,companion;
+} lis_opencl_recycle_cache;
+static inline void lis_opencl_recycle_cache_release(lis_cl_api *cl,lis_opencl_recycle_cache *r)
+{
+    int i;
+    for(i=0;i<r->count;++i) {
+        if(r->c[i]) cl->clReleaseMemObject(r->c[i]);
+        if(r->z[i]) cl->clReleaseMemObject(r->z[i]);
+        if(r->w[i]) cl->clReleaseMemObject(r->w[i]);
+    }
+    free(r->key);memset(r,0,sizeof(*r));
+}
+
 typedef struct {
     lis_cl_api cl;
     lis_opencl_profile profile;
     int cache_allowed;
     lis_opencl_tune_snapshot prior_tune;
+    lis_opencl_recycle_cache recycle;
+    size_t recycle_cache_hits;
     lis_opencl_ilu ilu;
     lis_opencl_amg amg;
     cl_device_id device;

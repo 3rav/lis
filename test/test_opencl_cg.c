@@ -14,6 +14,7 @@
     !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
 #define LIS_TEST_RESIDENT_AVAILABLE 1
 extern unsigned long lis_opencl_certified_count(void);
+extern unsigned long lis_opencl_recycle_cache_hit_count(void);
 extern int lis_opencl_harmonic_select(int,int,const double *,const double *,int,double *);
 
 /* Independent host tests: smallest harmonic Ritz value, a conjugate
@@ -330,14 +331,84 @@ done:
     return rc;
 }
 
+/* A single flexible solver keeps the exact historical W/Z basis.
+ * The unchanged-operator calls must hit, and a marked numerical update
+ * must miss even when the structure, pointer and dimensions are equal.
+ */
+static int recycle_cache_sequence(int strict)
+{
+    enum { N=12 };
+    LIS_MATRIX A=NULL;
+    LIS_VECTOR b=NULL,x=NULL;
+    LIS_SOLVER solver=NULL;
+    int i,j,step,rc=1;
+    double rhs,want[N];
+    LIS_REAL orth,relation;
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+    unsigned long before,hits;
+#else
+    (void)strict;
+#endif
+    if(lis_solver_create(&solver) || lis_solver_set_option(
+        "-i fgcrodr -p jacobi -restart 4 -fgcrodr_k 1 -fgcrodr_intra 1 "
+        "-maxiter 150 -maxiter_noimp 0 -tol 1e-12 -scale none -print none",solver) ||
+       lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,N)) goto done;
+    for(i=0;i<N;++i) {
+        if(lis_matrix_set_value(LIS_INS_VALUE,i,i,3.0+0.07*i,A) ||
+           (i>0 && lis_matrix_set_value(LIS_INS_VALUE,i,i-1,-0.5,A)) ||
+           (i<N-1 && lis_matrix_set_value(LIS_INS_VALUE,i,i+1,-0.6,A))) goto done;
+    }
+    if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
+       lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x)) goto done;
+    for(step=0;step<4;++step) {
+        if(step==2) {
+            for(i=0;i<N;++i) for(j=A->ptr[i];j<A->ptr[i+1];++j)
+                if(A->index[j]==i) A->value[j]+=0.01;
+            if(lis_matrix_mark_values_changed(A)) goto done;
+        }
+        for(i=0;i<N;++i) want[i]=1.0+0.03*i+0.02*step*(i%3);
+        for(i=0;i<N;++i) {
+            rhs=0;
+            for(j=A->ptr[i];j<A->ptr[i+1];++j) rhs+=A->value[j]*want[A->index[j]];
+            if(lis_vector_set_value(LIS_INS_VALUE,i,rhs,b)) goto done;
+        }
+        if(lis_vector_set_all(0.0,x)) goto done;
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+        before=lis_opencl_certified_count();hits=lis_opencl_recycle_cache_hit_count();
+#endif
+        if(lis_solve(A,b,x,solver) || solver->retcode!=LIS_SUCCESS ||
+           !isfinite(solver->resid) || solver->resid>1e-12 ||
+           lis_fgcrodr_validate_recycle(solver,&orth,&relation) ||
+           !isfinite(orth) || !isfinite(relation) || orth>1e-8 || relation>1e-8) goto done;
+        for(i=0;i<N;++i) if(!(fabs(x->value[i]-want[i])<=1e-10)) goto done;
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+        if(strict && (lis_opencl_certified_count()-before!=1ul ||
+           lis_opencl_recycle_cache_hit_count()-hits!=(unsigned long)(step==1 || step==3))) {
+            fprintf(stderr,"FAIL: recycle cache step=%d certifications=%lu hits=%lu\n",step,
+                lis_opencl_certified_count()-before,lis_opencl_recycle_cache_hit_count()-hits);
+            goto done;
+        }
+#endif
+    }
+    rc=0;
+done:
+    if(solver) lis_solver_destroy(solver);
+    if(x) lis_vector_destroy(x);
+    if(b) lis_vector_destroy(b);
+    if(A) lis_matrix_destroy(A);
+    fprintf(rc?stderr:stdout,"%s: exact recycle cache hit/miss sequence\n",rc?"FAIL":"PASS");
+    return rc;
+}
+
 int main(int argc,char **argv)
 {
-    int method,pc,rc=0,strict=0,structure=0,recycle=0,factors=0;
+    int method,pc,rc=0,strict=0,structure=0,recycle=0,factors=0,cache=0;
     unsigned int certified=0;
-    while(argc>1 && (!strcmp(argv[1],"--require-resident") || !strcmp(argv[1],"--structure-cache") || !strcmp(argv[1],"--recycle") || !strcmp(argv[1],"--recycle-factors"))) {
+    while(argc>1 && (!strcmp(argv[1],"--require-resident") || !strcmp(argv[1],"--structure-cache") || !strcmp(argv[1],"--recycle") || !strcmp(argv[1],"--recycle-factors") || !strcmp(argv[1],"--recycle-cache"))) {
         if(!strcmp(argv[1],"--structure-cache")) structure=1;
         else if(!strcmp(argv[1],"--recycle")) recycle=1;
         else if(!strcmp(argv[1],"--recycle-factors")) factors=1;
+        else if(!strcmp(argv[1],"--recycle-cache")) cache=1;
         else strict=1;
         memmove(argv+1,argv+2,(size_t)(argc-1)*sizeof(*argv));
         --argc; /* Preserve argv[0] and the terminating NULL. */
@@ -360,6 +431,7 @@ int main(int argc,char **argv)
         lis_finalize();return 1;
     }
 #endif
+    if(cache) {rc=recycle_cache_sequence(strict);lis_finalize();return rc;}
     if(factors) {
         for(method=0;method<2;++method) for(pc=0;pc<2;++pc)
             rc|=recycle_factor_sequence(strict,method,pc);

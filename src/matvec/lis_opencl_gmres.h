@@ -5,7 +5,7 @@
  * Hessenberg coefficients accumulate both passes. Separate basis buffers
  * avoid a packed-basis allocation. The opt-in device path retains both
  * coefficient batches until a single blocking read after both passes. */
-enum { LIS_OPENCL_GMRES_LIMIT=128 };
+enum { LIS_OPENCL_GMRES_LIMIT=LIS_OPENCL_RECYCLE_LIMIT };
 
 static inline int lis_opencl_cgs2(lis_opencl_state *s,int n,int count,
     const cl_mem *v,cl_mem w,double *h,double *norm)
@@ -514,6 +514,109 @@ done:
     return ok;
 }
 
+/* Exact content cache. It retains only accepted C/Z/W and the immutable
+ * bytes of the matrix plus physical/companion host directions. The
+ * device/context match is enforced by the existing idle-context cache.
+ * Changed values deliberately miss: old images must never be reused.
+ * Combined approximate device and host footprint is capped at 128 MiB.
+ */
+static inline int lis_opencl_recycle_cache_requested(const lis_opencl_state *s)
+{
+#ifdef LIS_CL_CONTEXT_CACHE
+    const char *on=getenv("LIS_OPENCL_RECYCLE_CACHE");
+    return on && !strcmp(on,"1") && lis_opencl_cache_enabled(s);
+#else
+    (void)s;return 0;
+#endif
+}
+
+static inline size_t lis_opencl_recycle_key_size(int n,int nnz,int count,int companion)
+{
+    const size_t cap=128u*1024u*1024u;
+    size_t csr,vec,slots=companion?5u:3u;
+    if(n<=0 || nnz<=0 || count<=0 || count>LIS_OPENCL_RECYCLE_LIMIT ||
+       (size_t)n>=cap/sizeof(int) || (size_t)nnz>cap/(sizeof(int)+sizeof(double))) return 0;
+    csr=((size_t)n+1)*sizeof(int)+(size_t)nnz*(sizeof(int)+sizeof(double));
+    if(csr>=cap || (size_t)n>(cap-csr)/sizeof(double)/(size_t)count/slots) return 0;
+    vec=(size_t)n*sizeof(double)*count;
+    return csr+vec*(companion?2u:1u);
+}
+
+/* Read or write the exact key in the same canonical ordering. */
+static inline int lis_opencl_recycle_key_part(unsigned char **cursor,const void *src,size_t bytes,int write)
+{
+    if(!src) return 0;
+    if(write) memcpy(*cursor,src,bytes);
+    else if(memcmp(*cursor,src,bytes)) return 0;
+    *cursor+=bytes;return 1;
+}
+
+static inline int lis_opencl_recycle_key_matrix(unsigned char **p,int n,int nnz,
+    const int *ptr,const int *idx,const double *val,int write)
+{
+    return lis_opencl_recycle_key_part(p,ptr,((size_t)n+1)*sizeof(int),write) &&
+        lis_opencl_recycle_key_part(p,idx,(size_t)nnz*sizeof(int),write) &&
+        lis_opencl_recycle_key_part(p,val,(size_t)nnz*sizeof(double),write);
+}
+
+static inline int lis_opencl_recycle_cache_take_basis(lis_opencl_state *s,int n,int nnz,int count,
+    const int *ptr,const int *idx,const double *val,const double *const *seed,const double *const *seedw,
+    cl_mem *rc,cl_mem *rzu,cl_mem *rw)
+{
+    lis_opencl_recycle_cache *r=&s->recycle;
+    unsigned char *p;
+    int i,companion=rw!=NULL;
+    size_t bytes=lis_opencl_recycle_key_size(n,nnz,count,companion),vbytes=(size_t)n*sizeof(double);
+    if(!lis_opencl_recycle_cache_requested(s) || !bytes || !r->key ||
+       r->bytes!=bytes || r->n!=n || r->nnz!=nnz || r->count!=count ||
+       r->companion!=companion || !seed || (companion && !seedw)) goto miss;
+    p=r->key;
+    if(!lis_opencl_recycle_key_matrix(&p,n,nnz,ptr,idx,val,0)) goto miss;
+    for(i=0;i<count;++i) {
+        if(!r->c[i] || !r->z[i] || !lis_opencl_recycle_key_part(&p,seed[i],vbytes,0) ||
+           (companion && (!r->w[i] || !lis_opencl_recycle_key_part(&p,seedw[i],vbytes,0)))) goto miss;
+    }
+    for(i=0;i<count;++i) {
+        rc[i]=r->c[i];rzu[i]=r->z[i];
+        if(companion) rw[i]=r->w[i];
+    }
+    free(r->key);memset(r,0,sizeof(*r));++s->recycle_cache_hits;
+    if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: exact recycle cache hit count=%d\n",count);
+    return 1;
+miss:
+    lis_opencl_recycle_cache_release(&s->cl,r);
+    return 0;
+}
+
+static inline void lis_opencl_recycle_cache_store_basis(lis_opencl_state *s,int n,int nnz,
+    const int *ptr,const int *idx,const double *val,cl_mem *rc,cl_mem *rzu,cl_mem *rw,
+    const lis_opencl_recycle_export *out)
+{
+    lis_opencl_recycle_cache *r=&s->recycle,next={0};
+    unsigned char *p;
+    int i,companion=rw!=NULL,count=out->count;
+    size_t bytes=lis_opencl_recycle_key_size(n,nnz,count,companion),vbytes=(size_t)n*sizeof(double);
+    lis_opencl_recycle_cache_release(&s->cl,r);
+    if(!lis_opencl_recycle_cache_requested(s) || !bytes) return;
+    next.key=malloc(bytes);
+    if(!next.key) return;
+    p=next.key;
+    if(!lis_opencl_recycle_key_matrix(&p,n,nnz,ptr,idx,val,1)) goto fail;
+    for(i=0;i<count;++i) {
+        if(!rc[i] || !rzu[i] || !lis_opencl_recycle_key_part(&p,out->zu[i],vbytes,1) ||
+           (companion && (!rw[i] || !lis_opencl_recycle_key_part(&p,out->w[i],vbytes,1)))) goto fail;
+    }
+    next.bytes=bytes;next.n=n;next.nnz=nnz;next.count=count;next.companion=companion;
+    for(i=0;i<count;++i) {
+        next.c[i]=rc[i];next.z[i]=rzu[i];rc[i]=rzu[i]=NULL;
+        if(companion) {next.w[i]=rw[i];rw[i]=NULL;}
+    }
+    *r=next;
+    return;
+fail:
+    free(next.key);
+}
+
 /* Restarted right-preconditioned GMRES / FGMRES with a fixed identity or
  * Jacobi preconditioner. Arnoldi V and preconditioned Z stay on device.
  * CPU handles the small Hessenberg least-squares problem and control.
@@ -611,8 +714,12 @@ static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int 
     if (!lis_opencl_upload_matrix(s,0,ptr) ||
         !lis_opencl_upload_matrix(s,1,idx) ||
         !lis_opencl_upload_matrix(s,2,val)) goto done;
-    if(recycle_count && !lis_opencl_recycle_prepare(s,n,recycle_count,recycle_seed,rc,rzu,
-        companion?snapshot->seedw:NULL,companion?rw:NULL)) goto done;
+    if(recycle_count &&
+       !(snapshot && lis_opencl_recycle_cache_take_basis(s,n,nnz,recycle_count,ptr,idx,val,
+           recycle_seed,companion?snapshot->seedw:NULL,rc,rzu,companion?rw:NULL)) &&
+       !lis_opencl_recycle_prepare(s,n,recycle_count,recycle_seed,rc,rzu,
+           companion?snapshot->seedw:NULL,companion?rw:NULL)) goto done;
+    if(snapshot && !recycle_count) lis_opencl_recycle_cache_release(&s->cl,&s->recycle);
     dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,bytes,x,&err);
     if (err!=CL_SUCCESS || !dx) goto done;
     db=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,bytes,(void *)b,&err);
@@ -830,7 +937,10 @@ certify:
     }
     if(fixed_companion && lis_cl_command_event(&s->cl,&s->ilu.cmd_event,1)!=1) goto done;
     if(snapshot && !lis_opencl_recycle_snapshot(s,n,recycle_count,ptr,idx,val,rc,rzu,diagonal,companion?rw:NULL,snapshot)) goto done;
-    if(snapshot) {snapshot->updates=updates;snapshot->rejects=rejects;}
+    if(snapshot) {
+        snapshot->updates=updates;snapshot->rejects=rejects;
+        lis_opencl_recycle_cache_store_basis(s,n,nnz,ptr,idx,val,rc,rzu,companion?rw:NULL,snapshot);
+    }
     memcpy(x,candidate,bytes);
     *iterations=iter; *residual=certified;
     if(updates_out) *updates_out=updates;

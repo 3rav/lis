@@ -81,7 +81,8 @@ void lis_opencl_finalize_cache(void) { lis_opencl_cache_clear(); lis_opencl_fp32
 #ifndef USE_MPI
 /* Private per-thread witness for the strict integration test. Increment
  * only after a resident candidate has actually passed certification. */
-static _Thread_local unsigned long lis_opencl_certifications;
+static _Thread_local unsigned long lis_opencl_certifications,lis_opencl_recycle_hits;
+unsigned long lis_opencl_recycle_cache_hit_count(void) {return lis_opencl_recycle_hits;}
 unsigned long lis_opencl_certified_count(void)
 {
     return lis_opencl_certifications;
@@ -638,6 +639,7 @@ int lis_opencl_try_gcrodr(LIS_SOLVER solver,LIS_VECTOR r,int target,double bnrm)
         if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: GCRO-DR trial rejected; retrying on CPU\n");
         return 0;
     }
+    state->profile.accepted=1;lis_opencl_recycle_hits+=state->recycle_cache_hits;
     /* No operation capable of failing follows the committed U/ZU/C snapshot. */
     solver->recycle_dim=snap.count;solver->recycle_valid=snap.count>0?LIS_TRUE:LIS_FALSE;
     if(snap.updates>0) {
@@ -709,6 +711,7 @@ int lis_opencl_try_fgcrodr(LIS_SOLVER solver,LIS_VECTOR r,int target,int old,
         if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: FGCRO-DR trial rejected; retrying on CPU\n");
         return 0;
     }
+    state->profile.accepted=1;lis_opencl_recycle_hits+=state->recycle_cache_hits;
     *count=snap.count;*updates=snap.updates;*rejects=snap.rejects;
     solver->retcode=LIS_SUCCESS;solver->iter=iter;solver->resid=resid;solver->ptime=0;
     ++lis_opencl_certifications;
