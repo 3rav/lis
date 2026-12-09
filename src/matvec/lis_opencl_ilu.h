@@ -226,13 +226,13 @@ static inline int lis_native_isai_charge_shared(uint64_t *work,int parallel,uint
 
 /* Independent rows have identical arithmetic order in serial and OpenMP.
  * Scratch stamps are worker-local; output storage is provided by the caller. */
-static inline int lis_native_isai_row(int i,int upper,int cap,double target,
+static inline int lis_native_isai_row_quality(int i,int upper,int cap,double target,
     const int *counts,int *const *indices,double *const *values,const double *di,
     int *seen,int *touched,double *res,int *stamp,uint64_t *work,int parallel,
-    int *mj,double *mv,const int *pattern,int nsel)
+    int *mj,double *mv,const int *pattern,int nsel,double *final_defect)
 {
     int sel[LIS_NATIVE_ISAI_CAP],count=1,k,j,q,c,t,used=0;
-    double x[LIS_NATIVE_ISAI_CAP];
+    double x[LIS_NATIVE_ISAI_CAP],defect=0.;
     sel[0]=i;
     if(pattern) {
         count=nsel;
@@ -265,6 +265,7 @@ static inline int lis_native_isai_row(int i,int upper,int cap,double target,
             if(a>largest || (a>0. && a==largest && c<best)){largest=a;best=c;}
         }
         if(!isfinite(norm))return 0;
+        defect=norm;
         if(pattern) {if(norm>target)return 0;break;}
         if(norm<=target || count==cap || best<0)break;
         /* Strict triangularity means selected residuals are zero. */
@@ -273,6 +274,7 @@ static inline int lis_native_isai_row(int i,int upper,int cap,double target,
         while(q>0 && (upper?sel[q-1]>best:sel[q-1]<best)){sel[q]=sel[q-1];--q;}
         sel[q]=best;
     }
+    if(final_defect)*final_defect=defect;
     /* CSR columns ascending for both factors; x follows sel order. */
     for(q=0;q<count;++q){
         k=upper?q:count-1-q;
@@ -280,6 +282,15 @@ static inline int lis_native_isai_row(int i,int upper,int cap,double target,
         mv[used++]=x[k];
     }
     return used;
+}
+
+static inline int lis_native_isai_row(int i,int upper,int cap,double target,
+    const int *counts,int *const *indices,double *const *values,const double *di,
+    int *seen,int *touched,double *res,int *stamp,uint64_t *work,int parallel,
+    int *mj,double *mv,const int *pattern,int nsel)
+{
+    return lis_native_isai_row_quality(i,upper,cap,target,counts,indices,values,di,
+        seen,touched,res,stamp,work,parallel,mj,mv,pattern,nsel,NULL);
 }
 
 /* Return success only after all rows are complete. Caller owns output.
@@ -296,6 +307,8 @@ static inline int lis_native_isai_rows_impl(int n,int upper,int cap,double targe
 {
     int i,k,c,used=0,ok=0;
     uint64_t work=initial_work;
+    const char *quality_option=getenv("LIS_OPENCL_ISAI_DIAG");
+    int quality=quality_option && !strcmp(quality_option,"1") && !frozen_nnz;
     *visits=initial_work;*actual=0;
     if(initial_work>LIS_NATIVE_ISAI_WORK || frozen_nnz<0)return 0;
     if(threads<1 || threads>LIS_NATIVE_ISAI_THREADS)return 0;
@@ -332,22 +345,34 @@ static inline int lis_native_isai_rows_impl(int n,int upper,int cap,double targe
     if(threads==1) {
         int *seen=calloc((size_t)n,sizeof(int)),*touched=malloc((size_t)n*sizeof(int)),stamp=0;
         double *res=malloc((size_t)n*sizeof(double));
+        int above=0,at_cap=0,cap_above=0,worst=0;
+        double defect_norm=0.,max_defect=0.;
         *actual=1;
         if(seen && touched && res) {
             for(i=0;i<n;++i) {
                 int start=frozen_nnz?mp[i]:used;
-                int count=lis_native_isai_row(i,upper,cap,target,counts,indices,values,di,
+                double defect=0.;
+                int count=lis_native_isai_row_quality(i,upper,cap,target,counts,indices,values,di,
                     seen,touched,res,&stamp,&work,0,mj+start,mv+start,
-                    frozen_nnz?mj+start:NULL,frozen_nnz?mp[i+1]-start:0);
+                    frozen_nnz?mj+start:NULL,frozen_nnz?mp[i+1]-start:0,quality?&defect:NULL);
                 if(!count)break;
+                if(quality) {
+                    above+=defect>target;at_cap+=count==cap;
+                    cap_above+=(count==cap && defect>target);
+                    defect_norm=hypot(defect_norm,defect);
+                    if(defect>max_defect){max_defect=defect;worst=i;}
+                }
                 if(!frozen_nnz){used+=count;mp[i+1]=used;}
             }
             ok=i==n;
+            if(quality && ok)fprintf(stderr,"LIS OpenCL: ISAI row quality upper=%d rows=%d cap=%d target=%.17g met=%d above=%d at_cap=%d cap_above=%d rms=%.17g max=%.17g worst_row=%d\n",
+                upper,n,cap,target,n-above,above,at_cap,cap_above,defect_norm/sqrt((double)n),max_defect,worst);
         }
         free(seen);free(touched);free(res);
     }
 #ifdef _OPENMP
     else {
+        if(quality)fprintf(stderr,"LIS OpenCL: ISAI row quality unavailable for parallel builder; use one build thread\n");
         ok=1;
 #pragma omp parallel num_threads(threads) reduction(&:ok)
         {

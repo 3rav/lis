@@ -1365,7 +1365,7 @@ jobs:
           echo 'PASS: matched native ILUTP CPU profile and composite with explicit interpolation basis'
       - name: Standalone native ISAI with matched pivoted ILUTP profile
         run: |
-          OMP_NUM_THREADS=1 LIS_OPENCL=1 LIS_OPENCL_GMRES=1 LIS_OPENCL_PRECISION=fp64 LIS_OPENCL_ADAPTIVE=0 LIS_OPENCL_COMMAND_BUFFER=0 LIS_OPENCL_ILU_NATIVE_ISAI=1 LIS_OPENCL_ILU_NATIVE_ISAI_L_CAP=4 LIS_OPENCL_ILU_NATIVE_ISAI_U_CAP=6 LIS_OPENCL_ILU_NATIVE_ISAI_TARGET_PCT=20 LIS_OPENCL_BENCH_ILUTP_PROFILE=1 LIS_OPENCL_BENCH_MAXITER=200 LIS_OPENCL_TRIAL_MAXITER=200 LIS_OPENCL_GMRES_TRACE=1 /tmp/block-local-bench /tmp/mfamg-file-A.mtx known fgmres ilut 1e-10 > ilutp-isai-profile.csv 2> ilutp-isai-profile.log || { cat ilutp-isai-profile.log ilutp-isai-profile.csv; exit 1; }
+          OMP_NUM_THREADS=1 LIS_OPENCL=1 LIS_OPENCL_GMRES=1 LIS_OPENCL_PRECISION=fp64 LIS_OPENCL_ADAPTIVE=0 LIS_OPENCL_COMMAND_BUFFER=0 LIS_OPENCL_ILU_NATIVE_ISAI=1 LIS_OPENCL_ILU_NATIVE_ISAI_L_CAP=4 LIS_OPENCL_ILU_NATIVE_ISAI_U_CAP=6 LIS_OPENCL_ILU_NATIVE_ISAI_TARGET_PCT=20 LIS_OPENCL_ISAI_DIAG=1 LIS_OPENCL_ISAI_BUILD_THREADS=1 LIS_OPENCL_BENCH_ILUTP_PROFILE=1 LIS_OPENCL_BENCH_MAXITER=200 LIS_OPENCL_TRIAL_MAXITER=200 LIS_OPENCL_GMRES_TRACE=1 /tmp/block-local-bench /tmp/mfamg-file-A.mtx known fgmres ilut 1e-10 > ilutp-isai-profile.csv 2> ilutp-isai-profile.log || { cat ilutp-isai-profile.log ilutp-isai-profile.csv; exit 1; }
           cat ilutp-isai-profile.log ilutp-isai-profile.csv
           grep -Fx 'LIS benchmark: native ILUTP OpenCL ISAI requested profile threshold=0.5 equil=1 rcm=1 drop=0.005 rate=8 composite=0' ilutp-isai-profile.log
           grep -F 'native ISAI selected L_cap=4 U_cap=6 target_pct=20 exact_factor_uploads=0' ilutp-isai-profile.log
@@ -1374,6 +1374,15 @@ jobs:
           python3 - <<'PY'
           import csv
           from pathlib import Path
+          import math,re
+          quality=re.findall(r'ISAI row quality upper=(\d+) rows=(\d+) cap=(\d+) target=(\S+) met=(\d+) above=(\d+) at_cap=(\d+) cap_above=(\d+) rms=(\S+) max=(\S+) worst_row=(\d+)',Path('ilutp-isai-profile.log').read_text())
+          assert len(quality)==2 and {q[0] for q in quality}=={'0','1'},quality
+          for upper,n,cap,target,met,above,at_cap,cap_above,rms,maximum,worst in quality:
+              n,cap,met,above,at_cap,cap_above,worst=map(int,(n,cap,met,above,at_cap,cap_above,worst))
+              rms,maximum,target=map(float,(rms,maximum,target))
+              assert n==24 and cap==(6 if upper=='1' else 4) and target==0.2
+              assert met+above==n and 0<=cap_above<=min(above,at_cap)<=n and 0<=at_cap<=n and 0<=worst<n
+              assert math.isfinite(rms) and math.isfinite(maximum) and 0<=rms<=maximum+1e-14
           lines=Path('ilutp-isai-profile.csv').read_text().splitlines()
           start=next(i for i,line in enumerate(lines) if line.startswith('requested,solver,precon,'))
           rows=list(csv.DictReader(lines[start:]))
