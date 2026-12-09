@@ -37,6 +37,9 @@ jobs:
           cat /tmp/ilu-coop.log
           grep -E 'FP32 ILU cooperative launches=[1-9][0-9]* levels=[1-9]' /tmp/ilu-coop.log
           LIS_OPENCL_DEVICE=0 LIS_OPENCL_FP32_SPMV=group /tmp/fp32 --require-device
+          LIS_OPENCL_DEVICE=0 LIS_OPENCL_FP32_SPMV=sell /tmp/fp32 --require-device >/tmp/fp32-sell.log 2>&1 || { cat /tmp/fp32-sell.log; exit 1; }
+          cat /tmp/fp32-sell.log
+          grep -q '^PASS: actual FP32 SELL permutation' /tmp/fp32-sell.log
           LIS_OPENCL_DEVICE=0 LIS_OPENCL_FP32_SPMV=tune LIS_OPENCL_VERBOSE=1 /tmp/fp32 --require-device
           LIS_OPENCL_DEVICE=0 LIS_OPENCL_FP32_SPMV=scalar LIS_OPENCL_FP32_FUSE=0 /tmp/fp32 --require-device
           LIS_OPENCL_DEVICE=0 LIS_OPENCL_FP32_REDUCE=subgroup LIS_OPENCL_VERBOSE=1 /tmp/fp32 --require-device
@@ -48,6 +51,7 @@ jobs:
         run: |
           cc -std=c11 -O1 -g -fsanitize=undefined -fno-sanitize-recover=all -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_fp32.c -ldl -lm -o /tmp/fp32-ubsan
           LIS_OPENCL_DEVICE=0 /tmp/fp32-ubsan --require-device
+          LIS_OPENCL_DEVICE=0 LIS_OPENCL_FP32_SPMV=sell /tmp/fp32-ubsan --require-device
           LIS_OPENCL_DEVICE=0 LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_FP32_CSR_CACHE=1 LIS_OPENCL_FP32_WORK_CACHE=1 /tmp/fp32-ubsan --require-device
       - name: Address and undefined behavior sanitizers (host code)
         run: |
@@ -85,6 +89,12 @@ jobs:
           test "$(grep -c 'auto precision=cpu' /tmp/auto-missing.log)" = 8
           if grep -q 'resident .* certified' /tmp/auto-missing.log; then exit 1; fi
           LIS_OPENCL_PRECISION=mixed LIS_OPENCL_FP32_SPMV=group /tmp/krylov --require-resident
+          for precision in fp32 mixed; do
+            LIS_OPENCL_PRECISION=$precision LIS_OPENCL_FP32_SPMV=sell /tmp/krylov --sell-require-resident > /tmp/sell-$precision.log 2>&1 || { cat /tmp/sell-$precision.log; exit 1; }
+            cat /tmp/sell-$precision.log
+            test "$(grep -c 'original residual=.* PASS' /tmp/sell-$precision.log)" = 8
+            test "$(grep -Ec 'FP32 SELL launches=[1-9][0-9]* builds=[1-9][0-9]* refreshes=[0-9]+ fallback=0$' /tmp/sell-$precision.log)" = 8
+          done
           LIS_OPENCL_PRECISION=mixed LIS_OPENCL_FP32_FUSE=0 /tmp/krylov --require-resident
           for precision in fp32 mixed; do
             LIS_OPENCL_PRECISION=$precision /tmp/krylov --require-resident > /tmp/$precision.log 2>&1 || { cat /tmp/$precision.log; exit 1; }

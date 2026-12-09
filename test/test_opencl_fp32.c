@@ -329,6 +329,38 @@ done:
     return !rc;
 }
 
+static int test_fp32_sell(void)
+{
+    enum {N=64,NNZ=N*3};
+    lis_opencl_fp32_state f={0};int p[N+1],j[NNZ],i,k,pass,nnz=0,rc=0;
+    float a[NNZ],x[N],y[N],ref;
+    for(i=0;i<N;++i){
+        p[i]=nnz;x[i]=(float)(i%11-5);
+        j[nnz]=i;a[nnz++]=4.f;
+        j[nnz]=(i+1)%N;a[nnz++]=-1.f;
+        if(i%2){j[nnz]=(i+N-1)%N;a[nnz++]=-2.f;}
+    }
+    p[N]=nnz;
+    for(pass=0;pass<5;++pass){
+        if(pass==1)x[0]+=2.f;
+        if(pass==2)a[0]+=1.f;
+        if(pass==3)j[1]=2;
+        if(pass==4)x[1]-=1.f;
+        CHECK(lis_opencl_fp32_spmv_cached(&f,N,nnz,p,j,a,x,y));
+        for(i=0;i<N;++i){
+            ref=0.f;for(k=p[i];k<p[i+1];++k)ref+=a[k]*x[j[k]];
+            CHECK(y[i]==ref);
+        }
+        CHECK(f.inner.sell_calls==(size_t)pass+1 &&
+              f.inner.sell_builds==(size_t)(pass>=3?2:1) &&
+              f.inner.sell_refreshes==(size_t)(pass>=2?1:0) &&
+              !f.inner.sell_fallbacks && !f.inner.spmv_scalar_calls);
+    }
+    puts("PASS: actual FP32 SELL permutation, RHS reuse, numeric refresh and structural rebuild");
+done:
+    lis_opencl_fp32_destroy(&f);return !rc;
+}
+
 int main(int argc,char **argv)
 {
     lis_opencl_fp32_state f={0};
@@ -387,6 +419,7 @@ int main(int argc,char **argv)
     if(!getenv("LIS_OPENCL_FP32_FUSE"))CHECK(f.inner.fused_calls>0);
     if(getenv("LIS_OPENCL_FP32_SPMV") && !strcmp(getenv("LIS_OPENCL_FP32_SPMV"),"group"))CHECK(f.inner.group_calls>0);
     if(getenv("LIS_OPENCL_FP32_SPMV") && !strcmp(getenv("LIS_OPENCL_FP32_SPMV"),"tune"))CHECK(f.inner.tuning_runs>0);
+    if(getenv("LIS_OPENCL_FP32_SPMV") && !strcmp(getenv("LIS_OPENCL_FP32_SPMV"),"sell"))CHECK(test_fp32_sell());
     CHECK(test_fp32_idle_cache());
     CHECK(test_fp32_certified());
     CHECK(test_fp32_preconditioners());

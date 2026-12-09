@@ -25,6 +25,7 @@
 #include <errno.h>
 #include <time.h>
 #include "lis_opencl_device.h"
+#include "lis_opencl_sell.h"
 #if !defined(USE_MPI) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L && !defined(__STDC_NO_ATOMICS__)
 #include <stdatomic.h>
 #define LIS_FP32_CONTEXT_CACHE 1
@@ -54,6 +55,12 @@ typedef struct {
     size_t command_records,command_replays;
     size_t subgroup_width,subgroup_calls;
     int spmv_choice, group_checked;
+    cl_kernel sell_kernel;
+    cl_mem sell_buffers[4];
+    int *sell_map;
+    float *sell_values;
+    int sell_c,sell_sigma,sell_slots,sell_attempted,sell_dirty;
+    size_t sell_builds,sell_refreshes,sell_calls,sell_fallbacks;
     size_t group_width, group_calls, fused_calls, tuning_runs;
     cl_kernel vec_update, vec_reduce, jacobi;
     cl_mem reduction[2];
@@ -220,10 +227,26 @@ static inline void lis_fp32_cache_clear(void) {}
 static inline int lis_fp32_cache_take(lis_opencl_state *s) {(void)s;return 0;}
 static inline void lis_fp32_cache_put(lis_opencl_state *s,int finished) {(void)s;(void)finished;}
 #endif
+static inline void lis_fp32_sell_reset(lis_opencl_state *s)
+{
+    int i;
+    for(i=0;i<4;++i){
+        if(s->sell_buffers[i])s->cl.clReleaseMemObject(s->sell_buffers[i]);
+        s->sell_buffers[i]=NULL;
+    }
+    free(s->sell_map);s->sell_map=NULL;
+    free(s->sell_values);s->sell_values=NULL;
+    s->sell_slots=s->sell_attempted=s->sell_dirty=0;
+}
 static void lis_opencl_state_destroy(lis_opencl_state *s)
 {
     int i,finished=s->queue && s->cl.clFinish(s->queue)==CL_SUCCESS;
     lis_fp32_command_clear(s);
+    if(lis_opencl_verbose() && (s->sell_calls || s->sell_fallbacks))
+        fprintf(stderr,"LIS OpenCL: FP32 SELL launches=%zu builds=%zu refreshes=%zu fallback=%zu\n",
+            s->sell_calls,s->sell_builds,s->sell_refreshes,s->sell_fallbacks);
+    lis_fp32_sell_reset(s);
+    if(s->sell_kernel)s->cl.clReleaseKernel(s->sell_kernel);
     for (i = 3; i < 5; ++i)
         if (s->buffers[i]) s->cl.clReleaseMemObject(s->buffers[i]);
     for (i = 0; i < 2; ++i)
@@ -252,7 +275,7 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
 static inline cl_program lis_fp32_offline_program(lis_opencl_state *s,const char *path,const char *source)
 {
     static const struct {const char *name;cl_uint args;} required[]={
-        {"csr_spmv",6},{"csr_spmv_group32",7},{"lis_fused32",8},{"lis_vec_update",5},
+        {"csr_spmv",6},{"csr_spmv_group32",7},{"lis_sell_spmv32",8},{"lis_fused32",8},{"lis_vec_update",5},
         {"lis_vec_reduce",6},{"lis_jacobi",4},{"lis_ilu_level32",8},{"lis_ilu_batch32",11},{"lis_ilu_map32",6},
         {"lis_amg_smooth32",7},{"lis_amg_block32",11},{"lis_halo_gather32",4},{"lis_halo_scatter32",4}
     };
@@ -410,6 +433,7 @@ static int lis_opencl_reserve(lis_opencl_state *s, int slot, size_t bytes)
     s->buffers[slot] = buffer;
     s->sizes[slot] = bytes;
     if (slot < 3) {
+        lis_fp32_sell_reset(s);
         free(s->shadow[slot]);
         s->shadow[slot] = host;
         s->valid[slot] = 0;
@@ -430,6 +454,8 @@ static int lis_opencl_upload_matrix(lis_opencl_state *s, int slot,
     if (s->cl.clEnqueueWriteBuffer(s->queue, s->buffers[slot], CL_TRUE,
                             0, bytes, host, 0, NULL, NULL) != CL_SUCCESS)
         return 0;
+    if(slot<2)lis_fp32_sell_reset(s);
+    else if(s->sell_buffers[3])s->sell_dirty=1;
     memcpy(s->shadow[slot], host, bytes);
     s->valid[slot] = 1;
     ++s->matrix_uploads;
@@ -505,6 +531,86 @@ static inline int lis_fp32_group_spmv(lis_opencl_state *s,int n,cl_mem x,cl_mem 
        s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&global,&local,0,NULL,NULL)!=CL_SUCCESS)return 0;
     ++s->group_calls;return 1;
 }
+/* Explicit opt-in; MPI/multi-device SELL is a later qualification stage.
+ * Invalid layout settings retain the existing scalar CSR fallback. */
+static inline int lis_fp32_sell_layout(int *c,int *sigma)
+{
+    const char *opt=getenv("LIS_OPENCL_SELL_C"),*sig=getenv("LIS_OPENCL_SELL_SIGMA");
+    char *end;long v;
+    *c=32;*sigma=256;
+    if(opt){errno=0;v=strtol(opt,&end,10);
+        if(errno || end==opt || *end || (v!=16 && v!=32 && v!=64))return 0;
+        *c=(int)v;}
+    if(sig){errno=0;v=strtol(sig,&end,10);
+        if(errno || end==sig || *end || v<*c || v>4096 || v%*c)return 0;
+        *sigma=(int)v;}
+    return 1;
+}
+static inline int lis_fp32_sell_prepare(lis_opencl_state *s,int n)
+{
+    lis_sell m={0};size_t nnz=s->sizes[1]/sizeof(int),bytes[4];
+    const void *host[4];float *values=NULL;cl_int err;int c,sigma,i;
+    size_t j;
+    if(!s->fp32 || !lis_fp32_sell_layout(&c,&sigma) ||
+       s->sizes[1]%sizeof(int) || nnz>INT_MAX || nnz>SIZE_MAX/sizeof(float) ||
+       s->sizes[2]!=nnz*sizeof(float) || !s->shadow[0] || !s->shadow[1] || !s->shadow[2])
+        return 0;
+    if(s->sell_c!=c || s->sell_sigma!=sigma){
+        lis_fp32_sell_reset(s);s->sell_c=c;s->sell_sigma=sigma;
+    }
+    if(s->sell_attempted){
+        if(!s->sell_buffers[3])return 0;
+        if(!s->sell_dirty)return 1;
+        for(j=0;j<nnz;++j)
+            s->sell_values[s->sell_map[j]]=((const float *)s->shadow[2])[j];
+        if(s->cl.clEnqueueWriteBuffer(s->queue,s->sell_buffers[3],CL_TRUE,0,
+              (size_t)s->sell_slots*sizeof(float),s->sell_values,0,NULL,NULL)!=CL_SUCCESS)goto fail;
+        s->sell_dirty=0;++s->sell_refreshes;return 1;
+    }
+    s->sell_attempted=1;
+    if(!lis_sell_pack_layout(&m,n,(int)nnz,(const int *)s->shadow[0],
+            (const int *)s->shadow[1],c,sigma))return 0;
+    values=calloc((size_t)m.slots,sizeof(float));if(!values)goto fail;
+    for(j=0;j<nnz;++j)values[m.csr_to_sell[j]]=((const float *)s->shadow[2])[j];
+    if(!s->sell_kernel){
+        s->sell_kernel=s->cl.clCreateKernel(s->program,"lis_sell_spmv32",&err);
+        if(err!=CL_SUCCESS || !s->sell_kernel){
+            if(s->sell_kernel)s->cl.clReleaseKernel(s->sell_kernel);
+            s->sell_kernel=NULL;goto fail;
+        }
+    }
+    bytes[0]=((size_t)m.nslices+1)*sizeof(int);
+    bytes[1]=(size_t)n*sizeof(int);bytes[2]=(size_t)m.slots*sizeof(int);
+    bytes[3]=(size_t)m.slots*sizeof(float);
+    host[0]=m.offset;host[1]=m.row;host[2]=m.col;host[3]=values;
+    for(i=0;i<4;++i){
+        s->sell_buffers[i]=s->cl.clCreateBuffer(s->context,
+            CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,bytes[i],(void *)host[i],&err);
+        if(err!=CL_SUCCESS || !s->sell_buffers[i])goto fail;
+    }
+    s->sell_slots=m.slots;s->sell_map=m.csr_to_sell;m.csr_to_sell=NULL;
+    s->sell_values=values;values=NULL;s->sell_dirty=0;++s->sell_builds;
+    lis_sell_free(&m);return 1;
+fail:
+    free(values);lis_sell_free(&m);lis_fp32_sell_reset(s);s->sell_attempted=1;return 0;
+}
+/* Preparation failure can use CSR. Once enqueue is attempted, reject
+ * the trial on failure, rather than overwriting a potentially partial y. */
+static inline int lis_fp32_sell_spmv(lis_opencl_state *s,int n,cl_mem x,cl_mem y)
+{
+    cl_int rows=n,c;size_t global=(size_t)n;int i;cl_kernel k;
+    if(!lis_fp32_sell_prepare(s,n))return 0;
+    k=s->sell_kernel;c=s->sell_c;
+    if(s->cl.clSetKernelArg(k,0,sizeof(rows),&rows)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,1,sizeof(c),&c)!=CL_SUCCESS)goto fail;
+    for(i=0;i<4;++i)if(s->cl.clSetKernelArg(k,(cl_uint)i+2,sizeof(cl_mem),&s->sell_buffers[i])!=CL_SUCCESS)goto fail;
+    if(s->cl.clSetKernelArg(k,6,sizeof(x),&x)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,7,sizeof(y),&y)!=CL_SUCCESS)goto fail;
+    if(s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&global,NULL,0,NULL,NULL)!=CL_SUCCESS)return -1;
+    ++s->sell_calls;return 1;
+fail:
+    lis_fp32_sell_reset(s);s->sell_attempted=1;return 0;
+}
 static inline double lis_fp32_clock(void)
 {
     struct timespec t;
@@ -518,6 +624,13 @@ static inline int lis_opencl_spmv_device(lis_opencl_state *s,int n,cl_mem x,cl_m
     if(!s || s->disabled || n<=0 || !x || !y || x==y || !s->kernel ||
        !lis_opencl_size_mul((uintmax_t)n+1,sizeof(cl_int),&ptrbytes) || s->sizes[0]!=ptrbytes)return 0;
     for(i=0;i<3;++i)if(!s->buffers[i] || !s->valid[i])return 0;
+#if !defined(USE_MPI)
+    if(s->fp32 && policy && !strcmp(policy,"sell") && !getenv("LIS_OPENCL_DEVICES")){
+        int result=lis_fp32_sell_spmv(s,n,x,y);
+        if(result)return result>0;
+        ++s->sell_fallbacks;return lis_fp32_scalar_spmv(s,n,x,y);
+    }
+#endif
     if(!s->spmv_choice) {
         s->spmv_choice=1;
         if(policy && !strcmp(policy,"scalar"))return lis_fp32_scalar_spmv(s,n,x,y);
