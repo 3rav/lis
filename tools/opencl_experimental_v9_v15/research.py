@@ -197,3 +197,68 @@ def ritz(K,B,V,buckling=False):
     res=np.linalg.norm(AX-BX*lam,axis=0)/(np.linalg.norm(AX,axis=0)+abs(lam)*np.linalg.norm(BX,axis=0))
     if not np.isfinite(res).all(): raise Reject('nonfinite eigen residual')
     return lam,X,res
+
+def fsai(A, cap=16, limit=20_000_000):
+    """Bounded lower factorized approximate inverse G, M^-1=G.T@G.
+
+    The caller must establish SPD for CG; local Cholesky checks do not
+    certify global SPD. Select largest normalized lower neighbors.
+    Each restricted principal solve is normalized by sqrt(y_i).
+    """
+    if not isinstance(cap,int) or not 1<=cap<=64:
+        raise Reject('FSAI cap')
+    A=matrix(A); n=A.shape[0]; budget=Budget(limit); budget.take(A.nnz)
+    D=A-A.T
+    if D.nnz and np.any(D.data!=0.):
+        raise Reject('FSAI requires symmetric matrix')
+    diag=A.diagonal()
+    if not np.all(diag>0):
+        raise Reject('FSAI nonpositive diagonal')
+    p=[0]; j=[]; v=[]
+    for i in range(n):
+        a,b=A.indptr[i:i+2]
+        candidates=[]
+        for k,w in zip(A.indices[a:b],A.data[a:b]):
+            if k<i and w:
+                score=abs(w)/np.sqrt(diag[k])/np.sqrt(diag[i])
+                if not np.isfinite(score): raise Reject('FSAI score')
+                candidates.append((-score,int(k)))
+        budget.take((b-a)*max(1,(int(b-a)).bit_length()))
+        cols=sorted([k for _,k in sorted(candidates)[:cap-1]]+[i])
+        m=len(cols); budget.take(m*m*m+m*max(1,A.nnz//n))
+        local=A[cols,:][:,cols].toarray()
+        rhs=np.zeros(m); rhs[-1]=1.
+        try:
+            y=la.cho_solve(la.cho_factor(local,lower=True),rhs)
+        except (la.LinAlgError,ValueError) as exc:
+            raise Reject('FSAI local SPD failure') from exc
+        if not np.isfinite(y).all() or y[-1]<=0.:
+            raise Reject('FSAI invalid restricted row')
+        row=y/np.sqrt(y[-1])
+        if not np.isfinite(row).all() or row[-1]<=0.:
+            raise Reject('FSAI normalization')
+        j.extend(cols); v.extend(row); p.append(len(j))
+    return sp.csr_matrix((v,j,p),shape=A.shape),limit-budget.left
+
+
+def tns(T, upper, rhs, degree=2, limit=20_000_000):
+    """Truncated triangular Neumann/Jacobi series; no exact triangular solve.
+
+    x_0=D^-1 b; x_{k+1}=D^-1(b-E*x_k), T=D+E.
+    Fixed degree keeps the operator linear for a given factor.
+    """
+    if not isinstance(degree,int) or not 0<=degree<=64:
+        raise Reject('TNS degree')
+    budget=Budget(limit); T,_=factor(T,upper,budget)
+    n=T.shape[0]; rhs=np.asarray(rhs)
+    if np.iscomplexobj(rhs) or rhs.shape!=(n,) or not np.isfinite(rhs).all():
+        raise Reject('TNS rhs')
+    d=T.diagonal(); budget.take(n+degree*(T.nnz+2*n))
+    E=T-sp.diags(d,format='csr')
+    with np.errstate(over='ignore',invalid='ignore',divide='ignore'):
+        x=rhs/d
+        for _ in range(degree):
+            x=(rhs-E@x)/d
+            if not np.isfinite(x).all(): raise Reject('TNS overflow')
+    if not np.isfinite(x).all(): raise Reject('TNS overflow')
+    return x,limit-budget.left

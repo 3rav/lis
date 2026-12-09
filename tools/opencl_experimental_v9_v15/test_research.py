@@ -79,6 +79,39 @@ def run(v8=None):
                 d=np.linspace(.5,2,n);d[::3]*=-1 if buckling else 1; B=sp.csr_matrix(Q@np.diag(d)@Q.T)
                 lam,X,res=ritz(K,B,np.eye(n),buckling); expect=np.linspace(1,3,n)/d;expect=np.sort(expect[expect>0])
                 ok('v15_ritz_eigenvalues',np.allclose(lam,expect,atol=1e-11));ok('v15_ritz_residual',np.max(res)<1e-12)
+    # v22 reference qualification: FSAI and truncated triangular series.
+    # No native dispatch or hardware performance claim.
+    for n in (5,12,24):
+        B=rng.normal(size=(n,n)); dense=B@B.T+np.eye(n)
+        A=sp.csr_matrix(dense); rhs=rng.normal(size=n)
+        G,_=fsai(A,cap=n)
+        ok('v22_fsai_full_inverse',np.allclose((G.T@G).toarray(),np.linalg.inv(dense),rtol=1e-10,atol=1e-12))
+        for cap in (1,3,5):
+            G,_=fsai(A,cap)
+            ok('v22_fsai_cap',np.max(np.diff(G.indptr))<=cap)
+            ok('v22_fsai_normalization',np.allclose((G@A@G.T).diagonal(),1.,atol=1e-12))
+            M=sla.LinearOperator(A.shape,matvec=lambda x:G.T@(G@x))
+            x,info=sla.cg(A,rhs,M=M,rtol=1e-10,atol=0.,maxiter=4*n)
+            res=float(np.linalg.norm(A@x-rhs)/np.linalg.norm(rhs))
+            ok('v22_fsai_cg',info==0 and res<=1e-10)
+            runs.append(dict(matrix=f'dense_spd_{n}',mode=f'fsai_cap_{cap}',accepted=True,residual=res))
+        for upper in (False,True):
+            T=(np.triu(B,1) if upper else np.tril(B,-1))*.05+np.diag(np.linspace(1.,2.,n))
+            exact=la.solve_triangular(T,rhs,lower=not upper)
+            for degree in (0,1,2,n-1):
+                x,_=tns(sp.csr_matrix(T),upper,rhs,degree)
+                E=T-np.diag(np.diag(T)); Dinv=np.diag(1./np.diag(T))
+                term=Dinv@rhs; y=term.copy()
+                for _ in range(degree):
+                    term=-Dinv@E@term;y+=term
+                ok('v22_tns_series',np.allclose(x,y,rtol=1e-12,atol=1e-12))
+                if degree==n-1:ok('v22_tns_nilpotent_exact',np.allclose(x,exact,rtol=1e-12,atol=1e-12))
+    reject('v22_fsai_nonsymmetric',lambda:fsai([[2.,1.],[0.,2.]]))
+    reject('v22_fsai_local_indefinite',lambda:fsai([[1.,2.],[2.,1.]]))
+    reject('v22_fsai_budget',lambda:fsai(sp.eye(3),limit=1))
+    reject('v22_tns_invalid_factor',lambda:tns([[1.,2.],[1.,1.]],True,np.ones(2)))
+    reject('v22_tns_budget',lambda:tns(sp.eye(3),True,np.ones(3),limit=1))
+    reject('v22_tns_degree',lambda:tns(sp.eye(3),True,np.ones(3),degree=65))
     if v8:
         sys.path.insert(0,str(v8));from parilut_reference import factorize,make_matrices
         for name,A in make_matrices():
