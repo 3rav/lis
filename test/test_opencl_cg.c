@@ -137,7 +137,10 @@ done:
 /* Two related diagonal systems, using a single native GCRO-DR solver.
  * Strict mode witnesses a resident solve rather than a CPU fallback.
  */
-static int recycle_sequence(int strict,int jacobi)
+extern LIS_INT lis_fgcrodr_get_stats(LIS_SOLVER,LIS_UNSIGNED_INT *,LIS_UNSIGNED_INT *,LIS_UNSIGNED_INT *,LIS_UNSIGNED_INT *);
+extern LIS_INT lis_fgcrodr_get_policy_stats(LIS_SOLVER,LIS_UNSIGNED_INT *,LIS_UNSIGNED_INT *,LIS_UNSIGNED_INT *,LIS_UNSIGNED_INT *);
+extern LIS_INT lis_fgcrodr_validate_recycle(LIS_SOLVER,LIS_REAL *,LIS_REAL *);
+static int recycle_sequence(int strict,int jacobi,int flexible)
 {
     enum { N=6 };
     LIS_MATRIX A[2]={NULL,NULL};
@@ -145,14 +148,16 @@ static int recycle_sequence(int strict,int jacobi)
     LIS_SOLVER solver=NULL;
     int i,step,rc=1;
     char options[256];
-    LIS_UNSIGNED_INT cross=0;
+    LIS_UNSIGNED_INT cross=0,builds=0,uses=0,nextcross=0;
+    LIS_REAL orth=0,relation=0;
 #ifdef LIS_TEST_RESIDENT_AVAILABLE
     unsigned long before;
 #else
     (void)strict;
 #endif
-    snprintf(options,sizeof(options),"-i gcrodr -p %s -restart 3 -gcrodr_keep 1 -maxiter 150 "
-        "-maxiter_noimp 0 -tol 1e-12 -scale none -print none",jacobi?"jacobi":"none");
+    snprintf(options,sizeof(options),"-i %s -p %s -restart 3 %s -maxiter 150 "
+        "-maxiter_noimp 0 -tol 1e-12 -scale none -print none",flexible?"fgcrodr":"gcrodr",jacobi?"jacobi":"none",
+        flexible?"-fgcrodr_k 1 -fgcrodr_intra 1":"-gcrodr_keep 1");
     if(lis_solver_create(&solver) || lis_solver_set_option(options,solver)) goto done;
     for(step=0;step<2;++step) {
         if(lis_matrix_create(LIS_COMM_WORLD,&A[step]) || lis_matrix_set_size(A[step],0,N)) goto done;
@@ -175,14 +180,14 @@ static int recycle_sequence(int strict,int jacobi)
         before=lis_opencl_certified_count();
 #endif
         if(lis_solve(A[step],b[step],x[step],solver) || solver->retcode!=LIS_SUCCESS ||
-           !isfinite(solver->resid) || solver->resid>1e-12 ||
-           !solver->recycle_valid || solver->recycle_dim!=1 || !solver->recycle_builds) goto done;
+           !isfinite(solver->resid) || solver->resid>1e-12) goto done;
+        if(!flexible && (!solver->recycle_valid || solver->recycle_dim!=1 || !solver->recycle_builds)) goto done;
         for(i=0;i<N;++i)
             if(!(fabs(x[step]->value[i]-(1.0+i+step))<=1e-10)) goto done;
 #ifdef LIS_TEST_RESIDENT_AVAILABLE
         if(strict && lis_opencl_certified_count()-before!=1ul) goto done;
 #endif
-        for(i=0;i<N;++i) {
+        if(!flexible) for(i=0;i<N;++i) {
             double u=solver->recycle_u[0]->value[i],zu=solver->recycle_zu[0]->value[i];
             double expected=jacobi?u/((double)(i+1)+0.01*step):u;
             double image=((double)(i+1)+0.01*step)*zu;
@@ -191,8 +196,14 @@ static int recycle_sequence(int strict,int jacobi)
             if(!isfinite(zu) || fabs(zu-expected)>1e-10 ||
                fabs(image-solver->recycle_c[0]->value[i])>1e-8) goto done;
         }
-        if(step && solver->recycle_cross_uses<=cross) goto done;
-        cross=solver->recycle_cross_uses;
+        if(flexible) {
+            if(lis_fgcrodr_get_stats(solver,&builds,NULL,&uses,NULL) || !builds || !uses ||
+               lis_fgcrodr_get_policy_stats(solver,&nextcross,NULL,NULL,NULL) ||
+               lis_fgcrodr_validate_recycle(solver,&orth,&relation) ||
+               !isfinite(orth) || !isfinite(relation) || orth>1e-8 || relation>1e-8) goto done;
+        } else nextcross=solver->recycle_cross_uses;
+        if(step && nextcross<=cross) goto done;
+        cross=nextcross;
     }
     rc=0;
 done:
@@ -202,8 +213,7 @@ done:
         if(b[step]) lis_vector_destroy(b[step]);
         if(A[step]) lis_matrix_destroy(A[step]);
     }
-    if(rc) fputs("FAIL: GCRO-DR OpenCL recycle sequence\n",stderr);
-    else puts("PASS: native GCRO-DR recycle sequence");
+    fprintf(rc?stderr:stdout,"%s: native %s recycle sequence (%s)\n",rc?"FAIL":"PASS",flexible?"FGCRO-DR":"GCRO-DR",jacobi?"Jacobi":"identity");
     return rc;
 }
 
@@ -237,7 +247,8 @@ int main(int argc,char **argv)
     }
 #endif
     if(recycle) {
-        rc=recycle_sequence(strict,0);rc|=recycle_sequence(strict,1);
+        rc=recycle_sequence(strict,0,0);rc|=recycle_sequence(strict,1,0);
+        rc|=recycle_sequence(strict,0,1);rc|=recycle_sequence(strict,1,1);
         lis_finalize();return rc;
     }
     if(structure) {

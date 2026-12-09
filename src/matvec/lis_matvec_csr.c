@@ -626,6 +626,61 @@ int lis_opencl_try_gcrodr(LIS_SOLVER solver,LIS_VECTOR r,int target,double bnrm)
     return 1;
 }
 
+/* FGCRO-DR uses physical harmonic Ritz directions and a separately
+ * transported Arnoldi companion. The solver owns all output arrays. */
+int lis_opencl_try_fgcrodr(LIS_SOLVER solver,LIS_VECTOR r,int target,int old,
+    const double *const *seed,const double *const *seedw,
+    double **w,double **z,double **c,int *count,int *updates,int *rejects)
+{
+    LIS_MATRIX A;
+    lis_opencl_state *state;
+    lis_opencl_recycle_export snap={0};
+    const double *diagonal=NULL;
+    double resid;
+    int iter,budget,accepted;
+    if(!lis_opencl_gcrodr_requested(solver)) return 0;
+    A=solver->A;
+    if(!A || !r || !solver->x || !solver->b || !solver->precon ||
+       solver->precon->precon_type!=solver->options[LIS_OPTIONS_PRECON] ||
+       solver->options[LIS_OPTIONS_ADDS] || solver->options[LIS_OPTIONS_SCALE]!=LIS_SCALE_NONE ||
+       solver->options[LIS_OPTIONS_OUTPUT]!=LIS_PRINT_NONE ||
+       solver->options[LIS_OPTIONS_MAXITER_NO_IMP]!=0 ||
+       solver->options[LIS_OPTIONS_CONV_COND]!=LIS_CONV_COND_NRM2_R ||
+       solver->monitor || solver->convergence || solver->nullspace_dim ||
+       solver->left_nullspace_dim || solver->near_nullspace_dim ||
+       solver->precision!=LIS_PRECISION_DOUBLE || A->matrix_type!=LIS_MATRIX_CSR ||
+       A->is_splited || A->np!=A->n || r->n!=A->n ||
+       solver->x->n!=A->n || solver->b->n!=A->n ||
+       target<=0 || target>=A->n || target>=solver->options[LIS_OPTIONS_RESTART] ||
+       solver->options[LIS_OPTIONS_RESTART]>LIS_OPENCL_GMRES_LIMIT ||
+       old<0 || old>target || !w || !z || !c || !count || !updates || !rejects) return 0;
+    if(solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_JACOBI) {
+        if(!solver->precon->D || solver->precon->D->n!=A->n || !solver->precon->D->value) return 0;
+        diagonal=solver->precon->D->value;
+    }
+    budget=lis_opencl_trial_budget(solver->options[LIS_OPTIONS_MAXITER],getenv("LIS_OPENCL_TRIAL_MAXITER"));
+    if(!budget) return 0;
+    state=&lis_opencl_current_scope->state;
+    if(state->disabled) return 0;
+    state->cache_allowed=1;
+    snap.capacity=target;snap.w=w;snap.zu=z;snap.c=c;snap.seedw=seedw;
+    accepted=lis_opencl_gmres_trial_recycle_export(state,A->n,A->nnz,A->ptr,A->index,A->value,
+        solver->b->value,r->value,diagonal,solver->x->value,solver->bnrm,solver->tol,budget,
+        solver->options[LIS_OPTIONS_RESTART],&iter,&resid,old,seed,
+        target,lis_opencl_harmonic_select,NULL,&snap);
+    if(!accepted) {
+        lis_opencl_state_destroy(state);state->disabled=1;
+        if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: FGCRO-DR trial rejected; retrying on CPU\n");
+        return 0;
+    }
+    *count=snap.count;*updates=snap.updates;*rejects=snap.rejects;
+    solver->retcode=LIS_SUCCESS;solver->iter=iter;solver->resid=resid;solver->ptime=0;
+    ++lis_opencl_certifications;
+    if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: resident FGCRO-DR certified in %d iterations recycle=%d updates=%d\n",
+        iter,snap.count,snap.updates);
+    return 1;
+}
+
 #else /* USE_MPI: collective resident Krylov */
 #include "lis_opencl_mpi.h"
 
