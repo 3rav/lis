@@ -138,7 +138,7 @@ static int refresh_sequence(void)
 /* Same solver and matrix object, independently certified physical basis.
  * Change matrix values, inverse storage, and the actual preconditioner
  * (ISAI -> exact ILUT -> ISAI); historical Z remains physical. */
-static int recycle_approx_sequence(int tns)
+static int recycle_approx_sequence(int mode)
 {
     enum { N=16 };
     LIS_MATRIX A=NULL;LIS_VECTOR b=NULL,x=NULL;LIS_SOLVER solver=NULL;
@@ -147,18 +147,20 @@ static int recycle_approx_sequence(int tns)
     double want[N],rhs,ax,rn,bn;
     int i,j,step,rc=1;
     const unsigned long expected_hits[]={0,1,0,1,1,1,1,0,0};
+    const char *label=mode==2?"FSAI":mode==1?"TNS":"ISAI";
     if(lis_solver_create(&solver) || lis_solver_set_option(
         "-i fgcrodr -p ilut -restart 4 -fgcrodr_k 1 -fgcrodr_intra 1 "
         "-maxiter 300 -maxiter_noimp 0 -tol 1e-10 -scale none -print none "
         "-initx_zeros true -ilut_rate 1 -ilut_drop 0.05 -ilut_rcm 0 "
         "-ilut_row_scale 0 -ilut_equil 0 -ilutp 0",solver) ||
        lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,N))goto done;
+    if(mode==2 && lis_solver_set_option("-p jacobi",solver))goto done;
     for(i=0;i<N;++i) {
         if(lis_matrix_set_value(LIS_INS_VALUE,i,i,4.2+0.03*i,A) ||
            (i%4 && lis_matrix_set_value(LIS_INS_VALUE,i,i-1,-1.0,A)) ||
-           (i%4!=3 && lis_matrix_set_value(LIS_INS_VALUE,i,i+1,-0.8,A)) ||
+           (i%4!=3 && lis_matrix_set_value(LIS_INS_VALUE,i,i+1,mode==2?-1.0:-0.8,A)) ||
            (i>=4 && lis_matrix_set_value(LIS_INS_VALUE,i,i-4,-0.9,A)) ||
-           (i<12 && lis_matrix_set_value(LIS_INS_VALUE,i,i+4,-0.7,A)))goto done;
+           (i<12 && lis_matrix_set_value(LIS_INS_VALUE,i,i+4,mode==2?-0.9:-0.7,A)))goto done;
     }
     if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
        lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x))goto done;
@@ -170,7 +172,11 @@ static int recycle_approx_sequence(int tns)
                 if(A->index[j]==i)A->value[j]+=0.01;
             if(lis_matrix_mark_values_changed(A))goto done;
         }
-        if(tns) {
+        if(mode==2) {
+            if(step==4 && setenv("LIS_OPENCL_FSAI_CAP","1",1))goto done;
+            if(step==5 && unsetenv("LIS_OPENCL_FSAI_CAP"))goto done;
+            if(step==6 && setenv("LIS_OPENCL_FSAI_CAP","3",1))goto done;
+        }else if(mode==1) {
             if(step==4 && setenv("LIS_OPENCL_ILU_TNS_DEGREE","4",1))goto done;
             if(step==5 && unsetenv("LIS_OPENCL_ILU_TNS_DEGREE"))goto done;
             if(step==6 && setenv("LIS_OPENCL_ILU_TNS_DEGREE","2",1))goto done;
@@ -204,7 +210,7 @@ static int recycle_approx_sequence(int tns)
            !isfinite(orth) || !isfinite(relation) || orth>1e-8 || relation>1e-8)goto done;
         delta=lis_opencl_certified_count()-before;hit_delta=lis_opencl_recycle_cache_hit_count()-hits;
         printf("RECYCLE_%s step=%d certification=%lu recycle_hits=%lu residual=%.17g orth=%.17g relation=%.17g\n",
-            tns?"TNS":"ISAI",step,delta,hit_delta,rn/bn,(double)orth,(double)relation);
+            label,step,delta,hit_delta,rn/bn,(double)orth,(double)relation);
         if(delta!=(unsigned long)(step!=7) || hit_delta!=expected_hits[step] || (step==2 && cross<=previous))goto done;
         previous=cross;
     }
@@ -214,7 +220,7 @@ done:
     if(x)lis_vector_destroy(x);
     if(b)lis_vector_destroy(b);
     if(A)lis_matrix_destroy(A);
-    if(rc)fprintf(stderr,"FAIL combined %s recycling sequence\n",tns?"TNS":"ISAI");
+    if(rc)fprintf(stderr,"FAIL combined %s recycling sequence\n",label);
     return rc;
 }
 static int auto_refresh_sequence(void)
@@ -471,6 +477,7 @@ int main(int argc,char **argv)
     if(argc>1 && !strcmp(argv[1],"--block-spmm")){block=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--auto-refresh")){automatic=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--ras-guard")){ras=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
+    if(argc>1 && !strcmp(argv[1],"--recycle-fsai")){recycle=3;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--recycle-tns")){recycle=2;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--recycle-isai")){recycle=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--refresh")){refresh=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
@@ -485,7 +492,7 @@ int main(int argc,char **argv)
     else if(block)rc=block_spmm_sequence();
     else if(automatic)rc=auto_refresh_sequence();
     else if(ras)rc=ras_guard_sequence();
-    else if(recycle)rc=recycle_approx_sequence(recycle==2);
+    else if(recycle)rc=recycle_approx_sequence(recycle-1);
     else if(refresh)rc=refresh_sequence();
     else if(cache)rc=cache_sequence();
     else for(m=8;m<=10;m+=2)for(s=0;s<2;++s)for(r=0;r<3;++r)rc|=trial(m,s,r,require,0);

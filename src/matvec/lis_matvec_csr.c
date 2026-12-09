@@ -576,7 +576,19 @@ static int lis_opencl_gcrodr_requested(LIS_SOLVER solver)
     const char *enabled=getenv("LIS_OPENCL_RECYCLE");
     const char *isai=getenv("LIS_OPENCL_ILU_NATIVE_ISAI");
     const char *tns=getenv("LIS_OPENCL_ILU_TNS_DEGREE");
-    if(getenv("LIS_OPENCL_FSAI_CAP"))return 0;
+    const char *fsai=getenv("LIS_OPENCL_FSAI_CAP");
+    if(fsai) {
+        const char *combine=getenv("LIS_OPENCL_RECYCLE_FSAI"),*cmd=getenv("LIS_OPENCL_COMMAND_BUFFER");
+        if(!combine || strcmp(combine,"1") || lis_native_isai_option(fsai,-1,1,LIS_NATIVE_FSAI_CAP)<0 ||
+           tns || (isai && strcmp(isai,"0")) || (cmd && strcmp(cmd,"0")) ||
+           !solver || solver->options[LIS_OPTIONS_SOLVER]!=LIS_SOLVER_FGCRODR ||
+           solver->options[LIS_OPTIONS_PRECON]!=LIS_PRECON_TYPE_JACOBI ||
+           !lis_opencl_current_scope || lis_opencl_current_scope->precision!=0 ||
+           getenv("LIS_OPENCL_DEVICES") || lis_opencl_policy_on("LIS_OPENCL_ADAPTIVE",1)) {
+            if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: native FSAI with recycling unsupported; using CPU\n");
+            return 0;
+        }
+    }
     if(tns) {
         const char *combine=getenv("LIS_OPENCL_RECYCLE_TNS");
         const char *cmd=getenv("LIS_OPENCL_COMMAND_BUFFER"),*batch=getenv("LIS_OPENCL_ILU_BATCH_LEVELS");
@@ -819,6 +831,16 @@ int lis_opencl_try_fgcrodr(LIS_SOLVER solver,LIS_VECTOR r,int target,int old,
     if(solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_MFAMG &&
        !lis_opencl_recycle_setup_mfamg(state,solver)) {
         lis_opencl_state_destroy(state);state->disabled=1;return 0;
+    }
+    {
+        const char *fsai=getenv("LIS_OPENCL_FSAI_CAP");
+        if(fsai) {
+            if(!lis_opencl_fsai_setup(state,A->n,A->nnz,A->ptr,A->index,A->value,
+                lis_native_isai_option(fsai,-1,1,LIS_NATIVE_FSAI_CAP))) {
+                lis_opencl_state_destroy(state);state->disabled=1;return 0;
+            }
+            diagonal=NULL; /* actual M^-1 is G^T G, not native Jacobi */
+        }
     }
     snap.capacity=target;snap.w=w;snap.zu=z;snap.c=c;snap.seedw=seedw;
     if(!lis_opencl_recycle_multi_setup(&snap,&multi,A))return 0;

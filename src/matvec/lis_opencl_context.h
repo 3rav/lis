@@ -257,6 +257,25 @@ static inline int lis_opencl_isai_cache_requested(const lis_opencl_state *s)
 /* Called after clFinish and before destroying solve-local ILU resources.
  * Never retain an unaccepted or unused inverse. Combined flexible trials
  * may retain both exact snapshots, subject to one joint 128 MiB bound. */
+/* Share the retained payload budget between a single approximate inverse
+ * and a physical recycle basis. Both callers have already validated
+ * inverse payload bounds. Preserve the inverse if the pair will not fit. */
+static inline void lis_opencl_inverse_recycle_fit(lis_opencl_state *s,const lis_opencl_isai_cache *c,const char *label)
+{
+    if(s->recycle.key) {
+        const uint64_t cap=UINT64_C(128)*1024*1024;
+        lis_opencl_recycle_cache *r=&s->recycle;
+        uint64_t inverse=(uint64_t)c->bytes+c->payload[0]+c->payload[1];
+        uint64_t basis=(uint64_t)r->bytes+(uint64_t)r->n*r->count*
+            (r->companion?3u:2u)*sizeof(double);
+        if(basis>cap || inverse>cap-basis)
+            lis_opencl_recycle_cache_release(&s->cl,r);
+        else if(lis_opencl_verbose())
+            fprintf(stderr,"LIS OpenCL: combined %s/recycle cache candidate bytes=%llu\n",
+                label,(unsigned long long)(inverse+basis));
+    }
+}
+
 static inline void lis_opencl_isai_cache_publish(lis_opencl_state *s,int finished)
 {
     lis_opencl_isai_cache *c=&s->isai_cache;
@@ -277,25 +296,14 @@ static inline void lis_opencl_isai_cache_publish(lis_opencl_state *s,int finishe
         c->scale[k]=p->isai_scale[k];p->isai_scale[k]=NULL;
         c->nnz[k]=p->isai_nnz[k];c->payload[k]=p->isai_payload[k];
     }
-    if(s->recycle.key) {
-        const uint64_t cap=UINT64_C(128)*1024*1024;
-        lis_opencl_recycle_cache *r=&s->recycle;
-        uint64_t isai=(uint64_t)c->bytes+c->payload[0]+c->payload[1];
-        uint64_t basis=(uint64_t)r->bytes+(uint64_t)r->n*r->count*
-            (r->companion?3u:2u)*sizeof(double);
-        if(basis>cap || isai>cap-basis) {
-            /* Prefer the inverse, which also serves later plain FGMRES. */
-            lis_opencl_recycle_cache_release(&s->cl,r);
-        }else if(lis_opencl_verbose())
-            fprintf(stderr,"LIS OpenCL: combined ISAI/recycle cache candidate bytes=%llu\n",
-                (unsigned long long)(isai+basis));
-    }
+    lis_opencl_inverse_recycle_fit(s,c,"ISAI");
     if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: ISAI cache candidate key=%zu payload=%zu\n",
         c->bytes,c->payload[0]+c->payload[1]);
 }
 
 /* Use the existing immutable inverse snapshot ownership and release
- * convention. FSAI is mutually exclusive with retained ISAI/basis data. */
+ * convention. FSAI is mutually exclusive with retained ISAI; physical
+ * basis data may share the same bounded retained payload. */
 static inline int lis_opencl_fsai_cache_requested(const lis_opencl_state *s)
 {
 #ifdef LIS_CL_CONTEXT_CACHE
@@ -320,7 +328,7 @@ static inline void lis_opencl_fsai_cache_publish(lis_opencl_state *s,int finishe
         c->csr[k][j]=s->fsai.csr[k][j];s->fsai.csr[k][j]=NULL;
     }
     lis_opencl_isai_cache_release(&s->cl,&s->isai_cache);
-    lis_opencl_recycle_cache_release(&s->cl,&s->recycle);
+    lis_opencl_inverse_recycle_fit(s,c,"FSAI");
     if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: FSAI cache candidate key=%zu payload=%zu\n",
         c->bytes,c->payload[0]+c->payload[1]);
 }

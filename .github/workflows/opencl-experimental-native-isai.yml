@@ -583,6 +583,50 @@ jobs:
           ! grep -Eq 'resident (F?GCRO-DR) certified|native TNS selected' recycle-tns-disabled.log
           LIS_OPENCL_ILU_NATIVE_ISAI=1 /tmp/opencl-cg --recycle-factors > recycle-tns-conflict.log 2>&1 || { cat recycle-tns-conflict.log; exit 1; }
           ! grep -Eq 'resident (F?GCRO-DR) certified|native TNS selected|native ISAI applications=' recycle-tns-conflict.log
+      - name: Flexible recycling with native FSAI and joint retained cache
+        env:
+          LIS_OPENCL_RECYCLE: '1'
+          LIS_OPENCL_RECYCLE_FSAI: '1'
+          LIS_OPENCL_FSAI_CAP: '3'
+          LIS_OPENCL_FSAI_CACHE: '1'
+          LIS_OPENCL_FSAI_REFRESH: '1'
+          LIS_OPENCL_FSAI_BUILD_THREADS: '2'
+          OMP_DYNAMIC: 'FALSE'
+          LIS_OPENCL_ILU_NATIVE_ISAI: '0'
+          LIS_OPENCL_COMMAND_BUFFER: '0'
+          LIS_OPENCL_RECYCLE_CACHE: '1'
+          LIS_OPENCL_CONTEXT_CACHE: '1'
+        run: |
+          /tmp/native-isai --recycle-fsai > recycle-fsai.log 2>&1 || { cat recycle-fsai.log; exit 1; }
+          cat recycle-fsai.log
+          python3 - <<'PY'
+          import re,math
+          s=open('recycle-fsai.log').read()
+          rows=re.findall(r'^RECYCLE_FSAI step=(\d+) certification=(\d+) recycle_hits=(\d+) residual=(\S+) orth=(\S+) relation=(\S+)$',s,re.M)
+          assert len(rows)==9
+          assert s.count('resident FGCRO-DR certified')==8
+          assert s.count('FGCRO-DR trial rejected')==1
+          assert s.count('exact recycle cache hit count=')==6
+          for i,(step,cert,hit,res,orth,rel) in enumerate(rows):
+              assert int(step)==i and int(cert)==int(i!=7)
+              assert int(hit)==[0,1,0,1,1,1,1,0,0][i]
+              assert all(math.isfinite(float(x)) and 0<=float(x)<=lim for x,lim in [(res,1e-10),(orth,1e-8),(rel,1e-8)])
+          assert re.findall(r'exact FSAI cache (hit|miss)',s)==['miss','hit','miss','hit','miss','miss','hit','miss']
+          assert s.count('FSAI frozen refresh accepted age=1 pattern_buffers_reused=4')==1
+          assert s.count('combined FSAI/recycle cache candidate')==7
+          assert s.count('FSAI cache candidate')==7
+          assert [int(c) for c in re.findall(r'native FSAI selected cap=(\d+) ',s)]==[3,3,3,3,1,3,3,3]
+          counters=re.findall(r'native FSAI applications=(\d+) spmv_launches=(\d+)',s)
+          assert len(counters)==8 and all(int(a)>0 and int(k)==2*int(a) for a,k in counters)
+          assert 'resident GCRO-DR certified' not in s
+          PY
+          /tmp/opencl-cg --recycle > recycle-fsai-fixed.log 2>&1 || { cat recycle-fsai-fixed.log; exit 1; }
+          grep -q 'native FSAI with recycling unsupported' recycle-fsai-fixed.log
+          ! grep -q 'resident GCRO-DR certified' recycle-fsai-fixed.log
+          LIS_OPENCL_RECYCLE_FSAI=0 /tmp/opencl-cg --recycle > recycle-fsai-disabled.log 2>&1 || { cat recycle-fsai-disabled.log; exit 1; }
+          ! grep -Eq 'resident (F?GCRO-DR) certified|native FSAI selected' recycle-fsai-disabled.log
+          LIS_OPENCL_ILU_TNS_DEGREE=2 /tmp/opencl-cg --recycle > recycle-fsai-conflict.log 2>&1 || { cat recycle-fsai-conflict.log; exit 1; }
+          ! grep -Eq 'resident (F?GCRO-DR) certified|native FSAI selected|native TNS selected' recycle-fsai-conflict.log
       - name: Archive logs
         if: always()
         uses: actions/upload-artifact@v4
