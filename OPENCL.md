@@ -136,6 +136,12 @@ Krylov iterations. Resident trials avoid these repeated transfers.
 Do not enable experimental paths as production performance defaults
 without measured, certified CPU/GPU timings.
 
+## Experimental serial FP64 resident recycling
+
+Set `LIS_OPENCL=1` and `LIS_OPENCL_RECYCLE=1` to opt in to native GCRO-DR or FGCRO-DR with identity or fixed Jacobi, serial real FP64/int32 CSR, native relative residual convergence and supported solver options. For FGCRO-DR enable intra-solve updates (`-fgcrodr_intra 1`). The existing CPU quality/transport policy remains authoritative. Device augmented Arnoldi, physical-space correction and harmonic Ritz basis updates reuse existing vector and reduction kernels. GCRO-DR keeps U, ZU and C distinct; FGCRO-DR transports historical W and physical Z separately. The device trial publishes x and the recycle snapshot only after independent original CSR residual and image/orthogonality certification. Failed or unsupported trials retain the native CPU path. No default, public API/ABI, persistent device basis allocation, ILU/ILUT, MFAMG, MPI, multi-device, or FP32/mixed recycling change. Host-owned native basis persists through existing solver APIs. PoCL validation is correctness only, not hardware GPU speed.
+
+The initial source is the stage-6 serial identity/Jacobi implementation through bcc359206cbaa38c0d48baaeb7527e859d8bf6cb; subsequent stage-6 increments are deliberately excluded.
+
 ## SpMV and fused vector tuning
 
 `LIS_OPENCL_SPMV=scalar` (default) assigns one work-item to each CSR row.
