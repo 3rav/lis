@@ -585,7 +585,7 @@ int main(int argc,char **argv)
     if(argc>1 && !strcmp(argv[1],"--fsai-refresh")){fsai=3;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--fsai-cache")){fsai=2;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--fsai")){fsai=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
-    if(argc>1 && !strcmp(argv[1],"--parilut")){parilut=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
+    if(argc>1 && (!strcmp(argv[1],"--parilut") || !strcmp(argv[1],"--auto-precon"))){parilut=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--tns")){tns=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--pencil-iterative")){pencil_iter=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--pencil")){pencil=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}

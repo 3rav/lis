@@ -1,7 +1,7 @@
 name: Experimental native ISAI
 on:
   push:
-    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration]
+    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-adaptive-precon-runtime]
     paths:
       - 'src/matvec/lis_opencl_*.h'
       - 'src/matvec/lis_matvec_csr.c'
@@ -361,6 +361,20 @@ jobs:
           LIS_OPENCL_PARILUT_FILL=5 /tmp/native-isai --parilut --cpu > parilut-invalid.log 2>&1 || { cat parilut-invalid.log; exit 1; }
           test "$(grep -c '^NATIVE_ISAI .*certification=0$' parilut-invalid.log)" = 8
           ! grep -q 'native ParILUT selected' parilut-invalid.log
+      - name: Runtime adaptive preconditioner pilot (exact ILUT versus TNS)
+        run: |
+          LIS_OPENCL_PRECON_AUTO=tns /tmp/native-isai --auto-precon > auto-precon.log 2>&1 || { cat auto-precon.log; exit 1; }
+          cat auto-precon.log
+          test "$(grep -c '^NATIVE_ISAI .*certification=1$' auto-precon.log)" = 6
+          test "$(grep -c '^NATIVE_ISAI .*certification=0$' auto-precon.log)" = 2
+          test "$(grep -Ec 'adaptive precon selected=(tns|exact) degree=4 .*expected=64$' auto-precon.log)" = 6
+          test "$(grep -Ec 'adaptive precon certified selected=(tns|exact) applications=[1-9][0-9]*$' auto-precon.log)" = 6
+          LIS_OPENCL_PRECON_AUTO=tns LIS_OPENCL_TRIAL_MAXITER=1 /tmp/native-isai --auto-precon --cpu > auto-precon-reject.log 2>&1 || { cat auto-precon-reject.log; exit 1; }
+          test "$(grep -c '^NATIVE_ISAI .*certification=0$' auto-precon-reject.log)" = 8
+          ! grep -q 'adaptive precon certified' auto-precon-reject.log
+          LIS_OPENCL_PRECON_AUTO=invalid /tmp/native-isai --auto-precon --cpu > auto-precon-invalid.log 2>&1 || { cat auto-precon-invalid.log; exit 1; }
+          test "$(grep -c '^NATIVE_ISAI .*certification=0$' auto-precon-invalid.log)" = 8
+          ! grep -q 'adaptive precon selected=' auto-precon-invalid.log
       - name: BF16 flexible recycling with packed refresh and storage invalidation
         env:
           LIS_OPENCL_RECYCLE: '1'

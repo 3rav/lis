@@ -1985,7 +1985,7 @@ static inline int lis_native_isai_spmv(lis_opencl_state *s,int n,int upper,cl_me
 }
 /* Explicit opt-in after ordinary factor setup. No shared dispatch or
  * recycle cache changes. The diagonal is already reciprocal. */
-static inline int lis_opencl_tns_prepare(lis_opencl_state *s,int degree)
+static inline int lis_opencl_tns_prepare_impl(lis_opencl_state *s,int degree,int announce)
 {
     lis_opencl_ilu *p=&s->ilu;
     cl_int err;
@@ -2003,10 +2003,37 @@ static inline int lis_opencl_tns_prepare(lis_opencl_state *s,int degree)
         if(!p->tns_tmp[i] || err!=CL_SUCCESS)return 0;
     }
     p->tns_enabled=1;p->tns_degree=degree;
-    if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: native TNS selected degree=%d\n",degree);
+    if(announce && lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: native TNS selected degree=%d\n",degree);
     return 1;
 }
 
+static inline int lis_opencl_tns_prepare(lis_opencl_state *s,int degree)
+{ return lis_opencl_tns_prepare_impl(s,degree,1); }
+
+/* Proxy quality is relative action defect, NOT predicted convergence.
+ * Penalize measured preparation by the bounded assumed apply count. */
+static inline int lis_opencl_adaptive_tns_choice(double direct,double tns,double setup,
+    int expected,const double exact[2],const double approx[2])
+{
+    int i;
+    if(!isfinite(direct) || direct<=0. || !isfinite(tns) || tns<=0. ||
+       !isfinite(setup) || setup<0. || expected<8 || expected>64)return 0;
+    for(i=0;i<2;++i)
+        if(!isfinite(exact[i]) || exact[i]<0. || !isfinite(approx[i]) ||
+           approx[i]<0. || approx[i]>.9 || approx[i]>1.1*exact[i]+.001)return 0;
+    return tns+setup/expected<.9*direct;
+}
+static inline int lis_opencl_tns_drop_candidate(lis_opencl_state *s)
+{
+    lis_opencl_ilu *p=&s->ilu;int i,ok=1;
+    for(i=0;i<3;++i)if(p->tns_tmp[i]){
+        if(s->cl.clReleaseMemObject(p->tns_tmp[i])!=CL_SUCCESS)ok=0;
+        p->tns_tmp[i]=NULL;
+    }
+    if(p->tns_kernel && s->cl.clReleaseKernel(p->tns_kernel)!=CL_SUCCESS)ok=0;
+    p->tns_kernel=NULL;p->tns_enabled=p->tns_degree=0;
+    return ok;
+}
 static inline cl_mem lis_opencl_tns_factor(lis_opencl_state *s,int n,int upper,
     cl_mem rhs,cl_mem a,cl_mem b)
 {
