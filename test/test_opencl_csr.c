@@ -2953,6 +2953,50 @@ done:
     return ok;
 }
 
+static int test_block_sell(void)
+{
+    enum {N=131,MAXNNZ=N*3,KMAX=32};
+    lis_opencl_state s={0};
+    int ptr[N+1],idx[MAXNNZ],i,j,q,k,pass,nnz=0,ok=0;
+    const int widths[]={3,6,8,2,32,6,6};
+    double a[MAXNNZ],x[N*KMAX],y[N*KMAX],ref[N*KMAX];
+    cl_mem mirror[4]={0};
+    for(i=0;i<N;++i){
+        ptr[i]=nnz;
+        idx[nnz]=i;a[nnz++]=4.;
+        idx[nnz]=(i+1)%N;a[nnz++]=-1.;
+        if(i%2){idx[nnz]=(i+N-1)%N;a[nnz++]=-.5;}
+    }
+    ptr[N]=nnz;
+    for(pass=0;pass<7;++pass){
+        k=widths[pass];
+        if(pass==2)a[0]+=1.;
+        if(pass==3)idx[1]=2;
+        if(pass==5){nnz=64;for(i=0;i<N;++i)ptr[i]=0;ptr[N]=nnz;}
+        for(i=0;i<N*k;++i)x[i]=(i%13-6)*.125+pass*.25;
+        for(i=0;i<N;++i)for(q=0;q<k;++q){
+            double v=0.;
+            for(j=ptr[i];j<ptr[i+1];++j)v+=a[j]*x[(size_t)idx[j]*k+q];
+            ref[(size_t)i*k+q]=v;
+        }
+        if(!lis_opencl_csr_spmm_staged(&s,N,nnz,k,ptr,idx,a,x,y) ||
+           !matches(y,ref,N*k) || !s.block_sell_allowed || s.spmv_policy!=4 ||
+           s.block_sell_calls!=(size_t)(pass<5?pass+1:5) ||
+           s.sell_builds!=(size_t)(pass<3?1:2) ||
+           s.sell_refreshes!=(size_t)(pass>=2) ||
+           s.block_sell_fallbacks!=(size_t)(pass>=5?pass-4:0) ||
+           s.sell_calls || s.sell_values_dirty)goto done;
+        if(pass==0 || pass==3)memcpy(mirror,s.sell_buffers,sizeof(mirror));
+        else if(pass<5)for(j=0;j<4;++j)if(mirror[j]!=s.sell_buffers[j])goto done;
+        if(pass>=5 && s.sell_buffers[3])goto done;
+    }
+    lis_opencl_block_sell_budget(&s,UINT64_C(128)*1024*1024+1);
+    if(s.block_sell_allowed)goto done;
+    puts("PASS: actual Block SELL SpMM rhs=2,3,6,8,32 tail, refresh, rebuild and padding fallback");
+    ok=1;
+done:
+    lis_opencl_state_destroy(&s);return ok;
+}
 static int test_spmv_sell_tune(void)
 {
     enum {N=256,MAXNNZ=N*3};
@@ -3439,6 +3483,9 @@ int main(int argc, char **argv)
     CHECK(s.c_version == selected.c_version);
     if(argc==2 && !strcmp(argv[1],"--resident-block-primitives")) {
         CHECK(test_resident_block_primitives(&s));rc=0;goto done;
+    }
+    if(argc==2 && !strcmp(argv[1],"--block-sell-only")) {
+        CHECK(test_block_sell());rc=0;goto done;
     }
     if(argc==2 && !strcmp(argv[1],"--sell-tune-only")) {
         CHECK(test_spmv_sell_tune());rc=0;goto done;

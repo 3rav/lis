@@ -476,6 +476,17 @@ done:
     for(j=0;j<WANTED;++j)if(R[j])lis_vector_destroy(R[j]);
     if(K)lis_matrix_destroy(K);if(B)lis_matrix_destroy(B);return rc;
 }
+static int parilut_sequence(int require)
+{
+    int rc=0,m,r;
+    /* Connected nonsymmetric grid, independent original residual via
+     * the existing strict FGMRES fixture. Ordered/scaled native ILUT,
+     * fixed GMRES and exhausted trial budget must use CPU. */
+    for(m=8;m<=10;m+=2)for(r=0;r<3;++r)rc|=trial(m,0,r,require,r==2);
+    rc|=trial(8,1,0,0,0);
+    rc|=trial_mode(8,0,1,0,0,"gmres",NULL);
+    return rc;
+}
 static int tns_sequence(int require)
 {
     int rc=0,m,r;
@@ -570,10 +581,11 @@ static int fsai_refresh_sequence(void)
 }
 int main(int argc,char **argv)
 {
-    int require=1,rc=0,m,s,r,cache=0,refresh=0,recycle=0,ras=0,automatic=0,block=0,pencil=0,pencil_iter=0,tns=0,fsai=0;
+    int require=1,rc=0,m,s,r,cache=0,refresh=0,recycle=0,ras=0,automatic=0,block=0,pencil=0,pencil_iter=0,tns=0,fsai=0,parilut=0;
     if(argc>1 && !strcmp(argv[1],"--fsai-refresh")){fsai=3;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--fsai-cache")){fsai=2;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--fsai")){fsai=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
+    if(argc>1 && !strcmp(argv[1],"--parilut")){parilut=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--tns")){tns=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--pencil-iterative")){pencil_iter=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--pencil")){pencil=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
@@ -591,6 +603,7 @@ int main(int argc,char **argv)
     else if(fsai==2)rc=fsai_cache_sequence();
     else if(fsai)rc=fsai_sequence(require);
     else if(tns)rc=tns_sequence(require);
+    else if(parilut)rc=parilut_sequence(require);
     else if(pencil)rc=pencil_sequence();
     else if(pencil_iter)rc=iterative_pencil_sequence();
     else if(block)rc=block_spmm_sequence();

@@ -1310,6 +1310,68 @@ static inline int lis_opencl_ilu_setup(lis_opencl_state *s,int n,
                                       row_scale,col_scale,NULL,NULL,NULL,NULL,NULL,NULL);
 }
 
+/* Adapt the private sparse ParILUT builder to the existing device
+ * triangular scheduler. A row-normalized factor approximates D A;
+ * apply (LU)^-1 D through the qualified identity-permutation map.
+ * Never modify the matrix or the native CPU ILUT fallback object. */
+static inline int lis_opencl_parilut_setup(lis_opencl_state *s,int n,int nnz,
+    const int *p,const int *j,const double *a,int fill)
+{
+    enum {CAP=16,SWEEPS=24,CYCLES=1};
+    int *fp=NULL,*fj=NULL,*perm=NULL,*lc=NULL,*uc=NULL,**li=NULL,**ui=NULL;
+    double *fa=NULL,*lu=NULL,*scale=NULL,*diag=NULL,**lv=NULL,**uv=NULL;
+    int i,q,k,nz=0,limit,ok=0;
+    uint64_t work=0;double defect=HUGE_VAL,largest;
+    if(!s || s->disabled || s->ilu.ready || n<1 || n>LIS_PARILUT_SPARSE_N ||
+       nnz<n || !p || !j || !a || fill<1 || fill>4 || p[0]!=0 || p[n]!=nnz)return 0;
+    limit=n*(2*CAP+1);
+    if(nnz>limit)return 0;
+    fp=malloc(((size_t)n+1)*sizeof(int));fj=malloc((size_t)limit*sizeof(int));
+    perm=malloc((size_t)n*sizeof(int));lc=malloc((size_t)n*sizeof(int));uc=malloc((size_t)n*sizeof(int));
+    li=malloc((size_t)n*sizeof(*li));ui=malloc((size_t)n*sizeof(*ui));
+    fa=malloc((size_t)nnz*sizeof(double));lu=malloc((size_t)limit*sizeof(double));
+    scale=malloc((size_t)n*sizeof(double));diag=malloc((size_t)n*sizeof(double));
+    lv=malloc((size_t)n*sizeof(*lv));uv=malloc((size_t)n*sizeof(*uv));
+    if(!fp || !fj || !perm || !lc || !uc || !li || !ui ||
+       !fa || !lu || !scale || !diag || !lv || !uv)goto done;
+    for(i=0;i<n;++i){
+        if(p[i]<0 || p[i+1]<=p[i] || p[i+1]>nnz || p[i+1]-p[i]>2*CAP+1)goto done;
+        largest=0.;
+        for(q=p[i];q<p[i+1];++q){
+            if(j[q]<0 || j[q]>=n || (q>p[i] && j[q]<=j[q-1]) || !isfinite(a[q]))goto done;
+            largest=fmax(largest,fabs(a[q]));
+        }
+        if(largest<=0.)goto done;
+        scale[i]=1./largest;perm[i]=i;
+        if(!isfinite(scale[i]) || scale[i]<=0.)goto done;
+        for(q=p[i];q<p[i+1];++q)fa[q]=a[q]/largest;
+    }
+    if(!lis_opencl_parilut_sparse(s,n,nnz,p,j,fa,CAP,fill,SWEEPS,CYCLES,
+            1e-4,1e-10,1e-7,limit,fp,fj,lu,&nz,&work,&defect)){
+        if(lis_opencl_verbose())
+            fprintf(stderr,"LIS OpenCL: native ParILUT factor rejected fill=%d rows=%d charged=%llu defect=%.17g\n",
+                fill,n,(unsigned long long)work,defect);
+        goto done;
+    }
+    for(i=0;i<n;++i){
+        k=fp[i];while(k<fp[i+1] && fj[k]<i)++k;
+        if(k>=fp[i+1] || fj[k]!=i || !isfinite(lu[k]) || fabs(lu[k])<1e-10)goto done;
+        diag[i]=1./lu[k];if(!isfinite(diag[i]))goto done;
+        lc[i]=k-fp[i];li[i]=fj+fp[i];lv[i]=lu+fp[i];
+        uc[i]=fp[i+1]-k-1;ui[i]=fj+k+1;uv[i]=lu+k+1;
+    }
+    if(!lis_opencl_ilu_setup(s,n,lc,li,lv,uc,ui,uv,diag,perm,NULL,scale,NULL))goto done;
+    s->ilu.parilut_enabled=1;s->ilu.parilut_fill=fill;s->ilu.parilut_nnz=nz;
+    if(lis_opencl_verbose())
+        fprintf(stderr,"LIS OpenCL: native ParILUT selected fill=%d rows=%d original=%d nnz=%d defect=%.17g work=%llu\n",
+            fill,n,nnz,nz,defect,(unsigned long long)work);
+    ok=1;
+done:
+    free(fp);free(fj);free(perm);free(lc);free(uc);free(li);free(ui);
+    free(fa);free(lu);free(scale);free(diag);free(lv);free(uv);
+    return ok;
+}
+
 static inline cl_int lis_opencl_ilu_enqueue(lis_opencl_state *s,cl_kernel k,const size_t *global)
 {
     lis_opencl_ilu *p=&s->ilu;
