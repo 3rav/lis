@@ -79,6 +79,7 @@ jobs:
           /tmp/opencl-csr
           /tmp/opencl-csr --resident-block-primitives
           /tmp/opencl-csr --sell-only
+          LIS_OPENCL_SELL_CACHE=1 LIS_OPENCL_CONTEXT_CACHE=1 /tmp/opencl-csr --sell-faults
           LIS_OPENCL_SPMV=sell LIS_OPENCL_SELL_C=32 LIS_OPENCL_SELL_SIGMA=256 /tmp/opencl-cg --sell --require-resident > /tmp/sell.log 2>&1 || { cat /tmp/sell.log; exit 1; }
           cat /tmp/sell.log
           grep -q '^Resident SELL certifications: 2/2$' /tmp/sell.log

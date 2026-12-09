@@ -2419,6 +2419,9 @@ static int test_context_cache(void)
     a.profile.accepted=1;
     lis_opencl_cache_put_impl(&a,1,1);
     if(a.context || a.program || a.shadow[0] || !lis_opencl_idle.context) goto done;
+    b.device=(cl_device_id)(uintptr_t)5;b.api_version=200;b.c_version=200;
+    if(lis_opencl_cache_take_impl(&b,1) || !lis_opencl_idle.context ||
+       !lis_opencl_idle.sell.key[0]) goto done; /* foreign device cannot take SELL */
     b.device=a.device;b.api_version=300;b.c_version=200;
     if(lis_opencl_cache_take_impl(&b,1) || !lis_opencl_idle.context) goto done;
     b.api_version=200;
@@ -2966,6 +2969,117 @@ done:
     return ok;
 }
 
+/* Inject failures only at the SELL preparation boundary, after valid CSR
+ * buffers have been uploaded. Real CSR kernels must still produce the
+ * reference result, and partial mirrors must not survive the failure. */
+static clCreateBuffer_t *sell_real_create;
+static int sell_create_count,sell_fail_at;
+static cl_mem CL_API_CALL sell_fail_create(cl_context ctx,cl_mem_flags flags,
+                                           size_t bytes,void *host,cl_int *err)
+{
+    if(++sell_create_count==sell_fail_at) {
+        if(err)*err=CL_MEM_OBJECT_ALLOCATION_FAILURE;
+        return NULL;
+    }
+    return sell_real_create(ctx,flags,bytes,host,err);
+}
+static int sell_write_count;
+static cl_int CL_API_CALL sell_fail_write(cl_command_queue q,cl_mem b,cl_bool blocking,
+    size_t off,size_t bytes,const void *p,cl_uint n,const cl_event *wait,cl_event *event)
+{
+    (void)q;(void)b;(void)blocking;(void)off;(void)bytes;
+    (void)p;(void)n;(void)wait;(void)event;
+    ++sell_write_count;
+    return CL_OUT_OF_RESOURCES;
+}
+static int sell_mirror_empty(const lis_opencl_state *s)
+{
+    return !s->sell_buffers[0] && !s->sell_buffers[1] &&
+           !s->sell_buffers[2] && !s->sell_buffers[3] &&
+           !s->sell_csr_to_slot && !s->sell_host_values &&
+           !s->sell_slots && !s->sell_values_dirty && !s->sell_cache.bytes;
+}
+static int test_sell_faults(lis_opencl_state *s)
+{
+    enum { N=32 };
+    int ptr[N+1],idx[N],i,fail,ok=0;
+    int previous=s->spmv_policy,old_c=s->sell_c,old_sigma=s->sell_sigma;
+    int accepted=s->profile.accepted,allowed=s->cache_allowed;
+    double val[N],x[N],ref[N],y[N];
+    size_t builds,refreshes,calls,falls,scalar,hits;
+    clCreateBuffer_t *create=s->cl.clCreateBuffer;
+    clEnqueueWriteBuffer_t *write=s->cl.clEnqueueWriteBuffer;
+    for(i=0;i<N;++i) {
+        ptr[i]=idx[i]=i;val[i]=2.;x[i]=(double)(i+1);ref[i]=val[i]*x[i];
+    }
+    ptr[N]=N;
+    s->spmv_policy=0;
+    if(!lis_opencl_csr_spmv_local(s,N,N,N,ptr,idx,val,x,y) ||
+       !matches(y,ref,N))goto done;
+    s->spmv_policy=4;s->sell_c=32;s->sell_sigma=256;
+    s->cache_allowed=1;
+    if(!lis_opencl_sell_cache_requested(s))goto done;
+    for(fail=1;fail<=4;++fail) {
+        lis_opencl_sell_invalidate(s);
+        builds=s->sell_builds;calls=s->sell_calls;falls=s->sell_fallbacks;
+        scalar=s->spmv_scalar_calls;
+        sell_real_create=create;sell_create_count=0;sell_fail_at=fail;
+        s->cl.clCreateBuffer=sell_fail_create;
+        i=lis_opencl_spmv_device(s,N,s->buffers[3],s->buffers[4]);
+        s->cl.clCreateBuffer=create;
+        if(!i || sell_create_count!=fail || !sell_mirror_empty(s) ||
+           s->sell_builds!=builds || s->sell_calls!=calls ||
+           s->sell_fallbacks!=falls+1 || s->spmv_scalar_calls!=scalar+1 ||
+           s->cl.clEnqueueReadBuffer(s->queue,s->buffers[4],CL_TRUE,0,sizeof(y),
+                     y,0,NULL,NULL)!=CL_SUCCESS || !matches(y,ref,N))goto done;
+        /* A second call must not repeat the rejected allocation. */
+        s->cl.clCreateBuffer=sell_fail_create;
+        i=lis_opencl_spmv_device(s,N,s->buffers[3],s->buffers[4]);
+        s->cl.clCreateBuffer=create;
+        if(!i || sell_create_count!=fail || s->sell_fallbacks!=falls+2 ||
+           s->spmv_scalar_calls!=scalar+2)goto done;
+    }
+    lis_opencl_sell_invalidate(s);
+    if(!lis_opencl_spmv_device(s,N,s->buffers[3],s->buffers[4]) ||
+       s->cl.clFinish(s->queue)!=CL_SUCCESS)goto done;
+    /* Simulate an accepted, synchronized solve at the real publication
+     * boundary. Retain the mirror separately from solve-local resources. */
+    s->profile.accepted=1;
+    lis_opencl_sell_cache_publish(s,1);
+    if(!s->sell_cache.bytes)goto done;
+    lis_opencl_sell_invalidate(s);
+    for(i=0;i<N;++i){val[i]=3.;ref[i]=val[i]*x[i];}
+    if(!lis_opencl_upload_matrix(s,2,val))goto done;
+    calls=s->sell_calls;builds=s->sell_builds;refreshes=s->sell_refreshes;
+    falls=s->sell_fallbacks;scalar=s->spmv_scalar_calls;hits=s->sell_cache_hits;
+    sell_write_count=0;s->cl.clEnqueueWriteBuffer=sell_fail_write;
+    i=lis_opencl_spmv_device(s,N,s->buffers[3],s->buffers[4]);
+    s->cl.clEnqueueWriteBuffer=write;
+    if(!i || sell_write_count!=1 || !sell_mirror_empty(s) ||
+       s->sell_cache_hits!=hits+1 || s->sell_calls!=calls ||
+       s->sell_builds!=builds || s->sell_refreshes!=refreshes ||
+       s->sell_fallbacks!=falls+1 || s->spmv_scalar_calls!=scalar+1 ||
+       s->cl.clEnqueueReadBuffer(s->queue,s->buffers[4],CL_TRUE,0,sizeof(y),
+                  y,0,NULL,NULL)!=CL_SUCCESS || !matches(y,ref,N))goto done;
+    lis_opencl_sell_cache_publish(s,1);
+    if(!sell_mirror_empty(s))goto done;
+    /* New attempt can rebuild and return correct changed values. */
+    lis_opencl_sell_invalidate(s);
+    if(!lis_opencl_spmv_device(s,N,s->buffers[3],s->buffers[4]) ||
+       s->sell_builds!=builds+1 || s->sell_calls!=calls+1 ||
+       s->cl.clEnqueueReadBuffer(s->queue,s->buffers[4],CL_TRUE,0,sizeof(y),
+                  y,0,NULL,NULL)!=CL_SUCCESS || !matches(y,ref,N))goto done;
+    puts("PASS: SELL four allocation failures and cached refresh-write rollback");
+    ok=1;
+done:
+    s->cl.clCreateBuffer=create;s->cl.clEnqueueWriteBuffer=write;
+    lis_opencl_sell_invalidate(s);
+    lis_opencl_sell_cache_release(&s->cl,&s->sell_cache);
+    s->profile.accepted=accepted;s->cache_allowed=allowed;
+    s->spmv_policy=previous;s->sell_c=old_c;s->sell_sigma=old_sigma;
+    return ok;
+}
+
 static int test_sell_host_refresh(void)
 {
     enum { N=258, NP=N+2, MAXNNZ=N*12 };
@@ -3241,6 +3355,9 @@ int main(int argc, char **argv)
     }
     if(argc==2 && !strcmp(argv[1],"--sell-only")) {
         CHECK(test_spmv_sell(&s));rc=0;goto done;
+    }
+    if(argc==2 && !strcmp(argv[1],"--sell-faults")) {
+        CHECK(test_sell_faults(&s));rc=0;goto done;
     }
     if(argc==2 && !strcmp(argv[1],"--fsai-parallel")) {
         CHECK(test_fsai_parallel());rc=0;goto done;
