@@ -1,7 +1,7 @@
 name: OpenCL FP32 foundation
 on:
   push:
-    branches: [opencl-upstream-integration-fp32, opencl-review-r2-05-fp32, opencl-perf-fp32, opencl-perf-v2.1.27, opencl-perf-v2.1.27-reduce-sync, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration]
+    branches: [opencl-upstream-integration-fp32, opencl-review-r2-05-fp32, opencl-perf-fp32, opencl-perf-v2.1.27, opencl-perf-v2.1.27-reduce-sync, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-parilut-fgmres]
   pull_request:
     paths:
       - 'src/matvec/lis_opencl_fp32.h'

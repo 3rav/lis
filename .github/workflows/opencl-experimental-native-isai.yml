@@ -1,7 +1,7 @@
 name: Experimental native ISAI
 on:
   push:
-    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration]
+    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-parilut-fgmres]
     paths:
       - 'src/matvec/lis_opencl_*.h'
       - 'src/matvec/lis_matvec_csr.c'
@@ -337,6 +337,19 @@ jobs:
           cat parilut-sparse.log
           grep -q '^PARILUT sparse rows=1024 original=3072 .* PASS' parilut-sparse.log
           grep -q '^PARILUT sparse deterministic repeat and capacity rejection PASS' parilut-sparse.log
+          for fill in 1 2; do
+            LIS_OPENCL_PARILUT_FILL=$fill /tmp/native-isai --parilut > parilut-fgmres-$fill.log 2>&1 || { cat parilut-fgmres-$fill.log; exit 1; }
+            cat parilut-fgmres-$fill.log
+            test "$(grep -c '^NATIVE_ISAI .*certification=1$' parilut-fgmres-$fill.log)" = 6
+            test "$(grep -c '^NATIVE_ISAI .*certification=0$' parilut-fgmres-$fill.log)" = 2
+            test "$(grep -c "native ParILUT selected fill=$fill " parilut-fgmres-$fill.log)" = 6
+            test "$(grep -Ec 'native ParILUT applications=[1-9][0-9]* level_launches=[1-9][0-9]* ' parilut-fgmres-$fill.log)" = 6
+          done
+          LIS_OPENCL_PARILUT_FILL=2 LIS_OPENCL_TRIAL_MAXITER=1 /tmp/native-isai --parilut --cpu > parilut-reject.log 2>&1 || { cat parilut-reject.log; exit 1; }
+          test "$(grep -c '^NATIVE_ISAI .*certification=0$' parilut-reject.log)" = 8
+          LIS_OPENCL_PARILUT_FILL=5 /tmp/native-isai --parilut --cpu > parilut-invalid.log 2>&1 || { cat parilut-invalid.log; exit 1; }
+          test "$(grep -c '^NATIVE_ISAI .*certification=0$' parilut-invalid.log)" = 8
+          ! grep -q 'native ParILUT selected' parilut-invalid.log
       - name: BF16 flexible recycling with packed refresh and storage invalidation
         env:
           LIS_OPENCL_RECYCLE: '1'

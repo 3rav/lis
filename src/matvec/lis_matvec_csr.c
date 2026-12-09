@@ -185,6 +185,9 @@ static void lis_opencl_report_spmv(const lis_opencl_state *state)
         fprintf(stderr,"LIS OpenCL: ILU storage %s L=%zu U=%zu bytes (values only)\n",fmt,
             state->ilu.tri[0].coeff_bytes,state->ilu.tri[1].coeff_bytes);
     }
+    if(lis_opencl_verbose() && state->ilu.parilut_enabled)
+        fprintf(stderr,"LIS OpenCL: native ParILUT applications=%zu level_launches=%zu fill=%d nnz=%d\n",
+            state->ilu.direct_applies,state->ilu.direct_level_launches,state->ilu.parilut_fill,state->ilu.parilut_nnz);
     if(lis_opencl_verbose() && state->ilu.cmd_policy)
         fprintf(stderr,"LIS OpenCL: ILU command buffer records=%zu replays=%zu kernels=%zu fallback=%zu busy=%zu\n",
             state->ilu.cmd_records,state->ilu.cmd_replays,state->ilu.cmd_kernels,
@@ -375,7 +378,8 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     const double *diagonal = NULL;
     const char *name = method == 0 ? "CG" : method == 1 ? "BiCGSTAB" :
         method == 2 ? "GMRES" : "FGMRES";
-    int iter, precon, accepted, ilu, amg, budget,tns_degree=-1,fsai_cap=0;
+    int iter, precon, accepted, ilu, amg, budget,tns_degree=-1,fsai_cap=0,parilut_fill=0;
+    const char *parilut=getenv("LIS_OPENCL_PARILUT_FILL");
     const char *fsai=getenv("LIS_OPENCL_FSAI_CAP");
     const char *tns=getenv("LIS_OPENCL_ILU_TNS_DEGREE");
     double resid,profile_started;
@@ -440,6 +444,15 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
             return 0;
         }
     }
+    if(parilut){
+        const char *isai=getenv("LIS_OPENCL_ILU_NATIVE_ISAI"),*cmd=getenv("LIS_OPENCL_COMMAND_BUFFER");
+        const char *batch=getenv("LIS_OPENCL_ILU_BATCH_LEVELS");
+        parilut_fill=lis_native_isai_option(parilut,-1,1,4);
+        if(parilut_fill<1 || fsai || tns || method!=3 || precon!=LIS_PRECON_TYPE_ILUT ||
+           A->is_scaled || lis_opencl_current_scope->precision!=0 || getenv("LIS_OPENCL_DEVICES") ||
+           lis_opencl_policy_on("LIS_OPENCL_ADAPTIVE",1) || (isai && strcmp(isai,"0")) ||
+           (cmd && strcmp(cmd,"0")) || (batch && strcmp(batch,"0")))return 0;
+    }
     if(fsai) {
         const char *isai=getenv("LIS_OPENCL_ILU_NATIVE_ISAI"),*cmd=getenv("LIS_OPENCL_COMMAND_BUFFER");
         fsai_cap=lis_native_isai_option(fsai,-1,1,LIS_NATIVE_FSAI_CAP);
@@ -499,12 +512,13 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
             pc->ilut_apply_active || solver->ilut_schur ||
             (pc->ilutp_symbolic_factor && !pc->ilutp_symbolic_valid))
             return 0;
-        if(tns_degree>=0 && (pc->half || fp32 || pc->ilut_perm || pc->ilutp_colperm ||
+        if((tns_degree>=0 || parilut_fill) && (pc->half || fp32 || pc->ilut_perm || pc->ilutp_colperm ||
            pc->ilut_row_scale || pc->ilut_col_scale || pc->ilutp_symbolic_factor))return 0;
         if (pc->half && !lis_opencl_half_ilu_export(pc,&hl,&hu,&sl,&su)) return 0;
         lis_opencl_profile_begin(&state->profile);
         profile_started=lis_opencl_profile_now(&state->profile);
-        accepted=lis_opencl_ilu_setup_packed(state,A->n,
+        if(parilut_fill)accepted=lis_opencl_parilut_setup(state,A->n,A->nnz,A->ptr,A->index,A->value,parilut_fill);
+        else accepted=lis_opencl_ilu_setup_packed(state,A->n,
             pc->L->nnz,pc->L->index,pc->L->value,
             pc->U->nnz,pc->U->index,pc->U->value,pc->D->value,
             pc->ilut_perm,pc->ilutp_colperm,pc->ilut_row_scale,pc->ilut_col_scale,
@@ -581,6 +595,7 @@ static int lis_opencl_gcrodr_requested(LIS_SOLVER solver)
     const char *isai=getenv("LIS_OPENCL_ILU_NATIVE_ISAI");
     const char *tns=getenv("LIS_OPENCL_ILU_TNS_DEGREE");
     const char *fsai=getenv("LIS_OPENCL_FSAI_CAP");
+    if(getenv("LIS_OPENCL_PARILUT_FILL"))return 0;
     if(fsai) {
         const char *combine=getenv("LIS_OPENCL_RECYCLE_FSAI"),*cmd=getenv("LIS_OPENCL_COMMAND_BUFFER");
         if(!combine || strcmp(combine,"1") || lis_native_isai_option(fsai,-1,1,LIS_NATIVE_FSAI_CAP)<0 ||
@@ -897,7 +912,7 @@ static int lis_opencl_try_mpi_krylov(LIS_SOLVER solver,LIS_VECTOR r,int method)
     /* All ranks enter the eligibility vote even when their environment
      * differs or a local scope allocation failed. */
     ok=lis_opencl_mpi_requested(method) && !getenv("LIS_OPENCL_ILU_TNS_DEGREE") &&
-        !getenv("LIS_OPENCL_FSAI_CAP") && state && !state->disabled && mode>=0 &&
+        !getenv("LIS_OPENCL_FSAI_CAP") && !getenv("LIS_OPENCL_PARILUT_FILL") && state && !state->disabled && mode>=0 &&
         r && solver->x && solver->b && solver->precon &&
         solver->options[LIS_OPTIONS_SCALE]==LIS_SCALE_NONE &&
         solver->options[LIS_OPTIONS_OUTPUT]==LIS_PRINT_NONE &&
@@ -952,7 +967,7 @@ static int lis_opencl_mpi_recycle_requested(void)
 {
     const char *recycle=getenv("LIS_OPENCL_RECYCLE"),*mpi=getenv("LIS_OPENCL_MPI_RECYCLE");
     const char *isai=getenv("LIS_OPENCL_ILU_NATIVE_ISAI");
-    if(getenv("LIS_OPENCL_ILU_TNS_DEGREE") || getenv("LIS_OPENCL_FSAI_CAP"))return 0;
+    if(getenv("LIS_OPENCL_ILU_TNS_DEGREE") || getenv("LIS_OPENCL_FSAI_CAP") || getenv("LIS_OPENCL_PARILUT_FILL"))return 0;
     /* The existing collective eligibility vote rejects any incompatible rank. */
     if(isai && strcmp(isai,"0"))return 0;
     return lis_opencl_requested() && recycle && !strcmp(recycle,"1") &&

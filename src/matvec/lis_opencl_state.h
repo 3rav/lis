@@ -17,6 +17,7 @@ typedef struct {
     cl_kernel isai_kernel,tns_kernel;
     cl_mem tns_tmp[3];
     int tns_enabled,tns_degree;
+    int parilut_enabled,parilut_fill,parilut_nnz;
     size_t tns_applies,tns_launches;
     cl_mem isai_csr[2][3],isai_tmp[2],isai_scale[2];
     int isai_enabled,isai_nnz[2],isai_storage,isai_lanes;
