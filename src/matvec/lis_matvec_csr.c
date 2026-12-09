@@ -376,7 +376,7 @@ done:
  * original CSR independently on CPU. No probe output becomes a solve
  * iterate and no timings/choices are persisted. */
 static int lis_opencl_precon_auto_tns(lis_opencl_state *s,LIS_MATRIX A,
-    const double *r,int budget,int guarded,double tol,int revalidate,int *measured)
+    const double *r,int budget,int guarded,double tol,int revalidate,LIS_PRECON isai_pc,int *measured)
 {
     enum {DEGREE=4};
     lis_opencl_ilu *p=&s->ilu;int n=A->n,i,j,k,mode,round,chosen=0,ok=1,expected=budget<64?budget:64;
@@ -430,7 +430,12 @@ static int lis_opencl_precon_auto_tns(lis_opencl_state *s,LIS_MATRIX A,
         if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: adaptive precon short guard continue defect=%.9g tol=%.9g\n",defect,tol);
     }
     started=lis_opencl_spmv_tune_now();
-    if(!lis_opencl_tns_prepare_impl(s,DEGREE,0))goto done;
+    if(isai_pc){
+        /* ISAI builder may have attempted transfers; on any failed
+         * preparation reject the trial rather than risk partial state. */
+        if(!lis_native_isai_prepare(s,n,isai_pc->L->nnz,isai_pc->L->index,isai_pc->L->value,
+            isai_pc->U->nnz,isai_pc->U->index,isai_pc->U->value,isai_pc->D->value)){ok=0;goto done;}
+    }else if(!lis_opencl_tns_prepare_impl(s,DEGREE,0))goto done;
     end=lis_opencl_spmv_tune_now();setup=started>=0. && end>=started?end-started:-1.;
     if(setup<0. || !isfinite(setup))goto done;
     for(k=0;k<(revalidate?1:2);++k){
@@ -439,10 +444,11 @@ static int lis_opencl_precon_auto_tns(lis_opencl_state *s,LIS_MATRIX A,
         if(!(norm>0.) || !isfinite(norm))goto done;
         if(s->cl.clEnqueueWriteBuffer(s->queue,in,CL_TRUE,0,bytes,rhs,0,NULL,NULL)!=CL_SUCCESS){ok=0;goto done;}
         for(mode=0;mode<2;++mode){
-            p->tns_enabled=mode;
+            if(isai_pc)p->isai_enabled=mode;else p->tns_enabled=mode;
             for(round=revalidate?0:-1;round<(revalidate?1:3);++round){
                 started=lis_opencl_spmv_tune_now();
-                if(!(mode?lis_opencl_tns_apply(s,n,in,out):lis_opencl_ilu_apply_direct(s,n,in,out)) ||
+                if(!(mode?(isai_pc?lis_native_isai_apply(s,n,in,out):lis_opencl_tns_apply(s,n,in,out)):
+                    lis_opencl_ilu_apply_direct(s,n,in,out)) ||
                    s->cl.clFinish(s->queue)!=CL_SUCCESS){ok=0;goto done;}
                 end=lis_opencl_spmv_tune_now();
                 if(round>=0)samples[round]=started>=0. && end>started?end-started:-1.;
@@ -473,7 +479,10 @@ static int lis_opencl_precon_auto_tns(lis_opencl_state *s,LIS_MATRIX A,
     chosen=lis_opencl_adaptive_tns_choice(time[0],time[1],setup,expected,quality[0],quality[1]);
     *measured=isfinite(quality[0][0]) && isfinite(quality[0][1]) &&
         isfinite(quality[1][0]) && isfinite(quality[1][1]);
-    if(lis_opencl_verbose())
+    if(isai_pc && lis_opencl_verbose())
+        fprintf(stderr,"LIS OpenCL: adaptive ISAI selected=%s direct_s=%.9g isai_s=%.9g setup_s=%.9g exact_q0=%.9g exact_q1=%.9g isai_q0=%.9g isai_q1=%.9g expected=%d\n",
+            chosen?"isai":"exact",time[0],time[1],setup,quality[0][0],quality[0][1],quality[1][0],quality[1][1],expected);
+    else if(lis_opencl_verbose())
         fprintf(stderr,"LIS OpenCL: adaptive precon selected=%s degree=%d direct_s=%.9g tns_s=%.9g setup_s=%.9g exact_q0=%.9g exact_q1=%.9g tns_q0=%.9g tns_q1=%.9g expected=%d\n",
             chosen?"tns":"exact",DEGREE,time[0],time[1],setup,quality[0][0],quality[0][1],quality[1][0],quality[1][1],expected);
 done:
@@ -483,9 +492,13 @@ done:
     p->direct_applies=applies;p->direct_level_launches=levels;p->direct_batch_launches=batches;
     p->direct_batched_levels=batched;p->cooperative_launches=coop;
     p->tns_applies=p->tns_launches=0;
+    p->isai_applies=p->isai_launches=0;
     if(in && s->cl.clReleaseMemObject(in)!=CL_SUCCESS)ok=0;
     if(out && s->cl.clReleaseMemObject(out)!=CL_SUCCESS)ok=0;
-    if(!chosen || !ok){if(!lis_opencl_tns_drop_candidate(s))ok=0;}
+    if(isai_pc){
+        if(!chosen || !ok){if(!lis_opencl_adaptive_isai_drop(s))ok=0;}
+        else p->isai_enabled=1;
+    }else if(!chosen || !ok){if(!lis_opencl_tns_drop_candidate(s))ok=0;}
     else p->tns_enabled=1;
     free(rhs);free(z);
     end=lis_opencl_spmv_tune_now();
@@ -569,7 +582,7 @@ static int lis_opencl_precon_auto_cached(lis_opencl_state *s,LIS_SOLVER solver,
          * fresh action-quality gate. The sign probe was already passed
          * for this exact matrix/factors/device; no timings are reused. */
         if(selected && revalidate){
-            ok=lis_opencl_precon_auto_tns(s,solver->A,r,budget,0,solver->tol,1,&measured);
+            ok=lis_opencl_precon_auto_tns(s,solver->A,r,budget,0,solver->tol,1,NULL,&measured);
             if(!ok || !measured || !s->ilu.tns_enabled){
                 lis_opencl_precon_snapshot_free(p);
                 return ok;
@@ -588,7 +601,7 @@ static int lis_opencl_precon_auto_cached(lis_opencl_state *s,LIS_SOLVER solver,
     }
     lis_opencl_precon_snapshot_free(p);
     if(key && lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: adaptive precon cache miss\n");
-    ok=lis_opencl_precon_auto_tns(s,solver->A,r,budget,!strcmp(policy,"tns-guarded"),solver->tol,0,&measured);
+    ok=lis_opencl_precon_auto_tns(s,solver->A,r,budget,!strcmp(policy,"tns-guarded"),solver->tol,0,!strcmp(policy,"isai")?solver->precon:NULL,&measured);
     if(ok && key && measured){
         p->key=key;p->bytes=bytes;p->selected=s->ilu.tns_enabled;p->ready=1;
     }else free(key);
@@ -674,10 +687,20 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
         const char *isai=getenv("LIS_OPENCL_ILU_NATIVE_ISAI"),*cmd=getenv("LIS_OPENCL_COMMAND_BUFFER");
         const char *batch=getenv("LIS_OPENCL_ILU_BATCH_LEVELS");
         if((strcmp(auto_precon,"tns") && strcmp(auto_precon,"tns-guarded") && strcmp(auto_precon,"tns-cache") &&
-            strcmp(auto_precon,"tns-revalidate")) || parilut || fsai || tns || method!=3 ||
+            strcmp(auto_precon,"tns-revalidate") && strcmp(auto_precon,"isai")) || parilut || fsai || tns || method!=3 ||
            precon!=LIS_PRECON_TYPE_ILUT || A->is_scaled || lis_opencl_current_scope->precision!=0 ||
            getenv("LIS_OPENCL_DEVICES") || lis_opencl_policy_on("LIS_OPENCL_ADAPTIVE",1) ||
            (isai && strcmp(isai,"0")) || (cmd && strcmp(cmd,"0")) || (batch && strcmp(batch,"0")))return 0;
+        if(!strcmp(auto_precon,"isai")){
+            /* Initial ISAI pilot uses only the existing default FP64
+             * builder; no refresh/cache or packed policy interaction. */
+            const char *names[]={"LIS_OPENCL_ISAI_CACHE","LIS_OPENCL_ISAI_REFRESH","LIS_OPENCL_ISAI_REFRESH_AUTO",
+                "LIS_OPENCL_ISAI_REFRESH_DEVICE","LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE","LIS_OPENCL_ILU_NATIVE_ISAI_LANES",
+                "LIS_OPENCL_ILU_NATIVE_ISAI_L_CAP","LIS_OPENCL_ILU_NATIVE_ISAI_U_CAP","LIS_OPENCL_ILU_NATIVE_ISAI_TARGET_PCT",
+                "LIS_OPENCL_ISAI_BUILD_THREADS"};
+            size_t q;
+            for(q=0;q<sizeof(names)/sizeof(names[0]);++q)if(getenv(names[q]))return 0;
+        }
     }
     if(parilut){
         const char *isai=getenv("LIS_OPENCL_ILU_NATIVE_ISAI"),*cmd=getenv("LIS_OPENCL_COMMAND_BUFFER");
@@ -810,7 +833,10 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
        (state->ilu.tns_enabled?state->ilu.tns_applies:state->ilu.direct_applies)>0){
         state->precon_choice.certified=1;state->precon_choice.iterations=iter;
     }
-    if(auto_precon && lis_opencl_verbose())
+    if(auto_precon && !strcmp(auto_precon,"isai") && lis_opencl_verbose())
+        fprintf(stderr,"LIS OpenCL: adaptive ISAI certified selected=%s applications=%zu\n",
+            state->ilu.isai_enabled?"isai":"exact",state->ilu.isai_enabled?state->ilu.isai_applies:state->ilu.direct_applies);
+    else if(auto_precon && lis_opencl_verbose())
         fprintf(stderr,"LIS OpenCL: adaptive precon certified selected=%s applications=%zu\n",
             state->ilu.tns_enabled?"tns":"exact",state->ilu.tns_enabled?state->ilu.tns_applies:state->ilu.direct_applies);
     ++lis_opencl_certifications;
