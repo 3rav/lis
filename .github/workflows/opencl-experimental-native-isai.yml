@@ -1333,6 +1333,36 @@ jobs:
           test "$rc" = 2
           grep -Fx 'invalid MFAMG benchmark basis configuration' mfamg-smooth-bad.log
           echo 'PASS: explicit MFAMG smoothing options, independent CPU residual and invalid-option rejection'
+      - name: Matched CPU native ILUTP and MFAMG residual composition benchmark
+        run: |
+          OMP_NUM_THREADS=1 LIS_OPENCL=0 LIS_OPENCL_BENCH_ILUTP_PROFILE=1 LIS_OPENCL_BENCH_MAXITER=200 /tmp/block-local-bench /tmp/mfamg-file-A.mtx known fgmres ilut 1e-10 > ilutp-profile.csv 2> ilutp-profile.log || { cat ilutp-profile.log ilutp-profile.csv; exit 1; }
+          OMP_NUM_THREADS=1 LIS_OPENCL=0 LIS_OPENCL_BENCH_ILUTP_PROFILE=1 LIS_OPENCL_BENCH_MFAMG_BASIS_FILE=/tmp/mfamg-array.mtx LIS_OPENCL_BENCH_MFAMG_FINE_AGG_FACTOR=2 LIS_OPENCL_BENCH_MFAMG_DEEP_MERGE=1 LIS_OPENCL_BENCH_MFAMG_SMOOTH_STEPS=3 LIS_OPENCL_BENCH_MAXITER=200 /tmp/block-local-bench /tmp/mfamg-file-A.mtx known fgmres mfamg_ilutp 1e-10 > composite-profile.csv 2> composite-profile.log || { cat composite-profile.log composite-profile.csv; exit 1; }
+          cat ilutp-profile.log ilutp-profile.csv composite-profile.log composite-profile.csv
+          grep -Fx 'LIS benchmark: native ILUTP CPU profile threshold=0.5 equil=1 rcm=1 drop=0.005 rate=8 composite=0' ilutp-profile.log
+          grep -Fx 'LIS benchmark: native ILUTP CPU profile threshold=0.5 equil=1 rcm=1 drop=0.005 rate=8 composite=1' composite-profile.log
+          grep -Fx 'LIS benchmark: MFAMG interpolation basis=file rows=24 modes=2 format=array' composite-profile.log
+          python3 - <<'PY'
+          import csv
+          from pathlib import Path
+          for name,precon in [('ilutp','ilut'),('composite','mfamg_ilutp')]:
+              lines=Path(f'{name}-profile.csv').read_text().splitlines()
+              start=next(i for i,line in enumerate(lines) if line.startswith('requested,solver,precon,'))
+              rows=list(csv.DictReader(lines[start:]))
+              assert len(rows)==1 and rows[0]['requested']=='cpu' and rows[0]['precon']==precon and rows[0]['status']=='0' and float(rows[0]['independent_relative_residual'])<=1e-10,rows
+          PY
+          set +e
+          LIS_OPENCL=1 LIS_OPENCL_BENCH_ILUTP_PROFILE=1 /tmp/block-local-bench /tmp/mfamg-file-A.mtx known fgmres mfamg_ilutp > composite-bad.log 2>&1
+          rc=$?
+          set -e
+          test "$rc" = 2
+          grep -F 'ILUTP benchmark profile requires LIS_OPENCL=0' composite-bad.log
+          set +e
+          LIS_OPENCL=0 /tmp/block-local-bench /tmp/mfamg-file-A.mtx known fgmres mfamg_ilutp > composite-bad.log 2>&1
+          rc=$?
+          set -e
+          test "$rc" = 2
+          grep -F 'ILUTP benchmark profile requires LIS_OPENCL=0' composite-bad.log
+          echo 'PASS: matched native ILUTP CPU profile and composite with explicit interpolation basis'
       - name: Controlled ISAI cache reuse benchmark (software OpenCL)
         run: |
           cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/bench_opencl_native.c src/.libs/liblis.a -ldl -lm -o /tmp/isai-benchmark

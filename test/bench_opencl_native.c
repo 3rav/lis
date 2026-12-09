@@ -135,9 +135,10 @@ int main(int argc,char **argv)
     double *val=NULL,*rhs=NULL;
     double elapsed,begin,time,itime,ptime,pc,pi,tol=1e-10;
     double bnorm=0,actual=0;
-    char options[256],*end;
+    char options[512],*end;
     int rc=1,repeat,repeats=1,maxiter=10000,restart=40,recycle_k=0,option_len;
-    int fine_factor=0,deep_merge=0,smooth_steps=1;
+    int fine_factor=0,deep_merge=0,smooth_steps=1,is_mfamg,composite;
+    const char *ilutp_profile=getenv("LIS_OPENCL_BENCH_ILUTP_PROFILE");
     const char *basis_file=getenv("LIS_OPENCL_BENCH_MFAMG_BASIS_FILE");
     const char *basis_mode=getenv("LIS_OPENCL_BENCH_MFAMG_BASIS");
     const char *fine_option=getenv("LIS_OPENCL_BENCH_MFAMG_FINE_AGG_FACTOR");
@@ -168,11 +169,21 @@ int main(int argc,char **argv)
         repeats=(int)nrep;
     }
     if(argc<5 || argc>6) {
-        fprintf(stderr,"usage: %s matrix.mtx rhs.mtx|known cg|bicgstab|gmres|fgmres|fgcrodr none|jacobi|ilu|ilut|mfamg [tol]\n",argv[0]);
+        fprintf(stderr,"usage: %s matrix.mtx rhs.mtx|known cg|bicgstab|gmres|fgmres|fgcrodr none|jacobi|ilu|ilut|mfamg|mfamg_ilutp [tol]\n",argv[0]);
         return 2;
     }
+    composite=!strcmp(argv[4],"mfamg_ilutp");
+    is_mfamg=composite || !strcmp(argv[4],"mfamg");
+    /* Matched CPU-only native ILUTP and residual composition diagnostic. */
+    if(composite || ilutp_profile) {
+        if(!ilutp_profile || strcmp(ilutp_profile,"1") ||
+           (!composite && strcmp(argv[4],"ilut")) ||
+           !enabled || strcmp(enabled,"0") || strcmp(argv[3],"fgmres")) {
+            fprintf(stderr,"ILUTP benchmark profile requires LIS_OPENCL=0, FGMRES, ilut or mfamg_ilutp, and profile=1\n");return 2;
+        }
+    }
     if(basis_file || basis_mode || fine_option || deep_option || smooth_option) {
-        if(strcmp(argv[4],"mfamg") || (basis_file && (!*basis_file || basis_mode)) ||
+        if(!is_mfamg || (basis_file && (!*basis_file || basis_mode)) ||
            (basis_mode && strcmp(basis_mode,"constant"))) {
             fprintf(stderr,"invalid MFAMG benchmark basis configuration\n");return 2;
         }
@@ -280,6 +291,13 @@ int main(int argc,char **argv)
         option_len+=added;
         fprintf(stderr,"LIS benchmark: MFAMG vcycle_smooth_steps=%d per_side\n",smooth_steps);
     }
+    if(ilutp_profile) {
+        int added=snprintf(options+option_len,sizeof(options)-(size_t)option_len,
+            " -ilutp 1 -ilutp_threshold 0.5 -ilut_equil 1 -ilut_rcm 1 -ilut_drop 0.005 -ilut_rate 8");
+        if(added<0 || added>=(int)(sizeof(options)-(size_t)option_len)) goto done;
+        option_len+=added;
+        fprintf(stderr,"LIS benchmark: native ILUTP CPU profile threshold=0.5 equil=1 rcm=1 drop=0.005 rate=8 composite=%d\n",composite);
+    }
     for(repeat=0;repeat<repeats;++repeat) {
     rc=1;actual=0;residual=0;iter=0;status=LIS_SUCCESS;
     if(repeat) {
@@ -292,7 +310,7 @@ int main(int argc,char **argv)
     }
     if(lis_vector_set_all(0,x) || lis_solver_create(&solver) ||
        lis_solver_set_option(options,solver)) goto done;
-    if(!strcmp(argv[4],"mfamg")) {
+    if(is_mfamg) {
         /* Interpolation basis only; no nullspace projection or constraint. */
         if(basis_file) {
             if(!set_file_basis(A,solver,basis_file)) {rc=2;goto done;}
