@@ -1,7 +1,7 @@
 name: Experimental native ISAI
 on:
   push:
-    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-adaptive-precon-runtime, feature/opencl-adaptive-fea-cost, feature/opencl-adaptive-local-benchmark]
+    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-adaptive-precon-runtime, feature/opencl-adaptive-fea-cost, feature/opencl-adaptive-local-benchmark, feature/opencl-adaptive-fsai]
     paths:
       - 'src/matvec/lis_opencl_*.h'
       - 'src/matvec/lis_matvec_csr.c'
@@ -701,6 +701,33 @@ jobs:
           LIS_OPENCL_PRECON_AUTO=parilut LIS_OPENCL_PARILUT_FILL=2 /tmp/native-isai --auto-precon --cpu > adaptive-parilut-incompatible.log 2>&1 || { cat adaptive-parilut-incompatible.log; exit 1; }
           test "$(grep -c '^NATIVE_ISAI .*certification=0$' adaptive-parilut-incompatible.log)" = 8
           ! grep -q 'adaptive ParILUT selected=' adaptive-parilut-incompatible.log
+      - name: Adaptive FSAI full certified solve comparison
+        run: |
+          LIS_OPENCL_PRECON_AUTO=fsai /tmp/native-isai --fsai > adaptive-fsai.log 2>&1 || { cat adaptive-fsai.log; exit 1; }
+          cat adaptive-fsai.log
+          python3 - <<'PY'
+          import math,re
+          s=open('adaptive-fsai.log').read()
+          rows=re.findall(r'adaptive FSAI selected=(fsai|jacobi) jacobi_first_s=(\S+) fsai_total_s=(\S+) jacobi_last_s=(\S+) jacobi_first_iter=(\d+) fsai_iter=(\d+) jacobi_last_iter=(\d+) fsai_applications=(\d+) selected_iter=(\d+)',s)
+          assert len(rows)==2,rows
+          for choice,a,b,c,i,j,k,p,q in rows:
+              a,b,c=map(float,(a,b,c));i,j,k,p,q=map(int,(i,j,k,p,q))
+              assert all(math.isfinite(v) and v>0 for v in (a,b,c))
+              assert 0<i<=64 and 0<j<=64 and 0<k<=64 and p==j
+              assert q==(j if choice=='fsai' else k)
+              if abs(b/min(a,c)-.9)>1e-6:assert (choice=='fsai')==(b<.9*min(a,c))
+          assert re.findall(r'adaptive FSAI certified iterations=(\d+)',s)==[r[-1] for r in rows]
+          assert len(re.findall(r'^NATIVE_FSAI .*certification=1 PASS$',s,re.M))==2
+          assert len(re.findall(r'^NATIVE_FSAI .*certification=0 PASS$',s,re.M))==2
+          assert s.count('adaptive FSAI ineligible; using CPU')==1
+          print('PASS: adaptive FSAI full certified comparisons='+','.join(r[0] for r in rows))
+          PY
+          LIS_OPENCL_PRECON_AUTO=fsai LIS_OPENCL_TRIAL_MAXITER=1 /tmp/native-isai --fsai --cpu > adaptive-fsai-reject.log 2>&1 || { cat adaptive-fsai-reject.log; exit 1; }
+          test "$(grep -c '^NATIVE_FSAI .*certification=0 PASS$' adaptive-fsai-reject.log)" = 4
+          ! grep -q 'adaptive FSAI certified' adaptive-fsai-reject.log
+          LIS_OPENCL_PRECON_AUTO=fsai LIS_OPENCL_FSAI_CACHE=1 /tmp/native-isai --fsai --cpu > adaptive-fsai-incompatible.log 2>&1 || { cat adaptive-fsai-incompatible.log; exit 1; }
+          test "$(grep -c '^NATIVE_FSAI .*certification=0 PASS$' adaptive-fsai-incompatible.log)" = 4
+          ! grep -q 'adaptive FSAI selected=' adaptive-fsai-incompatible.log
       - name: BF16 flexible recycling with packed refresh and storage invalidation
         env:
           LIS_OPENCL_RECYCLE: '1'
