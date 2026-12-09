@@ -226,9 +226,60 @@ static int auto_refresh_sequence(void)
     rc|=trial(10,0,0,1,0); /* structure mismatch */
     return rc;
 }
+/* Public block API, including partial tiles, empty row, dependent RHS,
+ * numerical matrix change, and alias fallback. Independent CPU reference. */
+static int block_spmm_sequence(void)
+{
+    enum { N=7,MAX=32 };
+    LIS_MATRIX A=NULL;LIS_VECTOR X[MAX]={0},Y[MAX]={0},alias[2];
+    const int widths[]={2,3,4,5,16,32,5};
+    int i,j,k,t,rc=1;
+    if(lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,N))goto done;
+    for(i=0;i<N;++i) {
+        if(i==2)continue;
+        if(lis_matrix_set_value(LIS_INS_VALUE,i,i,2.+.1*i,A) ||
+           lis_matrix_set_value(LIS_INS_VALUE,i,(i+3)%N,-.7,A) ||
+           lis_matrix_set_value(LIS_INS_VALUE,i,(i+1)%N,.4,A))goto done;
+    }
+    if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A))goto done;
+    for(j=0;j<MAX;++j)
+        if(lis_vector_duplicate(A,&X[j]) || lis_vector_duplicate(A,&Y[j]))goto done;
+    for(t=0;t<(int)(sizeof(widths)/sizeof(widths[0]));++t) {
+        int w=widths[t];
+        if(t==6) {
+            A->value[0]+=.125;
+            if(lis_matrix_mark_values_changed(A))goto done;
+        }
+        for(j=0;j<w;++j)for(i=0;i<N;++i) {
+            X[j]->value[i]=j==1?X[0]->value[i]:sin(.2*(i+1)*(j+1)+.1*t);
+            Y[j]->value[i]=123.;
+        }
+        if(lis_matvec_block(A,w,X,Y))goto done;
+        for(j=0;j<w;++j)for(i=0;i<N;++i) {
+            double want=0.;
+            for(k=A->ptr[i];k<A->ptr[i+1];++k)want+=A->value[k]*X[j]->value[A->index[k]];
+            if(!isfinite(Y[j]->value[i]) || fabs(Y[j]->value[i]-want)>1e-12*fmax(1.,fabs(want)))goto done;
+        }
+        printf("BLOCK_SPMM rhs=%d PASS\n",w);
+    }
+    /* Duplicated output aliases must use original sequential semantics.
+     * With two different inputs the second scalar result must win. */
+    X[1]->value[0]+=.3;alias[0]=alias[1]=Y[0];
+    if(lis_matvec_block(A,2,X,alias))goto done;
+    for(i=0;i<N;++i) {
+        double want=0.;
+        for(k=A->ptr[i];k<A->ptr[i+1];++k)want+=A->value[k]*X[1]->value[A->index[k]];
+        if(fabs(Y[0]->value[i]-want)>1e-12*fmax(1.,fabs(want)))goto done;
+    }
+    puts("BLOCK_SPMM alias fallback PASS");rc=0;
+done:
+    for(j=0;j<MAX;++j){if(X[j])lis_vector_destroy(X[j]);if(Y[j])lis_vector_destroy(Y[j]);}
+    if(A)lis_matrix_destroy(A);return rc;
+}
 int main(int argc,char **argv)
 {
-    int require=1,rc=0,m,s,r,cache=0,refresh=0,recycle=0,ras=0,automatic=0;
+    int require=1,rc=0,m,s,r,cache=0,refresh=0,recycle=0,ras=0,automatic=0,block=0;
+    if(argc>1 && !strcmp(argv[1],"--block-spmm")){block=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--auto-refresh")){automatic=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--ras-guard")){ras=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--recycle-isai")){recycle=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
@@ -236,7 +287,8 @@ int main(int argc,char **argv)
     if(argc>1 && !strcmp(argv[1],"--cache")){cache=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--cpu")){require=0;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(lis_initialize(&argc,&argv))return 1;
-    if(automatic)rc=auto_refresh_sequence();
+    if(block)rc=block_spmm_sequence();
+    else if(automatic)rc=auto_refresh_sequence();
     else if(ras)rc=ras_guard_sequence();
     else if(recycle)rc=recycle_isai_sequence();
     else if(refresh)rc=refresh_sequence();

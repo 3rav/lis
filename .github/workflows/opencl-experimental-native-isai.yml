@@ -5,6 +5,7 @@ on:
     paths:
       - 'src/matvec/lis_opencl_*.h'
       - 'src/matvec/lis_matvec_csr.c'
+      - 'src/matvec/lis_matvec.c'
       - 'test/test_opencl_native_isai.c'
       - 'test/test_opencl_csr.c'
       - '.github/workflows/opencl-experimental-native-isai.yml'
@@ -273,6 +274,16 @@ jobs:
           assert s.count('ISAI auto rebuild reason=structure-or-no-cache')==2
           assert s.count('native ISAI factor upper=')==8
           PY
+      - name: Native tiled block CSR SpMM and alias fallback
+        env:
+          LIS_OPENCL_BLOCK_SPMM: '1'
+        run: |
+          /tmp/native-isai --block-spmm > block-spmm.log 2>&1 || { cat block-spmm.log; exit 1; }
+          cat block-spmm.log
+          test "$(grep -c 'block SpMM completed rows=7' block-spmm.log)" = 7
+          test "$(grep -c '^BLOCK_SPMM .* PASS' block-spmm.log)" = 8
+          LIS_OPENCL_BLOCK_SPMM=0 /tmp/native-isai --block-spmm > block-spmm-disabled.log 2>&1 || { cat block-spmm-disabled.log; exit 1; }
+          ! grep -q 'block SpMM completed' block-spmm-disabled.log
       - name: Archive logs
         if: always()
         uses: actions/upload-artifact@v4

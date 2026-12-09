@@ -1021,6 +1021,50 @@ static int lis_opencl_dispatch_csr(LIS_MATRIX A, const LIS_SCALAR *x,
     return lis_opencl_csr_spmv_local(&scope->state,A->n,A->np,A->nnz,A->ptr,
                                      A->index,A->value,x,y);
 }
+#ifndef USE_MPI
+/* Explicit experimental block API only. Never borrow a solver scope or
+ * bypass its CPU certification/fallback policy. Preserve the existing
+ * sequential semantics for aliased vector storage. */
+static int lis_opencl_block_overlap(const double *a,const double *b,size_t bytes)
+{
+    uintptr_t x=(uintptr_t)a,y=(uintptr_t)b;
+    return x<=y?y-x<bytes:x-y<bytes;
+}
+int lis_opencl_try_block_csr(LIS_MATRIX A,LIS_INT nrhs,LIS_VECTOR X[],LIS_VECTOR Y[])
+{
+    const char *on=getenv("LIS_OPENCL_BLOCK_SPMM"),*opencl=getenv("LIS_OPENCL");
+    lis_opencl_state s={0};
+    double *x=NULL,*y=NULL;size_t bytes,count;
+    int n,i,j,k,ok=0;
+    if(!on || strcmp(on,"1") || !opencl || strcmp(opencl,"1") ||
+       !lis_opencl_requested() || lis_opencl_current_scope || getenv("LIS_OPENCL_DEVICES") ||
+       lis_opencl_requested_precision(getenv("LIS_OPENCL_PRECISION"))!=0 ||
+       !A || A->matrix_type!=LIS_MATRIX_CSR || A->is_splited || A->nprocs!=1 ||
+       A->n<=0 || A->np!=A->n || A->nnz<=0 || A->n==INT_MAX ||
+       nrhs<2 || nrhs>32 || !X || !Y)return 0;
+    n=A->n;
+    if(2*((uint64_t)(n+1)*sizeof(int)+(uint64_t)A->nnz*(sizeof(int)+sizeof(double)))+
+       5*(uint64_t)n*nrhs*sizeof(double)>UINT64_C(256)*1024*1024)return 0;
+    bytes=(size_t)n*sizeof(double);count=(size_t)n*nrhs;
+    for(j=0;j<nrhs;++j)
+        if(!X[j] || !Y[j] || !X[j]->value || !Y[j]->value ||
+           X[j]->precision!=LIS_PRECISION_DEFAULT || Y[j]->precision!=LIS_PRECISION_DEFAULT ||
+           X[j]->n!=n || Y[j]->n!=n || X[j]->np!=n || Y[j]->np!=n)return 0;
+    for(j=0;j<nrhs;++j) {
+        for(k=0;k<nrhs;++k)if(lis_opencl_block_overlap(Y[j]->value,X[k]->value,bytes))return 0;
+        for(k=0;k<j;++k)if(lis_opencl_block_overlap(Y[j]->value,Y[k]->value,bytes))return 0;
+    }
+    x=malloc(count*sizeof(double));y=malloc(count*sizeof(double));
+    if(!x || !y)goto done;
+    for(i=0;i<n;++i)for(j=0;j<nrhs;++j)x[(size_t)i*nrhs+j]=X[j]->value[i];
+    if(!lis_opencl_csr_spmm_staged(&s,n,A->nnz,nrhs,A->ptr,A->index,A->value,x,y))goto done;
+    for(i=0;i<n;++i)for(j=0;j<nrhs;++j)Y[j]->value[i]=y[(size_t)i*nrhs+j];
+    if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: block SpMM completed rows=%d rhs=%d tile=4\n",n,(int)nrhs);
+    ok=1;
+done:
+    lis_opencl_state_destroy(&s);free(x);free(y);return ok;
+}
+#endif
 #endif
 
 void lis_matvec_csr(LIS_MATRIX A, LIS_SCALAR x[], LIS_SCALAR y[])
