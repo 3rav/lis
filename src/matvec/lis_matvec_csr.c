@@ -125,6 +125,10 @@ static void lis_opencl_report_spmv(const lis_opencl_state *state)
         fprintf(stderr,"LIS OpenCL: SpMV launches scalar=%zu group=%zu local=%zu, CSR uploads=%zu\n",
             state->spmv_scalar_calls,state->spmv_group_calls,
             state->spmv_local,state->matrix_uploads);
+    if(lis_opencl_verbose() && (state->sell_calls || state->sell_fallbacks))
+        fprintf(stderr,"LIS OpenCL: SELL launches=%zu builds=%zu fallback=%zu C=%d sigma=%d slots=%d\n",
+            state->sell_calls,state->sell_builds,state->sell_fallbacks,
+            state->sell_c,state->sell_sigma,state->sell_slots);
     if(lis_opencl_verbose() && (state->amg.coarse_gpu_calls || state->amg.coarse_cpu_calls))
         fprintf(stderr,"LIS OpenCL: MFAMG coarse launches gpu=%zu cpu=%zu\n",
             state->amg.coarse_gpu_calls,state->amg.coarse_cpu_calls);
