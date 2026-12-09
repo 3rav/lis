@@ -1,7 +1,7 @@
 name: OpenCL native validation
 on:
   push:
-    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed]
+    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, upstream/opencl-native-isai-fp64]
   workflow_dispatch:
     inputs:
       build_spirv:
@@ -77,6 +77,19 @@ jobs:
           OMP_NUM_THREADS: "1"
         run: |
           /tmp/opencl-csr
+          LIS_OPENCL_ADAPTIVE=0 LIS_OPENCL_ILU_NATIVE_ISAI=1 /tmp/opencl-cg --isai --require-resident >/tmp/isai.log 2>&1 || { cat /tmp/isai.log; exit 1; }
+          cat /tmp/isai.log
+          test "$(grep -c 'NATIVE_ISAI .*certification=1' /tmp/isai.log)" = 12
+          test "$(grep -c 'native ISAI selected .*exact_factor_uploads=0' /tmp/isai.log)" = 12
+          test "$(grep -c 'native ISAI applications=[1-9][0-9]* spmv_launches=[1-9][0-9]*' /tmp/isai.log)" = 12
+          for policy in cap storage; do
+            if test "$policy" = cap; then
+              LIS_OPENCL_ADAPTIVE=0 LIS_OPENCL_ILU_NATIVE_ISAI=1 LIS_OPENCL_ILU_NATIVE_ISAI_L_CAP=65 /tmp/opencl-cg --isai >/tmp/isai-reject.log 2>&1 || { cat /tmp/isai-reject.log; exit 1; }
+            else
+              LIS_OPENCL_ADAPTIVE=0 LIS_OPENCL_ILU_NATIVE_ISAI=1 LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE=fp32 /tmp/opencl-cg --isai >/tmp/isai-reject.log 2>&1 || { cat /tmp/isai-reject.log; exit 1; }
+            fi
+            test "$(grep -c 'NATIVE_ISAI .*certification=0' /tmp/isai-reject.log)" = 12
+          done
           if LIS_OPENCL=0 /tmp/opencl-cg --require-resident; then echo 'FAIL: disabled backend passed strict test'; exit 1; fi
           /tmp/opencl-cg --require-resident > /tmp/opencl-cg.log 2>&1 || { cat /tmp/opencl-cg.log; exit 1; }
           cat /tmp/opencl-cg.log
