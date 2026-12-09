@@ -152,6 +152,48 @@ CSR scalar/group enqueue counts, local width and CSR upload count at
 scope teardown. A rejected trial discards its counters along with its
 device state. These counts are not device execution times.
 
+### Experimental SELL-C-sigma (explicit opt-in)
+
+Set LIS_OPENCL_SPMV=sell to build a sliced ELLPACK device mirror from
+the validated CSR snapshot. Default C=32, sigma=256; override using
+LIS_OPENCL_SELL_C (16, 32, 64) and LIS_OPENCL_SELL_SIGMA (a multiple of
+C between C and 4096). Sorting is local to sigma rows, decreasing row
+length with original row index as a deterministic tie breaker. Each
+slice is stored column-major and padded with column -1; a work-item
+writes y[original_row]. Column/DOF numbering, diagonal, native CSR,
+preconditioners and physical residual certification are unchanged.
+
+The packer rejects more than 50% padding relative to nnz or a 32-bit
+offset overflow before payload allocation. This cap excludes metadata
+and the additional retained CSR buffers: measure peak memory. Allocation,
+kernel creation or enqueue failure falls back to existing scalar CSR.
+No default or auto-policy change is made. A changed CSR index, pointer
+or value snapshot invalidates the entire mirror; repeated SpMVs with
+identical CSR reuse it. Numeric-only refresh without re-sorting is future
+work. The special halo/MFAMG/triangular kernels are not converted.
+
+Run the strict primitive test with an actual device (or the explicitly
+test-only PoCL configuration above). It compares against CSR, checks
+empty rows, partial slices, local ghost indices, matrix mutation and
+padding fallback, and requires actual SELL launches on eligible inputs:
+
+    LIS_OPENCL=1 LIS_OPENCL_VERBOSE=1 ./test/test_opencl_csr
+
+For performance comparisons use the existing independent residual gate
+and explicit backend logging, for example:
+
+    python3 tools/benchmark_opencl.py ./test/bench_opencl_native K.mtx known --solver cg --precon jacobi --spmv scalar --out csr-run
+    python3 tools/benchmark_opencl.py ./test/bench_opencl_native K.mtx known --solver cg --precon jacobi --spmv sell --out sell-run
+
+The SELL benchmark rejects missing launch counters, any SELL-to-CSR
+fallback and non-GPU device diagnostics, even if the native solver
+converges. Compare total wall time (including conversion and uploads),
+iteration counts, independently checked residual and peak memory; for
+hardware tuning also measure steady-state SpMV. Test C=16/32/64 and
+sigma=C/128/256/512/1024 on representative scalar and vector FEA
+matrices, contact and KKT; do not assume faster execution from padding
+alone. SELL remains experimental pending actual device qualification.
+
 ## Solver and preconditioner coverage
 
 ```sh
