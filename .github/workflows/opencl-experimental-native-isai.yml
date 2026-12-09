@@ -1,7 +1,7 @@
 name: Experimental native ISAI
 on:
   push:
-    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-adaptive-precon-runtime, feature/opencl-adaptive-fea-cost, feature/opencl-adaptive-local-benchmark, feature/opencl-adaptive-fsai, feature/opencl-adaptive-multi-full-solve, feature/opencl-precon-execution-key, feature/opencl-adaptive-multi-cache, feature/opencl-block-jacobi-3-6, feature/opencl-block-jacobi-local-spd, feature/opencl-block-lu-3-6, feature/opencl-block-lu-single-spmv, feature/opencl-block-ilu0-host, feature/opencl-block-ilu0-device]
+    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-adaptive-precon-runtime, feature/opencl-adaptive-fea-cost, feature/opencl-adaptive-local-benchmark, feature/opencl-adaptive-fsai, feature/opencl-adaptive-multi-full-solve, feature/opencl-precon-execution-key, feature/opencl-adaptive-multi-cache, feature/opencl-block-jacobi-3-6, feature/opencl-block-jacobi-local-spd, feature/opencl-block-lu-3-6, feature/opencl-block-lu-single-spmv, feature/opencl-block-ilu0-host, feature/opencl-block-ilu0-device, feature/opencl-block-ilu0-fgmres]
     paths:
       - 'src/matvec/lis_opencl_*.h'
       - 'src/matvec/lis_matvec_csr.c'
@@ -1048,6 +1048,33 @@ jobs:
               assert s.count('FGMRES trial rejected')==1 and s.count('resident FGMRES certified')==4
               assert 'exact FSAI cache hit' not in s
               print(f'PASS: block LU {bs} DOF, four resident and four CPU solutions')
+          PY
+      - name: Native sparse block ILU0 FGMRES and transactional recovery
+        run: |
+          for bs in 3 6; do
+            log="block-ilu0-$bs.log"
+            LIS_OPENCL_PRECON_AUTO="block$bs-ilu0" LIS_OPENCL_CONTEXT_CACHE=1 /tmp/native-isai --block-ilu0 > "$log" 2>&1 || { cat "$log"; exit 1; }
+            cat "$log"
+          done
+          python3 - <<'PY'
+          import math,re
+          for bs in (3,6):
+              s=open(f'block-ilu0-{bs}.log').read()
+              rows=re.findall(r'^BLOCK_ILU0_SOLVE dof=(\d+) rows=(\d+) coupled=(\d+) asymmetric=(\d+) method=(\w+) iterations=(\d+) residual=(\S+) forward_error=(\S+) solve_s=(\S+) certification=(\d+) PASS$',s,re.M)
+              assert len(rows)==9,rows
+              assert [int(r[9]) for r in rows]==[1,1,1,0,0,0,0,1,0],rows
+              assert all(int(b)==bs and int(n) in (24,25) and int(i)>0 and math.isfinite(float(r)) and 0<=float(r)<=1e-10 and math.isfinite(float(e)) and 0<=float(e)<=1e-8 and math.isfinite(float(t)) and float(t)>0 for b,n,c,a,m,i,r,e,t,z in rows)
+              cert=re.findall(r'native block ILU0 certified dof=(\d+) iterations=(\d+) applications=(\d+) level_launches=(\d+)',s)
+              assert len(cert)==4 and s.count('resident FGMRES certified')==4,cert
+              selected=re.findall(r'native block ILU0 selected dof=(\d+) blocks=(\d+) nnzb=(\d+) levels_L=(\d+) levels_U=(\d+) dropped=(\d+) pivot_swaps=(\d+)',s)
+              assert len(selected)==5,selected
+              assert all(int(b)==bs and int(n)==24//bs and int(nnz)>=int(n) and int(l)>0 and int(u)>0 for b,n,nnz,l,u,d,p in selected)
+              assert [int(x[5])>0 for x in selected]==[False,False,True,True,True],selected
+              kept=[selected[k] for k in (0,1,2,4)]
+              assert all(int(b)==bs and int(i)==int(a)==int(r[5]) and int(k)==int(i)*(int(t[3])+int(t[4])) for (b,i,a,k),r,t in zip(cert,[r for r in rows if r[9]=='1'],kept)),cert
+              assert [int(x[1]) for x in cert[:2]]==[1,1] and all(int(x[1])>1 for x in cert[2:]),cert
+              assert s.count('FGMRES trial rejected')==1 and 'exact FSAI cache hit' not in s
+              print(f'PASS: block ILU0 {bs} DOF, four resident and five CPU solutions')
           PY
       - name: BF16 flexible recycling with packed refresh and storage invalidation
         env:

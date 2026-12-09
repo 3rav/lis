@@ -2266,31 +2266,6 @@ done:
  * Device object is explicitly owned by its caller and must be released
  * before the solve-scoped context. No runtime policy/cache yet. */
 #define LIS_OPENCL_BLOCK_ILU0_LEVELS 512
-typedef struct {
-    int n,bs,blocks,levels[2],width[2];
-    int *offset[2];
-    cl_mem order[2],p,j,diag,v,inv;
-    cl_kernel kernel;
-    size_t applies,launches;
-} lis_opencl_block_ilu0_device;
-
-static inline void lis_opencl_block_ilu0_device_free(lis_opencl_state *s,
-    lis_opencl_block_ilu0_device *d)
-{
-    int k;
-    for(k=0;k<2;++k){
-        free(d->offset[k]);
-        if(d->order[k])s->cl.clReleaseMemObject(d->order[k]);
-    }
-    if(d->p)s->cl.clReleaseMemObject(d->p);
-    if(d->j)s->cl.clReleaseMemObject(d->j);
-    if(d->diag)s->cl.clReleaseMemObject(d->diag);
-    if(d->v)s->cl.clReleaseMemObject(d->v);
-    if(d->inv)s->cl.clReleaseMemObject(d->inv);
-    if(d->kernel)s->cl.clReleaseKernel(d->kernel);
-    memset(d,0,sizeof(*d));
-}
-
 /* Builder-owned factor pattern. Compute topological depth in natural
  * forward/reverse order, then stable-counting-sort nodes by depth. */
 static inline int lis_opencl_block_ilu0_schedule(const lis_opencl_block_ilu0 *f,
@@ -2393,6 +2368,26 @@ static inline int lis_opencl_block_ilu0_device_apply(lis_opencl_state *s,
         }
     }
     ++d->applies;return 1;
+}
+
+/* Only the explicit resident FGMRES policy calls this wrapper. Host
+ * reference factors are private and released after immutable upload. */
+static inline int lis_opencl_block_ilu0_setup(lis_opencl_state *s,int n,int nnz,
+    const int *p,const int *j,const double *a,int bs)
+{
+    lis_opencl_block_ilu0 f={0};
+    int ok=0;
+    if(!s || s->disabled || s->block_ilu0.kernel || s->fsai.ready ||
+       s->ilu.ready || s->amg.ready)return 0;
+    if(!lis_opencl_block_ilu0_build(&f,n,nnz,p,j,a,bs,LIS_OPENCL_BLOCK_ILU0_WORK))goto done;
+    if(!lis_opencl_block_ilu0_device_setup(s,&f,&s->block_ilu0))goto done;
+    if(lis_opencl_verbose())fprintf(stderr,
+        "LIS OpenCL: native block ILU0 selected dof=%d blocks=%d nnzb=%d levels_L=%d levels_U=%d dropped=%llu pivot_swaps=%d\n",
+        bs,f.blocks,f.nnzb,s->block_ilu0.levels[0],s->block_ilu0.levels[1],
+        (unsigned long long)f.dropped,f.swaps);
+    ok=1;
+done:
+    lis_opencl_block_ilu0_free(&f);return ok;
 }
 
 /* Explicit inverse block Jacobi via partial-pivot LU, NOT block ILU.

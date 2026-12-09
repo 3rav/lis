@@ -692,6 +692,7 @@ static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int 
         (size_t)nnz > (size_t)-1 / sizeof(cl_double)) return 0;
     /* Internal backstop: an ISAI snapshot is legal only for the flexible
      * physical basis, never the fixed domain relation or a custom operator. */
+    if(s->block_ilu0.kernel && (snapshot || op || recycle_count || recycle_target))return 0;
     if(s->ilu.isai_enabled && snapshot && (!flexible || op))return 0;
     if((s->ilu.tns_enabled || s->fsai.ready) && (snapshot || op || recycle_count || recycle_target) &&
        (!snapshot || !flexible || op))return 0;

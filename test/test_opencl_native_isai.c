@@ -920,9 +920,104 @@ static int block_lu_sequence(int require)
     rc|=block_jacobi_trial(bs,1,0,5,"fgmres",require);
     return rc;
 }
+static int block_ilu0_trial(int bs,int coupled,int extra,int asymmetric,const char *method,int require,int exact)
+{
+    enum {MAX=25};
+    int size=24+extra,i,j,rc=1;
+    LIS_MATRIX A=NULL;LIS_VECTOR b=NULL,x=NULL;LIS_SOLVER solver=NULL;
+    double a[MAX][MAX]={{0}},want[MAX],rhs[MAX]={0},rn=0.,bn=0.,err=0.,wn=0.,started,elapsed;
+    unsigned long before=lis_opencl_certified_count(),delta;
+    char opt[256];
+    for(i=0;i<size;++i){
+        want[i]=sin(.23*(i+1))+.1*cos(.13*i);
+        for(j=0;j<size;++j){
+            if(i==j)a[i][j]=4.+.025*i;
+            else if(i/bs==j/bs)a[i][j]=-.35/(1.+abs(i-j));
+            else if(coupled && abs(i-j)==bs)a[i][j]=-.2;
+        }
+    }
+    if(asymmetric==1)a[0][1]-=.1; /* invalid local symmetry */
+    if(asymmetric==2){ /* valid SPD blocks, asymmetric coupling and missing local edge */
+        a[0][bs]-=.3;a[0][1]=a[1][0]=0.;
+    }
+    if(asymmetric==3){ /* symmetric indefinite global system */
+        double energy=0.;
+        for(i=0;i<size;++i)for(j=0;j<size;++j){
+            if(abs(i-j)==bs)a[i][j]=-4.5;
+            energy+=a[i][j];
+        }
+        /* e_i^T A e_i > 0, ones^T A ones < 0: explicit witness. */
+        if(!(a[0][0]>0. && energy<0.))goto done;
+    }
+    if(asymmetric==4)a[0][1]=a[1][0]=5.; /* invalid local SPD */
+    if(asymmetric==5){ /* nonsymmetric pivoting blocks */
+        for(i=0;i<size-1;i+=bs){a[i][i]=.125;a[i+1][i]=2.;a[i][i+1]=1.;}
+    }
+    if(asymmetric==6){ /* singular first local block, coupled original system */
+        for(j=0;j<bs;++j)a[1][j]=a[0][j];
+    }
+    if(asymmetric==7){
+        for(i=0;i<bs;++i){a[i][i]=.125+.03*i;a[i][size-bs+i]=-.2;a[size-bs+i][i]=.15;}
+        a[0][1]=1.;a[1][0]=2.;a[1][1]=4.;
+    }
+    if(lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,size))goto done;
+    for(i=0;i<size;++i)for(j=0;j<size;++j)if(a[i][j]){
+        if(lis_matrix_set_value(LIS_INS_VALUE,i,j,a[i][j],A))goto done;
+        rhs[i]+=a[i][j]*want[j];
+    }
+    if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
+       lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x) || lis_solver_create(&solver))goto done;
+    for(i=0;i<size;++i)if(lis_vector_set_value(LIS_INS_VALUE,i,rhs[i],b))goto done;
+    snprintf(opt,sizeof(opt),"-i %s -p jacobi -scale none -print none -initx_zeros true -restart 30 -maxiter 300 -maxiter_noimp 0 -tol 1e-10",method);
+    if(lis_vector_set_all(0.,x) || lis_solver_set_option(opt,solver))goto done;
+    started=lis_wtime();
+    if(lis_solve(A,b,x,solver) || solver->retcode!=LIS_SUCCESS ||
+       !isfinite(solver->resid) || solver->resid>1e-10)goto done;
+    elapsed=lis_wtime()-started;
+    for(i=0;i<size;++i){
+        double v=0.;
+        if(!isfinite(x->value[i]))goto done;
+        for(j=0;j<size;++j)v+=a[i][j]*x->value[j];
+        rn=hypot(rn,rhs[i]-v);bn=hypot(bn,rhs[i]);
+        err=hypot(err,x->value[i]-want[i]);wn=hypot(wn,want[i]);
+    }
+    delta=lis_opencl_certified_count()-before;
+    if(!(bn>0. && wn>0. && rn/bn<=1e-10 && err/wn<=1e-8) ||
+       !isfinite(elapsed) || elapsed<=0. || delta!=(unsigned long)require ||
+       (require && ((exact && solver->iter!=1) || (!exact && solver->iter<=1))))goto done;
+    printf("BLOCK_ILU0_SOLVE dof=%d rows=%d coupled=%d asymmetric=%d method=%s iterations=%d residual=%.17g forward_error=%.17g solve_s=%.17g certification=%lu PASS\n",
+        bs,size,coupled,asymmetric,method,(int)solver->iter,rn/bn,err/wn,elapsed,delta);
+    if(fflush(stdout)==EOF)goto done;
+    rc=0;
+done:
+    if(solver)lis_solver_destroy(solver);if(b)lis_vector_destroy(b);if(x)lis_vector_destroy(x);
+    if(A)lis_matrix_destroy(A);return rc;
+}
+static int block_ilu0_sequence(int require)
+{
+    int rc=0,bs;
+    const char *policy=getenv("LIS_OPENCL_PRECON_AUTO");
+    if(!policy || (strcmp(policy,"block3-ilu0") && strcmp(policy,"block6-ilu0")))return 1;
+    bs=!strcmp(policy,"block3-ilu0")?3:6;
+    rc|=block_ilu0_trial(bs,0,0,5,"fgmres",require,1);
+    rc|=block_ilu0_trial(bs,1,0,5,"fgmres",require,1);
+    rc|=block_ilu0_trial(bs,1,0,7,"fgmres",require,0);
+    rc|=block_ilu0_trial(bs,1,0,6,"fgmres",0,0);
+    rc|=block_ilu0_trial(bs,1,1,5,"fgmres",0,0);
+    rc|=block_ilu0_trial(bs,1,0,7,"gmres",0,0);
+    if(setenv("LIS_OPENCL_TRIAL_MAXITER","1",1))return 1;
+    rc|=block_ilu0_trial(bs,1,0,7,"fgmres",0,0);
+    if(setenv("LIS_OPENCL_TRIAL_MAXITER","0",1))return 1;
+    rc|=block_ilu0_trial(bs,1,0,7,"fgmres",require,0);
+    if(setenv("LIS_OPENCL_FSAI_CACHE","0",1))return 1;
+    rc|=block_ilu0_trial(bs,1,0,7,"fgmres",0,0);
+    if(unsetenv("LIS_OPENCL_FSAI_CACHE"))return 1;
+    return rc;
+}
 int main(int argc,char **argv)
 {
     int require=1,rc=0,m,s,r,cache=0,refresh=0,recycle=0,ras=0,automatic=0,block=0,pencil=0,pencil_iter=0,tns=0,fsai=0,parilut=0,adaptive_quality=0;
+    if(argc>1 && !strcmp(argv[1],"--block-ilu0")){fsai=12;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--block-lu")){fsai=11;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--block-jacobi-local")){fsai=10;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--block-jacobi")){fsai=7;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
@@ -957,7 +1052,8 @@ int main(int argc,char **argv)
     if(argc>1 && !strcmp(argv[1],"--cache")){cache=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--cpu")){require=0;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(lis_initialize(&argc,&argv))return 1;
-    if(fsai==11)rc=block_lu_sequence(require);
+    if(fsai==12)rc=block_ilu0_sequence(require);
+    else if(fsai==11)rc=block_lu_sequence(require);
     else if(fsai==10)rc=block_jacobi_local_sequence(require);
     else if(fsai==7)rc=block_jacobi_sequence(require);
     else if(fsai==6)rc=fsai_execution_policy_sequence();
