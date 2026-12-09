@@ -1,0 +1,106 @@
+name: Paired block LU single-SpMV cost
+on:
+  push:
+    branches: [feature/opencl-block-lu-paired-cost]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  paired:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      OMP_NUM_THREADS: '1'
+      POCL_MAX_PTHREAD_COUNT: '4'
+      LIS_OPENCL: '1'
+      LIS_OPENCL_GMRES: '1'
+      LIS_OPENCL_CG: '1'
+      LIS_OPENCL_BICGSTAB: '1'
+      LIS_OPENCL_ADAPTIVE: '0'
+      LIS_OPENCL_VERBOSE: '1'
+      LIS_OPENCL_PRECISION: fp64
+      LIS_OPENCL_TRIAL_MAXITER: '0'
+      LIS_OPENCL_FSAI_CACHE: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install PoCL runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ocl-icd-libopencl1 pocl-opencl-icd
+      - name: Build identical fixture against current and pinned two-SpMV libraries
+        run: |
+          CPPFLAGS=-DLIS_OPENCL_TEST_CPU_DEVICE sh configure-opencl.sh --enable-omp --enable-half --disable-shared
+          make -C src -j2
+          cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/test_opencl_native_isai.c src/.libs/liblis.a -ldl -lm -o /tmp/native-isai
+          git fetch --depth=1 origin bdf5d462a3985ba1936656865565e34c670a0f74
+          git worktree add --detach "$RUNNER_TEMP/block-lu-reference" bdf5d462a3985ba1936656865565e34c670a0f74
+          cd "$RUNNER_TEMP/block-lu-reference"
+          test "$(git rev-parse HEAD)" = "bdf5d462a3985ba1936656865565e34c670a0f74"
+          CPPFLAGS=-DLIS_OPENCL_TEST_CPU_DEVICE sh configure-opencl.sh --enable-omp --enable-half --disable-shared
+          make -C src -j2
+          cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H "$GITHUB_WORKSPACE/test/test_opencl_native_isai.c" src/.libs/liblis.a -ldl -lm -o /tmp/native-isai-old
+      - name: Connected 3 and 6 DOF complete block preconditioner cost
+        run: |
+          for bs in 3 6; do
+            if [ "$bs" = 3 ]; then modes='cpu jacobi fsai block lu-old lu-single'; else modes='cpu jacobi fsai block lu-single lu-old'; fi
+            for mode in $modes; do
+              export POCL_CACHE_DIR="$(mktemp -d "$RUNNER_TEMP/pocl-block-cost.XXXXXX")"
+              log="block-cost-$bs-$mode.log"
+              case "$mode" in
+                cpu) LIS_OPENCL=0 /tmp/native-isai "--block-cost$bs" --cpu > "$log" 2>&1 || { cat "$log"; exit 1; };;
+                jacobi) LIS_OPENCL_CONTEXT_CACHE=1 /tmp/native-isai "--block-cost$bs" > "$log" 2>&1 || { cat "$log"; exit 1; };;
+                fsai) LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_FSAI_CAP="$bs" LIS_OPENCL_FSAI_CACHE=0 /tmp/native-isai "--block-cost$bs" > "$log" 2>&1 || { cat "$log"; exit 1; };;
+                block) LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_PRECON_AUTO="block$bs" /tmp/native-isai "--block-cost$bs" > "$log" 2>&1 || { cat "$log"; exit 1; };;
+                lu-old) LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_PRECON_AUTO="block$bs-lu" /tmp/native-isai-old "--block-cost$bs" > "$log" 2>&1 || { cat "$log"; exit 1; };;
+                lu-single) LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_PRECON_AUTO="block$bs-lu" /tmp/native-isai "--block-cost$bs" > "$log" 2>&1 || { cat "$log"; exit 1; };;
+              esac
+              cat "$log"
+            done
+          done
+          python3 - <<'PY'
+          import math,re
+          for bs in (3,6):
+              n=144*bs
+              results={}
+              for mode in ('cpu','jacobi','fsai','block','lu-old','lu-single'):
+                  s=open(f'block-cost-{bs}-{mode}.log').read()
+                  rows=re.findall(r'^BLOCK_COST dof=(\d+) rows=(\d+) pass=(\d+) iterations=(\d+) residual=(\S+) forward_error=(\S+) solve_s=(\S+) certification=(\d+) PASS$',s,re.M)
+                  assert len(rows)==6 and [int(r[2]) for r in rows]==list(range(6)),(bs,mode,rows)
+                  assert all(int(b)==bs and int(m)==n and int(i)>1 and math.isfinite(float(r)) and 0<=float(r)<=1e-10 and math.isfinite(float(e)) and 0<=float(e)<=1e-8 and math.isfinite(float(t)) and float(t)>0 and int(c)==(mode!='cpu') for b,m,p,i,r,e,t,c in rows)
+                  assert s.count('context cache hit')==(0 if mode=='cpu' else 5)
+                  assert s.count('resident FGMRES certified')==(0 if mode=='cpu' else 6)
+                  assert 'trial rejected' not in s and 'exact FSAI cache hit' not in s
+                  if mode=='block':
+                      cert=re.findall(r'native block Jacobi certified dof=(\d+) iterations=(\d+) applications=(\d+)',s)
+                      assert len(cert)==6 and all(int(b)==bs and i==a==r[3] for (b,i,a),r in zip(cert,rows))
+                      selected=re.findall(r'native block Jacobi selected dof=(\d+) blocks=(\d+) factor_nnz=(\d+)',s)
+                      assert len(selected)==6 and all(tuple(map(int,x))==(bs,144,n*(bs+1)//2) for x in selected)
+                  if mode=='fsai':
+                      assert s.count(f'native FSAI selected cap={bs} ')==6
+                  if mode in ('lu-old','lu-single'):
+                      cert=re.findall(r'native block LU certified dof=(\d+) iterations=(\d+) applications=(\d+)',s)
+                      assert len(cert)==6 and all(int(b)==bs and i==a==r[3] for (b,i,a),r in zip(cert,rows)),cert
+                      selected=re.findall(r'native block LU selected dof=(\d+) blocks=(\d+) inverse_nnz=(\d+) pivot_swaps=(\d+)',s)
+                      assert len(selected)==6 and all(tuple(map(int,x[:3]))==(bs,144,n*bs) for x in selected),selected
+                  counters=re.findall(r'native FSAI applications=(\d+) spmv_launches=(\d+)',s)
+                  if mode in ('fsai','block','lu-old','lu-single'):
+                      multiplier=1 if mode=='lu-single' else 2
+                      assert len(counters)==6 and all(int(a)==int(r[3]) and int(k)==multiplier*int(a) for (a,k),r in zip(counters,rows)),counters
+                  else:
+                      assert not counters,counters
+                  wall=[float(r[6]) for r in rows]
+                  results[mode]=([int(r[3]) for r in rows],wall,sum(int(k) for a,k in counters))
+                  print(f'BLOCK_COST_SUMMARY dof={bs} rows={n} mode={mode} total_s={sum(wall):.9g} first_s={wall[0]:.9g} mutation_s={wall[3]:.9g} repeat_mean_s={sum(wall[i] for i in (1,2,4,5))/4:.9g} iterations={sum(int(r[3]) for r in rows)} max_residual={max(float(r[4]) for r in rows):.9g}')
+              old,new=results['lu-old'],results['lu-single']
+              assert old[0]==new[0] and old[2]==2*new[2],(bs,old,new)
+              repeats=(1,2,4,5)
+              print(f'BLOCK_LU_PAIRED dof={bs} old_spmv={old[2]} single_spmv={new[2]} total_speedup={sum(old[1])/sum(new[1]):.9g} repeat_speedup={sum(old[1][k] for k in repeats)/sum(new[1][k] for k in repeats):.9g}')
+          print('PASS: 72 complete connected observations; matched LU iterations and half as many factor SpMVs')
+          PY
+      - name: Archive paired logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: block-lu-paired-cost-logs
+          path: block-cost-*.log
+          if-no-files-found: warn
