@@ -314,3 +314,24 @@ The user reran `test_opencl_fp32.exe --require-device` with LIS_OPENCL_CONTEXT_C
 ## FEA/AMG CI diagnosis and regression repair (after physical qualification)
 
 Investigated FEA quickstart run 48374009202, serial job 148553687251: both mass-dominated AMG profiles fail at setup with LIS_ERR_NOT_IMPLEMENTED (API return 5), `MFAMG HIERARCHY STALLED: levels=2 terminal_n=2304 dense_limit=8 sparse_terminal=disabled`. The existing deliberate dense terminal guard prevents an oversized dense coarse factor. This is not a Krylov convergence failure and is unrelated to OpenCL. The previously added test incorrectly assumed every SPD operator coarsens. Updated `examples/fea_quickstart/test_profiles.py` to explicitly assert the disabled-policy rejection (exit 1 and diagnostic) and exercise the existing serial sparse-terminal opt-in with eight passes for both spd-amg and sequence-amg. Positive cases still require certified status, rank 1, relative residual <=1e-8 and forward error <1e-6 for every step. README explains policy and limitations. No solver code or default changed. New CI verification pending; do not mark fixed until both positive and negative contracts pass. If sparse-terminal sequence fails, investigate the actual new log rather than dropping the checks. Physical GPU qualification remains closed.
+
+## Upstream PR readiness checkpoint — 2026-12-09
+
+Priority explicitly set by project owner: bring our eight open upstream PRs 306–313 to Ready for review before new optimization work. PR314 (caioc2) is independent, experimental, paused; never merge it into the qualified branch or into these PRs. Experimental fork branch `experimental/pr314-ilutras-integration` at ed3b47b9e0599806068cea0b0aa18e2f93b741a3 is not production-qualified.
+
+FEA/AMG regression repair at integration 7f3afc0a8effbc910801697b1a9a9d11e4044874 passed all five triggered workflows, including FEA quickstart 48379500583. Physical qualification remains closed.
+
+Actual upstream repository: anishida/lis; all eight PRs authored by 3rav, head repository 3rav/lis, base develop at 71ed9ca337f4e50dd14cf43ab2862d53fa293df1. All open and mergeable at inspection. No submitted reviews or inline review threads returned by GitHub at inspection; earlier Claude review notes are separate. Targeted integration backports applied to original head branches (not a merge of the integration branch). Latest intended HEADs:
+
+| PR | HEAD | Backport | Status at checkpoint |
+|---|---|---|---|
+| [306](https://github.com/anishida/lis/pull/306) | 90fe56975662771d600643749fafbdbe93754270 | Shared options, 2D contrast, mass AMG rejection and explicit sparse terminal | Ready already; both fork workflows PASS |
+| [307](https://github.com/anishida/lis/pull/307) | b8f47d7a43f1ff9fb179e3dd58a8e81b898f11f6 | Existing SELL fixes unchanged | Draft; 3 fork workflows PASS |
+| [308](https://github.com/anishida/lis/pull/308) | 4648b8cb9355d076ac62ba899c80d0355033c102 | Inf/payload limit rejection and retry | Draft; native workflow PASS |
+| [309](https://github.com/anishida/lis/pull/309) | 2cfbb7801dd83cea0dc40c14e940bfc25b14b939 | Partial TNS cleanup and injection retry | Draft; native PASS, other workflows pending |
+| [310](https://github.com/anishida/lis/pull/310) | 5a83f1947a3d113f15bd4035dc362fde3a3a9141 | ISAI cleanup and direct allocation retry regression | Draft; new CI pending |
+| [311](https://github.com/anishida/lis/pull/311) | a8ce28444f53a3f47ae99dc8de037fbb6d9144ba | Private CSR sorting, duplicate rejection, bounded work, partial allocation retry | Draft; new CI pending |
+| [312](https://github.com/anishida/lis/pull/312) | dfa57d3bc7feaceea0217919ad6f758b60a4e964 | Resize/rollback test, early detached candidate admission | Draft; new CI pending |
+| [313](https://github.com/anishida/lis/pull/313) | 20eb01755f00630148e8b3f2ab86bdc0957afd7e | Auto metadata saturation/failure, empty slice retry | Draft; new CI pending |
+
+Attempted upstream Ready transitions for 307 and 308 through the connected GitHub action; both returned UNKNOWN / Action failed, and subsequent upstream metadata still reported draft=true. Exact permission cause unconfirmed. Owner can use Ready for review on the actual upstream PR pages. Do not claim a status transition unless verified. 306 already ready. First 307 and 308, then 309/310/311/313/312 after exact latest-head CI checks; review residual limitations honestly. Do not require more local GPU tests for current scope. FP64 two-device physical qualification remains unavailable; no performance claim for it. No master/develop changes, no merge, no external review submission.
