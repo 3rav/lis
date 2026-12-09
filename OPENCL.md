@@ -179,10 +179,9 @@ The extra host memory is nnz*sizeof(int) plus slots*sizeof(double),
 in addition to the pre-existing CSR snapshots and device mirrors.
 A failed refresh discards the mirror and falls back to scalar CSR;
 verbose output counts successful builds and numeric refreshes separately.
-The cache is solve-scoped, not persistent across independent LIS solves
-or Newton/time steps. A separate owned session lifecycle is required
-before claiming cross-solve refresh. The special halo/MFAMG/triangular
-kernels are not converted.
+By default the cache is solve-scoped. The explicit session API below
+allows the same owned cache to survive successive top-level solves.
+The special halo/MFAMG/triangular kernels are not converted.
 
 Run the strict primitive test with an actual device (or the explicitly
 test-only PoCL configuration above). It compares against CSR, checks
@@ -206,6 +205,82 @@ hardware tuning also measure steady-state SpMV. Test C=16/32/64 and
 sigma=C/128/256/512/1024 on representative scalar and vector FEA
 matrices, contact and KKT; do not assume faster execution from padding
 alone. SELL remains experimental pending actual device qualification.
+
+### Explicit persistent OpenCL session (serial only)
+
+For repeated related solves, opt in explicitly after lis_initialize and
+before the first solve:
+
+```c
+int session = lis_opencl_session_begin() == LIS_SUCCESS;
+/* Application assembles/updates A and b for each step. */
+for (int step = 0; step < steps; ++step) {
+    /* Example: update existing CSR values and mark values changed;
+       if the pattern changes, use the appropriate structure-update API. */
+    if (lis_solve(A, b, x, solver) != LIS_SUCCESS) break;
+}
+if (session) {
+    uint64_t solves, uploads, builds, refreshes, launches, fallback;
+    lis_opencl_session_get_stats(&solves, &uploads, &builds, &refreshes,
+                                 &launches, &fallback);
+    lis_opencl_session_end();
+}
+```
+
+Set LIS_OPENCL=1 and LIS_OPENCL_SPMV=sell before beginning the session.
+The API is also available for scalar/group CSR. One session per calling
+thread; begin/end and stats must be outside solves on that same thread.
+No public matrix/solver struct layout is changed. Unsupported builds
+(CPU-only, MPI, incompatible precision/index width) return
+LIS_ERR_NOT_IMPLEMENTED. A second begin, unmatched end, or active-solve
+stats/end returns LIS_ERR_ILL_ARG. Multi-device mode is not supported by
+the persistent session. If no compatible device is available, native
+solving and fallback remain available; a successful begin is not proof
+of GPU execution.
+
+Keep the OpenCL device, kernel, format and other environment settings
+unchanged throughout a session; end and begin a new session to change
+them. The application must not change process-wide environment settings
+concurrently with solving. Explicitly end worker-thread sessions before
+thread exit and lis_finalize. lis_finalize also releases an idle session
+on the finalizing thread.
+
+A session retains the owned device context, program, queue, CSR snapshots
+and buffers, SELL mirror/map and reusable reduction storage. Every solve
+still compares matrix bytes, recomputes its diagonal/preconditioner and
+certifies its own candidate. ILU/MFAMG GPU factors, borrowed coarse
+contexts and their command buffers are released at every solve boundary.
+Krylov basis vectors are still allocated per trial. Nested solves get
+independent temporary scopes; allocation failure never borrows a parent.
+Rejected trials discard device state; the next solve may initialize
+again. No matrix or solver pointer is retained by the persistent cache.
+
+Stats count completed attached top-level scopes and their retained-state
+upload/build/refresh/launch/fallback counters, saturating at UINT64_MAX;
+all output pointers are optional. Counters do not include unrelated
+standalone SpMV, nested solves or discarded failed device trials. A
+completed scope need not have certified a GPU result. Use native solver
+status, the independent residual and resident certification logs as
+well as the counters for qualification.
+
+Run the dedicated five-step session regression:
+
+```sh
+export LIS_OPENCL=1 LIS_OPENCL_CG=1 LIS_OPENCL_SPMV=sell
+export LIS_OPENCL_SELL_C=32 LIS_OPENCL_SELL_SIGMA=256
+export LIS_OPENCL_VERBOSE=1 OMP_NUM_THREADS=1
+./test/test_opencl_cg --session
+./test/test_opencl_cg --require-session
+```
+
+The first invocation permits CPU fallback; the second requires five
+resident certified solves, two SELL builds, two numeric-only refreshes,
+seven CSR uploads and no SELL fallback. It also checks independent
+residuals and the manufactured exact solution, nested isolation, and
+invalid lifecycle calls. For actual GPU qualification use a GPU-enabled
+build without the PoCL test-device flag. Full multi-rank, multi-device,
+GPU preconditioner persistence and physical-device performance remain
+separate work.
 
 ## Solver and preconditioner coverage
 
