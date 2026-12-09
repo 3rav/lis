@@ -167,15 +167,28 @@ The packer rejects more than 50% padding relative to nnz or a 32-bit
 offset overflow before payload allocation. This cap excludes metadata
 and the additional retained CSR buffers: measure peak memory. Allocation,
 kernel creation or enqueue failure falls back to existing scalar CSR.
-No default or auto-policy change is made. A changed CSR index, pointer
-or value snapshot invalidates the entire mirror; repeated SpMVs with
-identical CSR reuse it. Numeric-only refresh without re-sorting is future
-work. The special halo/MFAMG/triangular kernels are not converted.
+No default or auto-policy change is made. A changed CSR index or row
+pointer invalidates the entire mirror. For a values-only change the
+existing exact byte comparisons retain the structure, and a cached
+CSR-entry-to-SELL-slot map scatters new coefficients into the existing
+host SELL values array. Only the SELL values device buffer is written;
+no sort, structural buffer upload, or allocation is required on refresh.
+The original CSR values buffer is also updated by the existing upload path.
+Padding stays untouched. An identical CSR snapshot needs no refresh.
+The extra host memory is nnz*sizeof(int) plus slots*sizeof(double),
+in addition to the pre-existing CSR snapshots and device mirrors.
+A failed refresh discards the mirror and falls back to scalar CSR;
+verbose output counts successful builds and numeric refreshes separately.
+The cache is solve-scoped, not persistent across independent LIS solves
+or Newton/time steps. A separate owned session lifecycle is required
+before claiming cross-solve refresh. The special halo/MFAMG/triangular
+kernels are not converted.
 
 Run the strict primitive test with an actual device (or the explicitly
 test-only PoCL configuration above). It compares against CSR, checks
-empty rows, partial slices, local ghost indices, matrix mutation and
-padding fallback, and requires actual SELL launches on eligible inputs:
+empty rows, partial slices, local ghost indices, repeated value changes
+(including zero coefficients), unchanged buffers/map, structural rebuilds
+and padding fallback, and requires actual SELL launches on eligible inputs:
 
     LIS_OPENCL=1 LIS_OPENCL_VERBOSE=1 ./test/test_opencl_csr
 
