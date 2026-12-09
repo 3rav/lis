@@ -63,7 +63,8 @@ typedef struct {
     size_t sell_builds,sell_refreshes,sell_calls,sell_fallbacks,sell_cache_hits;
     int sell_cache_pending;
     int sell_tune_done,sell_tune_choice,sell_tune_c,sell_tune_sigma;
-    size_t sell_tune_runs,sell_tune_candidates;
+    size_t sell_tune_runs,sell_tune_candidates,sell_tune_hits;
+    int sell_tune_valid,sell_tune_pending,sell_tune_request_c,sell_tune_request_sigma;
     size_t group_width, group_calls, fused_calls, tuning_runs;
     cl_kernel vec_update, vec_reduce, jacobi;
     cl_mem reduction[2];
@@ -150,6 +151,7 @@ typedef struct {
     int *sell_map;
     float *sell_values;
     int sell_c,sell_sigma,sell_slots;
+    int tune_valid,tune_choice,tune_c,tune_sigma,tune_request_c,tune_request_sigma;
 } lis_fp32_idle_entry;
 static lis_fp32_idle_entry lis_fp32_idle;
 static atomic_flag lis_fp32_idle_lock=ATOMIC_FLAG_INIT;
@@ -164,6 +166,20 @@ static inline int lis_fp32_cache_enabled(const lis_opencl_state *s)
     const char *il=getenv("LIS_OPENCL_FP32_SPIRV");
     return s->cache_allowed && s->fp32 && lis_fp32_env_on("LIS_OPENCL_CONTEXT_CACHE") &&
         !getenv("LIS_OPENCL_DEVICES") && !il;
+}
+/* Auto-layout request is (0,0), distinct from an explicit pair. */
+static inline int lis_fp32_sell_layout(int *c,int *sigma);
+static inline int lis_fp32_tune_request(int *c,int *sigma)
+{
+    *c=*sigma=0;
+    if(!getenv("LIS_OPENCL_SELL_C") && !getenv("LIS_OPENCL_SELL_SIGMA"))return 1;
+    return lis_fp32_sell_layout(c,sigma);
+}
+static inline int lis_fp32_tune_cache_requested(void)
+{
+    const char *on=getenv("LIS_OPENCL_SELL_TUNE_CACHE"),*policy=getenv("LIS_OPENCL_FP32_SPMV");
+    return on && !strcmp(on,"1") && policy && !strcmp(policy,"sell-tune") &&
+        !getenv("LIS_OPENCL_DEVICES") && lis_fp32_env_on("LIS_OPENCL_FP32_CSR_CACHE");
 }
 static inline int lis_fp32_sell_cache_requested(void)
 {
@@ -216,6 +232,14 @@ static inline int lis_fp32_cache_take(lis_opencl_state *s)
         }else{
             if(e.buffers[i])s->cl.clReleaseMemObject(e.buffers[i]);
             free(e.shadow[i]);
+        }
+    }
+    if(lis_fp32_tune_cache_requested() && e.tune_valid && s->valid[0] && s->valid[1] && s->valid[2]){
+        int c,sigma;
+        if(lis_fp32_tune_request(&c,&sigma) && c==e.tune_request_c && sigma==e.tune_request_sigma){
+            s->sell_tune_done=s->sell_tune_valid=s->sell_tune_pending=1;
+            s->sell_tune_choice=e.tune_choice;s->sell_tune_c=e.tune_c;s->sell_tune_sigma=e.tune_sigma;
+            s->sell_tune_request_c=c;s->sell_tune_request_sigma=sigma;
         }
     }
     if(lis_fp32_sell_cache_requested() && s->valid[0] && s->valid[1] && s->valid[2] &&
@@ -276,6 +300,16 @@ static inline void lis_fp32_cache_put(lis_opencl_state *s,int finished)
     if(csr)for(i=0;i<3;++i){
         e.buffers[i]=s->buffers[i];e.sizes[i]=s->sizes[i];e.shadow[i]=s->shadow[i];
         s->buffers[i]=NULL;s->shadow[i]=NULL;
+    }
+    if(csr && lis_fp32_tune_cache_requested() && s->sell_tune_valid &&
+       s->sell_tune_done && !s->sell_tune_pending && !s->disabled &&
+       (s->sell_tune_choice==0 || s->sell_tune_choice==1 || s->sell_tune_choice==2)){
+        int c,sigma;
+        if(lis_fp32_tune_request(&c,&sigma) && c==s->sell_tune_request_c && sigma==s->sell_tune_request_sigma){
+            e.tune_valid=1;e.tune_choice=s->sell_tune_choice;
+            e.tune_c=s->sell_tune_c;e.tune_sigma=s->sell_tune_sigma;
+            e.tune_request_c=c;e.tune_request_sigma=sigma;
+        }
     }
     if(work){e.work=s->work;memset(&s->work,0,sizeof(s->work));}
     if(sell){
@@ -495,7 +529,7 @@ static int lis_opencl_reserve(lis_opencl_state *s, int slot, size_t bytes)
         free(s->shadow[slot]);
         s->shadow[slot] = host;
         s->valid[slot] = 0;
-        s->spmv_choice=0;s->sell_tune_done=0;
+        s->spmv_choice=0;s->sell_tune_done=s->sell_tune_valid=s->sell_tune_pending=0;
     } else if (slot == 4) {
         free(s->result);
         s->result = host;
@@ -517,7 +551,7 @@ static int lis_opencl_upload_matrix(lis_opencl_state *s, int slot,
     memcpy(s->shadow[slot], host, bytes);
     s->valid[slot] = 1;
     ++s->matrix_uploads;
-    s->spmv_choice=0;s->sell_tune_done=0;
+    s->spmv_choice=0;s->sell_tune_done=s->sell_tune_valid=s->sell_tune_pending=0;
     return 1;
 }
 
@@ -739,11 +773,15 @@ static inline int lis_fp32_sell_tune(lis_opencl_state *s,int n,cl_mem x,cl_mem y
     static const int cs[]={16,32,64,32},sigmas[]={64,256,256,1024};
     int i,r,c,sigma,explicit_layout=getenv("LIS_OPENCL_SELL_C") || getenv("LIS_OPENCL_SELL_SIGMA");
     float *ref=NULL,*got=NULL;double baseline=0.,best=0.,score;
-    s->sell_tune_done=1;s->sell_tune_choice=0;
+    s->sell_tune_done=1;s->sell_tune_choice=0;s->sell_tune_valid=s->sell_tune_pending=0;
+    s->sell_tune_request_c=s->sell_tune_request_sigma=0;
     /* Bound extra host storage to 16 MiB and limit probes to five
      * candidates plus scalar. Invalid explicit settings keep CSR. */
     if((uint64_t)n*2*sizeof(float)>UINT64_C(16)*1024*1024)return 1;
-    if(explicit_layout && !lis_fp32_sell_layout(&c,&sigma))return 1;
+    if(explicit_layout){
+        if(!lis_fp32_sell_layout(&c,&sigma))return 1;
+        s->sell_tune_request_c=c;s->sell_tune_request_sigma=sigma;
+    }
     ref=malloc((size_t)n*sizeof(float));got=malloc((size_t)n*sizeof(float));
     if(!ref || !got)goto done;
     ++s->sell_tune_runs;
@@ -768,6 +806,7 @@ static inline int lis_fp32_sell_tune(lis_opencl_state *s,int n,cl_mem x,cl_mem y
         }
     }
 done:
+    s->sell_tune_valid=baseline>0. && best>0. && isfinite(best);
     if(s->sell_tune_choice!=2 || s->sell_c!=s->sell_tune_c ||
        s->sell_sigma!=s->sell_tune_sigma)lis_fp32_sell_reset(s);
     if(lis_opencl_verbose() && baseline>0.)
@@ -788,15 +827,31 @@ static inline int lis_opencl_spmv_device(lis_opencl_state *s,int n,cl_mem x,cl_m
     for(i=0;i<3;++i)if(!s->buffers[i] || !s->valid[i])return 0;
 #if !defined(USE_MPI)
     if(s->fp32 && policy && !strcmp(policy,"sell-tune") && !getenv("LIS_OPENCL_DEVICES")){
-        int r;
+        int r,pending;
         if(!s->sell_tune_done && !lis_fp32_sell_tune(s,n,x,y))return 0;
+        pending=s->sell_tune_pending;s->sell_tune_pending=0;
         if(s->sell_tune_choice==2){
             r=lis_fp32_sell_spmv_layout(s,n,x,y,s->sell_tune_c,s->sell_tune_sigma);
-            if(r)return r>0;
-            ++s->sell_fallbacks;s->sell_tune_choice=0;
+            if(r<0){s->sell_tune_valid=0;return 0;}
+            if(!r){
+                ++s->sell_fallbacks;s->sell_tune_choice=0;s->sell_tune_valid=0;pending=0;
+                r=lis_fp32_scalar_spmv(s,n,x,y);
+            }
+        }else if(s->sell_tune_choice==1){
+            if(!lis_fp32_group_ready(s)){
+                s->sell_tune_valid=0;s->sell_tune_choice=0;pending=0;
+                r=lis_fp32_scalar_spmv(s,n,x,y);
+            }else r=lis_fp32_group_spmv(s,n,x,y);
         }
-        if(s->sell_tune_choice==1)return lis_fp32_group_spmv(s,n,x,y);
-        return lis_fp32_scalar_spmv(s,n,x,y);
+        else r=lis_fp32_scalar_spmv(s,n,x,y);
+        if(!r)s->sell_tune_valid=0;
+        if(r && pending){
+            ++s->sell_tune_hits;
+            if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: FP32 SELL tune cache hit choice=%d C=%d sigma=%d\n",
+                s->sell_tune_choice,s->sell_tune_choice==2?s->sell_tune_c:0,
+                s->sell_tune_choice==2?s->sell_tune_sigma:0);
+        }
+        return r;
     }
 #endif
     if(s->fp32 && policy && !strcmp(policy,"sell")){

@@ -1945,6 +1945,25 @@ extern LIS_INT lis_vector_export_real64_tolerant(
             LIS_INT maxiter,LIS_REAL tol,LIS_REAL physical_tol,
             LIS_LOBPCG_PRECON precon,void *user_data,LIS_SCALAR eigenvalues[],
             LIS_REAL residuals[],LIS_REAL physical_residuals[],LIS_INT *iterations);
+/* Bounded real FP64 serial block inverse iteration for K x=lambda B x.
+ * K must be SPD and B symmetric (mass or signed geometric stiffness).
+ * Assembled canonical unsplit/unscaled CSR; 2<=width<=8, width<n,
+ * 1<=wanted<=width. Caller supplies a full-rank initial subspace.
+ * Iterates K^-1 B+shift I; for positive leading reciprocal modes,
+ * caller must choose a nonnegative shift making this operator PSD.
+ * Returns positive reciprocal Ritz eigenvalues in ascending order,
+ * K-orthonormal vectors, action-relative original-pencil residuals,
+ * and outer_steps. No global spectral-ordering or SPD certificate.
+ * Output vectors/arrays are caller-owned, disjoint from inputs and one
+ * another; no outputs change unless every requested pair certifies.
+ * Unsupported builds return LIS_ERR_NOT_IMPLEMENTED.
+ * Does not change lis_esolve/lis_gesolve selection or options. */
+#define LIS_BLOCK_INVERSE_MAX_WIDTH 8
+extern LIS_INT lis_eigen_block_inverse_pencil(LIS_MATRIX K,LIS_MATRIX B,
+    LIS_INT width,LIS_INT wanted,LIS_VECTOR initial[],LIS_VECTOR ritz[],
+    LIS_REAL lambda[],LIS_REAL residual[],LIS_REAL shift,LIS_REAL tol,
+    LIS_INT outer_max,LIS_INT inner_budget,LIS_INT inner_restart,
+    LIS_REAL inner_tol,LIS_INT *outer_steps);
 /* Generic, conservative matrix-pair generalized eigensolver session.
  * The session owns both CSR caches and the eigensolver.  A previous
  * eigensolver is fully retired before either cache changes. Only the

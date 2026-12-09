@@ -630,13 +630,14 @@ static int sell_test_env(const char *name,const char *value)
 
 int main(int argc,char **argv)
 {
-    int method,pc,rc=0,strict=0,structure=0,sell=0,sell_cache=0,sell_layout=0,recycle=0,factors=0,cache=0,amg=0,precision=0;
+    int method,pc,rc=0,strict=0,structure=0,sell=0,sell_cache=0,sell_layout=0,sell_tune_layout=0,recycle=0,factors=0,cache=0,amg=0,precision=0;
     unsigned int certified=0;
-    while(argc>1 && (!strcmp(argv[1],"--require-resident") || !strcmp(argv[1],"--structure-cache") || !strcmp(argv[1],"--sell") || !strcmp(argv[1],"--sell-cache") || !strcmp(argv[1],"--sell-layout-cache") || !strcmp(argv[1],"--recycle") || !strcmp(argv[1],"--recycle-factors") || !strcmp(argv[1],"--recycle-cache") || !strcmp(argv[1],"--recycle-mfamg") || !strcmp(argv[1],"--recycle-fp32") || !strcmp(argv[1],"--recycle-mixed"))) {
+    while(argc>1 && (!strcmp(argv[1],"--require-resident") || !strcmp(argv[1],"--structure-cache") || !strcmp(argv[1],"--sell") || !strcmp(argv[1],"--sell-cache") || !strcmp(argv[1],"--sell-layout-cache") || !strcmp(argv[1],"--sell-tune-layout-cache") || !strcmp(argv[1],"--recycle") || !strcmp(argv[1],"--recycle-factors") || !strcmp(argv[1],"--recycle-cache") || !strcmp(argv[1],"--recycle-mfamg") || !strcmp(argv[1],"--recycle-fp32") || !strcmp(argv[1],"--recycle-mixed"))) {
         if(!strcmp(argv[1],"--structure-cache")) structure=1;
         else if(!strcmp(argv[1],"--sell")) sell=1;
         else if(!strcmp(argv[1],"--sell-cache")) sell_cache=1;
         else if(!strcmp(argv[1],"--sell-layout-cache")) sell_layout=1;
+        else if(!strcmp(argv[1],"--sell-tune-layout-cache")) sell_layout=sell_tune_layout=1;
         else if(!strcmp(argv[1],"--recycle")) recycle=1;
         else if(!strcmp(argv[1],"--recycle-factors")) factors=1;
         else if(!strcmp(argv[1],"--recycle-cache")) cache=1;
@@ -696,7 +697,7 @@ int main(int argc,char **argv)
         for(method=0;method<steps;++method) {
             if(sell_test_env("LIS_OPENCL_SELL_C",cs[method]) ||
                sell_test_env("LIS_OPENCL_SELL_SIGMA",sigmas[method]) ||
-               sell_test_env("LIS_OPENCL_SELL_CACHE",method==8?"0":"1")) {
+               sell_test_env(sell_tune_layout?"LIS_OPENCL_SELL_TUNE_CACHE":"LIS_OPENCL_SELL_CACHE",method==8?"0":"1")) {
                 rc=1;break;
             }
 #ifdef LIS_TEST_RESIDENT_AVAILABLE

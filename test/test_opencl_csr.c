@@ -2496,8 +2496,23 @@ static int test_context_cache(void)
     if(lis_opencl_tune_snapshot_match(&c,1,2)) goto done;
     c.sizes[2]=4;c.subgroup_policy=1;
     if(lis_opencl_tune_snapshot_match(&c,1,2)) goto done;
+    /* Exact SELL choice key is disjoint from legacy tuning modes;
+     * wrong device/runtime or unaccepted attempt cannot publish it. */
+    c.subgroup_policy=0;c.spmv_policy=5;c.sell_tune_done=c.sell_tune_valid=1;
+    c.sell_tune_mode=4;c.sell_tune_c=16;c.sell_tune_sigma=64;
+    c.sell_tune_explicit=1;c.sell_tune_requested_c=16;c.sell_tune_requested_sigma=64;
+    c.sell_tune_uploads=c.matrix_uploads;c.profile.accepted=0;
+    lis_opencl_cache_put_impl(&c,1,3);
+    if(!c.context || lis_opencl_idle.context)goto done;
     c.profile.accepted=1;
-    lis_opencl_cache_put_impl(&c,1,0);
+    lis_opencl_cache_put_impl(&c,1,3);
+    if(c.context || !lis_opencl_idle.tune.valid || lis_opencl_idle.tune.key_mode!=3 ||
+       lis_opencl_idle.tune.mode!=4 || lis_opencl_idle.tune.sell_c!=16 ||
+       lis_opencl_idle.tune.sell_sigma!=64 || !lis_opencl_idle.tune.shadow[2])goto done;
+    b.device=(cl_device_id)(uintptr_t)5;b.api_version=c.api_version;b.c_version=c.c_version;
+    if(lis_opencl_cache_take_impl(&b,1) || !lis_opencl_idle.context)goto done;
+    b.device=c.device;b.api_version=c.api_version+1;
+    if(lis_opencl_cache_take_impl(&b,1) || !lis_opencl_idle.context)goto done;
     lis_opencl_cache_clear();
     if(mock_cache_context_releases!=1 || mock_cache_program_releases!=2) goto done;
     ok=1;

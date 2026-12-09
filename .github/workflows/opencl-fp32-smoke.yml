@@ -44,6 +44,9 @@ jobs:
           cat /tmp/fp32-sell-tune.log
           grep -q '^PASS: measured FP32 CSR/SELL tuning' /tmp/fp32-sell-tune.log
           grep -Eq 'FP32 SELL tune .*choice=[012] .*candidates=[1-9][0-9]*$' /tmp/fp32-sell-tune.log
+          LIS_OPENCL_DEVICE=0 LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_FP32_CSR_CACHE=1 LIS_OPENCL_SELL_TUNE_CACHE=1 LIS_OPENCL_FP32_SPMV=sell-tune /tmp/fp32 --require-device >/tmp/fp32-tune-cache.log 2>&1 || { cat /tmp/fp32-tune-cache.log; exit 1; }
+          cat /tmp/fp32-tune-cache.log
+          grep -q '^PASS: persistent FP32 SELL tuning exact CSR' /tmp/fp32-tune-cache.log
           LIS_OPENCL_DEVICE=0 LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_FP32_CSR_CACHE=1 LIS_OPENCL_SELL_CACHE=1 LIS_OPENCL_FP32_SPMV=sell /tmp/fp32 --require-device >/tmp/fp32-sell-cache.log 2>&1 || { cat /tmp/fp32-sell-cache.log; exit 1; }
           cat /tmp/fp32-sell-cache.log
           grep -q '^PASS: persistent FP32 SELL exact CSR key' /tmp/fp32-sell-cache.log
@@ -105,6 +108,11 @@ jobs:
             cat /tmp/tune-$precision.log
             test "$(grep -c 'original residual=.* PASS' /tmp/tune-$precision.log)" = 8
             test "$(grep -c 'FP32 SELL tune baseline_s=' /tmp/tune-$precision.log)" = 8
+            LIS_OPENCL_PRECISION=$precision LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_FP32_CSR_CACHE=1 LIS_OPENCL_SELL_TUNE_CACHE=1 LIS_OPENCL_FP32_SPMV=sell-tune /tmp/krylov --sell-require-resident >/tmp/tune-cache-$precision.log 2>&1 || { cat /tmp/tune-cache-$precision.log; exit 1; }
+            cat /tmp/tune-cache-$precision.log
+            test "$(grep -c 'original residual=.* PASS' /tmp/tune-cache-$precision.log)" = 8
+            test "$(grep -c 'FP32 SELL tune baseline_s=' /tmp/tune-cache-$precision.log)" = 2
+            test "$(grep -c 'FP32 SELL tune cache hit choice=' /tmp/tune-cache-$precision.log)" = 6
           done
           for precision in fp32 mixed; do
             LIS_OPENCL_PRECISION=$precision LIS_OPENCL_FP32_SPMV=sell /tmp/krylov --sell-require-resident > /tmp/sell-$precision.log 2>&1 || { cat /tmp/sell-$precision.log; exit 1; }

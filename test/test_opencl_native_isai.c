@@ -476,6 +476,98 @@ done:
     for(j=0;j<WANTED;++j)if(R[j])lis_vector_destroy(R[j]);
     if(K)lis_matrix_destroy(K);if(B)lis_matrix_destroy(B);return rc;
 }
+/* Connected stiffness, analytic eigenpairs from Dirichlet sine modes.
+ * B=I (frequency) or B=2.2I-.75K (indefinite signed buckling).
+ * No full-space projection and no private eigensolver API required. */
+static int iterative_pencil_connected(void)
+{
+    enum {N=16,WIDTH=4,WANTED=2};
+    LIS_MATRIX K=NULL,B=NULL;
+    LIS_VECTOR V[WIDTH]={0},R[WANTED]={0};
+    double lambda[WANTED],rel[WANTED],expected,pi=acos(-1.),maxres,kn,bn,rn,kv,bv,dot;
+    LIS_INT i,j,k,mode,steps=-1,rc=1,err;
+    for(mode=0;mode<2;++mode){
+        if(lis_matrix_create(LIS_COMM_WORLD,&K) || lis_matrix_create(LIS_COMM_WORLD,&B) ||
+           lis_matrix_set_size(K,0,N) || lis_matrix_set_size(B,0,N))goto done;
+        for(i=0;i<N;++i){
+            for(k=i>0?i-1:i;k<=i+1 && k<N;++k){
+                double a=k==i?4.:-1.;
+                if(lis_matrix_set_value(LIS_INS_VALUE,i,k,a,K))goto done;
+                if((mode || i==k) && lis_matrix_set_value(LIS_INS_VALUE,i,k,
+                   mode?((i==k?2.2:0.)-.75*a):1.,B))goto done;
+            }
+        }
+        if(lis_matrix_set_type(K,LIS_MATRIX_CSR) || lis_matrix_set_type(B,LIS_MATRIX_CSR) ||
+           lis_matrix_assemble(K) || lis_matrix_assemble(B))goto done;
+        for(j=0;j<WIDTH;++j){
+            if(lis_vector_duplicate(K,&V[j]))goto done;
+            for(i=0;i<N;++i){
+                double theta=pi*(i+1)/(N+1);
+                V[j]->value[i]=sin((j+1)*theta)+.3*sin((j+6)*theta)+.15*sin(12*theta);
+            }
+        }
+        for(j=0;j<WANTED;++j){
+            if(lis_vector_duplicate(K,&R[j]) || lis_vector_set_all(17.,R[j]))goto done;
+            lambda[j]=rel[j]=-7.;
+        }
+        steps=-1;
+        if(lis_eigen_block_inverse_pencil(K,B,WIDTH,WANTED,V,R,lambda,lambda,mode?.5:0.,
+            1e-8,128,256,32,1e-12,&steps)!=LIS_ERR_ILL_ARG)goto done;
+        if(lis_eigen_block_inverse_pencil(K,B,WIDTH,WANTED,V,R,R[0]->value,rel,mode?.5:0.,
+            1e-8,128,256,32,1e-12,&steps)!=LIS_ERR_ILL_ARG)goto done;
+        if(lis_eigen_block_inverse_pencil(K,B,WIDTH,WANTED,V,R,K->value,rel,mode?.5:0.,
+            1e-8,128,256,32,1e-12,&steps)!=LIS_ERR_ILL_ARG)goto done;
+        {double save=V[0]->value[0];V[0]->value[0]=NAN;
+         err=lis_eigen_block_inverse_pencil(K,B,WIDTH,WANTED,V,R,lambda,rel,mode?.5:0.,
+            1e-8,128,256,32,1e-12,&steps);V[0]->value[0]=save;
+         if(err!=LIS_ERR_ILL_ARG)goto done;}
+        if(steps!=-1)goto done;
+        for(j=0;j<WANTED;++j){
+            if(lambda[j]!=-7. || rel[j]!=-7.)goto done;
+            for(i=0;i<N;++i)if(R[j]->value[i]!=17.)goto done;
+        }
+        err=lis_eigen_block_inverse_pencil(K,B,WIDTH,WANTED,V,R,lambda,rel,mode?.5:0.,
+            1e-8,128,256,32,1e-12,&steps);
+        if(err || steps<=1){fprintf(stderr,"CONNECTED_PENCIL mode=%d status=%d steps=%d\n",(int)mode,(int)err,(int)steps);goto done;}
+        maxres=0.;
+        for(j=0;j<WANTED;++j){
+            expected=4.-2.*cos(pi*(j+1)/(N+1));
+            if(mode)expected/=2.2-.75*expected;
+            if(fabs(lambda[j]-expected)>1e-6 || rel[j]>1e-8)goto done;
+            rn=kn=bn=0.;
+            for(i=0;i<N;++i){
+                kv=bv=0.;
+                for(k=K->ptr[i];k<K->ptr[i+1];++k)kv+=K->value[k]*R[j]->value[K->index[k]];
+                for(k=B->ptr[i];k<B->ptr[i+1];++k)bv+=B->value[k]*R[j]->value[B->index[k]];
+                rn=hypot(rn,kv-lambda[j]*bv);kn=hypot(kn,kv);bn=hypot(bn,bv);
+            }
+            rn/=kn+fabs(lambda[j])*bn;
+            if(!isfinite(rn) || rn>1e-8)goto done;
+            maxres=fmax(maxres,rn);
+            for(k=0;k<=j;++k){
+                dot=0.;
+                for(i=0;i<N;++i){
+                    kv=4.*R[j]->value[i];
+                    if(i>0)kv-=R[j]->value[i-1];
+                    if(i+1<N)kv-=R[j]->value[i+1];
+                    dot+=R[k]->value[i]*kv;
+                }
+                if(fabs(dot-(k==j?1.:0.))>1e-8)goto done;
+            }
+        }
+        printf("CONNECTED_PENCIL kind=%s rows=%d width=%d wanted=%d steps=%d residual=%.17g PASS\n",
+            mode?"buckling":"frequency",N,WIDTH,WANTED,(int)steps,maxres);
+        for(j=0;j<WIDTH;++j){lis_vector_destroy(V[j]);V[j]=NULL;}
+        for(j=0;j<WANTED;++j){lis_vector_destroy(R[j]);R[j]=NULL;}
+        lis_matrix_destroy(K);K=NULL;lis_matrix_destroy(B);B=NULL;
+    }
+    puts("CONNECTED_PENCIL public API alias and nonfinite guards PASS");rc=0;
+done:
+    for(j=0;j<WIDTH;++j)if(V[j])lis_vector_destroy(V[j]);
+    for(j=0;j<WANTED;++j)if(R[j])lis_vector_destroy(R[j]);
+    if(K)lis_matrix_destroy(K);if(B)lis_matrix_destroy(B);
+    return rc;
+}
 static int parilut_sequence(int require)
 {
     int rc=0,m,r;
@@ -605,7 +697,7 @@ int main(int argc,char **argv)
     else if(tns)rc=tns_sequence(require);
     else if(parilut)rc=parilut_sequence(require);
     else if(pencil)rc=pencil_sequence();
-    else if(pencil_iter)rc=iterative_pencil_sequence();
+    else if(pencil_iter)rc=iterative_pencil_sequence() || iterative_pencil_connected();
     else if(block)rc=block_spmm_sequence();
     else if(automatic)rc=auto_refresh_sequence();
     else if(ras)rc=ras_guard_sequence();

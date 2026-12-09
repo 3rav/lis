@@ -602,6 +602,53 @@ done:
     lis_opencl_fp32_destroy(&f);return !rc;
 }
 
+#ifdef LIS_FP32_CONTEXT_CACHE
+static int test_persistent_sell_tuning(void)
+{
+    enum {N=128,NNZ=2*N};
+    lis_opencl_fp32_state f={0};
+    int p[N+1],j[NNZ],i,k,pass,rc=0,choice=-1;
+    float a[NNZ],x[N],y[N],ref;
+    const int hits[]={0,1,0,1,0,0,0,1,0,1};
+    lis_fp32_cache_clear();
+    for(i=0;i<N;++i){
+        p[i]=2*i;j[2*i]=i;j[2*i+1]=(i+1)%N;
+        a[2*i]=4.f;a[2*i+1]=-1.f;x[i]=(float)(i%11-5);
+    }
+    p[N]=NNZ;
+    for(pass=0;pass<10;++pass){
+        CHECK(!test_sell_env("LIS_OPENCL_SELL_C",pass>=6?"16":"32"));
+        CHECK(!test_sell_env("LIS_OPENCL_SELL_SIGMA","64"));
+        CHECK(!test_sell_env("LIS_OPENCL_SELL_TUNE_CACHE",pass==8?"0":"1"));
+        if(pass==1)x[0]+=2.f;
+        if(pass==2)a[0]+=1.f;
+        if(pass==4)j[1]=2;
+        f.inner.cache_allowed=1;
+        CHECK(lis_opencl_fp32_spmv_cached(&f,N,NNZ,p,j,a,x,y));
+        for(i=0;i<N;++i){
+            ref=0.f;for(k=p[i];k<p[i+1];++k)ref+=a[k]*x[j[k]];
+            CHECK(y[i]==ref);
+        }
+        /* pass 8 disables publication, so pass 9 must measure again. */
+        CHECK(f.inner.sell_tune_hits==(size_t)(pass==9?0:hits[pass]));
+        CHECK(f.inner.sell_tune_runs==(size_t)(pass==9?1:!hits[pass]));
+        CHECK(f.inner.sell_tune_valid && !f.inner.sell_fallbacks);
+        if(hits[pass] && pass!=9)CHECK(f.inner.sell_tune_choice==choice);
+        choice=f.inner.sell_tune_choice;
+        f.inner.cache_accepted=pass!=4;
+        lis_opencl_fp32_destroy(&f);
+        if(pass==4 || pass==8)CHECK(!lis_fp32_idle.tune_valid);
+        else CHECK(lis_fp32_idle.tune_valid);
+    }
+    puts("PASS: persistent FP32 SELL tuning exact CSR, layout, disable and rejection guards");
+done:
+    lis_fp32_cache_clear();lis_opencl_fp32_destroy(&f);
+    test_sell_env("LIS_OPENCL_SELL_C","32");test_sell_env("LIS_OPENCL_SELL_SIGMA","256");
+    test_sell_env("LIS_OPENCL_SELL_TUNE_CACHE","1");
+    return !rc;
+}
+#endif
+
 int main(int argc,char **argv)
 {
     lis_opencl_fp32_state f={0};
@@ -668,6 +715,9 @@ int main(int argc,char **argv)
     }
 #endif
     if(getenv("LIS_OPENCL_FP32_SPMV") && !strcmp(getenv("LIS_OPENCL_FP32_SPMV"),"sell-tune"))CHECK(test_fp32_sell_tune());
+#ifdef LIS_FP32_CONTEXT_CACHE
+    if(lis_fp32_tune_cache_requested() && lis_fp32_env_on("LIS_OPENCL_CONTEXT_CACHE"))CHECK(test_persistent_sell_tuning());
+#endif
     CHECK(test_fp32_idle_cache());
     CHECK(test_fp32_certified());
     CHECK(test_fp32_preconditioners());

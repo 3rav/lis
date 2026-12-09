@@ -183,13 +183,6 @@ extern LIS_INT lis_eigen_block_rectangular_coupling(
         LIS_SCALAR *evec,
         LIS_SCALAR *coupling);
 
-/* Private bounded inverse-subspace research path for frequency/buckling. */
-extern LIS_INT lis_eigen_block_inverse_pencil(LIS_MATRIX K,LIS_MATRIX B,
-    LIS_INT width,LIS_INT wanted,LIS_VECTOR initial[],LIS_VECTOR ritz[],
-    LIS_REAL lambda[],LIS_REAL residual[],LIS_REAL shift,LIS_REAL tol,
-    LIS_INT outer_max,LIS_INT inner_budget,LIS_INT inner_restart,
-    LIS_REAL inner_tol,LIS_INT *outer_steps);
-
 extern LIS_INT lis_eigen_ritz_reconstruct(
         LIS_INT basis_rank,
         LIS_VECTOR basis[],
