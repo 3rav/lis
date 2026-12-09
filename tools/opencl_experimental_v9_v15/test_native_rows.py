@@ -15,16 +15,18 @@ def run(path):
     code=s[start:end if end>=0 else len(s)].rstrip()+'\n'
     wrapper='''int rows(int n,int upper,int cap,double target,const int *counts,int *const *indices,double *const *values,const double *di,int *mp,int *mj,double *mv,uint64_t *visits){return lis_native_isai_rows(n,upper,cap,target,counts,indices,values,di,mp,mj,mv,visits);}
 int option(const char *v,int def,int lo,int hi){return lis_native_isai_option(v,def,lo,hi);}
+int rows_threads(int n,int upper,int cap,double target,const int *counts,int *const *indices,double *const *values,const double *di,int *mp,int *mj,double *mv,uint64_t *visits,int threads,int *actual){return lis_native_isai_rows_threads(n,upper,cap,target,counts,indices,values,di,mp,mj,mv,visits,threads,actual);}
 '''
-    prefix='#include <stdlib.h>\n#include <stdint.h>\n#include <limits.h>\n#include <math.h>\n'
+    prefix='#include <stdlib.h>\n#include <stdint.h>\n#include <limits.h>\n#include <math.h>\n#include <string.h>\n'
     IP=C.POINTER(C.c_int); DP=C.POINTER(C.c_double)
-    def build(d,body,name):
+    def build(d,body,name,parallel=False):
         src=d/(name+'.c'); so=d/(name+'.so');src.write_text(prefix+body+wrapper)
-        subprocess.run(['gcc','-std=c99','-Wall','-Wextra','-Werror','-O2','-fPIC','-shared','-fsanitize=undefined','-fno-sanitize-recover=all','-ffp-contract=off',str(src),'-lm','-o',str(so)],check=True)
+        subprocess.run(['gcc','-std=c99','-Wall','-Wextra','-Werror','-O2','-fPIC','-shared','-fsanitize=undefined','-fno-sanitize-recover=all','-ffp-contract=off',*(['-fopenmp'] if parallel else []),str(src),'-lm','-o',str(so)],check=True)
         lib=C.CDLL(str(so));lib.rows.argtypes=[C.c_int,C.c_int,C.c_int,C.c_double,IP,C.POINTER(IP),C.POINTER(DP),DP,IP,IP,DP,C.POINTER(C.c_uint64)];lib.rows.restype=C.c_int
+        lib.rows_threads.argtypes=lib.rows.argtypes+[C.c_int,IP];lib.rows_threads.restype=C.c_int
         lib.option.argtypes=[C.c_char_p,C.c_int,C.c_int,C.c_int];lib.option.restype=C.c_int
         return lib
-    def call(lib,T,upper,cap,target,rng,mutate=None):
+    def call(lib,T,upper,cap,target,rng,mutate=None,parallel=None):
         n=len(T);di=1/np.diag(T) if upper else np.ones(n);indices=[];values=[];counts=[]
         for i in range(n):
             j=np.flatnonzero(T[i]);j=j[j!=i];rng.shuffle(j);a=T[i,j].copy()
@@ -33,18 +35,32 @@ int option(const char *v,int def,int lo,int hi){return lis_native_isai_option(v,
             indices.append(np.array(j,dtype=np.int32));values.append(np.array(a,dtype=np.float64));counts.append(len(j))
         if mutate:mutate(indices,values,counts,di)
         ci=np.array(counts,dtype=np.int32);ip=(IP*n)(*[j.ctypes.data_as(IP) for j in indices]);dp=(DP*n)(*[a.ctypes.data_as(DP) for a in values]);p=np.full(n+1,-1,np.int32);j=np.full(n*max(1,cap),-1,np.int32);v=np.full(len(j),np.nan);work=C.c_uint64()
-        rc=lib.rows(n,int(upper),cap,target,ci.ctypes.data_as(IP),ip,dp,np.ascontiguousarray(di).ctypes.data_as(DP),p.ctypes.data_as(IP),j.ctypes.data_as(IP),v.ctypes.data_as(DP),C.byref(work))
+        args=[n,int(upper),cap,target,ci.ctypes.data_as(IP),ip,dp,np.ascontiguousarray(di).ctypes.data_as(DP)]
+        rc=lib.rows(*args,p.ctypes.data_as(IP),j.ctypes.data_as(IP),v.ctypes.data_as(DP),C.byref(work))
+        if parallel is not None:
+            for threads in (2,4):
+                pp=np.full_like(p,-1);jj=np.full_like(j,-1);vv=np.full_like(v,np.nan);ww=C.c_uint64();actual=C.c_int()
+                rr=parallel.rows_threads(*args,pp.ctypes.data_as(IP),jj.ctypes.data_as(IP),vv.ctypes.data_as(DP),C.byref(ww),threads,C.byref(actual))
+                assert rr==rc
+                if rc:
+                    assert actual.value==threads
+                    assert np.array_equal(p,pp) and np.array_equal(j[:p[-1]],jj[:p[-1]]) and np.array_equal(v[:p[-1]].view(np.uint64),vv[:p[-1]].view(np.uint64))
+                    assert ww.value==work.value
+                    checks['parallel_bitwise_rows']+=n
+                else:
+                    assert ww.value<=200_000_000
+                    checks['parallel_rejections']+=1
         return rc,p,j,v,work.value
-    rng=np.random.default_rng(20261210);checks={'restricted_rows':0,'full_inverse':0,'target_or_cap':0,'invalid':0,'budget':0,'option':0}
+    rng=np.random.default_rng(20261210);checks={'restricted_rows':0,'full_inverse':0,'target_or_cap':0,'invalid':0,'budget':0,'option':0,'parallel_bitwise_rows':0,'parallel_rejections':0,'parallel_budget':0}
     maxerr=0.
     with tempfile.TemporaryDirectory() as td:
-        d=Path(td);lib=build(d,code,'rows')
+        d=Path(td);lib=build(d,code,'rows');parallel=build(d,code,'parallel',True)
         for n in (1,7,17,65):
             for upper in (False,True):
                 raw=rng.uniform(-.3,.3,(n,n))*(rng.random((n,n))<.25);T=(np.triu(raw,1) if upper else np.tril(raw,-1))+np.diag(rng.uniform(.8,2,n) if upper else np.ones(n))
                 for cap in (1,4,16,64):
                     for target in (0.,.2,.8):
-                        rc,p,j,v,work=call(lib,T,upper,cap,target,rng);assert rc and 0<work<=200_000_000 and p[0]==0
+                        rc,p,j,v,work=call(lib,T,upper,cap,target,rng,parallel=parallel);assert rc and 0<work<=200_000_000 and p[0]==0
                         for i in range(n):
                             cols=j[p[i]:p[i+1]];x=v[p[i]:p[i+1]];assert 1<=len(cols)<=cap and np.all(np.diff(cols)>0) and i in cols
                             ref=np.linalg.solve(T[np.ix_(cols,cols)].T,(cols==i).astype(float));err=float(np.max(np.abs(x-ref)));maxerr=max(maxerr,err);assert np.allclose(x,ref,rtol=2e-12,atol=2e-12);checks['restricted_rows']+=1
@@ -52,11 +68,14 @@ int option(const char *v,int def,int lo,int hi){return lis_native_isai_option(v,
                             if cap>=n and target==0.:assert defect<=2e-12;checks['full_inverse']+=1
         T=np.eye(4)+np.tril(np.ones((4,4))*.1,-1)
         for cap,target,mutation in [(0,.2,None),(65,.2,None),(4,-.1,None),(4,float('nan'),None),(4,.2,lambda j,v,c,d:d.__setitem__(0,0.)),(4,.2,lambda j,v,c,d:c.__setitem__(0,-1)),(4,.2,lambda j,v,c,d:j[1].__setitem__(0,4)),(4,.2,lambda j,v,c,d:v[1].__setitem__(0,float('inf')))]:
-            assert call(lib,T,False,cap,target,rng,mutation)[0]==0;checks['invalid']+=1
+            assert call(lib,T,False,cap,target,rng,mutation,parallel=parallel)[0]==0;checks['invalid']+=1
         for value,want in [(None,12),(b'1',1),(b'64',64),(b'65',-1),(b'',-1),(b'-1',-1),(b'1x',-1),(b'999999999999999',-1)]:
             assert lib.option(value,12,1,64)==want;checks['option']+=1
         small=build(d,code.replace('UINT64_C(200000000)','UINT64_C(16)',1),'small')
         rc,_,_,_,work=call(small,T,False,4,0.,rng);assert not rc and work<=16;checks['budget']+=1
+        small_parallel=build(d,code.replace('UINT64_C(200000000)','UINT64_C(16)',1),'small_parallel',True)
+        # Validation consumes ten visits; the remaining aggregate budget cannot finish all rows.
+        rc,_,_,_,work=call(small,T,False,4,0.,rng,parallel=small_parallel);assert not rc and work<=16;checks['parallel_budget']+=2
     return {'source_sha256':hashlib.sha256(code.encode()).hexdigest(),'checks':checks,'max_abs_error':maxerr,'native_lis':False,'physical_gpu':False}
 
 

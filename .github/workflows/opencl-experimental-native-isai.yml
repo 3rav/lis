@@ -116,6 +116,22 @@ jobs:
           actual=[a if a else 'build'+b if b else 'reject' for a,b in events]
           assert actual==['miss','build0','build1','hit']*4+['hit','reject','miss','build0','build1','build0','build1','miss','build0','build1'],actual
           PY
+      - name: Deterministic parallel inverse preparation on PoCL CPU
+        env:
+          LIS_OPENCL_ILU_NATIVE_ISAI: '1'
+          LIS_OPENCL_ISAI_CACHE: '0'
+          OMP_DYNAMIC: 'FALSE'
+        run: |
+          for threads in 2 4; do
+            log="builder-$threads.log"
+            LIS_OPENCL_ISAI_BUILD_THREADS=$threads /tmp/native-isai > "$log" 2>&1 || { cat "$log"; exit 1; }
+            cat "$log"
+            test "$(grep -c '^NATIVE_ISAI ' "$log")" = 12
+            test "$(grep -c 'resident FGMRES certified' "$log")" = 12
+            test "$(grep -c "ISAI builder requested=$threads actual=$threads" "$log")" = 24
+          done
+          LIS_OPENCL_ISAI_BUILD_THREADS=17 /tmp/native-isai --cpu > builder-invalid.log 2>&1 || { cat builder-invalid.log; exit 1; }
+          ! grep -q 'resident FGMRES certified' builder-invalid.log
       - name: Archive logs
         if: always()
         uses: actions/upload-artifact@v4
