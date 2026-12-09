@@ -1,7 +1,7 @@
 name: Experimental native ISAI
 on:
   push:
-    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres]
+    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-parilut-sparse]
     paths:
       - 'src/matvec/lis_opencl_*.h'
       - 'src/matvec/lis_matvec_csr.c'
@@ -324,6 +324,10 @@ jobs:
           cat parilu0.log
           grep -q '^PARILU0 dense factor coefficients=36 .* PASS' parilu0.log
           grep -q '^PARILU0 invalid pattern, pivot and insufficient sweep rejection PASS' parilu0.log
+          /tmp/isai-refresh-device --parilut-sparse > parilut-sparse.log 2>&1 || { cat parilut-sparse.log; exit 1; }
+          cat parilut-sparse.log
+          grep -q '^PARILUT sparse rows=1024 original=3072 .* PASS' parilut-sparse.log
+          grep -q '^PARILUT sparse deterministic repeat and capacity rejection PASS' parilut-sparse.log
       - name: BF16 flexible recycling with packed refresh and storage invalidation
         env:
           LIS_OPENCL_RECYCLE: '1'

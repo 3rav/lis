@@ -801,9 +801,9 @@ static inline void lis_native_isai_cache_key(lis_opencl_state *s,const int polic
  * row. Caller supplies a row-normalized A. On success out receives the
  * combined factor only after independent host projected defect validation.
  * This intentionally does not implement a competing ParILUT fill policy. */
-static inline int lis_opencl_parilu0_numeric(lis_opencl_state *s,int n,int nnz,
+static inline int lis_opencl_parilu_numeric_seed(lis_opencl_state *s,int n,int nnz,
     const int *p,const int *j,const double *a,int sweeps,double pivot,double tol,
-    double *out,uint64_t *charged,double *defect)
+    double *out,uint64_t *charged,double *defect,const double *seed,uint64_t limit)
 {
     enum { ROW_CAP=128 };
     int i,q,k,z,sw,maxrow=0,ok=0,*diag=NULL,*status=NULL;
@@ -825,7 +825,7 @@ static inline int lis_opencl_parilu0_numeric(lis_opencl_state *s,int n,int nnz,
     /* Up to 8 binary-search comparisons for <=128 columns, plus
      * arithmetic and status checks. Include final host verification. */
     bound=(uint64_t)(sweeps+1)*nnz*((uint64_t)maxrow*12+4)+2*(uint64_t)nnz;
-    if(bound>LIS_NATIVE_ISAI_WORK)return 0;
+    if(bound>LIS_NATIVE_ISAI_WORK || bound>limit)return 0;
     *charged=bound;
     diag=malloc((size_t)n*sizeof(int));status=malloc((size_t)n*sizeof(int));
     candidate=malloc((size_t)nnz*sizeof(double));
@@ -840,8 +840,8 @@ static inline int lis_opencl_parilu0_numeric(lis_opencl_state *s,int n,int nnz,
         if(diag[i]<0 || fabs(a[diag[i]])<pivot)goto done;
     }
     for(i=0;i<n;++i)for(q=p[i];q<p[i+1];++q) {
-        candidate[q]=j[q]<i?a[q]/a[diag[j[q]]]:a[q];
-        if(!isfinite(candidate[q]))goto done;
+        candidate[q]=seed?seed[q]:(j[q]<i?a[q]/a[diag[j[q]]]:a[q]);
+        if(!isfinite(candidate[q]) || (j[q]==i && fabs(candidate[q])<pivot))goto done;
     }
     if(!lis_opencl_state_init(s))goto done;
     kernel=lis_opencl_optional_kernel(s,"lis_parilu0_sweep",&err);
@@ -906,6 +906,198 @@ done:
     for(i=0;i<7;++i)if(b[i])s->cl.clReleaseMemObject(b[i]);
     if(kernel)s->cl.clReleaseKernel(kernel);
     free(diag);free(status);free(candidate);
+    return ok;
+}
+
+static inline int lis_opencl_parilu0_numeric(lis_opencl_state *s,int n,int nnz,
+    const int *p,const int *j,const double *a,int sweeps,double pivot,double tol,
+    double *out,uint64_t *charged,double *defect)
+{
+    return lis_opencl_parilu_numeric_seed(s,n,nnz,p,j,a,sweeps,pivot,tol,out,charged,defect,NULL,LIS_NATIVE_ISAI_WORK);
+}
+
+/* Sparse adaptive fill stage of the existing ParILUT reference. O(n)
+ * stamped row scratch and O(n*cap) global candidates, no n*n arrays.
+ * Deterministic local/global magnitude truncation; bounded merge sort.
+ * This is a private factor-construction primitive, not solver dispatch. */
+#define LIS_PARILUT_SPARSE_N 8192
+#define LIS_PARILUT_SPARSE_CAP 32
+typedef struct {int row,col;double value;} lis_parilut_candidate;
+static inline int lis_parilut_before(lis_parilut_candidate a,lis_parilut_candidate b)
+{
+    double x=fabs(a.value),y=fabs(b.value);
+    return x>y || (x==y && (a.row<b.row || (a.row==b.row && a.col<b.col)));
+}
+static inline int lis_parilut_row_before(lis_parilut_candidate a,lis_parilut_candidate b)
+{ return a.row<b.row || (a.row==b.row && a.col<b.col); }
+static inline void lis_parilut_insert(lis_parilut_candidate *a,int *n,int cap,lis_parilut_candidate v)
+{
+    int p=0,k;
+    while(p<*n && !lis_parilut_before(v,a[p]))++p;
+    if(p>=cap)return;
+    if(*n<cap)++*n;
+    for(k=*n-1;k>p;--k)a[k]=a[k-1];
+    a[p]=v;
+}
+static inline int lis_parilut_sort(lis_parilut_candidate *a,lis_parilut_candidate *tmp,
+    int n,int byrow,uint64_t *work)
+{
+    int width,i,j,k,l,m,e;
+    for(width=1;width<n;width*=2){
+        if(!lis_native_isai_charge(work,4*(uint64_t)n))return 0;
+        for(l=0;l<n;l+=2*width){
+            m=l+width;if(m>n)m=n;
+            e=m+width;if(e>n)e=n;
+            i=l;j=m;
+            for(k=l;k<e;++k){
+                if(j>=e || (i<m && (byrow?lis_parilut_row_before(a[i],a[j]):lis_parilut_before(a[i],a[j]))))
+                    tmp[k]=a[i++];
+                else tmp[k]=a[j++];
+            }
+        }
+        memcpy(a,tmp,(size_t)n*sizeof(*a));
+    }
+    return 1;
+}
+static inline void lis_parilut_touch(int col,int tag,int *mark,int *list,int *nt,
+    double *r,double *old)
+{
+    if(mark[col]!=tag){
+        mark[col]=tag;list[(*nt)++]=col;r[col]=old[col]=0.;
+    }
+}
+static inline int lis_opencl_parilut_sparse(lis_opencl_state *s,int n,int nnz,
+    const int *p,const int *j,const double *a,int cap,int fill,int sweeps,int cycles,
+    double drop,double pivot,double tol,int capacity,int *op,int *oj,double *ov,
+    int *out_nnz,uint64_t *charged,double *defect)
+{
+    int *fp=NULL,*fj=NULL,*diag=NULL,*mark=NULL,*list=NULL;
+    double *fa=NULL,*lu=NULL,*seed=NULL,*r=NULL,*prior=NULL,*d=NULL;
+    lis_parilut_candidate *lower=NULL,*upper=NULL,*tmp=NULL;
+    lis_parilut_candidate local_l[LIS_PARILUT_SPARSE_CAP],local_u[LIS_PARILUT_SPARSE_CAP];
+    uint64_t work=0,phase=0,extra;
+    int i,k,q,z,c,cy,lo=0,up=0,ml,mu,nl,nu,ll,uu,count,limit,ok=0,nt,tag,il,iu,maxc;
+    double final_defect=HUGE_VAL;
+    if(!charged || !defect || !out_nnz)return 0;
+    *charged=0;*defect=HUGE_VAL;*out_nnz=0;
+    if(!s || s->disabled || n<1 || n>LIS_PARILUT_SPARSE_N || nnz<n ||
+       !p || !j || !a || !op || !oj || !ov || op==p || oj==j || ov==a ||
+       cap<1 || cap>LIS_PARILUT_SPARSE_CAP || fill<1 || fill>4 ||
+       sweeps<1 || sweeps>32 || cycles<0 || cycles>4 ||
+       !isfinite(drop) || drop<0. || drop>=1. ||
+       !isfinite(pivot) || pivot<=0. || pivot>=1. ||
+       !isfinite(tol) || tol<0. || tol>1. || p[0]!=0 || p[n]!=nnz)return 0;
+    maxc=n*cap;limit=n*(2*cap+1);
+    if(nnz>limit || capacity<nnz)return 0;
+    for(i=0;i<n;++i){
+        int l=0,u=0,found=0;
+        if(p[i]<0 || p[i+1]<=p[i] || p[i+1]>nnz)return 0;
+        for(q=p[i];q<p[i+1];++q){
+            c=j[q];
+            if(c<0 || c>=n || (q>p[i] && c<=j[q-1]) || !isfinite(a[q]) || fabs(a[q])>1.)return 0;
+            if(c<i)++l;else if(c>i)++u;else if(fabs(a[q])>=pivot)found=1;
+        }
+        if(!found || l>cap || u>cap)return 0;
+        lo+=l;up+=u;
+    }
+    ml=fill*lo;mu=fill*up;
+    if(ml>maxc)ml=maxc;if(mu>maxc)mu=maxc;
+    /* Include three candidate arrays, host factors, row workspace and
+     * temporary device numeric phase payload, excluding driver overhead. */
+    extra=3*(uint64_t)maxc*sizeof(*lower)+(uint64_t)limit*(3*sizeof(int)+8*sizeof(double))+
+        (uint64_t)(n+1)*(8*sizeof(int)+4*sizeof(double));
+    if(extra>UINT64_C(128)*1024*1024)return 0;
+    fp=malloc(((size_t)n+1)*sizeof(int));fj=malloc((size_t)limit*sizeof(int));
+    diag=malloc((size_t)n*sizeof(int));fa=malloc((size_t)limit*sizeof(double));
+    lu=malloc((size_t)limit*sizeof(double));seed=malloc((size_t)limit*sizeof(double));
+    mark=malloc((size_t)n*sizeof(int));list=malloc((size_t)n*sizeof(int));
+    r=malloc((size_t)n*sizeof(double));prior=malloc((size_t)n*sizeof(double));d=malloc((size_t)n*sizeof(double));
+    lower=malloc((size_t)maxc*sizeof(*lower));upper=malloc((size_t)maxc*sizeof(*upper));
+    tmp=malloc((size_t)maxc*sizeof(*tmp));
+    if(!fp || !fj || !diag || !fa || !lu || !seed || !mark || !list || !r || !prior || !d ||
+       !lower || !upper || !tmp)goto done;
+    memcpy(fp,p,((size_t)n+1)*sizeof(int));memcpy(fj,j,(size_t)nnz*sizeof(int));
+    memcpy(fa,a,(size_t)nnz*sizeof(double));count=nnz;
+    for(cy=0;cy<=cycles;++cy){
+        if(!lis_opencl_parilu_numeric_seed(s,n,count,fp,fj,fa,sweeps,pivot,
+            cy==cycles?tol:1.,lu,&phase,&final_defect,cy?seed:NULL,LIS_NATIVE_ISAI_WORK-work)){
+            lis_native_isai_charge(&work,phase);goto done;
+        }
+        if(!lis_native_isai_charge(&work,phase))goto done;
+        if(cy==cycles)break;
+        if(!lis_native_isai_charge(&work,4*(uint64_t)n+4*(uint64_t)count))goto done;
+        for(i=0;i<n;++i){
+            diag[i]=-1;
+            for(q=fp[i];q<fp[i+1];++q)if(fj[q]==i)diag[i]=q;
+            if(diag[i]<0 || fabs(lu[diag[i]])<pivot)goto done;
+        }
+        memset(mark,0,(size_t)n*sizeof(int));nl=nu=0;
+        for(i=0;i<n;++i){
+            tag=i+1;nt=0;
+            if(!lis_native_isai_charge(&work,8*(uint64_t)(p[i+1]-p[i]+fp[i+1]-fp[i]+1)))goto done;
+            for(q=p[i];q<p[i+1];++q){
+                c=j[q];lis_parilut_touch(c,tag,mark,list,&nt,r,prior);r[c]=a[q];
+            }
+            for(q=fp[i];q<fp[i+1];++q){
+                c=fj[q];lis_parilut_touch(c,tag,mark,list,&nt,r,prior);prior[c]=lu[q];
+            }
+            for(q=diag[i];q<fp[i+1];++q)r[fj[q]]-=lu[q];
+            for(q=fp[i];q<diag[i];++q){
+                k=fj[q];
+                if(!lis_native_isai_charge(&work,8*(uint64_t)(fp[k+1]-diag[k])))goto done;
+                for(z=diag[k];z<fp[k+1];++z){
+                    c=fj[z];lis_parilut_touch(c,tag,mark,list,&nt,r,prior);r[c]-=lu[q]*lu[z];
+                }
+            }
+            d[i]=prior[i]+r[i];
+            if(!isfinite(d[i]) || fabs(d[i])<pivot)goto done;
+            ll=uu=0;
+            if(!lis_native_isai_charge(&work,(uint64_t)nt*(4*cap+12)))goto done;
+            for(z=0;z<nt;++z){
+                lis_parilut_candidate v;
+                c=list[z];if(c==i)continue;
+                v.row=i;v.col=c;v.value=prior[c]+(c<i?r[c]/lu[diag[c]]:r[c]);
+                if(!isfinite(v.value))goto done;
+                if(fabs(v.value)<=drop)continue;
+                if(c<i)lis_parilut_insert(local_l,&ll,cap,v);
+                else lis_parilut_insert(local_u,&uu,cap,v);
+            }
+            memcpy(lower+nl,local_l,(size_t)ll*sizeof(*lower));nl+=ll;
+            memcpy(upper+nu,local_u,(size_t)uu*sizeof(*upper));nu+=uu;
+        }
+        if(!lis_parilut_sort(lower,tmp,nl,0,&work) || !lis_parilut_sort(upper,tmp,nu,0,&work))goto done;
+        if(nl>ml)nl=ml;if(nu>mu)nu=mu;
+        if(!lis_parilut_sort(lower,tmp,nl,1,&work) || !lis_parilut_sort(upper,tmp,nu,1,&work) ||
+           !lis_native_isai_charge(&work,8*((uint64_t)nnz+n+nl+nu)))goto done;
+        count=il=iu=0;fp[0]=0;
+        for(i=0;i<n;++i){
+            q=p[i];
+            while(il<nl && lower[il].row==i){
+                c=lower[il].col;
+                while(q<p[i+1] && j[q]<c)++q;
+                fj[count]=c;fa[count]=q<p[i+1] && j[q]==c?a[q]:0.;
+                seed[count++]=lower[il++].value;
+            }
+            while(q<p[i+1] && j[q]<i)++q;
+            if(q>=p[i+1] || j[q]!=i)goto done;
+            fj[count]=i;fa[count]=a[q];seed[count++]=d[i];
+            while(iu<nu && upper[iu].row==i){
+                c=upper[iu].col;
+                while(q<p[i+1] && j[q]<c)++q;
+                fj[count]=c;fa[count]=q<p[i+1] && j[q]==c?a[q]:0.;
+                seed[count++]=upper[iu++].value;
+            }
+            fp[i+1]=count;
+        }
+        if(count>limit || il!=nl || iu!=nu)goto done;
+    }
+    if(count>capacity)goto done;
+    memcpy(op,fp,((size_t)n+1)*sizeof(int));memcpy(oj,fj,(size_t)count*sizeof(int));
+    memcpy(ov,lu,(size_t)count*sizeof(double));*out_nnz=count;*defect=final_defect;ok=1;
+done:
+    *charged=work;
+    free(fp);free(fj);free(diag);free(fa);free(lu);free(seed);free(mark);free(list);
+    free(r);free(prior);free(d);free(lower);free(upper);free(tmp);
     return ok;
 }
 
