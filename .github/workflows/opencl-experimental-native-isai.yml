@@ -231,6 +231,6 @@ jobs:
         with:
           name: experimental-native-isai-logs
           path: |
-            '*.log'
+            *.log
             isai-reuse/
           if-no-files-found: warn

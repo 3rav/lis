@@ -50,7 +50,7 @@ def cpu_samples(stdout, stderr, solver, precon, tol, count, returncode):
 
 def isai_cache_evidence(log, count, enabled, storage, lanes):
     """Require ordered builder/hit and real application witnesses for every solve."""
-    events = re.findall(r"^LIS OpenCL: (?:exact ISAI cache (hit|miss)|native ISAI factor upper=([01]).* status=(ok|rejected)|resident (FGMRES) certified in [1-9]\\d* iterations|native ISAI applications=(\\d+) spmv_launches=(\\d+))$", log, re.M)
+    events = re.findall(r"^LIS OpenCL: (?:exact ISAI cache (hit|miss)|native ISAI factor upper=([01]).* status=(ok|rejected)|resident (FGMRES) certified in [1-9]\d* iterations|native ISAI applications=(\d+) spmv_launches=(\d+))$", log, re.M)
     observed = []
     for hit, upper, status, cert, applications, launches in events:
         if hit:
@@ -80,7 +80,7 @@ def isai_cache_evidence(log, count, enabled, storage, lanes):
         raise ValueError("unexpected retained inverse snapshots")
     if "trial rejected" in log:
         raise ValueError("rejected resident trial")
-    devices = sorted(set(re.findall(r"^LIS OpenCL: device type=([^\\r\\n]+)",log,re.M)))
+    devices = sorted(set(re.findall(r"^LIS OpenCL: device type=([^\r\n]+)",log,re.M)))
     if len(devices) != 1 or devices[0].split()[0] not in ("GPU","CPU"):
         raise ValueError("missing or inconsistent runtime device identity")
     return dict(inverse_hits=count-1 if enabled else 0,
