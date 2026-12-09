@@ -2018,6 +2018,13 @@ static inline int lis_opencl_adaptive_short_guard(double defect,double tol)
         tol<=1. && defect<=.1*tol;
 }
 
+/* Same per-vector numerical gate for initial selection and fresh RHS. */
+static inline int lis_opencl_adaptive_tns_quality(double exact,double approx)
+{
+    return isfinite(exact) && exact>=0. && isfinite(approx) &&
+        approx>=0. && approx<=.9 && approx<=1.1*exact+.001;
+}
+
 /* Proxy quality is relative action defect, NOT predicted convergence.
  * Penalize measured preparation by the bounded assumed apply count. */
 static inline int lis_opencl_adaptive_tns_choice(double direct,double tns,double setup,
@@ -2027,8 +2034,7 @@ static inline int lis_opencl_adaptive_tns_choice(double direct,double tns,double
     if(!isfinite(direct) || direct<=0. || !isfinite(tns) || tns<=0. ||
        !isfinite(setup) || setup<0. || expected<8 || expected>64)return 0;
     for(i=0;i<2;++i)
-        if(!isfinite(exact[i]) || exact[i]<0. || !isfinite(approx[i]) ||
-           approx[i]<0. || approx[i]>.9 || approx[i]>1.1*exact[i]+.001)return 0;
+        if(!lis_opencl_adaptive_tns_quality(exact[i],approx[i]))return 0;
     return tns+setup/expected<.9*direct;
 }
 static inline int lis_opencl_tns_drop_candidate(lis_opencl_state *s)

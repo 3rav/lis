@@ -376,7 +376,7 @@ done:
  * original CSR independently on CPU. No probe output becomes a solve
  * iterate and no timings/choices are persisted. */
 static int lis_opencl_precon_auto_tns(lis_opencl_state *s,LIS_MATRIX A,
-    const double *r,int budget,int guarded,double tol,int *measured)
+    const double *r,int budget,int guarded,double tol,int revalidate,int *measured)
 {
     enum {DEGREE=4};
     lis_opencl_ilu *p=&s->ilu;int n=A->n,i,j,k,mode,round,chosen=0,ok=1,expected=budget<64?budget:64;
@@ -433,23 +433,25 @@ static int lis_opencl_precon_auto_tns(lis_opencl_state *s,LIS_MATRIX A,
     if(!lis_opencl_tns_prepare_impl(s,DEGREE,0))goto done;
     end=lis_opencl_spmv_tune_now();setup=started>=0. && end>=started?end-started:-1.;
     if(setup<0. || !isfinite(setup))goto done;
-    for(k=0;k<2;++k){
+    for(k=0;k<(revalidate?1:2);++k){
         norm=0.;
         for(i=0;i<n;++i){rhs[i]=k?((i%7)<3?-1.:1.):r[i];norm=hypot(norm,rhs[i]);}
         if(!(norm>0.) || !isfinite(norm))goto done;
         if(s->cl.clEnqueueWriteBuffer(s->queue,in,CL_TRUE,0,bytes,rhs,0,NULL,NULL)!=CL_SUCCESS){ok=0;goto done;}
         for(mode=0;mode<2;++mode){
             p->tns_enabled=mode;
-            for(round=-1;round<3;++round){
+            for(round=revalidate?0:-1;round<(revalidate?1:3);++round){
                 started=lis_opencl_spmv_tune_now();
                 if(!(mode?lis_opencl_tns_apply(s,n,in,out):lis_opencl_ilu_apply_direct(s,n,in,out)) ||
                    s->cl.clFinish(s->queue)!=CL_SUCCESS){ok=0;goto done;}
                 end=lis_opencl_spmv_tune_now();
                 if(round>=0)samples[round]=started>=0. && end>started?end-started:-1.;
             }
-            med=lis_opencl_spmv_tune_median(samples[0],samples[1],samples[2]);
-            if(!isfinite(med) || med<=0.)goto done;
-            time[mode]+=.5*med;
+            if(!revalidate){
+                med=lis_opencl_spmv_tune_median(samples[0],samples[1],samples[2]);
+                if(!isfinite(med) || med<=0.)goto done;
+                time[mode]+=.5*med;
+            }
             if(s->cl.clEnqueueReadBuffer(s->queue,out,CL_TRUE,0,bytes,z,0,NULL,NULL)!=CL_SUCCESS){ok=0;goto done;}
             defect=0.;
             for(i=0;i<n;++i){
@@ -459,6 +461,14 @@ static int lis_opencl_precon_auto_tns(lis_opencl_state *s,LIS_MATRIX A,
             quality[mode][k]=defect/norm;
             if(!isfinite(quality[mode][k]) && !mode){ok=0;goto done;}
         }
+    }
+    if(revalidate){
+        chosen=lis_opencl_adaptive_tns_quality(quality[0][0],quality[1][0]);
+        *measured=chosen;
+        if(lis_opencl_verbose())
+            fprintf(stderr,"LIS OpenCL: adaptive precon fresh RHS selected=%s exact_q0=%.9g tns_q0=%.9g\n",
+                chosen?"tns":"exact",quality[0][0],quality[1][0]);
+        goto done;
     }
     chosen=lis_opencl_adaptive_tns_choice(time[0],time[1],setup,expected,quality[0],quality[1]);
     *measured=isfinite(quality[0][0]) && isfinite(quality[0][1]) &&
@@ -496,11 +506,11 @@ static int lis_opencl_precon_key_append(unsigned char *dst,size_t *used,const vo
 }
 
 static int lis_opencl_precon_key_fill(unsigned char *dst,size_t *used,LIS_SOLVER solver,
-    const double *r,int budget)
+    const double *r,int budget,int revalidate)
 {
     LIS_MATRIX A=solver->A;LIS_PRECON pc=solver->precon;
-    int n=A->n,k,i,counts[5]={A->n,A->nnz,budget,
-        solver->options[LIS_OPTIONS_RESTART],solver->options[LIS_OPTIONS_CONV_COND]};
+    int n=A->n,k,i,counts[6]={A->n,A->nnz,budget,
+        solver->options[LIS_OPTIONS_RESTART],solver->options[LIS_OPTIONS_CONV_COND],revalidate};
     size_t ni,nd;
     *used=0;
     if(n<=0 || n>8192 || A->nnz<=0 || A->nnz>262144 ||
@@ -510,14 +520,16 @@ static int lis_opencl_precon_key_fill(unsigned char *dst,size_t *used,LIS_SOLVER
 #define LIS_PRECON_KEY_ADD(p,b) do { if(!lis_opencl_precon_key_append(dst,used,(p),(b)))return 0; } while(0)
     LIS_PRECON_KEY_ADD(counts,sizeof(counts));
     LIS_PRECON_KEY_ADD(&solver->tol,sizeof(solver->tol));
-    LIS_PRECON_KEY_ADD(&solver->bnrm,sizeof(solver->bnrm));
+    if(!revalidate){LIS_PRECON_KEY_ADD(&solver->bnrm,sizeof(solver->bnrm));}
     LIS_PRECON_KEY_ADD(A->ptr,ni+sizeof(int));
     LIS_PRECON_KEY_ADD(A->index,(size_t)A->nnz*sizeof(int));
     LIS_PRECON_KEY_ADD(A->value,(size_t)A->nnz*sizeof(double));
     LIS_PRECON_KEY_ADD(pc->D->value,nd);
-    LIS_PRECON_KEY_ADD(r,nd);
-    LIS_PRECON_KEY_ADD(solver->b->value,nd);
-    LIS_PRECON_KEY_ADD(solver->x->value,nd);
+    if(!revalidate){
+        LIS_PRECON_KEY_ADD(r,nd);
+        LIS_PRECON_KEY_ADD(solver->b->value,nd);
+        LIS_PRECON_KEY_ADD(solver->x->value,nd);
+    }
     for(k=0;k<2;++k){
         LIS_MATRIX_ILU f=k?pc->U:pc->L;
         LIS_PRECON_KEY_ADD(f->nnz,ni);
@@ -537,13 +549,14 @@ static int lis_opencl_precon_auto_cached(lis_opencl_state *s,LIS_SOLVER solver,
 {
     lis_opencl_precon_snapshot *p=&s->precon_choice;
     unsigned char *key=NULL;size_t bytes=0,actual=0;
-    int measured=0,ok,cache=!strcmp(policy,"tns-cache");
+    int measured=0,ok,revalidate=!strcmp(policy,"tns-revalidate");
+    int cache=revalidate || !strcmp(policy,"tns-cache");
     /* First narrow policy excludes cooperative dispatch and only caches
      * complete full-pilot choices with exactly matching inputs. */
     if(cache && lis_opencl_cache_enabled(s) && !s->ilu.cooperative_enabled &&
-       budget>=8 && lis_opencl_precon_key_fill(NULL,&bytes,solver,r,budget)){
+       budget>=8 && lis_opencl_precon_key_fill(NULL,&bytes,solver,r,budget,revalidate)){
         key=malloc(bytes);
-        if(key && (!lis_opencl_precon_key_fill(key,&actual,solver,r,budget) || actual!=bytes)){
+        if(key && (!lis_opencl_precon_key_fill(key,&actual,solver,r,budget,revalidate) || actual!=bytes)){
             free(key);key=NULL;
         }
     }
@@ -552,6 +565,19 @@ static int lis_opencl_precon_auto_cached(lis_opencl_state *s,LIS_SOLVER solver,
         int selected=p->selected;
         free(key);
         p->certified=0;
+        /* A retained TNS decision for a changed RHS must pass the same
+         * fresh action-quality gate. The sign probe was already passed
+         * for this exact matrix/factors/device; no timings are reused. */
+        if(selected && revalidate){
+            ok=lis_opencl_precon_auto_tns(s,solver->A,r,budget,0,solver->tol,1,&measured);
+            if(!ok || !measured || !s->ilu.tns_enabled){
+                lis_opencl_precon_snapshot_free(p);
+                return ok;
+            }
+            ++p->age;
+            if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: adaptive precon cache hit selected=tns prior_iterations=%d\n",p->iterations);
+            return 1;
+        }
         if(!selected || lis_opencl_tns_prepare_impl(s,4,0)){
             ++p->age;
             if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: adaptive precon cache hit selected=%s prior_iterations=%d\n",selected?"tns":"exact",p->iterations);
@@ -562,7 +588,7 @@ static int lis_opencl_precon_auto_cached(lis_opencl_state *s,LIS_SOLVER solver,
     }
     lis_opencl_precon_snapshot_free(p);
     if(key && lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: adaptive precon cache miss\n");
-    ok=lis_opencl_precon_auto_tns(s,solver->A,r,budget,!strcmp(policy,"tns-guarded"),solver->tol,&measured);
+    ok=lis_opencl_precon_auto_tns(s,solver->A,r,budget,!strcmp(policy,"tns-guarded"),solver->tol,0,&measured);
     if(ok && key && measured){
         p->key=key;p->bytes=bytes;p->selected=s->ilu.tns_enabled;p->ready=1;
     }else free(key);
@@ -647,7 +673,8 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     if(auto_precon){
         const char *isai=getenv("LIS_OPENCL_ILU_NATIVE_ISAI"),*cmd=getenv("LIS_OPENCL_COMMAND_BUFFER");
         const char *batch=getenv("LIS_OPENCL_ILU_BATCH_LEVELS");
-        if((strcmp(auto_precon,"tns") && strcmp(auto_precon,"tns-guarded") && strcmp(auto_precon,"tns-cache")) || parilut || fsai || tns || method!=3 ||
+        if((strcmp(auto_precon,"tns") && strcmp(auto_precon,"tns-guarded") && strcmp(auto_precon,"tns-cache") &&
+            strcmp(auto_precon,"tns-revalidate")) || parilut || fsai || tns || method!=3 ||
            precon!=LIS_PRECON_TYPE_ILUT || A->is_scaled || lis_opencl_current_scope->precision!=0 ||
            getenv("LIS_OPENCL_DEVICES") || lis_opencl_policy_on("LIS_OPENCL_ADAPTIVE",1) ||
            (isai && strcmp(isai,"0")) || (cmd && strcmp(cmd,"0")) || (batch && strcmp(batch,"0")))return 0;
@@ -778,7 +805,7 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     solver->iter = iter;
     solver->resid = resid;
     solver->ptime = 0.0;
-    if(auto_precon && !strcmp(auto_precon,"tns-cache") && state->precon_choice.ready && iter>0 &&
+    if(auto_precon && (!strcmp(auto_precon,"tns-cache") || !strcmp(auto_precon,"tns-revalidate")) && state->precon_choice.ready && iter>0 &&
        state->precon_choice.selected==state->ilu.tns_enabled &&
        (state->ilu.tns_enabled?state->ilu.tns_applies:state->ilu.direct_applies)>0){
         state->precon_choice.certified=1;state->precon_choice.iterations=iter;

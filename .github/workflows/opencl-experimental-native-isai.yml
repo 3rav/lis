@@ -509,6 +509,33 @@ jobs:
           test "$(grep -c '^ADAPTIVE_QUALITY rows=256 .* PASS' adaptive-cache-off.log)" = 3
           test "$(grep -c 'adaptive precon selected=' adaptive-cache-off.log)" = 3
           ! grep -q 'adaptive precon cache hit' adaptive-cache-off.log
+      - name: Fresh-RHS adaptive retention and bounded age
+        run: |
+          LIS_OPENCL_PRECON_AUTO=tns-revalidate LIS_OPENCL_CONTEXT_CACHE=1 /tmp/native-isai --auto-precon-revalidate > adaptive-revalidate.log 2>&1 || { cat adaptive-revalidate.log; exit 1; }
+          cat adaptive-revalidate.log
+          python3 - <<'PY'
+          import math,re
+          s=open('adaptive-revalidate.log').read()
+          events=re.findall(r'adaptive precon cache (hit|miss)|adaptive precon certified selected=(tns|exact)',s)
+          actual=[a if a else 'cert' for a,b in events]
+          assert actual==['miss','cert']+['hit','cert']*8+['miss','cert']*2+['hit','cert'],actual
+          hits=re.findall(r'adaptive precon cache hit selected=(tns|exact) prior_iterations=([1-9]\d*)',s)
+          chosen=re.findall(r'adaptive precon certified selected=(tns|exact) applications=([1-9]\d*)',s)
+          assert len(chosen)==12 and len(hits)==9
+          assert [a for a,b in hits]==[chosen[i][0] for i in list(range(1,9))+[11]]
+          assert all(int(b)==1 for a,b in chosen+hits)
+          fresh=re.findall(r'adaptive precon fresh RHS selected=(tns|exact) exact_q0=(\S+) tns_q0=(\S+)',s)
+          assert len(fresh)==sum(a=='tns' for a,b in hits),fresh
+          for choice,e,q in fresh:
+              e,q=map(float,(e,q))
+              assert choice=='tns' and math.isfinite(e) and math.isfinite(q) and 0<=e and 0<=q<=.9 and q<=1.1*e+.001
+          assert s.count('adaptive precon selected=')==3
+          assert len(re.findall(r'^ADAPTIVE_QUALITY rows=256 .* PASS',s,re.M))==12
+          rows=re.findall(r'^ADAPTIVE_COST pass=(\d+) solve_s=(\S+) independent_check_s=(\S+) forward_error=(\S+) iterations=(\d+)$',s,re.M)
+          assert len(rows)==12 and [int(r[0]) for r in rows]==list(range(12))
+          assert all(math.isfinite(float(r[1])) and float(r[1])>0 and 0<=float(r[3])<=1e-7 for r in rows)
+          print('PASS: changed RHS, age expiry and matrix invalidation; fresh TNS quality gates='+str(len(fresh)))
+          PY
       - name: BF16 flexible recycling with packed refresh and storage invalidation
         env:
           LIS_OPENCL_RECYCLE: '1'
