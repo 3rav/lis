@@ -55,3 +55,13 @@ The driver is an isolated synthetic test harness, not a general untrusted-input 
 Recycling with a two-vector solution basis after A+0.01I improved iteration count in only one of eight matched comparisons, tied two, and worsened five. It must not be automatically enabled on this evidence. The reduced-subspace inverse iteration recovered three lowest positive eigenvalues for each of two synthetic 64-row pencils in an eight-dimensional subspace: frequency 22 iterations (max original-pencil residual 4.461174082823349e-9); signed buckling 44 iterations (9.91493425140461e-9). One-step budget tests rejected both. This is a small CPU reference using sparse LU for inverse action and dense metric validation, not native LOBPCG or a GPU eigensolver.
 
 The experimental CI workflow is restricted to this branch, uses PoCL explicitly for CPU runtime diagnostics, and never counts those as physical GPU qualification.
+
+## Persistent ISAI operator and complete solves
+
+`solve_device.py` combines the existing kernels into A*M_U*M_L, using host SciPy right-preconditioned GMRES and independent FP64 physical residual. A and both inverses are allocated once per matrix/precision and reused for three RHS (two independent random vectors and a sign reversal). FP64/FP32/FP16 refer to inverse storage; the matrix, vector arithmetic and accumulation are FP64. No silent CPU fallback. A deliberate single-iteration exhaustion must be rejected. Local C emulation passed 27 complete solves and 27 extra checks; maximum relative residual 8.316980778392402e-10. This is not a resident Krylov solver or native LIS integration. The OpenCL test additionally verifies application-level transfer accounting and resource-stack cleanup. Timings are diagnostics only.
+
+```sh
+python solve_device.py --out solve-emulation.json
+python solve_device.py --device 0 --out solve-physical.json
+python solve_device.py --device 0 --allow-cpu --out solve-software.json
+```

@@ -15,6 +15,7 @@ jobs:
     env:
       OMP_NUM_THREADS: '1'
       OPENBLAS_NUM_THREADS: '1'
+      POCL_MAX_PTHREAD_COUNT: '4'
     defaults:
       run:
         working-directory: tools/opencl_experimental_v9_v15
@@ -38,10 +39,15 @@ jobs:
           python test_research.py --v8 . --out ci-reference.json
           python device_check.py --out ci-emulation.json
           python compare_policies.py --out ci-policies.json
+          python solve_device.py --out ci-solve-emulation.json
       - name: Explicit PoCL CPU runtime diagnostic (not a GPU pass)
         run: |
           python device_check.py --device 0 --allow-cpu --out ci-opencl-cpu.json
           python -c "import json; d=json.load(open('ci-opencl-cpu.json')); assert d['device']['device_type']=='CPU' and not d['physical_gpu']"
+      - name: Persistent ISAI operator and complete host GMRES solves
+        run: |
+          python solve_device.py --device 0 --allow-cpu --out ci-solve-opencl.json
+          python -c "import json; d=json.load(open('ci-solve-opencl.json')); assert d['device']['device_type']=='CPU' and not d['physical_gpu'] and len(d['runs'])==27 and d['checks']==45 and all(r['accepted'] for r in d['runs'])"
       - name: Archive diagnostic results
         if: always()
         uses: actions/upload-artifact@v4
