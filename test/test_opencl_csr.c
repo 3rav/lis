@@ -2313,6 +2313,24 @@ static int test_multi_policy(void)
            p.disabled || p.device || p.count ||
            y[0]!=-99 || y[1]!=-99 || y[2]!=-99 || y[3]!=-99) return 0;
     }
+    {
+        const int ptr[]={0,1,2,10,11,12,20};
+        const int huge[]={0,1,INT_MAX-1,INT_MAX};
+        const int empty[]={0,0,0,1,1};
+        unsigned w[2];int b[3];
+        if(!lis_opencl_partition_weights("1,1",2,w) ||
+           !lis_opencl_partition_nnz(6,20,ptr,2,w,b) || b[0]!=0 || b[1]!=3 || b[2]!=6 ||
+           !lis_opencl_partition_weights("3,1",2,w) ||
+           !lis_opencl_partition_nnz(6,20,ptr,2,w,b) || b[1]!=5 ||
+           !lis_opencl_partition_weights("1000000,1000000",2,w) ||
+           !lis_opencl_partition_nnz(3,INT_MAX,huge,2,w,b) ||
+           b[1]<1 || b[1]>2 ||
+           lis_opencl_partition_nnz(4,1,empty,2,w,b) ||
+           lis_opencl_partition_weights("0,1",2,w) ||
+           lis_opencl_partition_weights("1,2,3",2,w) ||
+           lis_opencl_partition_weights("1,1000001",2,w))return 0;
+        puts("PASS: shared FP64/FP32 weighted nonzero partition policy");
+    }
     return lis_opencl_multi_boundary(INT_MAX,16,16)==INT_MAX;
 }
 
