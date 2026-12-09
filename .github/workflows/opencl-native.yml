@@ -348,6 +348,24 @@ jobs:
           test "$(grep -c 'collective CPU fallback' /tmp/mpi-krylov-fail.log)" = 12
           if grep -q 'MPI resident .* certified' /tmp/mpi-krylov-fail.log; then exit 1; fi
 
+      - name: Require MPI recycling with global harmonic selection and collective fallback
+        run: |
+          LIS_OPENCL=0 timeout 90s mpirun -n 2 /tmp/opencl-mpi --recycle
+          export LIS_OPENCL=1 LIS_OPENCL_RECYCLE=1 LIS_OPENCL_MPI_RECYCLE=1 LIS_OPENCL_DEVICE=0 LIS_OPENCL_VERBOSE=1 POCL_MAX_PTHREAD_COUNT=2
+          for mode in 0 1; do
+            export LIS_OPENCL_MPI_OVERLAP=$mode
+            timeout 90s mpirun -n 2 /tmp/opencl-mpi --recycle > /tmp/mpi-recycle-$mode.log 2>&1 || { cat /tmp/mpi-recycle-$mode.log; exit 1; }
+            cat /tmp/mpi-recycle-$mode.log
+            for method in GCRO-DR FGCRO-DR; do
+              test "$(grep -c "MPI resident $method certified" /tmp/mpi-recycle-$mode.log)" = 8
+            done
+          done
+          timeout 90s mpirun -n 2 /tmp/opencl-mpi-rank-env LIS_OPENCL_TEST_MPI_FAIL_ITER 0 2 --recycle > /tmp/mpi-recycle-fail.log 2>&1 || { cat /tmp/mpi-recycle-fail.log; exit 1; }
+          cat /tmp/mpi-recycle-fail.log
+          if grep -q 'MPI resident .* certified' /tmp/mpi-recycle-fail.log; then exit 1; fi
+          timeout 90s mpirun -n 2 /tmp/opencl-mpi-rank-env LIS_OPENCL_MPI_RECYCLE 1 0 --recycle > /tmp/mpi-recycle-opt.log 2>&1 || { cat /tmp/mpi-recycle-opt.log; exit 1; }
+          if grep -q 'MPI resident .* certified' /tmp/mpi-recycle-opt.log; then exit 1; fi
+
   spirv-offline:
     if: github.event_name == 'workflow_dispatch' && inputs.build_spirv
     runs-on: ubuntu-24.04

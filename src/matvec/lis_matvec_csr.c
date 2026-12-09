@@ -820,6 +820,100 @@ int lis_opencl_try_cg(LIS_SOLVER s,LIS_VECTOR r) { return lis_opencl_try_mpi_kry
 int lis_opencl_try_bicgstab(LIS_SOLVER s,LIS_VECTOR r) { return lis_opencl_try_mpi_krylov(s,r,1); }
 int lis_opencl_try_gmres(LIS_SOLVER s,LIS_VECTOR r,int flexible) { return lis_opencl_try_mpi_krylov(s,r,flexible?3:2); }
 
+/* MPI recycle adapter: all ranks agree on eligibility, dimensions,
+ * precision, method and the minimum trial budget before device work. */
+static int lis_opencl_mpi_recycle_requested(void)
+{
+    const char *recycle=getenv("LIS_OPENCL_RECYCLE"),*mpi=getenv("LIS_OPENCL_MPI_RECYCLE");
+    return lis_opencl_requested() && recycle && !strcmp(recycle,"1") &&
+        mpi && !strcmp(mpi,"1");
+}
+void lis_opencl_gcrodr_prepare(LIS_SOLVER solver)
+{
+    int local=lis_opencl_mpi_recycle_requested(),any=0;
+    if(MPI_Allreduce(&local,&any,1,MPI_INT,MPI_MAX,solver->A->comm)==MPI_SUCCESS &&
+       any && lis_opencl_current_scope)lis_opencl_current_scope->cpu_only_spmv=1;
+}
+static int lis_opencl_try_mpi_recycle(LIS_SOLVER solver,LIS_VECTOR r,lis_opencl_mpi_recycle *recycle,int local_ok)
+{
+    LIS_MATRIX A=solver->A;lis_opencl_state *state=lis_opencl_current_scope?&lis_opencl_current_scope->state:NULL;
+    const double *diagonal=NULL;
+    int precon=solver->options[LIS_OPTIONS_PRECON],budget,iter,ok,i;
+    int config[5],root[5],minbudget;
+    double resid;
+    ok=local_ok && lis_opencl_mpi_recycle_requested() && state && !state->disabled &&
+       lis_opencl_current_scope->precision==0 && !getenv("LIS_OPENCL_DEVICES") &&
+       r && solver->x && solver->b && solver->precon &&
+       precon==solver->precon->precon_type && (precon==LIS_PRECON_TYPE_NONE || precon==LIS_PRECON_TYPE_JACOBI) &&
+       !solver->options[LIS_OPTIONS_ADDS] && solver->options[LIS_OPTIONS_SCALE]==LIS_SCALE_NONE &&
+       solver->options[LIS_OPTIONS_OUTPUT]==LIS_PRINT_NONE && !solver->options[LIS_OPTIONS_MAXITER_NO_IMP] &&
+       solver->options[LIS_OPTIONS_CONV_COND]==LIS_CONV_COND_NRM2_R &&
+       !solver->monitor && !solver->convergence && !solver->nullspace_dim &&
+       !solver->left_nullspace_dim && !solver->near_nullspace_dim && solver->precision==LIS_PRECISION_DOUBLE &&
+       A->matrix_type==LIS_MATRIX_CSR && !A->is_splited && A->np>=A->n &&
+       solver->x->n==A->n && solver->b->n==A->n && r->n==A->n &&
+       recycle->target>0 && recycle->target<A->gn && recycle->target<solver->options[LIS_OPTIONS_RESTART] &&
+       solver->options[LIS_OPTIONS_RESTART]<=LIS_MPI_RECYCLE_LIMIT &&
+       recycle->old>=0 && recycle->old<=recycle->target && recycle->w && recycle->z && recycle->c;
+    if(ok && precon==LIS_PRECON_TYPE_JACOBI) {
+        ok=solver->precon->D && solver->precon->D->n==A->n && solver->precon->D->value;
+        if(ok)diagonal=solver->precon->D->value;
+    }
+    budget=lis_opencl_trial_budget(solver->options[LIS_OPTIONS_MAXITER],getenv("LIS_OPENCL_TRIAL_MAXITER"));
+    if(!lis_opencl_mpi_vote(A->comm,ok && budget>0))return 0;
+    config[0]=recycle->target;config[1]=recycle->old;config[2]=recycle->fixed;
+    config[3]=precon;config[4]=solver->options[LIS_OPTIONS_RESTART];memcpy(root,config,sizeof(root));
+    if(MPI_Bcast(root,5,MPI_INT,0,A->comm)!=MPI_SUCCESS)return 0;
+    ok=1;for(i=0;i<5;++i)if(config[i]!=root[i])ok=0;
+    if(!lis_opencl_mpi_vote(A->comm,ok) ||
+       MPI_Allreduce(&budget,&minbudget,1,MPI_INT,MPI_MIN,A->comm)!=MPI_SUCCESS)return 0;
+    if(!lis_opencl_mpi_gmres_trial_recycle(state,solver,r,recycle->fixed?2:3,diagonal,minbudget,&iter,&resid,recycle)) {
+        lis_opencl_state_destroy(state);state->disabled=1;
+        if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: MPI resident %s rejected; collective CPU fallback rank=%d (GPU budget=%d)\n",
+            recycle->fixed?"GCRO-DR":"FGCRO-DR",(int)A->my_rank,minbudget);
+        return 0;
+    }
+    solver->retcode=LIS_SUCCESS;solver->iter=iter;solver->resid=resid;solver->ptime=0;
+    return 1;
+}
+int lis_opencl_try_gcrodr(LIS_SOLVER solver,LIS_VECTOR r,int target,double bnrm)
+{
+    lis_opencl_mpi_recycle snap={0};
+    const double *seed[LIS_MPI_RECYCLE_LIMIT],*seedw[LIS_MPI_RECYCLE_LIMIT];
+    double *w[LIS_MPI_RECYCLE_LIMIT],*z[LIS_MPI_RECYCLE_LIMIT],*c[LIS_MPI_RECYCLE_LIMIT];
+    int i,old=solver->recycle_valid?solver->recycle_dim:0;
+    int ok=target>0 && target<=LIS_MPI_RECYCLE_LIMIT && solver->recycle_alloc==target &&
+       old>=0 && old<=target && solver->recycle_u && solver->recycle_zu && solver->recycle_c;
+    for(i=0;ok && i<target;++i) {
+        ok=solver->recycle_u[i] && solver->recycle_zu[i] && solver->recycle_c[i];
+        if(ok){w[i]=solver->recycle_u[i]->value;z[i]=solver->recycle_zu[i]->value;c[i]=solver->recycle_c[i]->value;
+            seed[i]=z[i];seedw[i]=w[i];ok=w[i] && z[i] && c[i];}
+    }
+    snap.target=target;snap.old=old;snap.fixed=1;snap.seed=seed;snap.seedw=seedw;snap.w=w;snap.z=z;snap.c=c;
+    (void)bnrm;
+    if(!lis_opencl_try_mpi_recycle(solver,r,&snap,ok))return 0;
+    solver->recycle_dim=snap.count;solver->recycle_valid=snap.count>0?LIS_TRUE:LIS_FALSE;
+    if(snap.updates) {
+        if(!old) {
+            ++solver->recycle_builds;
+            if(solver->recycle_builds==1 && solver->recycle_last_action==LIS_GCRODR_RECYCLE_NONE)
+                solver->recycle_last_action=LIS_GCRODR_RECYCLE_BUILD;
+        }
+        solver->recycle_updates+=snap.updates-(old?0:1);solver->recycle_uses+=snap.updates;
+    }
+    solver->recycle_rejects+=snap.rejects;
+    return 1;
+}
+int lis_opencl_try_fgcrodr(LIS_SOLVER solver,LIS_VECTOR r,int target,int old,
+    const double *const *seed,const double *const *seedw,double **w,double **z,double **c,
+    int *count,int *updates,int *rejects)
+{
+    lis_opencl_mpi_recycle snap={0};
+    snap.target=target;snap.old=old;snap.seed=seed;snap.seedw=seedw;snap.w=w;snap.z=z;snap.c=c;
+    if(!lis_opencl_try_mpi_recycle(solver,r,&snap,count && updates && rejects))return 0;
+    *count=snap.count;*updates=snap.updates;*rejects=snap.rejects;return 1;
+}
+
 #endif /* USE_MPI */
 
 static int lis_opencl_dispatch_csr(LIS_MATRIX A, const LIS_SCALAR *x,
