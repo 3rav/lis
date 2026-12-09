@@ -1154,6 +1154,9 @@ static int lis_opencl_try_block_csr_state(lis_opencl_state *s,LIS_MATRIX A,LIS_I
     for(i=0;i<n;++i)for(j=0;j<nrhs;++j)Y[j]->value[i]=y[(size_t)i*nrhs+j];
     ++s->block_spmm_calls;
     if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: block SpMM completed rows=%d rhs=%d tile=4\n",n,(int)nrhs);
+    if(lis_opencl_verbose() && (s->block_sell_calls || s->block_sell_fallbacks))
+        fprintf(stderr,"LIS OpenCL: block SELL staged launches=%zu fallback=%zu builds=%zu refreshes=%zu\n",
+            s->block_sell_calls,s->block_sell_fallbacks,s->sell_builds,s->sell_refreshes);
     ok=1;
 done:
     free(x);free(y);return ok;
@@ -1178,6 +1181,9 @@ void lis_opencl_block_solve_end(void *token)
     if(!s)return;
     if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: block workspace launches=%zu CSR uploads=%zu\n",
         s->block_spmm_calls,s->matrix_uploads);
+    if(lis_opencl_verbose() && (s->block_sell_calls || s->block_sell_fallbacks))
+        fprintf(stderr,"LIS OpenCL: block SELL launches=%zu fallback=%zu builds=%zu refreshes=%zu\n",
+            s->block_sell_calls,s->block_sell_fallbacks,s->sell_builds,s->sell_refreshes);
     lis_opencl_state_destroy(s);free(s);
 }
 /* v38b: opt-in resident CG/positive diagonal PCG trial. Reuse the
@@ -1247,6 +1253,7 @@ int lis_opencl_block_cg_trial(void *token,LIS_MATRIX a,int k,LIS_VECTOR b[],LIS_
         rel=bn[j]>0.?norm/bn[j]:norm;
         if(!isfinite(rel) || rel<=tol)return 0;
     }
+    lis_opencl_block_sell_budget(s,estimate);
     host=malloc(bytes);d=malloc(dbytes);
     if(!host || !d)goto done;
     if(!lis_opencl_state_init(s))goto done;
@@ -1458,6 +1465,7 @@ int lis_opencl_block_fgmres_trial(void *token,LIS_MATRIX a,int k,LIS_VECTOR b[],
         if(!isfinite(ax) || ax<=tol)return 0;
         previous[j]=ax;
     }
+    lis_opencl_block_sell_budget(s,estimate);
     host=calloc((size_t)n*k,sizeof(double));res=malloc(bytes);
     if(!host || !res)goto done;
     if(!lis_opencl_state_init(s))goto done;
