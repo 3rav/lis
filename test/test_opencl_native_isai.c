@@ -596,7 +596,7 @@ static int adaptive_quality_sequence(int cache_test,int require)
 {
     enum {N=768,SIDE=16};
     int alternative_cache=cache_test==7 || cache_test==8;
-    int execution_test=cache_test==9,cross_policy=cache_test==10,recovery_test=cache_test==11,multi_cache_test=cache_test==12,multi_cost_test=cache_test==13;
+    int execution_test=cache_test==9,cross_policy=cache_test==10,recovery_test=cache_test==11,multi_cache_test=cache_test==12,multi_cost_test=cache_test==13,multi_long_test=cache_test==14;
     static const char *const cross_policies[]={"tns-cache","isai-cache","parilut-cache","tns-revalidate","tns-cache"};
     const char *policy=getenv("LIS_OPENCL_PRECON_AUTO");
     /* ParILUT's strict sparse builder rejects the stronger grid.
@@ -604,8 +604,8 @@ static int adaptive_quality_sequence(int cache_test,int require)
      * rate (not the drop tolerance, which only drops new fill). */
     int parilut_recovery=recovery_test && policy && !strcmp(policy,"parilut-cache");
     int grid=cache_test==3 || cache_test==4 || (recovery_test && !parilut_recovery),n=grid?N:256;
-    int weak=cache_test==5 || cache_test==6 || alternative_cache || execution_test || cross_policy || parilut_recovery || multi_cache_test || multi_cost_test;
-    int tiny=cache_test==6 || cache_test==8 || cross_policy || parilut_recovery || multi_cache_test || multi_cost_test || (execution_test && policy && !strcmp(policy,"parilut-cache"));
+    int weak=cache_test==5 || cache_test==6 || alternative_cache || execution_test || cross_policy || parilut_recovery || multi_cache_test || multi_cost_test || multi_long_test;
+    int tiny=cache_test==6 || cache_test==8 || cross_policy || parilut_recovery || multi_cache_test || multi_cost_test || multi_long_test || (execution_test && policy && !strcmp(policy,"parilut-cache"));
     char options[512];
     LIS_MATRIX A=NULL;LIS_VECTOR b=NULL,x=NULL;LIS_SOLVER solver=NULL;
     double want[N],rhs[N],res,norm,ax,started,solve_s,check_s,err,wn;int i,j,pass,rc=1;
@@ -631,8 +631,8 @@ static int adaptive_quality_sequence(int cache_test,int require)
     }
     if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
        lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x))goto done;
-    for(pass=0;pass<(multi_cache_test?15:multi_cost_test?6:cross_policy?10:recovery_test?5:execution_test?8:grid?6:alternative_cache?12:cache_test==2?12:cache_test==1?7:3);++pass){
-        int rhs_id=multi_cache_test?(pass<10?0:1):multi_cost_test?(pass<3?0:1):(alternative_cache || execution_test || cross_policy || recovery_test)?0:cache_test==1?(pass<2?0:1):pass;
+    for(pass=0;pass<(multi_long_test?20:multi_cache_test?15:multi_cost_test?6:cross_policy?10:recovery_test?5:execution_test?8:grid?6:alternative_cache?12:cache_test==2?12:cache_test==1?7:3);++pass){
+        int rhs_id=multi_long_test?(pass<10?0:1):multi_cache_test?(pass<10?0:1):multi_cost_test?(pass<3?0:1):(alternative_cache || execution_test || cross_policy || recovery_test)?0:cache_test==1?(pass<2?0:1):pass;
         int expected=((cache_test==4 || recovery_test) && pass==2) || (multi_cache_test && pass==12)?0:require;
         if(multi_cache_test && pass==12 && setenv("LIS_OPENCL_TRIAL_MAXITER","1",1))goto done;
         if(multi_cache_test && pass==13 && setenv("LIS_OPENCL_TRIAL_MAXITER","0",1))goto done;
@@ -642,7 +642,7 @@ static int adaptive_quality_sequence(int cache_test,int require)
         if(recovery_test && pass==3 && setenv("LIS_OPENCL_TRIAL_MAXITER","0",1))goto done;
         if(cache_test==4 && pass==2 && setenv("LIS_OPENCL_TRIAL_MAXITER","1",1))goto done;
         if(cache_test==4 && pass==3 && setenv("LIS_OPENCL_TRIAL_MAXITER","0",1))goto done;
-        if((cache_test==1 && pass==4) || (cache_test==2 && pass==10) || (grid && !recovery_test && pass==4) || (alternative_cache && pass==10) || (multi_cache_test && pass==10) || (multi_cost_test && pass==3)){
+        if((cache_test==1 && pass==4) || (cache_test==2 && pass==10) || (grid && !recovery_test && pass==4) || (alternative_cache && pass==10) || (multi_cache_test && pass==10) || (multi_cost_test && pass==3) || (multi_long_test && pass==10)){
             for(j=A->ptr[0];j<A->ptr[1];++j)if(A->index[j]==0)A->value[j]+=.125;
         }
         if(cache_test==1 && pass==5 && setenv("LIS_OPENCL_PRECON_AUTO","tns",1))goto done;
@@ -675,6 +675,8 @@ static int adaptive_quality_sequence(int cache_test,int require)
             pass,solve_s,check_s,err/wn,(int)solver->iter);
         if(grid || recovery_test)printf("ADAPTIVE_GRID rows=%d pass=%d iterations=%d original_residual=%.17g certification=%d PASS\n",n,pass,(int)solver->iter,res/norm,expected);
         else printf("ADAPTIVE_QUALITY rows=%d pass=%d iterations=%d original_residual=%.17g PASS\n",n,pass,(int)solver->iter,res/norm);
+        /* Keep stdout records intact when verbose stderr shares the CI log. */
+        if(fflush(stdout)==EOF)goto done;
         lis_solver_destroy(solver);solver=NULL;
     }
     rc=0;
@@ -820,9 +822,110 @@ static int fsai_refresh_sequence(void)
     rc|=fsai_trial(24,0,"fgmres",1,100);
     return rc;
 }
+static int block_jacobi_trial(int bs,int coupled,int extra,int asymmetric,const char *method,int require)
+{
+    enum {MAX=25};
+    int size=24+extra,i,j,rc=1;
+    LIS_MATRIX A=NULL;LIS_VECTOR b=NULL,x=NULL;LIS_SOLVER solver=NULL;
+    double a[MAX][MAX]={{0}},want[MAX],rhs[MAX]={0},rn=0.,bn=0.,err=0.,wn=0.,started,elapsed;
+    unsigned long before=lis_opencl_certified_count(),delta;
+    char opt[256];
+    for(i=0;i<size;++i){
+        want[i]=sin(.23*(i+1))+.1*cos(.13*i);
+        for(j=0;j<size;++j){
+            if(i==j)a[i][j]=4.+.025*i;
+            else if(i/bs==j/bs)a[i][j]=-.35/(1.+abs(i-j));
+            else if(coupled && abs(i-j)==bs)a[i][j]=-.2;
+        }
+    }
+    if(asymmetric==1)a[0][1]-=.1; /* invalid local symmetry */
+    if(asymmetric==2){ /* valid SPD blocks, asymmetric coupling and missing local edge */
+        a[0][bs]-=.3;a[0][1]=a[1][0]=0.;
+    }
+    if(asymmetric==3){ /* symmetric indefinite global system */
+        double energy=0.;
+        for(i=0;i<size;++i)for(j=0;j<size;++j){
+            if(abs(i-j)==bs)a[i][j]=-4.5;
+            energy+=a[i][j];
+        }
+        /* e_i^T A e_i > 0, ones^T A ones < 0: explicit witness. */
+        if(!(a[0][0]>0. && energy<0.))goto done;
+    }
+    if(asymmetric==4)a[0][1]=a[1][0]=5.; /* invalid local SPD */
+    if(lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,size))goto done;
+    for(i=0;i<size;++i)for(j=0;j<size;++j)if(a[i][j]){
+        if(lis_matrix_set_value(LIS_INS_VALUE,i,j,a[i][j],A))goto done;
+        rhs[i]+=a[i][j]*want[j];
+    }
+    if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
+       lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x) || lis_solver_create(&solver))goto done;
+    for(i=0;i<size;++i)if(lis_vector_set_value(LIS_INS_VALUE,i,rhs[i],b))goto done;
+    snprintf(opt,sizeof(opt),"-i %s -p jacobi -scale none -print none -initx_zeros true -restart 30 -maxiter 300 -maxiter_noimp 0 -tol 1e-10",method);
+    if(lis_vector_set_all(0.,x) || lis_solver_set_option(opt,solver))goto done;
+    started=lis_wtime();
+    if(lis_solve(A,b,x,solver) || solver->retcode!=LIS_SUCCESS ||
+       !isfinite(solver->resid) || solver->resid>1e-10)goto done;
+    elapsed=lis_wtime()-started;
+    for(i=0;i<size;++i){
+        double v=0.;
+        if(!isfinite(x->value[i]))goto done;
+        for(j=0;j<size;++j)v+=a[i][j]*x->value[j];
+        rn=hypot(rn,rhs[i]-v);bn=hypot(bn,rhs[i]);
+        err=hypot(err,x->value[i]-want[i]);wn=hypot(wn,want[i]);
+    }
+    delta=lis_opencl_certified_count()-before;
+    if(!(bn>0. && wn>0. && rn/bn<=1e-10 && err/wn<=1e-8) ||
+       !isfinite(elapsed) || elapsed<=0. || delta!=(unsigned long)require ||
+       (require && ((!coupled && solver->iter!=1) || (coupled && solver->iter<=1))))goto done;
+    printf("BLOCK_JACOBI_SOLVE dof=%d rows=%d coupled=%d asymmetric=%d method=%s iterations=%d residual=%.17g forward_error=%.17g solve_s=%.17g certification=%lu PASS\n",
+        bs,size,coupled,asymmetric,method,(int)solver->iter,rn/bn,err/wn,elapsed,delta);
+    if(fflush(stdout)==EOF)goto done;
+    rc=0;
+done:
+    if(solver)lis_solver_destroy(solver);if(b)lis_vector_destroy(b);if(x)lis_vector_destroy(x);
+    if(A)lis_matrix_destroy(A);return rc;
+}
+static int block_jacobi_sequence(int require)
+{
+    int rc=0,bs;
+    const char *policy=getenv("LIS_OPENCL_PRECON_AUTO");
+    if(!policy || (strcmp(policy,"block3") && strcmp(policy,"block6")))return 1;
+    bs=!strcmp(policy,"block3")?3:6;
+    rc|=block_jacobi_trial(bs,0,0,0,"fgmres",require);
+    rc|=block_jacobi_trial(bs,1,0,0,"fgmres",require);
+    rc|=block_jacobi_trial(bs,1,1,0,"fgmres",0);
+    rc|=block_jacobi_trial(bs,1,0,1,"fgmres",0);
+    rc|=block_jacobi_trial(bs,1,0,0,"gmres",0);
+    if(setenv("LIS_OPENCL_TRIAL_MAXITER","1",1))return 1;
+    rc|=block_jacobi_trial(bs,1,0,0,"fgmres",0);
+    if(setenv("LIS_OPENCL_TRIAL_MAXITER","0",1))return 1;
+    rc|=block_jacobi_trial(bs,1,0,0,"fgmres",require);
+    return rc;
+}
+static int block_jacobi_local_sequence(int require)
+{
+    int rc=0,bs;
+    const char *policy=getenv("LIS_OPENCL_PRECON_AUTO");
+    if(!policy || (strcmp(policy,"block3-local") && strcmp(policy,"block6-local")))return 1;
+    bs=!strcmp(policy,"block3-local")?3:6;
+    rc|=block_jacobi_trial(bs,1,0,2,"fgmres",require);
+    rc|=block_jacobi_trial(bs,1,0,3,"fgmres",require);
+    rc|=block_jacobi_trial(bs,1,0,1,"fgmres",0);
+    rc|=block_jacobi_trial(bs,1,0,4,"fgmres",0);
+    rc|=block_jacobi_trial(bs,1,1,2,"fgmres",0);
+    rc|=block_jacobi_trial(bs,1,0,2,"gmres",0);
+    if(setenv("LIS_OPENCL_TRIAL_MAXITER","1",1))return 1;
+    rc|=block_jacobi_trial(bs,1,0,2,"fgmres",0);
+    if(setenv("LIS_OPENCL_TRIAL_MAXITER","0",1))return 1;
+    rc|=block_jacobi_trial(bs,1,0,2,"fgmres",require);
+    return rc;
+}
 int main(int argc,char **argv)
 {
     int require=1,rc=0,m,s,r,cache=0,refresh=0,recycle=0,ras=0,automatic=0,block=0,pencil=0,pencil_iter=0,tns=0,fsai=0,parilut=0,adaptive_quality=0;
+    if(argc>1 && !strcmp(argv[1],"--auto-precon-multi-long")){adaptive_quality=15;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
+    if(argc>1 && !strcmp(argv[1],"--block-jacobi-local")){fsai=10;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
+    if(argc>1 && !strcmp(argv[1],"--block-jacobi")){fsai=7;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--fsai-execution-key")){fsai=6;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--auto-precon-cross-policy")){adaptive_quality=11;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--auto-precon-policy-recovery")){adaptive_quality=12;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
@@ -857,7 +960,9 @@ int main(int argc,char **argv)
     if(argc>1 && !strcmp(argv[1],"--cache")){cache=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--cpu")){require=0;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(lis_initialize(&argc,&argv))return 1;
-    if(fsai==6)rc=fsai_execution_policy_sequence();
+    if(fsai==10)rc=block_jacobi_local_sequence(require);
+    else if(fsai==7)rc=block_jacobi_sequence(require);
+    else if(fsai==6)rc=fsai_execution_policy_sequence();
     else if(fsai==4)rc=fsai_adaptive_cache_sequence();
     else if(fsai==5)rc=fsai_cost_sequence(require);
     else if(fsai==3)rc=fsai_refresh_sequence();

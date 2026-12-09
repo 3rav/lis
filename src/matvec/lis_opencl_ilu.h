@@ -1833,8 +1833,8 @@ static inline int lis_opencl_fsai_refresh_match(const lis_opencl_isai_cache *c,i
     off+=rows+cols;
     return lis_native_isai_drift_part(c->key,&off,c->bytes,a,(size_t)nnz,drift) && off==c->bytes;
 }
-static inline int lis_opencl_fsai_setup(lis_opencl_state *s,int n,int nnz,
-    const int *p,const int *j,const double *a,int cap)
+static inline int lis_opencl_fsai_setup_impl(lis_opencl_state *s,int n,int nnz,
+    const int *p,const int *j,const double *a,int cap,int block)
 {
     int *gp=NULL,*gj=NULL,*tp=NULL,*tj=NULL,*next=NULL,*fp=NULL,*fj=NULL,i,k,q,nz,ok=0;
     int refreshed=0,age=0;
@@ -1847,6 +1847,7 @@ static inline int lis_opencl_fsai_setup(lis_opencl_state *s,int n,int nnz,
     int age_limit=lis_native_isai_option(getenv("LIS_OPENCL_FSAI_REFRESH_MAX_AGE"),4,0,1000);
     int actual=0,threads=lis_native_isai_option(getenv("LIS_OPENCL_FSAI_BUILD_THREADS"),1,1,LIS_NATIVE_ISAI_THREADS);
     cl_int err;
+    if(block && ((block!=3 && block!=6) || cap!=block || n<=0 || n%block))return 0;
     if(threads<1 || (refresh && strcmp(refresh,"0") && strcmp(refresh,"1")) ||
        (refresh && !strcmp(refresh,"1") && (drift_pct<0 || age_limit<0)))return 0;
 #ifndef _OPENMP
@@ -1861,7 +1862,7 @@ static inline int lis_opencl_fsai_setup(lis_opencl_state *s,int n,int nnz,
     if(estimate>LIS_NATIVE_ISAI_BYTES)return 0;
     if(!p || !j || !a || !lis_opencl_state_init(s))return 0;
     cached=&s->fsai_cache;
-    if(lis_opencl_fsai_cache_requested(s)) {
+    if(!block && lis_opencl_fsai_cache_requested(s)) {
         keybytes=lis_opencl_fsai_key(n,nnz,cap,p,j,a,NULL,0,0);
         if(keybytes && cached->key && cached->bytes==keybytes &&
            lis_opencl_fsai_key(n,nnz,cap,p,j,a,cached->key,cached->bytes,1)==keybytes) {
@@ -1901,7 +1902,21 @@ static inline int lis_opencl_fsai_setup(lis_opencl_state *s,int n,int nnz,
     free(fp);fp=NULL;free(fj);fj=NULL;
     if(!refreshed){
         lis_opencl_isai_cache_release(&s->cl,cached);
-        if(!lis_opencl_fsai_build_pattern(n,nnz,p,j,a,cap,gp,gj,gv,&charged,threads,&actual,NULL,NULL,0,charged))goto done;
+        if(block){
+            /* Full lower block pattern, including structurally absent
+             * entries: normalized restricted inverse rows are precisely
+             * the inverse Cholesky factor of each diagonal block. */
+            int count=0;
+            fp=malloc(rows);fj=malloc(capacity*sizeof(int));
+            if(!fp || !fj)goto done;
+            fp[0]=0;
+            for(i=0;i<n;++i){
+                for(k=i-i%block;k<=i;++k)fj[count++]=k;
+                fp[i+1]=count;
+            }
+            if(!lis_opencl_fsai_build_pattern(n,nnz,p,j,a,cap,gp,gj,gv,&charged,threads,&actual,fp,fj,count,charged))goto done;
+            free(fp);fp=NULL;free(fj);fj=NULL;
+        }else if(!lis_opencl_fsai_build_pattern(n,nnz,p,j,a,cap,gp,gj,gv,&charged,threads,&actual,NULL,NULL,0,charged))goto done;
     }
     if(lis_opencl_verbose() && threads>1)
         fprintf(stderr,"LIS OpenCL: FSAI builder requested=%d actual=%d\n",threads,actual);
@@ -1946,12 +1961,60 @@ workspace:
     s->fsai.tmp=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
     if(!s->fsai.tmp || err!=CL_SUCCESS)goto done;
     s->fsai.n=n;s->fsai.cap=cap;s->fsai.nnz=nz;s->fsai.ready=1;ok=1;
-    if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: native FSAI selected cap=%d nnz=%d work=%llu\n",
-        cap,nz,(unsigned long long)charged);
+    if(lis_opencl_verbose()){
+        if(block)fprintf(stderr,"LIS OpenCL: native block Jacobi selected dof=%d blocks=%d factor_nnz=%d work=%llu\n",
+            block,n/block,nz,(unsigned long long)charged);
+        else fprintf(stderr,"LIS OpenCL: native FSAI selected cap=%d nnz=%d work=%llu\n",
+            cap,nz,(unsigned long long)charged);
+    }
 done:
     free(gp);free(gj);free(gv);free(tp);free(tj);free(tv);free(next);free(fp);free(fj);
     if(!ok){lis_opencl_fsai_destroy(s);lis_opencl_isai_cache_release(&s->cl,&s->fsai_cache);}
     return ok;
+}
+
+static inline int lis_opencl_fsai_setup(lis_opencl_state *s,int n,int nnz,
+    const int *p,const int *j,const double *a,int cap)
+{ return lis_opencl_fsai_setup_impl(s,n,nnz,p,j,a,cap,0); }
+
+static inline int lis_opencl_block_jacobi_setup(lis_opencl_state *s,int n,int nnz,
+    const int *p,const int *j,const double *a,int block)
+{ return (block==3 || block==6) && lis_opencl_fsai_setup_impl(s,n,nnz,p,j,a,block,block); }
+
+/* FGMRES only: require local SPD blocks, not global SPD.
+ * Validate the complete original CSR before extracting a bounded
+ * diagonal-block matrix. Existing setup independently checks local
+ * symmetry and positive Cholesky pivots; the original CSR is untouched. */
+static inline int lis_opencl_block_jacobi_local_setup(lis_opencl_state *s,int n,int nnz,
+    const int *p,const int *j,const double *a,int block)
+{
+    int *bp=NULL,*bj=NULL,i,k,nz=0,ok=0;
+    double *bv=NULL;
+    size_t capacity;
+    if((block!=3 && block!=6) || n<=0 || n>8192 || n%block ||
+       nnz<n || nnz>262144 || !p || !j || !a || p[0]!=0 || p[n]!=nnz)return 0;
+    for(i=0;i<n;++i){
+        if(p[i]<0 || p[i+1]<=p[i] || p[i+1]>nnz)return 0;
+        for(k=p[i];k<p[i+1];++k)
+            if(j[k]<0 || j[k]>=n || (k>p[i] && j[k]<=j[k-1]) || !isfinite(a[k]))return 0;
+    }
+    capacity=(size_t)n*block;
+    bp=malloc(((size_t)n+1)*sizeof(int));bj=malloc(capacity*sizeof(int));
+    bv=malloc(capacity*sizeof(double));
+    if(!bp || !bj || !bv)goto done;
+    bp[0]=0;
+    for(i=0;i<n;++i){
+        for(k=p[i];k<p[i+1];++k)if(j[k]/block==i/block){
+            if((size_t)nz>=capacity)goto done;
+            bj[nz]=j[k];bv[nz++]=a[k];
+        }
+        bp[i+1]=nz;
+    }
+    ok=lis_opencl_block_jacobi_setup(s,n,nz,bp,bj,bv,block);
+    if(ok && lis_opencl_verbose())fprintf(stderr,
+        "LIS OpenCL: native block Jacobi local-only dof=%d block_csr_nnz=%d original_nnz=%d\n",block,nz,nnz);
+done:
+    free(bp);free(bj);free(bv);return ok;
 }
 
 static inline int lis_opencl_fsai_apply(lis_opencl_state *s,int n,cl_mem r,cl_mem z)
