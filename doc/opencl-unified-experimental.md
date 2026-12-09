@@ -388,3 +388,8 @@ Standalone device object (not yet a solver policy). Upload shared sparse block p
 ### Explicit sparse block ILU(0) resident FGMRES (experimental)
 
 Opt-in block3-ilu0/block6-ilu0; same serial real FP64 FGMRES, unscaled scalar Jacobi native fallback and policy conflict guards as block LU. Solve-owned device object destroyed before context release; host factors released immediately after immutable upload, no factor or decision retention. Actual preconditioner dispatch uses block level sweeps and the existing transactional physical residual certificate. CG/BiCGSTAB and custom/recycled GMRES paths reject this object. Tests require exact one-direction diagonal and coupled block chain, multi-direction cyclic dropped-fill witness, singular/nondivisible/GMRES/budget/conflict native CPU solutions, restored resident after budget rejection, independent residual/forward error and actual level launch counts. No default, ABI, hardware performance or assembled FEA claim.
+
+
+### Connected sparse block ILU(0) cost (experimental)
+
+Reuse exact canonical 12x12 node-major SPD fixture and prior five modes, add sparse block ILU0 for 3/6 contiguous DOF. Six solves per mode including diagonal/RHS mutation; 72 observations on the same runner. Require original residual/forward error and all previous factor/context witnesses. ILU0 must retain exactly 672 node-pair blocks (144 diagonal plus 528 directed nearest-neighbor edges), have nonzero dropped fill, actual applications equal directions and level launches equal directions times the sum of L/U levels. Report both factor level launch count and complete solve time; no fixed performance winner or timing threshold. No hardware claim.
