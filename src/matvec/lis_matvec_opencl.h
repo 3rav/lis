@@ -26,6 +26,7 @@
 #include <stdint.h>
 #include "lis_opencl_loader.h"
 #include "lis_opencl_mfamg_view.h"
+#include "lis_opencl_sell.h"
 
 /* A trial is speculative: bound additional Krylov iterations, without
  * modifying the native solver's maxiter or its original initial guess.
@@ -82,6 +83,20 @@ static const char lis_opencl_csr_source[] =
     "    barrier(CLK_LOCAL_MEM_FENCE);\n"
     "  }\n"
     "  if(lane==0) y[row]=tmp[0];\n"
+    "}\n"
+    "__kernel void sell_spmv(const int n,const int c,\n"
+    "    __global const int *offset,__global const int *row,\n"
+    "    __global const int *col,__global const double *val,\n"
+    "    __global const double *x,__global double *y) {\n"
+    "    size_t p=get_global_id(0);\n"
+    "    if(p>=(size_t)n) return;\n"
+    "    size_t s=p/(size_t)c, lane=p%(size_t)c;\n"
+    "    double sum=0.0;\n"
+    "    for(size_t j=(size_t)offset[s]+lane;j<(size_t)offset[s+1];j+=(size_t)c) {\n"
+    "        int q=col[j]; if(q<0) break;\n"
+    "        sum+=val[j]*x[q];\n"
+    "    }\n"
+    "    y[row[p]]=sum;\n"
     "}\n"
     "/* Native LIS FP64 BLAS primitives. All operands remain on the device. */\n"
     "__kernel void lis_vec_update(const int n, const int mode, const double a,\n"
@@ -753,7 +768,10 @@ typedef struct {
     cl_context context;
     cl_command_queue queue;
     cl_program program;
-    cl_kernel kernel, spmv_group;
+    cl_kernel kernel, spmv_group, sell_kernel;
+    cl_mem sell_buffers[4]; /* offset, row map, columns, values */
+    int sell_attempted, sell_c, sell_sigma, sell_slots;
+    size_t sell_calls, sell_fallbacks, sell_builds;
     size_t spmv_local;
     int spmv_policy, spmv_group_checked;
     size_t spmv_scalar_calls, spmv_group_calls;
@@ -860,12 +878,26 @@ static void lis_opencl_amg_destroy(lis_opencl_state *s)
     memset(p,0,sizeof(*p));
 }
 
+/* Any changed CSR byte invalidates the device-only SELL mirror. */
+static void lis_opencl_sell_invalidate(lis_opencl_state *s)
+{
+    int i;
+    for(i=0;i<4;++i) {
+        if(s->sell_buffers[i]) s->cl.clReleaseMemObject(s->sell_buffers[i]);
+        s->sell_buffers[i]=NULL;
+    }
+    s->sell_attempted=0;
+    s->sell_slots=0;
+}
+
 static void lis_opencl_state_destroy(lis_opencl_state *s)
 {
     int i;
     if (s->queue) s->cl.clFinish(s->queue);
     lis_opencl_ilu_destroy(s);
     lis_opencl_amg_destroy(s);
+    lis_opencl_sell_invalidate(s);
+    if(s->sell_kernel) s->cl.clReleaseKernel(s->sell_kernel);
     for (i = 0; i < 5; ++i)
         if (s->buffers[i]) s->cl.clReleaseMemObject(s->buffers[i]);
     for (i = 0; i < 2; ++i)
@@ -907,6 +939,7 @@ static cl_program lis_opencl_try_il(lis_opencl_state *s,const char *path)
     static const struct { const char *name;cl_uint args; } required[]={
         {"csr_spmv",6},
         {"csr_spmv_group",7},
+        {"sell_spmv",8},
         {"lis_vec_update",5},
         {"lis_halo_spmv",8},
         {"lis_halo_gather",4},
@@ -1027,6 +1060,24 @@ static int lis_opencl_state_init_ordinal(lis_opencl_state *s,long requested)
         s->spmv_policy=0;
         if(policy && !strcmp(policy,"group")) s->spmv_policy=1;
         else if(policy && !strcmp(policy,"auto")) s->spmv_policy=2;
+        else if(policy && !strcmp(policy,"sell")) {
+            const char *c=getenv("LIS_OPENCL_SELL_C"),*sigma=getenv("LIS_OPENCL_SELL_SIGMA");
+            char *end;
+            long v;
+            s->spmv_policy=3;
+            s->sell_c=32; s->sell_sigma=256;
+            if(c) {
+                errno=0; v=strtol(c,&end,10);
+                if(errno || end==c || *end || (v!=16 && v!=32 && v!=64)) return 0;
+                s->sell_c=(int)v;
+            }
+            if(sigma) {
+                errno=0; v=strtol(sigma,&end,10);
+                if(errno || end==sigma || *end || v<s->sell_c || v>4096 ||
+                   v%s->sell_c) return 0;
+                s->sell_sigma=(int)v;
+            }
+        }
         else if(policy && strcmp(policy,"scalar")) {
             if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: invalid SpMV policy\n");
             return 0;
@@ -1130,6 +1181,7 @@ static int lis_opencl_reserve(lis_opencl_state *s, int slot, size_t bytes)
     s->buffers[slot] = buffer;
     s->sizes[slot] = bytes;
     if (slot < 3) {
+        lis_opencl_sell_invalidate(s);
         free(s->shadow[slot]);
         s->shadow[slot] = host;
         s->valid[slot] = 0;
@@ -1146,6 +1198,7 @@ static int lis_opencl_upload_matrix(lis_opencl_state *s, int slot,
     size_t bytes = s->sizes[slot];
     if (s->valid[slot] && memcmp(s->shadow[slot], host, bytes) == 0)
         return 1;
+    lis_opencl_sell_invalidate(s);
     if (s->cl.clEnqueueWriteBuffer(s->queue, s->buffers[slot], CL_TRUE,
                             0, bytes, host, 0, NULL, NULL) != CL_SUCCESS)
         return 0;
@@ -1201,6 +1254,76 @@ static inline int lis_opencl_spmv_group_init(lis_opencl_state *s)
     return s->spmv_local>=2;
 }
 
+/* Conversion is lazy and cached for an identical CSR snapshot. Never
+ * modify the native CSR, vector numbering, diagonal or preconditioner. */
+static int lis_opencl_sell_prepare(lis_opencl_state *s,int n)
+{
+    lis_sell m={0};
+    size_t nnz=s->sizes[1]/sizeof(int);
+    size_t bytes[4];
+    void *host[4];
+    cl_int err;
+    int i;
+    if(s->sell_attempted) return s->sell_buffers[3]!=NULL;
+    s->sell_attempted=1;
+    if(nnz>INT_MAX || s->sizes[1]%sizeof(int) ||
+       nnz>SIZE_MAX/sizeof(double) || s->sizes[2]!=nnz*sizeof(double)) return 0;
+    if(!lis_sell_pack(&m,n,(int)nnz,(const int *)s->shadow[0],
+                      (const int *)s->shadow[1],(const double *)s->shadow[2],
+                      s->sell_c,s->sell_sigma)) return 0;
+    if(!s->sell_kernel) {
+        s->sell_kernel=s->cl.clCreateKernel(s->program,"sell_spmv",&err);
+        if(err!=CL_SUCCESS || !s->sell_kernel) {
+            if(s->sell_kernel) s->cl.clReleaseKernel(s->sell_kernel);
+            s->sell_kernel=NULL; goto fail;
+        }
+    }
+    bytes[0]=((size_t)m.nslices+1)*sizeof(int);
+    bytes[1]=(size_t)n*sizeof(int);
+    bytes[2]=(size_t)m.slots*sizeof(int);
+    bytes[3]=(size_t)m.slots*sizeof(double);
+    host[0]=m.offset; host[1]=m.row; host[2]=m.col; host[3]=m.value;
+    for(i=0;i<4;++i) {
+        s->sell_buffers[i]=s->cl.clCreateBuffer(s->context,
+            CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,bytes[i],host[i],&err);
+        if(err!=CL_SUCCESS || !s->sell_buffers[i]) goto fail;
+    }
+    s->sell_slots=m.slots;
+    ++s->sell_builds;
+    lis_sell_free(&m);
+    return 1;
+fail:
+    lis_sell_free(&m);
+    lis_opencl_sell_invalidate(s);
+    s->sell_attempted=1;
+    return 0;
+}
+
+static int lis_opencl_sell_device(lis_opencl_state *s,int n,cl_mem x,cl_mem y)
+{
+    cl_int rows=n,c=s->sell_c;
+    size_t global=(size_t)n;
+    int i;
+    cl_kernel k;
+    if(!lis_opencl_sell_prepare(s,n)) return 0;
+    k=s->sell_kernel;
+    if(s->cl.clSetKernelArg(k,0,sizeof(rows),&rows)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,1,sizeof(c),&c)!=CL_SUCCESS) goto fail;
+    for(i=0;i<4;++i)
+        if(s->cl.clSetKernelArg(k,(cl_uint)i+2,sizeof(cl_mem),&s->sell_buffers[i])
+           !=CL_SUCCESS) goto fail;
+    if(s->cl.clSetKernelArg(k,6,sizeof(x),&x)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,7,sizeof(y),&y)!=CL_SUCCESS ||
+       s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&global,NULL,0,NULL,NULL)
+           !=CL_SUCCESS) goto fail;
+    ++s->sell_calls;
+    return 1;
+fail:
+    lis_opencl_sell_invalidate(s);
+    s->sell_attempted=1;
+    return 0;
+}
+
 static inline int lis_opencl_spmv_device(lis_opencl_state *s, int n,
                                          cl_mem x, cl_mem y)
 {
@@ -1215,6 +1338,12 @@ static inline int lis_opencl_spmv_device(lis_opencl_state *s, int n,
         return 0;
     for (i = 0; i < 3; ++i)
         if (!s->buffers[i] || !s->valid[i]) return 0;
+    /* Explicit experimental SELL. If packing or enqueue fails, retain
+     * the existing scalar CSR route; the independent residual gate stays. */
+    if(s->spmv_policy==3) {
+        if(lis_opencl_sell_device(s,n,x,y)) return 1;
+        ++s->sell_fallbacks;
+    }
     /* In auto mode use a conservative mean-row-length threshold; no speedup is assumed. */
     if(s->spmv_policy==1 || (s->spmv_policy==2 &&
        s->sizes[1]/sizeof(cl_int)/(size_t)n>=64)) {
