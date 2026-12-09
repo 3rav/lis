@@ -1,0 +1,14 @@
+{
+  "source_sha256": "30d83d2cb7e3ccce1f03d0c5e64018f953b654a0966594baac2fb39913080596",
+  "checks": {
+    "restricted_rows": 2160,
+    "full_inverse": 70,
+    "target_or_cap": 2160,
+    "invalid": 8,
+    "budget": 1,
+    "option": 8
+  },
+  "max_abs_error": 1.1102230246251565e-16,
+  "native_lis": false,
+  "physical_gpu": false
+}
