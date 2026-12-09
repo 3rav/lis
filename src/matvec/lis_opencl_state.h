@@ -14,6 +14,14 @@ typedef struct {
     lis_opencl_tri tri[2];
     cl_mem diag, in_map, out_map, in_scale, out_scale, work;
     cl_kernel level, map, batch, cooperative;
+    cl_kernel tns_kernel;
+    cl_mem tns_tmp[3];
+    int tns_enabled,tns_degree;
+    size_t tns_applies,tns_launches;
+    cl_kernel isai_kernel;
+    cl_mem isai_csr[2][3],isai_tmp[2];
+    int isai_enabled,isai_nnz[2];
+    size_t isai_applies,isai_launches;
     int n, ready, batch_hybrid, batch_auto, batch_decided, cooperative_enabled;
     size_t full_local[2],hybrid_local[2],cooperative_local,cooperative_launches;
     size_t direct_applies,direct_level_launches;
@@ -169,13 +177,24 @@ typedef struct {
     int cache_allowed;
     lis_opencl_tune_snapshot prior_tune;
     lis_opencl_ilu ilu;
+    struct {
+        cl_mem csr[2][3],tmp;
+        cl_kernel kernel;
+        int n,ready,cap,nnz;
+        size_t applies,launches;
+    } fsai;
     lis_opencl_amg amg;
     cl_device_id device;
     cl_context context;
     cl_command_queue queue;
     cl_program program, optional_program;
     int optional_checked,optional_enqueued;
-    cl_kernel kernel, spmv_group, spmv_vector;
+    cl_kernel kernel, spmv_group, spmv_vector, sell_kernel;
+    cl_mem sell_buffers[4]; /* offsets, row map, columns, values */
+    int sell_attempted,sell_c,sell_sigma,sell_slots,sell_values_dirty;
+    int *sell_csr_to_slot;
+    double *sell_host_values;
+    size_t sell_calls,sell_builds,sell_refreshes,sell_fallbacks,sell_local;
     size_t spmv_local,spmv_vector_local,spmv_vector_lanes,spmv_vector_calls;
     int spmv_vector_checked,spmv_vector_rows;
     int tune_cached,tune_cached_fused,tune_cached_mode,tune_cached_n;
@@ -215,6 +234,6 @@ typedef struct {
     double *result;
     int disabled;
     int api_version, c_version;
-    size_t matrix_uploads;
+    size_t matrix_uploads,block_spmm_calls;
 } lis_opencl_state;
 

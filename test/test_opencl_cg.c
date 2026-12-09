@@ -14,6 +14,27 @@
     !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
 #define LIS_TEST_RESIDENT_AVAILABLE 1
 extern unsigned long lis_opencl_certified_count(void);
+extern int lis_opencl_harmonic_select(int,int,const double *,const double *,int,double *);
+
+/* Independent host tests: smallest harmonic Ritz value, a conjugate
+ * pair, and rejection without publishing a non-finite pencil. */
+static int test_harmonic_selector(void)
+{
+    const double G[]={2,0,0,0,5,0},F[]={1,0,0,0,1,0};
+    const double I[]={1,0,0,0,1,0},R[]={0,1,0,-1,0,0};
+    const double bad[]={NAN,0,0,0,1,0},singular[]={0,0,0,0,1,0};
+    double out[4]={123,456,789,101};
+    if(lis_opencl_harmonic_select(2,3,G,F,1,out)!=1 ||
+       !(fabs(out[0])>0.999999 && fabs(out[1])<1e-6)) return 0;
+    if(lis_opencl_harmonic_select(2,3,I,R,1,out)!=0) return 0;
+    if(lis_opencl_harmonic_select(2,3,I,R,2,out)!=2 ||
+       !(fabs(out[0]*out[3]-out[1]*out[2])>0.1)) return 0;
+    out[0]=123;out[1]=456;
+    if(lis_opencl_harmonic_select(2,3,bad,F,1,out)!=0 ||
+       lis_opencl_harmonic_select(2,3,singular,F,1,out)!=0 ||
+       out[0]!=123 || out[1]!=456) return 0;
+    return 1;
+}
 #endif
 
 static int solve_case(int method,int jacobi)
@@ -113,12 +134,349 @@ done:
     return rc;
 }
 
+/* Exact manufactured solution with a full-width three-entry CSR pattern:
+ * no SELL padding fallback is needed for N=128, C=32. */
+static int sell_case(int method)
+{
+    enum { N=128 };
+    LIS_MATRIX A=NULL;LIS_VECTOR b=NULL,x=NULL;LIS_SOLVER solver=NULL;
+    double want[N],rhs[N],res=0.,norm=0.;
+    char opt[256];int i,j,rc=1;
+    if(lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,N))goto done;
+    for(i=0;i<N;++i) {
+        want[i]=1.+(i%17)*.125;
+        if(lis_matrix_set_value(LIS_INS_VALUE,i,i,8.,A) ||
+           lis_matrix_set_value(LIS_INS_VALUE,i,(i+1)%N,-1.,A) ||
+           lis_matrix_set_value(LIS_INS_VALUE,i,(i+N-1)%N,-1.,A))goto done;
+    }
+    if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
+       lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x) || lis_solver_create(&solver))goto done;
+    for(i=0;i<N;++i) {
+        rhs[i]=0.;
+        for(j=A->ptr[i];j<A->ptr[i+1];++j)rhs[i]+=A->value[j]*want[A->index[j]];
+        if(lis_vector_set_value(LIS_INS_VALUE,i,rhs[i],b))goto done;
+    }
+    snprintf(opt,sizeof(opt),"-i %s -p jacobi -scale none -print none -restart 30 "
+        "-maxiter 100 -maxiter_noimp 0 -tol 1e-12",method?"fgmres":"cg");
+    if(lis_vector_set_all(0.,x) || lis_solver_set_option(opt,solver) || lis_solve(A,b,x,solver) ||
+       solver->retcode!=LIS_SUCCESS || !isfinite(solver->resid) || solver->resid>1e-12)goto done;
+    for(i=0;i<N;++i) {
+        double ax=0.;
+        if(!(fabs(x->value[i]-want[i])<=1e-9))goto done;
+        for(j=A->ptr[i];j<A->ptr[i+1];++j)ax+=A->value[j]*x->value[A->index[j]];
+        res=hypot(res,rhs[i]-ax);norm=hypot(norm,rhs[i]);
+    }
+    if(!(norm>0. && res/norm<=1e-12))goto done;
+    printf("SELL solve method=%s residual=%.17g PASS\n",method?"fgmres":"cg",res/norm);
+    rc=0;
+done:
+    if(solver)lis_solver_destroy(solver);
+    if(x)lis_vector_destroy(x);
+    if(b)lis_vector_destroy(b);
+    if(A)lis_matrix_destroy(A);
+    return rc;
+}
+
+/* Real public block API, including sequential alias fallback semantics. */
+static int block_product_case(void)
+{
+    enum { N=7,K=5 };
+    LIS_MATRIX A=NULL;LIS_VECTOR x[K]={0},y[K]={0},alias[2];
+    int i,j,rc=1;
+    if(lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,N))goto done;
+    for(i=0;i<N;++i)if(lis_matrix_set_value(LIS_INS_VALUE,i,i,2.,A))goto done;
+    if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A))goto done;
+    for(j=0;j<K;++j){
+        if(lis_vector_duplicate(A,&x[j]) || lis_vector_duplicate(A,&y[j]))goto done;
+        for(i=0;i<N;++i)
+            if(lis_vector_set_value(LIS_INS_VALUE,i,1.+i+j*.25,x[j]))goto done;
+    }
+    if(lis_matvec_block(A,K,x,y))goto done;
+    for(i=0;i<N;++i)for(j=0;j<K;++j)
+        if(y[j]->value[i]!=2.*(1.+i+j*.25))goto done;
+    alias[0]=x[1];alias[1]=y[1];
+    if(lis_matvec_block(A,2,x,alias))goto done;
+    for(i=0;i<N;++i)
+        if(x[1]->value[i]!=2.*(1.+i) || y[1]->value[i]!=4.*(1.+i))goto done;
+    puts("PASS: public block product and sequential alias fallback");
+    rc=0;
+done:
+    for(j=0;j<K;++j){
+        if(x[j])lis_vector_destroy(x[j]);
+        if(y[j])lis_vector_destroy(y[j]);
+    }
+    if(A)lis_matrix_destroy(A);
+    return rc;
+}
+
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+static int tns_case(int m,int scaled,int rhs,int require,int changed,const char *method)
+{
+    int n=m*m,i,j,rc=1;
+    LIS_MATRIX A=NULL;LIS_VECTOR b=NULL,x=NULL;LIS_SOLVER solver=NULL;
+    double a[100][100]={{0}},want[100],bv[100]={0},res=0.,norm=0.;
+    unsigned long before=lis_opencl_certified_count(),delta;
+    char opt[512];
+    if(n>100)return 1;
+    for(i=0;i<n;++i){
+        a[i][i]=4.2+(changed && i==0?.125:0.);
+        if(i%m)a[i][i-1]=-1.5;
+        if(i%m!=m-1)a[i][i+1]=-.5;
+        if(i>=m)a[i][i-m]=-1.;
+        if(i+m<n)a[i][i+m]=-1.;
+        want[i]=rhs==0?sin(.21*(i+1)):rhs==1?cos(.37*(i+1)):-sin(.21*(i+1));
+    }
+    if(scaled)for(i=0;i<n;++i)for(j=0;j<n;++j)a[i][j]*=(1.+.1*(i%7))*(1.+.2*(j%5));
+    if(lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,n))goto done;
+    for(i=0;i<n;++i)for(j=0;j<n;++j)if(a[i][j]){
+        if(lis_matrix_set_value(LIS_INS_VALUE,i,j,a[i][j],A))goto done;
+        bv[i]+=a[i][j]*want[j];
+    }
+    if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
+       lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x) || lis_solver_create(&solver))goto done;
+    for(i=0;i<n;++i)if(lis_vector_set_value(LIS_INS_VALUE,i,bv[i],b))goto done;
+    snprintf(opt,sizeof(opt),"-i %s -p ilut -scale none -print none -initx_zeros true -restart 30 -maxiter 300 -maxiter_noimp 0 -tol 1e-8 -ilut_drop 0.005 -ilut_rate 8 -ilut_rcm %d -ilut_row_scale %d -ilut_equil %d -ilutp 0",method,scaled,scaled,scaled);
+    if(lis_vector_set_all(0.,x) || lis_solver_set_option(opt,solver))goto done;
+    if(lis_solve(A,b,x,solver))goto done;
+    if(solver->retcode!=LIS_SUCCESS || !isfinite(solver->resid) || solver->resid>1e-8)goto done;
+    for(i=0;i<n;++i){
+        double ax=0.;
+        if(!isfinite(x->value[i]))goto done;
+        for(j=0;j<n;++j)ax+=a[i][j]*x->value[j];
+        res=hypot(res,bv[i]-ax);norm=hypot(norm,bv[i]);
+    }
+    delta=lis_opencl_certified_count()-before;
+    if(!(norm>0. && res/norm<=1e-8) || delta!=(unsigned long)require)goto done;
+    printf("TNS solve rows=%d rhs=%d residual=%.17g certification=%lu\n",n,rhs,res/norm,delta);
+    rc=0;
+done:
+    if(solver)lis_solver_destroy(solver);
+    if(x)lis_vector_destroy(x);
+    if(b)lis_vector_destroy(b);
+    if(A)lis_matrix_destroy(A);
+    if(rc)fprintf(stderr,"FAIL native TNS m=%d scaled=%d rhs=%d require=%d\n",m,scaled,rhs,require);
+    return rc;
+}
+#endif
+
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+static int isai_case(int m,int scaled,int rhs,int require)
+{
+    int n=m*m,i,j,rc=1;
+    LIS_MATRIX A=NULL;LIS_VECTOR b=NULL,x=NULL;LIS_SOLVER solver=NULL;
+    double a[100][100]={{0}},want[100],bv[100]={0},res=0.,norm=0.;
+    unsigned long before=lis_opencl_certified_count(),delta;
+    char opt[256];
+    if(n>100)return 1;
+    for(i=0;i<n;++i){
+        a[i][i]=4.2;
+        if(i%m)a[i][i-1]=-1.5;
+        if(i%m!=m-1)a[i][i+1]=-.5;
+        if(i>=m)a[i][i-m]=-1.;
+        if(i+m<n)a[i][i+m]=-1.;
+        want[i]=rhs==0?sin(.21*(i+1)):rhs==1?cos(.37*(i+1)):-sin(.21*(i+1));
+    }
+    if(scaled)for(i=0;i<n;++i)for(j=0;j<n;++j)a[i][j]*=(1.+.1*(i%7))*(1.+.2*(j%5));
+    if(lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,n))goto done;
+    for(i=0;i<n;++i)for(j=0;j<n;++j)if(a[i][j]){
+        if(lis_matrix_set_value(LIS_INS_VALUE,i,j,a[i][j],A))goto done;
+        bv[i]+=a[i][j]*want[j];
+    }
+    if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
+       lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x) || lis_solver_create(&solver))goto done;
+    for(i=0;i<n;++i)if(lis_vector_set_value(LIS_INS_VALUE,i,bv[i],b))goto done;
+    snprintf(opt,sizeof(opt),"-i fgmres -p ilut -scale none -print none -initx_zeros true -restart 30 -maxiter 300 -maxiter_noimp 0 -tol 1e-8 -ilut_drop 0.005 -ilut_rate 8 -ilut_rcm %d -ilut_row_scale %d -ilut_equil %d -ilutp 0",scaled,scaled,scaled);
+    if(lis_vector_set_all(0.,x) || lis_solver_set_option(opt,solver) || lis_solve(A,b,x,solver) ||
+       solver->retcode!=LIS_SUCCESS || !isfinite(solver->resid) || solver->resid>1e-8)goto done;
+    for(i=0;i<n;++i){
+        double ax=0.;
+        if(!isfinite(x->value[i]))goto done;
+        for(j=0;j<n;++j)ax+=a[i][j]*x->value[j];
+        res=hypot(res,bv[i]-ax);norm=hypot(norm,bv[i]);
+    }
+    delta=lis_opencl_certified_count()-before;
+    if(!(norm>0. && res/norm<=1e-8) || delta!=(unsigned long)require)goto done;
+    printf("NATIVE_ISAI rows=%d scaled=%d rhs=%d iterations=%d residual=%.17g certification=%lu\n",n,scaled,rhs,(int)solver->iter,res/norm,delta);
+    rc=0;
+done:
+    if(solver)lis_solver_destroy(solver);
+    if(x)lis_vector_destroy(x);
+    if(b)lis_vector_destroy(b);
+    if(A)lis_matrix_destroy(A);
+    if(rc)fprintf(stderr,"FAIL native ISAI m=%d scaled=%d rhs=%d require=%d\n",m,scaled,rhs,require);
+    return rc;
+}
+#endif
+
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+static int fsai_trial(int n,int asymmetric,const char *method,int require,int variant)
+{
+    LIS_MATRIX A=NULL;LIS_VECTOR b=NULL,x=NULL;LIS_SOLVER solver=NULL;
+    double a[64][64]={{0}},want[64],rhs[64]={0},rn=0.,bn=0.;
+    char opt[256];int i,j,rc=1;
+    unsigned long before=lis_opencl_certified_count(),delta;
+    if(n>64 || n<3)goto done;
+    for(i=0;i<n;++i){
+        a[i][i]=4.+.01*i+.125*variant;
+        for(j=0;j<n;++j)if(i!=j && abs(i-j)<=2)a[i][j]=-.65/(abs(i-j));
+        want[i]=sin(.23*(i+1));
+    }
+    if(asymmetric)a[0][1]-=.1;
+    if(lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,n))goto done;
+    for(i=0;i<n;++i)for(j=0;j<n;++j)if(a[i][j]){
+        if(lis_matrix_set_value(LIS_INS_VALUE,i,j,a[i][j],A))goto done;
+        rhs[i]+=a[i][j]*want[j];
+    }
+    if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
+       lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x) || lis_solver_create(&solver))goto done;
+    for(i=0;i<n;++i)if(lis_vector_set_value(LIS_INS_VALUE,i,rhs[i],b))goto done;
+    snprintf(opt,sizeof(opt),"-i %s -p jacobi -scale none -print none -initx_zeros true -restart 30 -maxiter 300 -maxiter_noimp 0 -tol 1e-10",method);
+    if(lis_vector_set_all(0.,x) || lis_solver_set_option(opt,solver) || lis_solve(A,b,x,solver) ||
+       solver->retcode!=LIS_SUCCESS || !isfinite(solver->resid) || solver->resid>1e-10)goto done;
+    for(i=0;i<n;++i){
+        double v=0.;
+        if(!isfinite(x->value[i]))goto done;
+        for(j=0;j<n;++j)v+=a[i][j]*x->value[j];
+        rn=hypot(rn,rhs[i]-v);bn=hypot(bn,rhs[i]);
+    }
+    delta=lis_opencl_certified_count()-before;
+    if(!(bn>0.) || !isfinite(rn) || rn/bn>1e-10 || delta!=(unsigned long)require)goto done;
+    printf("NATIVE_FSAI rows=%d asymmetric=%d method=%s iterations=%d residual=%.17g certification=%lu PASS\n",
+        n,asymmetric,method,(int)solver->iter,rn/bn,delta);
+    rc=0;
+done:
+    if(solver)lis_solver_destroy(solver);
+    if(x)lis_vector_destroy(x);if(b)lis_vector_destroy(b);if(A)lis_matrix_destroy(A);
+    return rc;
+}
+static int fsai_sequence(int require)
+{
+    int rc=0;
+    rc|=fsai_trial(24,0,"fgmres",require,0);
+    rc|=fsai_trial(64,0,"fgmres",require,0);
+    rc|=fsai_trial(24,1,"fgmres",0,0);
+    rc|=fsai_trial(24,0,"gmres",0,0);
+    return rc;
+}
+#endif
+
+/* Two related diagonal systems, using a single native GCRO-DR solver.
+ * Strict mode witnesses a resident solve rather than a CPU fallback.
+ */
+extern LIS_INT lis_fgcrodr_get_stats(LIS_SOLVER,LIS_UNSIGNED_INT *,LIS_UNSIGNED_INT *,LIS_UNSIGNED_INT *,LIS_UNSIGNED_INT *);
+extern LIS_INT lis_fgcrodr_get_policy_stats(LIS_SOLVER,LIS_UNSIGNED_INT *,LIS_UNSIGNED_INT *,LIS_UNSIGNED_INT *,LIS_UNSIGNED_INT *);
+extern LIS_INT lis_fgcrodr_validate_recycle(LIS_SOLVER,LIS_REAL *,LIS_REAL *);
+static int recycle_sequence(int strict,int jacobi,int flexible)
+{
+    enum { N=6 };
+    LIS_MATRIX A[3]={NULL,NULL,NULL};
+    LIS_VECTOR b[3]={NULL,NULL,NULL},x[3]={NULL,NULL,NULL};
+    LIS_SOLVER solver=NULL;
+    int i,j,step,rc=1,steps=flexible?3:2;
+    char options[256];
+    LIS_UNSIGNED_INT cross=0,builds=0,uses=0,nextcross=0,policy_rejects=0,prev_rejects=0;
+    LIS_REAL orth=0,relation=0;
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+    unsigned long before;
+#else
+    (void)strict;
+#endif
+    snprintf(options,sizeof(options),"-i %s -p %s -restart 3 %s -maxiter 150 "
+        "-maxiter_noimp 0 -tol 1e-12 -scale none -print none",flexible?"fgcrodr":"gcrodr",jacobi?"jacobi":"none",
+        flexible?"-fgcrodr_k 1 -fgcrodr_intra 1":"-gcrodr_keep 1");
+    if(lis_solver_create(&solver) || lis_solver_set_option(options,solver)) goto done;
+    for(step=0;step<steps;++step) {
+        if(flexible && step==1) {
+            /* Transport is supported only within the same matrix object
+             * and structure generation. Change values and notify LIS. */
+            A[step]=A[0];
+            for(i=0;i<N;++i) for(j=A[step]->ptr[i];j<A[step]->ptr[i+1];++j)
+                if(A[step]->index[j]==i) A[step]->value[j]+=0.01;
+            if(lis_matrix_mark_values_changed(A[step])) goto done;
+        } else {
+        if(lis_matrix_create(LIS_COMM_WORLD,&A[step]) || lis_matrix_set_size(A[step],0,N)) goto done;
+        for(i=0;i<N;++i)
+            if(lis_matrix_set_value(LIS_INS_VALUE,i,i,(double)(i+1)+0.01*step,A[step])) goto done;
+        if(jacobi) for(i=0;i<N;++i) {
+            if(i>0 && lis_matrix_set_value(LIS_INS_VALUE,i,i-1,-0.25,A[step])) goto done;
+            if(i+1<N && lis_matrix_set_value(LIS_INS_VALUE,i,i+1,-0.35,A[step])) goto done;
+        }
+        if(lis_matrix_set_type(A[step],LIS_MATRIX_CSR) || lis_matrix_assemble(A[step])) goto done;
+        }
+        if(lis_vector_duplicate(A[step],&b[step]) || lis_vector_duplicate(A[step],&x[step]) ||
+           lis_vector_set_all(0.0,x[step])) goto done;
+        for(i=0;i<N;++i) {
+            double rhs=((double)(i+1)+0.01*step)*(1.0+i+step);
+            if(jacobi && i>0) rhs-=0.25*(i+step);
+            if(jacobi && i+1<N) rhs-=0.35*(2.0+i+step);
+            if(lis_vector_set_value(LIS_INS_VALUE,i,rhs,b[step])) goto done;
+        }
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+        before=lis_opencl_certified_count();
+#endif
+        if(lis_solve(A[step],b[step],x[step],solver) || solver->retcode!=LIS_SUCCESS ||
+           !isfinite(solver->resid) || solver->resid>1e-12) goto done;
+        if(!flexible && (!solver->recycle_valid || solver->recycle_dim!=1 || !solver->recycle_builds)) goto done;
+        for(i=0;i<N;++i)
+            if(!(fabs(x[step]->value[i]-(1.0+i+step))<=1e-10)) goto done;
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+        if(strict && lis_opencl_certified_count()-before!=1ul) goto done;
+#endif
+        if(!flexible) for(i=0;i<N;++i) {
+            double u=solver->recycle_u[0]->value[i],zu=solver->recycle_zu[0]->value[i];
+            double expected=jacobi?u/((double)(i+1)+0.01*step):u;
+            double image=((double)(i+1)+0.01*step)*zu;
+            if(jacobi && i>0) image-=0.25*solver->recycle_zu[0]->value[i-1];
+            if(jacobi && i+1<N) image-=0.35*solver->recycle_zu[0]->value[i+1];
+            if(!isfinite(zu) || fabs(zu-expected)>1e-10 ||
+               fabs(image-solver->recycle_c[0]->value[i])>1e-8) goto done;
+        }
+        if(flexible) {
+            if(lis_fgcrodr_get_stats(solver,&builds,NULL,&uses,NULL) || !builds || !uses ||
+               lis_fgcrodr_get_policy_stats(solver,&nextcross,NULL,NULL,&policy_rejects) ||
+               lis_fgcrodr_validate_recycle(solver,&orth,&relation) ||
+               !isfinite(orth) || !isfinite(relation) || orth>1e-8 || relation>1e-8) goto done;
+        } else nextcross=solver->recycle_cross_uses;
+        if(flexible && step==2) {
+            if(nextcross!=cross || policy_rejects<=prev_rejects) {
+                fprintf(stderr,"FAIL: different matrix object should reject old flexible basis: cross=%llu->%llu rejects=%llu->%llu\n",
+                    (unsigned long long)cross,(unsigned long long)nextcross,
+                    (unsigned long long)prev_rejects,(unsigned long long)policy_rejects);
+                goto done;
+            }
+        } else if(step && nextcross<=cross) {
+            fprintf(stderr,"FAIL: recycle transport not witnessed step=%d cross=%llu->%llu\n",step,
+                (unsigned long long)cross,(unsigned long long)nextcross);
+            goto done;
+        }
+        cross=nextcross;prev_rejects=policy_rejects;
+    }
+    rc=0;
+done:
+    if(solver) lis_solver_destroy(solver);
+    for(step=steps-1;step>=0;--step) {
+        if(x[step]) lis_vector_destroy(x[step]);
+        if(b[step]) lis_vector_destroy(b[step]);
+        if(A[step] && !(flexible && step==1)) lis_matrix_destroy(A[step]);
+    }
+    fprintf(rc?stderr:stdout,"%s: native %s recycle sequence (%s)\n",rc?"FAIL":"PASS",flexible?"FGCRO-DR":"GCRO-DR",jacobi?"Jacobi":"identity");
+    return rc;
+}
+
 int main(int argc,char **argv)
 {
-    int method,pc,rc=0,strict=0,structure=0;
+    int method,pc,rc=0,strict=0,structure=0,sell=0,block=0,tns=0,isai=0,fsai=0,recycle=0;
     unsigned int certified=0;
-    while(argc>1 && (!strcmp(argv[1],"--require-resident") || !strcmp(argv[1],"--structure-cache"))) {
+    while(argc>1 && (!strcmp(argv[1],"--require-resident") || !strcmp(argv[1],"--structure-cache") ||
+          !strcmp(argv[1],"--sell") || !strcmp(argv[1],"--block-spmm") || !strcmp(argv[1],"--tns") ||
+          !strcmp(argv[1],"--isai") || !strcmp(argv[1],"--fsai") || !strcmp(argv[1],"--recycle"))) {
         if(!strcmp(argv[1],"--structure-cache")) structure=1;
+        else if(!strcmp(argv[1],"--sell")) sell=1;
+        else if(!strcmp(argv[1],"--block-spmm")) block=1;
+        else if(!strcmp(argv[1],"--tns")) tns=1;
+        else if(!strcmp(argv[1],"--isai")) isai=1;
+        else if(!strcmp(argv[1],"--fsai")) fsai=1;
+        else if(!strcmp(argv[1],"--recycle")) recycle=1;
         else strict=1;
         memmove(argv+1,argv+2,(size_t)(argc-1)*sizeof(*argv));
         --argc; /* Preserve argv[0] and the terminating NULL. */
@@ -134,7 +492,66 @@ int main(int argc,char **argv)
 #else
     const int count=6;
 #endif
+    if(structure+sell+block+tns+isai+fsai+recycle>1) {
+        fputs("FAIL: choose one OpenCL regression mode\n",stderr);return 1;
+    }
     if (lis_initialize(&argc,&argv)) return 1;
+    if(sell) {
+        for(method=0;method<2;++method) {
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+            unsigned long before=lis_opencl_certified_count();
+#endif
+            int result=sell_case(method);
+            rc|=result;
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+            if(!result && lis_opencl_certified_count()-before==1ul) ++certified;
+            else if(strict) rc=1;
+#endif
+        }
+        lis_finalize();
+        printf("Resident SELL certifications: %u/2\n",certified);
+        return rc;
+    }
+    if(block) {rc=block_product_case();lis_finalize();return rc;}
+    if(tns) {
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+        int m,j;
+        for(m=8;m<=10;m+=2)for(j=0;j<3;++j)rc|=tns_case(m,0,j,strict,0,"fgmres");
+        rc|=tns_case(8,1,0,0,0,"fgmres");
+        rc|=tns_case(8,0,1,0,0,"gmres");
+#else
+        rc=77;
+#endif
+        lis_finalize();return rc;
+    }
+    if(isai) {
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+        int m,s,r;
+        for(m=8;m<=10;m+=2)for(s=0;s<2;++s)for(r=0;r<3;++r)rc|=isai_case(m,s,r,strict);
+#else
+        rc=77;
+#endif
+        lis_finalize();return rc;
+    }
+    if(fsai) {
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+        rc=fsai_sequence(strict);
+#else
+        rc=77;
+#endif
+        lis_finalize();return rc;
+    }
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+    if(!test_harmonic_selector()) {
+        fputs("FAIL: OpenCL harmonic Ritz selector\n",stderr);
+        lis_finalize();return 1;
+    }
+#endif
+    if(recycle) {
+        rc=recycle_sequence(strict,0,0);rc|=recycle_sequence(strict,1,0);
+        rc|=recycle_sequence(strict,0,1);rc|=recycle_sequence(strict,1,1);
+        lis_finalize();return rc;
+    }
     if(structure) {
         for(method=0;method<3;++method) {
 #ifdef LIS_TEST_RESIDENT_AVAILABLE

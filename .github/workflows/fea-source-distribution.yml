@@ -2,6 +2,7 @@ name: FEA source distribution
 on:
   push:
     paths:
+      - 'src/matvec/**'
       - 'Makefile.am'
       - 'Makefile.in'
       - 'examples/fea_quickstart/**'

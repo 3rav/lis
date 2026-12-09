@@ -1,7 +1,7 @@
 name: LIS extended regressions (develop / manual)
 on:
   push:
-    branches: [develop]
+    branches: [develop, opencl-upstream-pr306-313-integration]
     paths:
       - 'src/solver/lis_solver_fgcrodr.c'
       - 'src/solver/lis_solver_gcrodr.c'

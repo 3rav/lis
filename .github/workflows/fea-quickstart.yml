@@ -3,6 +3,7 @@ name: FEA quickstart
 on:
   push:
     paths:
+      - 'src/matvec/**'
       - 'examples/fea_quickstart/**'
       - 'src/solver/lis_solver_cg.c'
       - 'src/solver/lis_solver.c'

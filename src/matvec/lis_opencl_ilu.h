@@ -123,6 +123,7 @@ static inline int lis_opencl_ilu_cooperative_prepare(lis_opencl_state *s)
     lis_opencl_ilu *p=&s->ilu;
     size_t preferred=0;
     cl_int err;
+    if(p->isai_enabled)return 0;
     if(!p->cooperative) {
         p->cooperative=lis_opencl_optional_kernel(s,"lis_ilu_batch_vector",&err);
         if(p->cooperative && s->cl.clGetKernelWorkGroupInfo(p->cooperative,s->device,
@@ -181,6 +182,149 @@ static inline void lis_opencl_ilu_batch_prepare(lis_opencl_state *s)
 /* Optional ordered FP64 ILUT(P): gather R P b, solve LU, scatter P^T C Q.
  * The caller must pass the native factor arrays, not reconstruct factors.
  */
+#define LIS_NATIVE_ISAI_CAP 64
+#define LIS_NATIVE_ISAI_WORK UINT64_C(200000000)
+#define LIS_NATIVE_ISAI_BYTES (UINT64_C(256)*1024*1024)
+static inline int lis_native_isai_option(const char *v,int def,int lo,int hi)
+{
+    int x=0;
+    if(!v)return def;
+    if(!*v)return -1;
+    for(;*v;++v){int d=*v-'0';if(d<0 || d>9 || d>hi || x>(hi-d)/10)return -1;x=x*10+d;}
+    return x>=lo && x<=hi?x:-1;
+}
+
+static inline int lis_native_isai_charge(uint64_t *work,uint64_t count)
+{
+    if(count>LIS_NATIVE_ISAI_WORK-*work)return 0;
+    *work+=count;return 1;
+}
+
+/* Return success only after all rows are complete. Caller owns output. */
+static inline int lis_native_isai_rows(int n,int upper,int cap,double target,
+    const int *counts,int *const *indices,double *const *values,const double *di,
+    int *mp,int *mj,double *mv,uint64_t *visits)
+{
+    int i,k,j,q,c,t,used=0,stamp=0,ok=0;
+    int *seen=NULL,*touched=NULL;
+    double *res=NULL;
+    uint64_t work=0;
+    *visits=0;
+    if(cap<1 || cap>LIS_NATIVE_ISAI_CAP || n<=0 || n>=INT_MAX/cap ||
+       !counts || !indices || !values || !di || !mp || !mj || !mv ||
+       !isfinite(target) || target<0. || target>1.)return 0;
+    for(i=0;i<n;++i){
+        if(counts[i]<0 || (counts[i] && (!indices[i] || !values[i])) ||
+           !isfinite(di[i]) || di[i]==0. ||
+           !lis_native_isai_charge(&work,(uint64_t)counts[i]+1))goto done;
+        for(k=0;k<counts[i];++k){
+            c=indices[i][k];
+            if(c<0 || c>=n || (upper?c<=i:c>=i) || !isfinite(values[i][k]))goto done;
+        }
+    }
+    seen=calloc((size_t)n,sizeof(int));touched=malloc((size_t)n*sizeof(int));res=malloc((size_t)n*sizeof(double));
+    if(!seen || !touched || !res)goto done;
+    mp[0]=0;
+    for(i=0;i<n;++i){
+        int sel[LIS_NATIVE_ISAI_CAP],count=1;
+        double x[LIS_NATIVE_ISAI_CAP];
+        sel[0]=i;
+        for(;;){
+            int nt=1,best=-1;
+            double norm=0.,largest=0.;
+            ++stamp;seen[i]=stamp;res[i]=1.;touched[0]=i;
+            /* sel sorted in triangular substitution order. Off-pattern
+             * residuals are accumulated without assuming sorted native rows. */
+            for(q=0;q<count;++q){
+                j=sel[q];
+                if(seen[j]!=stamp){seen[j]=stamp;res[j]=0.;touched[nt++]=j;}
+                x[q]=res[j]*(upper?di[j]:1.);
+                if(!isfinite(x[q]))goto done;
+                res[j]=0.;
+                if(!lis_native_isai_charge(&work,(uint64_t)counts[j]+1))goto done;
+                for(k=0;k<counts[j];++k){
+                    c=indices[j][k];
+                    if(seen[c]!=stamp){seen[c]=stamp;res[c]=0.;touched[nt++]=c;}
+                    res[c]-=x[q]*values[j][k];
+                    if(!isfinite(res[c]))goto done;
+                }
+            }
+            if(!lis_native_isai_charge(&work,(uint64_t)nt))goto done;
+            for(t=0;t<nt;++t){
+                c=touched[t];double a=fabs(res[c]);
+                norm=hypot(norm,a);
+                if(a>largest || (a>0. && a==largest && c<best)){largest=a;best=c;}
+            }
+            if(!isfinite(norm))goto done;
+            if(norm<=target || count==cap || best<0)break;
+            /* Strict triangularity means selected residuals are zero. */
+            for(q=0;q<count;++q)if(sel[q]==best)goto done;
+            q=count++;
+            while(q>0 && (upper?sel[q-1]>best:sel[q-1]<best)){sel[q]=sel[q-1];--q;}
+            sel[q]=best;
+        }
+        /* CSR columns ascending for both factors; x follows sel order. */
+        for(q=0;q<count;++q){
+            k=upper?q:count-1-q;
+            mj[used]=sel[k];mv[used++]=x[k];
+        }
+        mp[i+1]=used;
+    }
+    ok=1;
+done:
+    *visits=work;free(seen);free(touched);free(res);return ok;
+}
+static inline int lis_native_isai_factor(lis_opencl_state *s,int n,int upper,int cap,double target,
+    const int *counts,int *const *indices,double *const *values,const double *di)
+{
+    lis_opencl_ilu *p=&s->ilu;
+    int *mp=NULL,*mj=NULL,ok=0;
+    double *mv=NULL;
+    size_t capacity=(size_t)n*cap;
+    uint64_t visits=0;
+    mp=malloc(((size_t)n+1)*sizeof(int));mj=malloc(capacity*sizeof(int));mv=malloc(capacity*sizeof(double));
+    if(!mp || !mj || !mv)goto done;
+    if(!lis_native_isai_rows(n,upper,cap,target,counts,indices,values,di,mp,mj,mv,&visits))goto done;
+    p->isai_csr[upper][0]=lis_opencl_const_buffer(s,((size_t)n+1)*sizeof(int),mp);
+    p->isai_csr[upper][1]=lis_opencl_const_buffer(s,(size_t)mp[n]*sizeof(int),mj);
+    p->isai_csr[upper][2]=lis_opencl_const_buffer(s,(size_t)mp[n]*sizeof(double),mv);
+    if(!p->isai_csr[upper][0] || !p->isai_csr[upper][1] || !p->isai_csr[upper][2])goto done;
+    p->isai_nnz[upper]=mp[n];ok=1;
+done:
+    if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: native ISAI factor upper=%d cap=%d nnz=%d visits=%llu status=%s\n",
+        upper,cap,p->isai_nnz[upper],(unsigned long long)visits,ok?"ok":"rejected");
+    free(mp);free(mj);free(mv);return ok;
+}
+static inline int lis_native_isai_prepare(lis_opencl_state *s,int n,
+    const int *lc,int *const *li,double *const *lv,
+    const int *uc,int *const *ui,double *const *uv,const double *di)
+{
+    lis_opencl_ilu *p=&s->ilu;
+    int l=lis_native_isai_option(getenv("LIS_OPENCL_ILU_NATIVE_ISAI_L_CAP"),12,1,64);
+    int u=lis_native_isai_option(getenv("LIS_OPENCL_ILU_NATIVE_ISAI_U_CAP"),24,1,64);
+    int pct=lis_native_isai_option(getenv("LIS_OPENCL_ILU_NATIVE_ISAI_TARGET_PCT"),20,0,100);
+    uint64_t bytes;cl_int err;
+    if(p->ready || p->isai_enabled || p->isai_kernel ||
+       l<1 || u<1 || pct<0 || n<=0 || n>=INT_MAX/(l>u?l:u))return 0;
+    /* Conservative payload bound: host+device copies of both CSR factors,
+     * scratch and work vectors, including possible permutation workspace.
+     * Excludes native matrix/factors and driver overhead. */
+    bytes=2*((uint64_t)(n+1)*2*sizeof(int)+(uint64_t)n*(l+u)*(sizeof(int)+sizeof(double)))+
+          (uint64_t)n*(6*sizeof(int)+8*sizeof(double));
+    if(bytes>LIS_NATIVE_ISAI_BYTES || bytes>SIZE_MAX)return 0;
+    p->isai_kernel=s->cl.clCreateKernel(s->program,"csr_spmv",&err);
+    if(err!=CL_SUCCESS || !p->isai_kernel)return 0;
+    if(!lis_native_isai_factor(s,n,0,l,pct*.01,lc,li,lv,di) ||
+       !lis_native_isai_factor(s,n,1,u,pct*.01,uc,ui,uv,di))return 0;
+    for(int k=0;k<2;++k){
+        p->isai_tmp[k]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,(size_t)n*sizeof(double),NULL,&err);
+        if(err!=CL_SUCCESS || !p->isai_tmp[k])return 0;
+    }
+    p->isai_enabled=1;
+    if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: native ISAI selected L_cap=%d U_cap=%d target_pct=%d exact_factor_uploads=0\n",l,u,pct);
+    return 1;
+}
+
 static inline int lis_opencl_ilu_setup_packed(lis_opencl_state *s,int n,
     const int *lc,int *const *li,double *const *lv,
     const int *uc,int *const *ui,double *const *uv,const double *diagonal,
@@ -204,11 +348,21 @@ static inline int lis_opencl_ilu_setup_packed(lis_opencl_state *s,int n,
     for(i=0;i<n;++i)
         if(!isfinite(diagonal[i]) || diagonal[i]==0) return 0;
     if(!lis_opencl_state_init(s)) return 0;
-    if(!lis_opencl_tri_setup(s,&p->tri[0],n,lc,li,lv,0,fl,hl,sl) ||
-       !lis_opencl_tri_setup(s,&p->tri[1],n,uc,ui,uv,1,fu,hu,su)) goto done;
-    p->diag=lis_opencl_const_buffer(s,nd,diagonal);
-    p->level=s->cl.clCreateKernel(s->program,"lis_ilu_level",&err);
-    if(!p->diag || err!=CL_SUCCESS || !p->level) goto done;
+    {
+        const char *isai=getenv("LIS_OPENCL_ILU_NATIVE_ISAI");
+        if(isai && strcmp(isai,"0")){
+            const char *cmd=getenv("LIS_OPENCL_COMMAND_BUFFER");
+            if(strcmp(isai,"1") || fl || fu || hl || hu || sl || su ||
+               (cmd && strcmp(cmd,"0")) ||
+               !lis_native_isai_prepare(s,n,lc,li,lv,uc,ui,uv,diagonal))goto done;
+        }else{
+            if(!lis_opencl_tri_setup(s,&p->tri[0],n,lc,li,lv,0,fl,hl,sl) ||
+               !lis_opencl_tri_setup(s,&p->tri[1],n,uc,ui,uv,1,fu,hu,su)) goto done;
+            p->diag=lis_opencl_const_buffer(s,nd,diagonal);
+            p->level=s->cl.clCreateKernel(s->program,"lis_ilu_level",&err);
+            if(!p->diag || err!=CL_SUCCESS || !p->level) goto done;
+        }
+    }
     if(perm) {
         map=malloc(ni); seen=calloc((size_t)n,sizeof(int)); scale=malloc(nd);
         if(!map || !seen || !scale) goto done;
@@ -241,7 +395,7 @@ static inline int lis_opencl_ilu_setup_packed(lis_opencl_state *s,int n,
     }
     {
         const char *batch=getenv("LIS_OPENCL_ILU_BATCH_LEVELS");
-        if(batch && (!strcmp(batch,"1") || !strcmp(batch,"hybrid") || !strcmp(batch,"auto")) && !p->cmd_policy) {
+        if(!p->isai_enabled && batch && (!strcmp(batch,"1") || !strcmp(batch,"hybrid") || !strcmp(batch,"auto")) && !p->cmd_policy) {
             p->batch_auto=!strcmp(batch,"auto");
             p->batch_hybrid=p->batch_auto || !strcmp(batch,"hybrid");
             lis_opencl_ilu_batch_prepare(s);
@@ -342,7 +496,7 @@ static inline int lis_opencl_ilu_apply_direct(lis_opencl_state *s,int n,cl_mem r
     cl_int first,upper;
     int l;
     size_t global;
-    if(!p->ready || p->n!=n || !r || !z) return 0;
+    if(p->isai_enabled || !p->ready || p->n!=n || !r || !z) return 0;
     if(p->work) {
         if(!lis_opencl_ilu_map(s,n,0,p->in_map,p->in_scale,r,x)) return 0;
     } else if(r!=x && !lis_opencl_vec_copy(s,n,r,x)) return 0;
@@ -514,11 +668,101 @@ done:
     return ok;
 }
 
+static inline int lis_opencl_tns_prepare(lis_opencl_state *s,int degree)
+{
+    lis_opencl_ilu *p=&s->ilu;
+    cl_int err;
+    size_t bytes;
+    int i;
+    if(degree<0 || degree>16 || !p->ready || p->n<=0 ||
+       p->tns_enabled || p->tns_kernel || p->isai_enabled || p->isai_kernel || p->work || p->cmd_policy || p->batch ||
+       p->in_map || p->out_map || p->in_scale || p->out_scale || p->cooperative_enabled ||
+       p->tri[0].mode || p->tri[1].mode ||
+       !lis_opencl_size_mul((uintmax_t)p->n,sizeof(double),&bytes) ||
+       bytes>SIZE_MAX/3 || 3*(uint64_t)bytes>UINT64_C(128)*1024*1024)return 0;
+    p->tns_kernel=lis_opencl_optional_kernel(s,"lis_tns_step",&err);
+    if(!p->tns_kernel || err!=CL_SUCCESS)return 0;
+    for(i=0;i<3;++i) {
+        p->tns_tmp[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
+        if(!p->tns_tmp[i] || err!=CL_SUCCESS)return 0;
+    }
+    p->tns_enabled=1;p->tns_degree=degree;
+    if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: native TNS selected degree=%d\n",degree);
+    return 1;
+}
+
+static inline cl_mem lis_opencl_tns_factor(lis_opencl_state *s,int n,int upper,
+    cl_mem rhs,cl_mem a,cl_mem b)
+{
+    lis_opencl_ilu *p=&s->ilu;lis_opencl_tri *t=&p->tri[upper];
+    cl_kernel k=p->tns_kernel;cl_int initial,step,rows=n,u=upper;
+    size_t global=(size_t)n;cl_mem old=b,next=a,tmp;
+    if(!rhs || !a || !b || rhs==a || rhs==b || a==b)return NULL;
+    if(s->cl.clSetKernelArg(k,0,sizeof(rows),&rows)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,1,sizeof(u),&u)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,3,sizeof(t->ptr),&t->ptr)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,4,sizeof(t->idx),&t->idx)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,5,sizeof(t->val),&t->val)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,6,sizeof(p->diag),&p->diag)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,7,sizeof(rhs),&rhs)!=CL_SUCCESS)return NULL;
+    for(step=0;step<=p->tns_degree;++step) {
+        initial=step==0;
+        if(s->cl.clSetKernelArg(k,2,sizeof(initial),&initial)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,8,sizeof(old),&old)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,9,sizeof(next),&next)!=CL_SUCCESS ||
+           s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&global,NULL,0,NULL,NULL)!=CL_SUCCESS)return NULL;
+        ++p->tns_launches;tmp=old;old=next;next=tmp;
+    }
+    return old;
+}
+
+static inline int lis_opencl_tns_apply(lis_opencl_state *s,int n,cl_mem r,cl_mem z)
+{
+    lis_opencl_ilu *p=&s->ilu;cl_mem low,high,other;
+    int i;
+    if(!p->tns_enabled || n!=p->n || !r || !z)return 0;
+    for(i=0;i<3;++i)if(r==p->tns_tmp[i] || z==p->tns_tmp[i])return 0;
+    low=lis_opencl_tns_factor(s,n,0,r,p->tns_tmp[0],p->tns_tmp[1]);
+    if(!low)return 0;
+    other=low==p->tns_tmp[0]?p->tns_tmp[1]:p->tns_tmp[0];
+    high=lis_opencl_tns_factor(s,n,1,low,other,p->tns_tmp[2]);
+    if(!high || !lis_opencl_vec_copy(s,n,high,z))return 0;
+    ++p->tns_applies;return 1;
+}
+
+static inline int lis_native_isai_spmv(lis_opencl_state *s,int n,int upper,cl_mem x,cl_mem y)
+{
+    lis_opencl_ilu *p=&s->ilu;cl_kernel k=p->isai_kernel;cl_int rows=n;size_t g=(size_t)n;
+    if(!k || !x || !y || x==y || n<=0)return 0;
+    if(s->cl.clSetKernelArg(k,0,sizeof(rows),&rows)!=CL_SUCCESS)return 0;
+    for(int j=0;j<3;++j)if(s->cl.clSetKernelArg(k,(cl_uint)j+1,sizeof(cl_mem),&p->isai_csr[upper][j])!=CL_SUCCESS)return 0;
+    if(s->cl.clSetKernelArg(k,4,sizeof(x),&x)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,5,sizeof(y),&y)!=CL_SUCCESS ||
+       s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&g,NULL,0,NULL,NULL)!=CL_SUCCESS)return 0;
+    ++p->isai_launches;return 1;
+}
+static inline int lis_native_isai_apply(lis_opencl_state *s,int n,cl_mem r,cl_mem z)
+{
+    lis_opencl_ilu *p=&s->ilu;cl_mem rhs=r;
+    if(p->work){
+        if(!lis_opencl_ilu_map(s,n,0,p->in_map,p->in_scale,r,p->work))return 0;
+        rhs=p->work;
+    }
+    if(!lis_native_isai_spmv(s,n,0,rhs,p->isai_tmp[0]) ||
+       !lis_native_isai_spmv(s,n,1,p->isai_tmp[0],p->isai_tmp[1]))return 0;
+    if(p->work){
+        if(!lis_opencl_ilu_map(s,n,1,p->out_map,p->out_scale,p->isai_tmp[1],z))return 0;
+    }else if(!lis_opencl_vec_copy(s,n,p->isai_tmp[1],z))return 0;
+    ++p->isai_applies;return 1;
+}
+
 static inline int lis_opencl_ilu_apply(lis_opencl_state *s,int n,cl_mem r,cl_mem z)
 {
     lis_opencl_ilu *p=&s->ilu;
     int event;
     if(!p->ready || p->n!=n || !r || !z) return 0;
+    if(p->tns_enabled)return lis_opencl_tns_apply(s,n,r,z);
+    if(p->isai_enabled)return lis_native_isai_apply(s,n,r,z);
     if(p->batch_auto && !p->batch_decided && !p->cmd_policy && !lis_opencl_ilu_auto_select(s,n,r,z)) return 0;
     if(!lis_opencl_ilu_cmd_prepare(s,n))
         return lis_opencl_ilu_apply_direct(s,n,r,z);
@@ -538,5 +782,215 @@ static inline int lis_opencl_ilu_apply(lis_opencl_state *s,int n,cl_mem r,cl_mem
     if(!p->cmd_event) return 0;
     ++p->cmd_replays;
     return lis_opencl_vec_copy(s,n,p->cmd_out,z);
+}
+
+
+#define LIS_NATIVE_FSAI_WORK UINT64_C(200000000)
+#define LIS_NATIVE_FSAI_BYTES (UINT64_C(256)*1024*1024)
+static inline int lis_native_fsai_charge(uint64_t *work,uint64_t count)
+{
+    if(count>LIS_NATIVE_FSAI_WORK-*work)return 0;
+    *work+=count;return 1;
+}
+static inline int lis_opencl_factor_spmv_args(lis_opencl_state *s,cl_kernel k,int n,
+    const cl_mem csr[3],cl_mem x,cl_mem y)
+{
+    cl_int rows=n;
+    if(!k || !x || !y || x==y || n<=0)return 0;
+    if(s->cl.clSetKernelArg(k,0,sizeof(rows),&rows)!=CL_SUCCESS)return 0;
+    for(int j=0;j<3;++j)if(!csr[j] || s->cl.clSetKernelArg(k,(cl_uint)j+1,sizeof(cl_mem),&csr[j])!=CL_SUCCESS)return 0;
+    return s->cl.clSetKernelArg(k,4,sizeof(x),&x)==CL_SUCCESS &&
+           s->cl.clSetKernelArg(k,5,sizeof(y),&y)==CL_SUCCESS;
+}
+
+#define LIS_NATIVE_FSAI_CAP 32
+/* Search validated canonical rows. Missing entries represent zero. */
+static inline double lis_opencl_fsai_entry(const int *p,const int *j,const double *a,int row,int col)
+{
+    int lo=p[row],hi=p[row+1];
+    while(lo<hi){int m=lo+(hi-lo)/2;if(j[m]<col)lo=m+1;else hi=m;}
+    return lo<p[row+1] && j[lo]==col?a[lo]:0.;
+}
+
+/* FSAI reference port. G_i is the normalized restricted inverse row.
+ * Normalize the principal block first, solve using Cholesky, then
+ * undo diagonal scaling. Local SPD checks do not certify global SPD.
+ * Caller owns private candidate arrays of n*cap entries. */
+/* Deterministic independent row arithmetic. */
+static inline int lis_opencl_fsai_row(int i,const int *p,const int *j,const double *a,
+    const double *root,int cap,int *gj,double *gv)
+{
+    int k,q,m,pos,t,u,v,cols[LIS_NATIVE_FSAI_CAP],nz=0;
+    double score[LIS_NATIVE_FSAI_CAP],c[LIS_NATIVE_FSAI_CAP][LIS_NATIVE_FSAI_CAP],
+    l[LIS_NATIVE_FSAI_CAP][LIS_NATIVE_FSAI_CAP],w[LIS_NATIVE_FSAI_CAP];
+    m=0;
+    for(q=p[i];q<p[i+1] && j[q]<i;++q){
+        double s=fabs((a[q]/root[i])/root[j[q]]);
+        if(!isfinite(s))return 0;
+        if(!s || cap==1)continue;
+        k=j[q];pos=0;
+        while(pos<m && (score[pos]>s || (score[pos]==s && cols[pos]<k)))++pos;
+        if(pos>=cap-1)continue;
+        if(m<cap-1)++m;
+        for(t=m-1;t>pos;--t){cols[t]=cols[t-1];score[t]=score[t-1];}
+        cols[pos]=k;score[pos]=s;
+    }
+    for(t=1;t<m;++t){k=cols[t];u=t;while(u && cols[u-1]>k){cols[u]=cols[u-1];--u;}cols[u]=k;}
+    cols[m++]=i;
+    memset(l,0,sizeof(l));
+    for(t=0;t<m;++t)for(u=0;u<=t;++u){
+        double s=t==u?1.:(lis_opencl_fsai_entry(p,j,a,cols[t],cols[u])/root[cols[t]])/root[cols[u]];
+        if(!isfinite(s))return 0;
+        c[t][u]=c[u][t]=s;
+        for(v=0;v<u;++v)s-=l[t][v]*l[u][v];
+        if(t==u){
+            if(!isfinite(s) || s<=64*DBL_EPSILON)return 0;
+            l[t][u]=sqrt(s);
+        }else{
+            l[t][u]=s/l[u][u];if(!isfinite(l[t][u]))return 0;
+        }
+    }
+    for(t=0;t<m;++t){
+        double s=t==m-1?1.:0.;
+        for(u=0;u<t;++u)s-=l[t][u]*w[u];
+        w[t]=s/l[t][t];if(!isfinite(w[t]))return 0;
+    }
+    for(t=m-1;t>=0;--t){
+        double s=w[t];
+        for(u=t+1;u<m;++u)s-=l[u][t]*w[u];
+        w[t]=s/l[t][t];if(!isfinite(w[t]))return 0;
+    }
+    if(!(w[m-1]>0.))return 0;
+    {
+        double norm=0.,defect=0.,energy=0.,d=sqrt(w[m-1]);
+        for(t=0;t<m;++t){
+            double s=0.;
+            for(u=0;u<m;++u)s+=c[t][u]*w[u];
+            if(!isfinite(s))return 0;
+            energy+=(w[t]/d)*(s/d);
+            norm=fmax(norm,fabs(w[t]));defect=fmax(defect,fabs(s-(t==m-1?1.:0.)));
+        }
+        if(!isfinite(energy) || fabs(energy-1.)>1e-8 || defect>1e-10*fmax(1.,norm))return 0;
+        for(t=0;t<m;++t){
+            double x=(w[t]/d)/root[cols[t]];
+            if(!isfinite(x) || (t==m-1 && !(x>0.)))return 0;
+            gj[nz]=cols[t];gv[nz++]=x;
+        }
+    }
+    return nz;
+}
+
+static inline int lis_opencl_fsai_build(int n,int nnz,const int *p,const int *j,const double *a,
+    int cap,int *gp,int *gj,double *gv,uint64_t *charged)
+{
+    double *root=NULL;
+    int i,k,q,m,nz=0,ok=0;
+    uint64_t work=0;
+    if(!charged)return 0;
+    *charged=0;
+    if(n<=0 || nnz<n || !p || !j || !a || !gp || !gj || !gv ||
+       cap<1 || cap>LIS_NATIVE_FSAI_CAP || n>=INT_MAX/cap ||
+       p[0]!=0 || p[n]!=nnz ||
+       (uint64_t)n*cap*(sizeof(int)+sizeof(double))>LIS_NATIVE_FSAI_BYTES ||
+       !lis_native_fsai_charge(&work,(uint64_t)nnz*(cap+40)))return 0;
+    root=malloc((size_t)n*sizeof(double));if(!root)goto done;
+    for(i=0;i<n;++i){
+        double diag=0.;
+        if(p[i]<0 || p[i+1]<=p[i] || p[i+1]>nnz)goto done;
+        for(q=p[i];q<p[i+1];++q){
+            k=j[q];
+            if(k<0 || k>=n || (q>p[i] && k<=j[q-1]) || !isfinite(a[q]))goto done;
+            if(k==i)diag=a[q];
+        }
+        if(!(diag>0.))goto done;
+        root[i]=sqrt(diag);
+    }
+    for(i=0;i<n;++i)for(q=p[i];q<p[i+1];++q)
+        if(a[q]!=lis_opencl_fsai_entry(p,j,a,j[q],i))goto done;
+    /* Charge a deterministic upper bound before starting any row solve.
+     * Each row's actual selected count cannot exceed this lower-neighbor
+     * count, including normalized-score underflow. */
+    for(i=0;i<n;++i){
+        m=1;
+        for(q=p[i];q<p[i+1] && j[q]<i && m<cap;++q)if(a[q]!=0.)++m;
+        if(!lis_native_fsai_charge(&work,(uint64_t)m*m*(m+44)+8*(uint64_t)m))goto done;
+    }
+    ok=1;
+    for(i=0;i<n;++i){
+        gp[i+1]=lis_opencl_fsai_row(i,p,j,a,root,cap,gj+(size_t)i*cap,gv+(size_t)i*cap);
+        if(!gp[i+1])ok=0;
+    }
+    if(!ok)goto done;
+    /* Compact in row order after all rows are computed. No extra n*cap
+     * temporary and no arithmetic reordering within a factor row. */
+    gp[0]=0;
+    for(i=0;i<n;++i){
+        m=gp[i+1];
+        memmove(gj+nz,gj+(size_t)i*cap,(size_t)m*sizeof(int));
+        memmove(gv+nz,gv+(size_t)i*cap,(size_t)m*sizeof(double));
+        nz+=m;gp[i+1]=nz;
+    }
+done:
+    *charged=work;free(root);return ok;
+}
+
+static inline int lis_opencl_fsai_setup(lis_opencl_state *s,int n,int nnz,
+    const int *p,const int *j,const double *a,int cap)
+{
+    int *gp=NULL,*gj=NULL,*tp=NULL,*tj=NULL,*next=NULL,i,k,q,nz,ok=0;
+    double *gv=NULL,*tv=NULL;
+    size_t rows,capacity,bytes;
+    uint64_t charged=0,estimate;
+    cl_int err;
+    if(!s || s->disabled || s->fsai.ready || s->ilu.ready || s->amg.ready ||
+       n<=0 || nnz<n || cap<1 || cap>LIS_NATIVE_FSAI_CAP || n>=INT_MAX/cap)return 0;
+    capacity=(size_t)n*cap;rows=((size_t)n+1)*sizeof(int);bytes=(size_t)n*sizeof(double);
+    /* Host and device candidate/transpose copies plus scratch, excluding
+     * unrelated solver/runtime allocations. Bound before any allocation. */
+    estimate=4*(uint64_t)capacity*(sizeof(int)+sizeof(double))+4*(uint64_t)rows+4*(uint64_t)bytes;
+    if(estimate>LIS_NATIVE_FSAI_BYTES)return 0;
+    if(!p || !j || !a || !lis_opencl_state_init(s))return 0;
+    gp=malloc(rows);gj=malloc(capacity*sizeof(int));gv=malloc(capacity*sizeof(double));
+    if(!gp || !gj || !gv)goto done;
+    if(!lis_opencl_fsai_build(n,nnz,p,j,a,cap,gp,gj,gv,&charged))goto done;
+    nz=gp[n];tp=calloc((size_t)n+1,sizeof(int));tj=malloc((size_t)nz*sizeof(int));
+    tv=malloc((size_t)nz*sizeof(double));next=malloc(rows);
+    if(!tp || !tj || !tv || !next)goto done;
+    for(q=0;q<nz;++q)++tp[gj[q]+1];
+    for(i=0;i<n;++i)tp[i+1]+=tp[i];
+    memcpy(next,tp,rows);
+    for(i=0;i<n;++i)for(q=gp[i];q<gp[i+1];++q){
+        k=next[gj[q]]++;tj[k]=i;tv[k]=gv[q];
+    }
+    s->fsai.csr[0][2]=lis_opencl_const_buffer(s,(size_t)nz*sizeof(double),gv);
+    s->fsai.csr[1][2]=lis_opencl_const_buffer(s,(size_t)nz*sizeof(double),tv);
+    s->fsai.csr[0][0]=lis_opencl_const_buffer(s,rows,gp);
+    s->fsai.csr[0][1]=lis_opencl_const_buffer(s,(size_t)nz*sizeof(int),gj);
+    s->fsai.csr[1][0]=lis_opencl_const_buffer(s,rows,tp);
+    s->fsai.csr[1][1]=lis_opencl_const_buffer(s,(size_t)nz*sizeof(int),tj);
+    for(i=0;i<2;++i)for(k=0;k<3;++k)if(!s->fsai.csr[i][k])goto done;
+    s->fsai.kernel=s->cl.clCreateKernel(s->program,"csr_spmv",&err);
+    if(!s->fsai.kernel || err!=CL_SUCCESS)goto done;
+    s->fsai.tmp=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
+    if(!s->fsai.tmp || err!=CL_SUCCESS)goto done;
+    s->fsai.n=n;s->fsai.cap=cap;s->fsai.nnz=nz;s->fsai.ready=1;ok=1;
+    if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: native FSAI selected cap=%d nnz=%d work=%llu\n",
+        cap,nz,(unsigned long long)charged);
+done:
+    free(gp);free(gj);free(gv);free(tp);free(tj);free(tv);free(next);
+    if(!ok)lis_opencl_fsai_destroy(s);
+    return ok;
+}
+
+static inline int lis_opencl_fsai_apply(lis_opencl_state *s,int n,cl_mem r,cl_mem z)
+{
+    int k;size_t global=(size_t)n;
+    if(!s->fsai.ready || s->fsai.n!=n || !r || !z || r==s->fsai.tmp || z==s->fsai.tmp)return 0;
+    for(k=0;k<2;++k){
+        if(!lis_opencl_factor_spmv_args(s,s->fsai.kernel,n,s->fsai.csr[k],k?s->fsai.tmp:r,k?z:s->fsai.tmp) ||
+           s->cl.clEnqueueNDRangeKernel(s->queue,s->fsai.kernel,1,NULL,&global,NULL,0,NULL,NULL)!=CL_SUCCESS)return 0;
+        ++s->fsai.launches;
+    }
+    ++s->fsai.applies;return 1;
 }
 

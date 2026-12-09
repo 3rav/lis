@@ -157,6 +157,17 @@ static void lis_opencl_ilu_destroy(lis_opencl_state *s)
     if(p->map) s->cl.clReleaseKernel(p->map);
     if(p->batch) s->cl.clReleaseKernel(p->batch);
     if(p->cooperative) s->cl.clReleaseKernel(p->cooperative);
+    if(p->tns_kernel)s->cl.clReleaseKernel(p->tns_kernel);
+    for(k=0;k<3;++k)if(p->tns_tmp[k])s->cl.clReleaseMemObject(p->tns_tmp[k]);
+    if(p->tns_enabled && lis_opencl_verbose())
+        fprintf(stderr,"LIS OpenCL: native TNS degree=%d applications=%zu launches=%zu\n",
+            p->tns_degree,p->tns_applies,p->tns_launches);
+    if(p->isai_kernel) s->cl.clReleaseKernel(p->isai_kernel);
+    for(k=0;k<2;++k){
+        for(int j=0;j<3;++j)if(p->isai_csr[k][j])s->cl.clReleaseMemObject(p->isai_csr[k][j]);
+        if(p->isai_tmp[k])s->cl.clReleaseMemObject(p->isai_tmp[k]);
+    }
+    if(p->isai_enabled && lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: native ISAI applications=%zu spmv_launches=%zu\n",p->isai_applies,p->isai_launches);
     memset(p,0,sizeof(*p));
 }
 
@@ -209,13 +220,43 @@ static void lis_opencl_amg_destroy(lis_opencl_state *s)
     memset(p,0,sizeof(*p));
 }
 
+static void lis_opencl_sell_invalidate(lis_opencl_state *s)
+{
+    int i;
+    for(i=0;i<4;++i) {
+        if(s->sell_buffers[i]) s->cl.clReleaseMemObject(s->sell_buffers[i]);
+        s->sell_buffers[i]=NULL;
+    }
+    free(s->sell_csr_to_slot); s->sell_csr_to_slot=NULL;
+    free(s->sell_host_values); s->sell_host_values=NULL;
+    s->sell_attempted=0;
+    s->sell_values_dirty=0;
+    s->sell_slots=0;
+}
+
+static void lis_opencl_fsai_destroy(lis_opencl_state *s)
+{
+    int i,j;
+    for(i=0;i<2;++i)for(j=0;j<3;++j)if(s->fsai.csr[i][j])
+        s->cl.clReleaseMemObject(s->fsai.csr[i][j]);
+    if(s->fsai.tmp)s->cl.clReleaseMemObject(s->fsai.tmp);
+    if(s->fsai.kernel)s->cl.clReleaseKernel(s->fsai.kernel);
+    if(s->fsai.ready && lis_opencl_verbose())
+        fprintf(stderr,"LIS OpenCL: native FSAI applications=%zu spmv_launches=%zu\n",
+            s->fsai.applies,s->fsai.launches);
+    memset(&s->fsai,0,sizeof(s->fsai));
+}
+
 static void lis_opencl_state_destroy(lis_opencl_state *s)
 {
     int i,finished=1;
     double started=lis_opencl_profile_now(&s->profile);
     if (s->queue) finished=s->cl.clFinish(s->queue)==CL_SUCCESS;
     lis_opencl_ilu_destroy(s);
+    lis_opencl_fsai_destroy(s);
     lis_opencl_amg_destroy(s);
+    lis_opencl_sell_invalidate(s);
+    if(s->sell_kernel)s->cl.clReleaseKernel(s->sell_kernel);
     for (i = 0; i < 5; ++i)
         if (s->buffers[i]) s->cl.clReleaseMemObject(s->buffers[i]);
     for (i = 0; i < 2; ++i)
@@ -404,6 +445,23 @@ static int lis_opencl_state_init_ordinal_impl(lis_opencl_state *s,long requested
         if(policy && !strcmp(policy,"group")) s->spmv_policy=1;
         else if(policy && !strcmp(policy,"auto")) s->spmv_policy=2;
         else if(policy && !strcmp(policy,"vector")) s->spmv_policy=3;
+        else if(policy && !strcmp(policy,"sell")) {
+            const char *c=getenv("LIS_OPENCL_SELL_C"),*sigma=getenv("LIS_OPENCL_SELL_SIGMA");
+            char *end;long v;
+            s->spmv_policy=4;s->sell_c=32;s->sell_sigma=256;
+            if(c){errno=0;v=strtol(c,&end,10);
+                if(errno || end==c || *end || (v!=16 && v!=32 && v!=64)) {
+                    if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: invalid SELL_C (expected 16, 32 or 64)\n");
+                    return 0;
+                }
+                s->sell_c=(int)v;}
+            if(sigma){errno=0;v=strtol(sigma,&end,10);
+                if(errno || end==sigma || *end || v<s->sell_c || v>4096 || v%s->sell_c) {
+                    if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: invalid SELL_SIGMA (expected a multiple of C in [C,4096])\n");
+                    return 0;
+                }
+                s->sell_sigma=(int)v;}
+        }
         else if(policy && strcmp(policy,"scalar")) {
             if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: invalid SpMV policy\n");
             return 0;
@@ -593,6 +651,7 @@ static int lis_opencl_reserve(lis_opencl_state *s, int slot, size_t bytes)
     s->sizes[slot] = bytes;
     if(slot==0 || slot==1 || slot==3) s->staged_structure_valid=0;
     if (slot < 3) {
+        lis_opencl_sell_invalidate(s);
         free(s->shadow[slot]);
         s->shadow[slot] = host;
         s->valid[slot] = 0;
@@ -609,7 +668,11 @@ static int lis_opencl_upload_matrix(lis_opencl_state *s, int slot,
     size_t bytes = s->sizes[slot];
     if (s->valid[slot] && memcmp(s->shadow[slot], host, bytes) == 0)
         return 1;
-    if(slot==0 || slot==1) s->staged_structure_valid=0;
+    if(slot==0 || slot==1) {
+        s->staged_structure_valid=0;
+        lis_opencl_sell_invalidate(s);
+    }else if(slot==2 && s->sell_buffers[3])s->sell_values_dirty=1;
+    s->valid[slot]=0;
     if (s->cl.clEnqueueWriteBuffer(s->queue, s->buffers[slot], CL_TRUE,
                             0, bytes, host, 0, NULL, NULL) != CL_SUCCESS)
         return 0;
