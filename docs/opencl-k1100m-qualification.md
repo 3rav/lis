@@ -4,7 +4,7 @@
 
 This is the consolidated checkpoint of the PR306–313 review, integration and physical Windows GPU qualification. Continue on **opencl-upstream-pr306-313-integration** in fork **3rav/lis**. Do not merge to master/develop or change default solver/backend policy without explicit approval. The last code revision actually compiled and tested on the physical machine is **4353555f590e70fecf956a3e34fa02415dc7ccf5**. This report is documentation only.
 
-**Next action:** collect the pending tuned mixed-precision benchmark for Poisson1024 with 1/2/4 CPU threads (commands below); compare against the measured untuned one-thread baseline. Separately investigate the FEA mass-dominated AMG CI failures. Do not equate PoCL success with physical GPU success or assume FP32 tolerance equals FP64. No tuning results have been received yet.
+**Next action:** collect the matched untuned (scalar FP32 SpMV) mixed-precision benchmark with 1/2/4 CPU threads, inspect the raw tuned FP32 SpMV diagnostics, and investigate the FEA mass-dominated AMG CI failures. Tuned results are now recorded below: 42/42 GPU runs certified, but the tuned bundle was slower than the previous untuned one-thread experiment. Do not equate PoCL success with physical GPU success or assume FP32 tolerance equals FP64.
 
 ## Provenance and environment
 
@@ -198,7 +198,7 @@ python tools/benchmark_opencl.py ./test/bench_opencl_native.exe poisson128.mtx k
   --repeats 3 --threads 1 --out "fsai-fixed-$(date +%Y%m%d-%H%M%S)"
 ```
 
-**Next pending benchmark (run this first, no code change needed):**
+**Completed tuned benchmark (historical reproduction command):**
 ```bash
 RUN=tuning-k1100-$(date +%Y%m%d-%H%M%S)
 for threads in 1 2 4; do
@@ -215,7 +215,7 @@ For fair tuning isolation, also run the same 1/2/4-thread grid without --tune wi
 ## Open issues / priority queue
 
 1. **FEA quickstart CI failure:** at 4353555, run [48374009202](https://github.com/3rav/lis/actions/runs/48374009202), serial job 148553687251, step Full generic FEA profile regression. test_mass_dominated_contract fails for spd-amg and sequence-amg (2304x2304, 6816 NNZ, exit 1 != 0); test_contrast_2d_contract passes. Investigate actual benchmark error, do not delete assertions or silently narrow the test. Independent of GPU FSAI.
-2. Collect tuning-summary.txt, paired no-tune reference, compare threaded CPU and GPU at equal tolerance. Determine whether performance crossover is still present.
+2. Tuning-summary.txt received and summarized below. Collect a paired no-tune reference with the same repeat count and 1/2/4 threads; inspect raw GPU logs for actual FP32 SpMV mode and isolate tuning from fused SpMV. Determine whether performance crossover is still present.
 3. FP64 CSR/work-buffer reuse: confirm profile counters and ownership, invalidation, structure/value mutation, per-solve lifetime and bounded memory before implementation. Use existing FP32 cache designs as reference, not blindly copy. Preserve CPU fallback and physical residual certification.
 4. Mixed/FP32: profile transfers, reductions, host synchronization; compare NVIDIA vs Intel separately and FP32/mixed multi-device weight policies with actual certification. No FP64 multi-device claim.
 5. Real FEA matrices (irregular rows, contrast, elasticity, transient sequences), distinct RHS and values, total/setup/application/iteration time, independent residual, peak memory. TNS degree sweep, ISAI caps, FSAI caps, SELL and block SpMM throughput. Consider automatic policy only after evidence on multiple sizes/devices; keep existing defaults.
@@ -236,3 +236,42 @@ For fair tuning isolation, also run the same 1/2/4-thread grid without --tune wi
 | LIS extended regressions | in progress when checked | 48374009107 |
 
 [Integration Actions](https://github.com/3rav/lis/actions?query=branch%3Aopencl-upstream-pr306-313-integration). Recheck run state when resuming; documentation commit is not a new qualified binary. Keep this checkpoint updated after each significant benchmark/fix.
+
+## Tuning and threaded CPU — received 2026-12-09
+
+Source: tuning-summary.txt / tuning-summary(1).txt, run tuning-k1100-20261209-193643. Same qualified binary SHA256 aa43e14323bae88963b4d44ab9f452eae13aee3958f4130330b96a80d2367c45 and Poisson1024 SHA256 32af57616d8e49b8d1417fae31802997deb482b90c501ccd2793065276db54cd. CG/Jacobi, mixed precision, tolerance 1e-8, seven solves per case (one cold + six warm), 1/2/4 threads. All 42 GPU and 21 CPU runs valid, all errors arrays empty. GPU 83 iterations, independent residual approximately 8.788844001e-9; CPU 82 iterations. All times seconds.
+
+| Threads | CPU cold | CPU warm | GPU cold cache-off | GPU warm cache-off | GPU cold cache-on | GPU warm cache-on | Cache gain | CPU/GPU warm | CPU/GPU cold |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 1.451 | 1.501 | 2.065 | 1.5905 | 1.702 | 1.4795 | 1.0750 | 1.01453 | 0.85253 |
+| 2 | 1.181 | 1.314 | 2.045 | 1.5790 | 1.682 | 1.4695 | 1.0745 | 0.89418 | 0.70214 |
+| 4 | 1.162 | 1.2045 | 2.065 | 1.5840 | 1.704 | 1.4890 | 1.0638 | 0.80893 | 0.68192 |
+
+Each cache-on case had 6 context hits, 6 zero-CSR-upload solves, 6 zero-work-allocation solves; reported tune_hits=0 for all 18 warm solves. Prior untuned one-thread mixed result: CPU 1.319 s warm, GPU 1.0465 s warm, 1.26039x CPU/GPU. New one-thread tuned GPU is 41.4% slower than that earlier GPU measurement; CPU baseline also changed, so this is not a controlled tuning-only comparison. Current tuned GPU is essentially tied with one CPU thread and slower than 2/4 threads. Do not infer the untuned GPU would necessarily lose to 4 CPU threads.
+
+Source inspection: tools/benchmark_opencl_reuse.py sets LIS_OPENCL_CG_SPMV_TUNE=1, LIS_OPENCL_FP32_SPMV=tune and defaults LIS_OPENCL_CG_FUSED_SPMV=1 when --tune is passed. It counts tune_hits only from the string "CG SpMV tune reused selected=" (FP64-oriented diagnostic). Thus zero is not proof of FP32/mixed tuning-cache failure; actual selected mode and cache behavior require raw logs. The tuned bundle (including fused option) was slower; no attribution to a single kernel yet. Keep untuned defaults unchanged.
+
+### Next measurements (no rebuild)
+
+```bash
+RUN=untuned-k1100-$(date +%Y%m%d-%H%M%S)
+unset LIS_OPENCL_CG_FUSED_SPMV
+for threads in 1 2 4; do
+    python tools/benchmark_opencl_reuse.py \
+      ./test/bench_opencl_native.exe poisson1024.mtx \
+      --solver cg --precon jacobi --precision mixed --tol 1e-8 \
+      --repeats 7 --threads "$threads" --compare-cpu \
+      --out "$RUN/mixed-untuned-$threads"
+done
+find "$RUN" -name summary.json -print -exec cat {} \; > untuned-summary.txt
+# Preserve the actual stderr diagnostics; summaries alone cannot identify mode.
+for name in mixed-tuned-1 mixed-tuned-2 mixed-tuned-4; do
+    for cache in cache-0 cache-1; do
+        f="tuning-k1100-20261209-193643/$name/$cache.log"
+        echo "===== $f ====="
+        grep -Ei 'tune|spmv|cache|profile|fused|certif|device type' "$f"
+    done
+done > tuning-diagnostics.txt
+```
+
+Upload untuned-summary.txt and tuning-diagnostics.txt. Then use paired/interleaved repeat measurements and controlled env flags to isolate the tuning and fused settings; verify actual runtime mode before changing code. No new solver code change in this checkpoint.
