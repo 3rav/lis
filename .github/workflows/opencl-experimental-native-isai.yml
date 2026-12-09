@@ -195,6 +195,51 @@ jobs:
           for work in re.findall(r'visits(?:_bound)?=(\d+)',s):
               assert int(work)<=200_000_000
           PY
+      - name: Flexible recycling with native ISAI and joint exact caches
+        env:
+          LIS_OPENCL_RECYCLE: '1'
+          LIS_OPENCL_RECYCLE_ISAI: '1'
+          LIS_OPENCL_ILU_NATIVE_ISAI: '1'
+          LIS_OPENCL_ISAI_CACHE: '1'
+          LIS_OPENCL_RECYCLE_CACHE: '1'
+          LIS_OPENCL_CONTEXT_CACHE: '1'
+          LIS_OPENCL_ISAI_REFRESH: '1'
+          LIS_OPENCL_ISAI_REFRESH_MAX_PCT: '100'
+          LIS_OPENCL_ISAI_REFRESH_DEVICE: '1'
+          LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE: fp64
+          LIS_OPENCL_ILU_NATIVE_ISAI_LANES: '1'
+          LIS_OPENCL_ISAI_BUILD_THREADS: '2'
+          OMP_DYNAMIC: 'FALSE'
+        run: |
+          /tmp/native-isai --recycle-isai > recycle-isai.log 2>&1 || { cat recycle-isai.log; exit 1; }
+          cat recycle-isai.log
+          python - <<'PY'
+          import re
+          s=open('recycle-isai.log').read()
+          assert len(re.findall(r'^RECYCLE_ISAI ',s,re.M))==9
+          assert s.count('resident FGCRO-DR certified')==8
+          assert 'resident GCRO-DR certified' not in s
+          assert s.count('ISAI device refresh accepted; inverse values resident')==1
+          assert s.count('exact ISAI cache hit')==3
+          assert s.count('combined ISAI/recycle cache candidate')==7
+          assert s.count('FGCRO-DR trial rejected')==1
+          assert len(re.findall(r'exact recycle cache hit count=',s))==6
+          for a,b in re.findall(r'native ISAI applications=(\d+) spmv_launches=(\d+)',s):
+              assert int(a)>0 and int(b)==2*int(a)
+          PY
+      - name: Preserve fixed GCRO-DR and unsupported recycling dispatch exclusions
+        env:
+          LIS_OPENCL_RECYCLE: '1'
+          LIS_OPENCL_RECYCLE_ISAI: '1'
+          LIS_OPENCL_ILU_NATIVE_ISAI: '1'
+        run: |
+          /tmp/opencl-cg --recycle-factors > recycle-guard.log 2>&1 || { cat recycle-guard.log; exit 1; }
+          cat recycle-guard.log
+          test "$(grep -c 'resident FGCRO-DR certified' recycle-guard.log)" = 2
+          ! grep -q 'resident GCRO-DR certified' recycle-guard.log
+          grep -q 'native ISAI with recycling unsupported' recycle-guard.log
+          LIS_OPENCL_PRECISION=mixed /tmp/opencl-cg --recycle-factors > recycle-mixed-guard.log 2>&1 || { cat recycle-mixed-guard.log; exit 1; }
+          ! grep -Eq 'resident (F?GCRO-DR) certified|native ISAI applications=' recycle-mixed-guard.log
       - name: Archive logs
         if: always()
         uses: actions/upload-artifact@v4

@@ -547,11 +547,20 @@ static int lis_opencl_gcrodr_requested(LIS_SOLVER solver)
 {
     const char *enabled=getenv("LIS_OPENCL_RECYCLE");
     const char *isai=getenv("LIS_OPENCL_ILU_NATIVE_ISAI");
-    /* The shared ILU uploader can select an approximate inverse. Until
-     * combined recycling is qualified, never change its operator implicitly. */
+    /* A flexible physical Z basis can carry historically applied ISAI
+     * directions. Fixed GCRO-DR must never substitute an approximate
+     * operator for the native CPU preconditioner. Explicit combined
+     * opt-in; initial scope is plain serial FP64 FGCRO-DR + ILUT only. */
     if(isai && strcmp(isai,"0")) {
-        if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: native ISAI with recycling unsupported; using CPU\n");
-        return 0;
+        const char *combine=getenv("LIS_OPENCL_RECYCLE_ISAI");
+        if(strcmp(isai,"1") || !combine || strcmp(combine,"1") || !solver ||
+           solver->options[LIS_OPTIONS_SOLVER]!=LIS_SOLVER_FGCRODR ||
+           solver->options[LIS_OPTIONS_PRECON]!=LIS_PRECON_TYPE_ILUT ||
+           !lis_opencl_current_scope || lis_opencl_current_scope->precision!=0 ||
+           getenv("LIS_OPENCL_DEVICES") || lis_opencl_policy_on("LIS_OPENCL_ADAPTIVE",1)) {
+            if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: native ISAI with recycling unsupported; using CPU\n");
+            return 0;
+        }
     }
     return enabled && !strcmp(enabled,"1") && lis_opencl_requested() &&
         lis_opencl_current_scope && lis_opencl_current_scope->precision>=0 &&
