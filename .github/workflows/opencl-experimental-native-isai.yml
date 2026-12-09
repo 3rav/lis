@@ -1198,6 +1198,31 @@ jobs:
           test "$rc" = 2
           grep -Fx 'invalid LIS_OPENCL_BENCH_MAXITER' diagnostic-invalid.log
           echo 'PASS: bounded benchmark and opt-in restart residual trace, rejected and accepted paths'
+      - name: Configurable bounded restart in local benchmark
+        run: |
+          LIS_OPENCL_BENCH_RESTART=2 LIS_OPENCL_BENCH_MAXITER=100 LIS_OPENCL_GMRES_TRACE=1 /tmp/block-local-bench /tmp/block-local.mtx known fgmres jacobi 1e-10 > diagnostic-restart.csv 2> diagnostic-restart.log
+          cat diagnostic-restart.log diagnostic-restart.csv
+          grep -F 'GMRES trace phase=restart iter=2 relative_residual=' diagnostic-restart.log
+          grep -E 'GMRES trace phase=exit iter=[0-9]+ budget=100 accepted=1' diagnostic-restart.log
+          grep -F 'resident FGMRES certified' diagnostic-restart.log
+          python3 - <<'PY'
+          import csv
+          from pathlib import Path
+          lines=Path('diagnostic-restart.csv').read_text().splitlines()
+          start=next(i for i,line in enumerate(lines) if line.startswith('requested,solver,precon,'))
+          rows=list(csv.DictReader(lines[start:]))
+          assert len(rows)==1 and int(rows[0]['status'])==0 and 2<int(rows[0]['iterations'])<=100,rows
+          assert 0<=float(rows[0]['independent_relative_residual'])<=1e-10
+          PY
+          for invalid in 0 129 xyz; do
+            set +e
+            LIS_OPENCL_BENCH_RESTART="$invalid" /tmp/block-local-bench /tmp/block-local.mtx known fgmres jacobi > diagnostic-restart-invalid.log 2>&1
+            rc=$?
+            set -e
+            test "$rc" = 2
+            grep -Fx 'invalid LIS_OPENCL_BENCH_RESTART' diagnostic-restart-invalid.log
+          done
+          echo 'PASS: local benchmark configurable restart, certified solution and invalid input rejection'
       - name: Controlled ISAI cache reuse benchmark (software OpenCL)
         run: |
           cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/bench_opencl_native.c src/.libs/liblis.a -ldl -lm -o /tmp/isai-benchmark
