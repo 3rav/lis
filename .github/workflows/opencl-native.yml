@@ -29,8 +29,7 @@ jobs:
           cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/test_opencl_cg.c src/.libs/liblis.a -ldl -lm -o /tmp/opencl-cg
           if readelf -d /tmp/opencl-csr /tmp/opencl-cg | grep -i 'NEEDED.*OpenCL'; then exit 1; fi
           cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/bench_opencl_native.c src/.libs/liblis.a -ldl -lm -o /tmp/opencl-bench
-          /tmp/opencl-csr
-          /tmp/opencl-csr --resident-block-primitives --policy-only
+          /tmp/opencl-csr --policy-only
           python3 test/test_opencl_tools.py
           python3 tools/build_opencl_spirv.py /tmp/lis-kernels.cl --source-only
           for lang in CL1.2 CL2.0 CL3.0; do
@@ -78,6 +77,7 @@ jobs:
           OMP_NUM_THREADS: "1"
         run: |
           /tmp/opencl-csr
+          /tmp/opencl-csr --resident-block-primitives
           if LIS_OPENCL=0 /tmp/opencl-cg --require-resident; then echo 'FAIL: disabled backend passed strict test'; exit 1; fi
           /tmp/opencl-cg --require-resident > /tmp/opencl-cg.log 2>&1 || { cat /tmp/opencl-cg.log; exit 1; }
           cat /tmp/opencl-cg.log
