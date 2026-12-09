@@ -1345,7 +1345,7 @@ done:
 
 /* v38c initial identity-preconditioned resident Block FGMRES trial.
  * Full rank fixed-width blocks only. CPU handles arbitrary callbacks,
- * deflation and restarts not certified by this single bounded cycle.
+ * deflation and rejected restart sequences.
  * Reuse the native projected pivoted Givens QR; all large basis vectors
  * stay on device. Cholesky QR2 is guarded by explicit orthogonality. */
 #define CL_BFG_K LIS_BLOCK_FGMRES_MAX_RHS
@@ -1425,10 +1425,11 @@ int lis_opencl_block_fgmres_trial(void *token,LIS_MATRIX a,int k,LIS_VECTOR b[],
     double h[CL_BFG_N][CL_BFG_M]={{0}},f[CL_BFG_N][CL_BFG_K]={{0}};
     double hc[CL_BFG_N][CL_BFG_M],fc[CL_BFG_N][CL_BFG_K],y[CL_BFG_M][CL_BFG_K];
     double gram[CL_BFG_K*CL_BFG_K],coef[CL_BFG_K*CL_BFG_K],rel[CL_BFG_K];
-    double *host=NULL,norm,ax;
+    double *host=NULL,*res=NULL,norm,ax,previous[CL_BFG_K];
     LIS_INT perm[CL_BFG_M],rank;
     const char *on=getenv("LIS_OPENCL_BLOCK_FGMRES");
     int n,nb,t,i,j,p,l,pass,used=0,nv,converged,ok=0,started=0;
+    int total=0,cycles=0,cap;
     size_t sizes[3],bytes,cbytes;uint64_t estimate;
     if(!on || strcmp(on,"1") || !s || s->disabled || !lis_opencl_block_policy() ||
        !a || a->n<=0 || a->n==INT_MAX || a->np!=a->n || a->nnz<=0 ||
@@ -1440,7 +1441,7 @@ int lis_opencl_block_fgmres_trial(void *token,LIS_MATRIX a,int k,LIS_VECTOR b[],
     if(nb>CL_BFG_M/k || (uint64_t)(nb+1)*k>(uint64_t)n)return 0;
     bytes=(size_t)n*k*sizeof(double);cbytes=(size_t)k*k*sizeof(double);
     estimate=2*((uint64_t)(n+1)*sizeof(int)+(uint64_t)a->nnz*(sizeof(int)+sizeof(double)))+
-       (uint64_t)(nb+5)*bytes+3*(uint64_t)cbytes;
+       (uint64_t)(nb+6)*bytes+3*(uint64_t)cbytes;
     for(i=0;i<5;++i)estimate+=2*(uint64_t)s->sizes[i];
     estimate+=2*(uint64_t)s->reduction_bytes;
     if(estimate>UINT64_C(256)*1024*1024 || !a->ptr || !a->index || !a->value ||
@@ -1455,8 +1456,10 @@ int lis_opencl_block_fgmres_trial(void *token,LIS_MATRIX a,int k,LIS_VECTOR b[],
         }
         ax=bn[j]>0.?norm/bn[j]:norm;
         if(!isfinite(ax) || ax<=tol)return 0;
+        previous[j]=ax;
     }
-    host=calloc((size_t)n*k,sizeof(double));if(!host)goto done;
+    host=calloc((size_t)n*k,sizeof(double));res=malloc(bytes);
+    if(!host || !res)goto done;
     if(!lis_opencl_state_init(s))goto done;
     started=1;
     sizes[0]=((size_t)n+1)*sizeof(int);sizes[1]=(size_t)a->nnz*sizeof(int);
@@ -1479,11 +1482,18 @@ int lis_opencl_block_fgmres_trial(void *token,LIS_MATRIX a,int k,LIS_VECTOR b[],
     }
     for(i=0;i<n;++i)for(j=0;j<k;++j)host[(size_t)i*k+j]=x[j]->value[i];
     if(s->cl.clEnqueueWriteBuffer(s->queue,dx,CL_TRUE,0,bytes,host,0,NULL,NULL)!=CL_SUCCESS)goto done;
-    for(i=0;i<n;++i)for(j=0;j<k;++j)host[(size_t)i*k+j]=r[j]->value[i];
-    if(s->cl.clEnqueueWriteBuffer(s->queue,w,CL_TRUE,0,bytes,host,0,NULL,NULL)!=CL_SUCCESS ||
+    for(i=0;i<n;++i)for(j=0;j<k;++j)res[(size_t)i*k+j]=r[j]->value[i];
+    /* Each restart reuses the device basis allocations and current X.
+     * Original CSR residual is recomputed on CPU at cycle boundaries.
+     * The public iterate remains unchanged until every RHS certifies. */
+    while(budget-total>=k){
+    cap=(budget-total)/k;if(cap>nb)cap=nb;
+    memset(h,0,sizeof(h));memset(f,0,sizeof(f));
+    ++cycles;
+    if(s->cl.clEnqueueWriteBuffer(s->queue,w,CL_TRUE,0,bytes,res,0,NULL,NULL)!=CL_SUCCESS ||
        !lis_cl_bfg_qr(s,n,k,&w,&v[0],zero,dc,gram))goto done;
     for(i=0;i<k;++i)for(j=0;j<k;++j)f[i][j]=gram[i*k+j];
-    for(t=0;t<nb;++t){
+    for(t=0;t<cap;++t){
         if(!lis_opencl_spmm4_device(s,n,k,v[t],w,&event) ||
            s->cl.clFinish(s->queue)!=CL_SUCCESS || !lis_opencl_block_event_done(s,&event))goto done;
         for(pass=0;pass<2;++pass)for(l=0;l<=t;++l){
@@ -1511,7 +1521,7 @@ int lis_opencl_block_fgmres_trial(void *token,LIS_MATRIX a,int k,LIS_VECTOR b[],
             if(!isfinite(ax))goto done;
             if(ax>tol*.5)converged=0;
         }
-        if(!converged && t+1<nb)continue;
+        if(!converged && t+1<cap)continue;
         /* Undo projected column pivoting into block coefficients.
          * Identity preconditioner means Z=V without duplicate storage. */
         for(l=0;l<=t;++l){
@@ -1521,18 +1531,31 @@ int lis_opencl_block_fgmres_trial(void *token,LIS_MATRIX a,int k,LIS_VECTOR b[],
             if(!lis_cl_bfg_update(s,n,k,1.,dx,v[l],dc,coef,dx))goto done;
         }
         if(s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,bytes,host,0,NULL,NULL)!=CL_SUCCESS)goto done;
+        converged=1;
         for(j=0;j<k;++j){
             norm=0.;
             for(i=0;i<n;++i){
                 if(!isfinite(host[(size_t)i*k+j]))goto done;
                 ax=0.;for(p=a->ptr[i];p<a->ptr[i+1];++p)
                     ax+=a->value[p]*host[(size_t)a->index[p]*k+j];
-                norm=hypot(norm,b[j]->value[i]-ax);
+                res[(size_t)i*k+j]=b[j]->value[i]-ax;
+                norm=hypot(norm,res[(size_t)i*k+j]);
             }
             rel[j]=bn[j]>0.?norm/bn[j]:norm;
-            if(!isfinite(rel[j]) || rel[j]>tol)goto done;
+            if(!isfinite(rel[j]))goto done;
+            if(rel[j]>tol)converged=0;
         }
-        ok=1;break;
+        total+=used;
+        if(converged){ok=1;break;}
+        /* Mixed convergence or stagnation needs native variable-rank
+         * recovery. Reject without publishing speculative directions. */
+        for(j=0;j<k;++j){
+            if(rel[j]<=tol || rel[j]>=.99*previous[j])goto done;
+            previous[j]=rel[j];
+        }
+        break;
+    }
+    if(ok)break;
     }
 done:
     if(started && s->cl.clFinish(s->queue)!=CL_SUCCESS)ok=0;
@@ -1545,14 +1568,14 @@ done:
     if(ok){
         for(i=0;i<n;++i)for(j=0;j<k;++j)x[j]->value[i]=host[(size_t)i*k+j];
         memcpy(relative,rel,(size_t)k*sizeof(double));
-        *directions=used;*batches=used/k;s->block_spmm_calls+=(size_t)(used/k);
+        *directions=total;*batches=total/k;s->block_spmm_calls+=(size_t)(total/k);
         ++lis_cl_bfg_certifications;
-        if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: resident block FGMRES certified rows=%d rhs=%d directions=%d batches=%d\n",n,k,used,used/k);
+        if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: resident block FGMRES certified rows=%d rhs=%d directions=%d batches=%d cycles=%d\n",n,k,total,total/k,cycles);
     }else{
         s->disabled=1;
         if(started && lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: resident block FGMRES rejected; unchanged CPU recovery\n");
     }
-    free(host);return ok;
+    free(res);free(host);return ok;
 }
 #undef CL_BFG_N
 #undef CL_BFG_M

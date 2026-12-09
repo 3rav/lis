@@ -167,12 +167,12 @@ static int run_bfg(void)
         for(i=0;i<ROWS;++i)truth[j]->value[i]=j?cos(.31*i)+.1*sin(.91*i):sin(.17*i)+.2*cos(.73*i);
         OK(lis_matvec(a,truth[j],b[j]));
     }
-    for(pass=0;pass<4;++pass){
-        if(pass==2)OK(lis_vector_copy(b[0],b[1]));
+    for(pass=0;pass<5;++pass){
+        if(pass==3)OK(lis_vector_copy(b[0],b[1]));
         for(j=0;j<WIDTH;++j)OK(lis_vector_set_all(0.,x[j]));
-        rc=lis_solve_block_fgmres(a,WIDTH,b,x,pass==3?0:96,40,1e-10,
-            pass==1?bfg_identity:NULL,pass==1?&calls:NULL,&steps,&batches,rel);
-        if(pass==3){
+        rc=lis_solve_block_fgmres(a,WIDTH,b,x,pass==4?0:96,pass==1?8:40,1e-10,
+            pass==2?bfg_identity:NULL,pass==2?&calls:NULL,&steps,&batches,rel);
+        if(pass==4){
             CHECK(rc==LIS_MAXITER && steps==0 && batches==0);
             for(j=0;j<WIDTH;++j)for(i=0;i<ROWS;++i)CHECK(x[j]->value[i]==0.);
             continue;
@@ -188,8 +188,9 @@ static int run_bfg(void)
             printf("Block FGMRES case=%d rhs=%d original residual=%.17g\n",pass,(int)j,norm/bn);
         }
 #if defined(LIS_ENABLE_OPENCL) && !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
-        if(pass==0){
-            printf("Resident Block FGMRES certifications: %lu\n",lis_opencl_block_fgmres_certified_count()-before);
+        if(pass<=1){
+            if(pass==1)printf("Restarted Block FGMRES certifications: %lu\n",lis_opencl_block_fgmres_certified_count()-before);
+            else printf("Resident Block FGMRES certifications: %lu\n",lis_opencl_block_fgmres_certified_count()-before);
             before=lis_opencl_block_fgmres_certified_count();
         }else CHECK(lis_opencl_block_fgmres_certified_count()==before);
 #endif
