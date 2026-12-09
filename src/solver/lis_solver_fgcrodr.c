@@ -5489,7 +5489,9 @@ static int lis_fgcrodr_opencl_trial(LIS_SOLVER solver,LIS_VECTOR r)
        !state->intra_recycle || !state->update || state->intra_trace || state->projected_relative ||
        solver->options[LIS_OPTIONS_RESTART]>LIMIT ||
        (solver->options[LIS_OPTIONS_PRECON]!=LIS_PRECON_TYPE_NONE &&
-        solver->options[LIS_OPTIONS_PRECON]!=LIS_PRECON_TYPE_JACOBI)) return 0;
+        solver->options[LIS_OPTIONS_PRECON]!=LIS_PRECON_TYPE_JACOBI &&
+        solver->options[LIS_OPTIONS_PRECON]!=LIS_PRECON_TYPE_ILU &&
+        solver->options[LIS_OPTIONS_PRECON]!=LIS_PRECON_TYPE_ILUT)) return 0;
     k=(int)_min(state->target_dim,solver->options[LIS_OPTIONS_RESTART]-1);
     old=state->valid?state->dim:0;
     if(k<=0 || k>=solver->A->n || old<0 || old>k) return 0;

@@ -96,6 +96,16 @@ jobs:
           /tmp/opencl-cg --recycle --require-resident
           LIS_OPENCL=0 /tmp/opencl-cg --recycle
           LIS_OPENCL_TRIAL_MAXITER=1 /tmp/opencl-cg --recycle
+      - name: Native recycling with ordinary FP64 ILU and ILUT
+        env:
+          LIS_OPENCL: "1"
+          LIS_OPENCL_RECYCLE: "1"
+          OMP_NUM_THREADS: "1"
+          LIS_OPENCL_VERBOSE: "1"
+        run: |
+          /tmp/opencl-cg --recycle-factors --require-resident
+          LIS_OPENCL=0 /tmp/opencl-cg --recycle-factors
+          LIS_OPENCL_TRIAL_MAXITER=1 /tmp/opencl-cg --recycle-factors
       - name: Device-resident CGS2 coefficient updates
         env:
           LIS_OPENCL: "1"

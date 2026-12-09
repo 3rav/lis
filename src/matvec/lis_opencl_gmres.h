@@ -435,7 +435,8 @@ static inline int lis_opencl_recycle_build(lis_opencl_state *s,int n,int oldk,in
 typedef struct {
     int capacity,count,updates,rejects;
     double **zu,**c,**u; /* optional fixed-preconditioner domain */
-    double **w; /* flexible companion, never remapped through current M */
+    double **w; /* companion domain, transformed with physical Z */
+    int domain_pencil; /* fixed M: use [W,V], not [ZU,Z], in F */
     const double *const *seedw;
 } lis_opencl_recycle_export;
 
@@ -530,7 +531,9 @@ static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int 
     cl_mem v[LIMIT+1]={0}, z[LIMIT]={0}, dx=NULL, db=NULL, d=NULL;
     cl_mem rc[LIMIT]={0},rzu[LIMIT]={0},newc[LIMIT]={0},newzu[LIMIT]={0};
     cl_mem domain[LIMIT]={0},inverse_d=NULL,rw[LIMIT]={0},neww[LIMIT]={0};
-    int flexible=snapshot && snapshot->w;
+    int companion=snapshot && snapshot->w;
+    int fixed_companion=companion && snapshot->domain_pencil;
+    int flexible=companion && !fixed_companion;
     int fixed_domain=snapshot && snapshot->u && diagonal;
     double *h=NULL,*g=NULL,*c=NULL,*sn=NULL,*candidate=NULL,*bc=NULL;
     double *hraw=NULL,*G=NULL,*F=NULL,*coef=NULL;
@@ -609,7 +612,7 @@ static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int 
         !lis_opencl_upload_matrix(s,1,idx) ||
         !lis_opencl_upload_matrix(s,2,val)) goto done;
     if(recycle_count && !lis_opencl_recycle_prepare(s,n,recycle_count,recycle_seed,rc,rzu,
-        flexible?snapshot->seedw:NULL,flexible?rw:NULL)) goto done;
+        companion?snapshot->seedw:NULL,companion?rw:NULL)) goto done;
     dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,bytes,x,&err);
     if (err!=CL_SUCCESS || !dx) goto done;
     db=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,bytes,(void *)b,&err);
@@ -756,12 +759,13 @@ static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int 
                     if(!lis_opencl_apply_diag(s,n,inverse_d,rzu[i],domain[i])) goto done;
             }
             if(!lis_opencl_recycle_pencil(s,n,recycle_count,used,rc,
-                fixed_domain?domain:rzu,v,fixed_domain?v:z,hraw,(int)ld,bc,bld,G,F)) goto done;
+                fixed_domain?domain:fixed_companion?rw:rzu,v,
+                (fixed_domain || fixed_companion)?v:z,hraw,(int)ld,bc,bld,G,F)) goto done;
             selected=select(p,p+1,G,F,wanted,coef);
             if(selected<0 || selected>wanted) goto done;
             if(selected>0 && (!flexible || !recycle_count || selected==wanted)) {
                 built=lis_opencl_recycle_build(s,n,recycle_count,used,rzu,z,
-                    selected,coef,newc,newzu,flexible?rw:NULL,v,flexible?neww:NULL);
+                    selected,coef,newc,newzu,companion?rw:NULL,v,companion?neww:NULL);
                 if(built<0) goto done;
                 if(built>0) {
                     for(i=0;i<recycle_count;++i) {
@@ -813,7 +817,19 @@ certify:
     if (!isfinite(certified) || certified>tol) goto done;
     /* A flexible build that produced no basis uses the native CPU fallback. */
     if(flexible && !recycle_count) goto done;
-    if(snapshot && !lis_opencl_recycle_snapshot(s,n,recycle_count,ptr,idx,val,rc,rzu,diagonal,flexible?rw:NULL,snapshot)) goto done;
+    /* A fixed non-diagonal preconditioner must preserve Z=M^-1 U.
+     * Reapply the same device factors to every accepted companion before
+     * publishing the host snapshot; CPU certifies A*Z independently. */
+    if(fixed_companion) for(i=0;i<recycle_count;++i) {
+        double zn,delta;
+        if(!lis_opencl_apply_diag(s,n,d,rw[i],v[0]) ||
+           !lis_opencl_vec_nrm2(s,n,rzu[i],&zn) ||
+           !lis_opencl_vec_axpy(s,n,-1.0,rzu[i],v[0]) ||
+           !lis_opencl_vec_nrm2(s,n,v[0],&delta) ||
+           !isfinite(zn) || !isfinite(delta) || delta>1e-8*fmax(1.0,zn)) goto done;
+    }
+    if(fixed_companion && lis_cl_command_event(&s->cl,&s->ilu.cmd_event,1)!=1) goto done;
+    if(snapshot && !lis_opencl_recycle_snapshot(s,n,recycle_count,ptr,idx,val,rc,rzu,diagonal,companion?rw:NULL,snapshot)) goto done;
     if(snapshot) {snapshot->updates=updates;snapshot->rejects=rejects;}
     memcpy(x,candidate,bytes);
     *iterations=iter; *residual=certified;

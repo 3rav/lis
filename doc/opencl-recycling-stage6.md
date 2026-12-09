@@ -56,3 +56,7 @@ For real serial FP64 CSR, identity or Jacobi and explicit intra-solve recycling,
 ## FGCRO-DR sequence regression correction
 
 The first integration CI reported four successful resident FGCRO-DR solves (identity/Jacobi) but failed the sequence expectation. Inspection of the native policy shows that a different matrix object must reject the old basis; only an unchanged object and structure generation with updated values is eligible for transport. The test now exercises an in-place diagonal update with lis_matrix_mark_values_changed, then a different matrix object and explicitly checks the policy rejection. The numerical certification and native policy have not been relaxed. CI is needed to verify the corrected sequence.
+
+## Ninth increment: ordinary FP64 ILU/ILUT for both recycling methods
+
+Reuse the established OpenCL triangular setup and apply for plain scalar, unpermuted FP64 ILU and ILUT with one native CPU thread. GCRO-DR carries the domain U as an explicit third device basis, constructs the pencil using [U,V] and combines [ZU,Z] independently; it reapplies the same device factors before snapshot publication to verify ZU=M^-1 U. FGCRO-DR carries its historical W companion without applying a new preconditioner to Z. Independent host residual and image/orthogonality certification are unchanged. Strict sequence tests use a nonsymmetric 4x4 grid and a numerical matrix update, with CPU-only and rejected-trial checks. Packed, permuted and parallel triangular factors, MFAMG, and changing the preconditioner during one solve remain outside this increment.
