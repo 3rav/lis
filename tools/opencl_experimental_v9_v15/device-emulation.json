@@ -1,0 +1,30 @@
+{
+  "device": {
+    "backend": "C emulation",
+    "device_type": "none"
+  },
+  "checks": {
+    "block_spmm4": 24,
+    "isai_refresh": 8,
+    "packed_fp16": 8,
+    "packed_fp32": 8,
+    "recycle_coeff": 10,
+    "recycle_z": 10,
+    "recycle_y": 10,
+    "recycle_Az": 10,
+    "half_extremes": 1
+  },
+  "max_abs_error": {
+    "block_spmm4": 0.0,
+    "isai_refresh": 0.0,
+    "packed_fp16": 0.0,
+    "packed_fp32": 0.0,
+    "recycle_coeff": 7.771561172376096e-15,
+    "recycle_z": 6.661338147750939e-16,
+    "recycle_y": 1.9984014443252818e-15,
+    "recycle_Az": 2.0095036745715333e-14,
+    "half_extremes": 0.0
+  },
+  "native_lis": false,
+  "physical_gpu": false
+}

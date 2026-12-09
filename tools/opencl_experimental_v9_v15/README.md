@@ -33,3 +33,17 @@ The recorded results.json includes this optional composition. The no-v8 run does
 ## Next qualification gate
 
 First qualify the existing v8 experimental patch on the physical machine. Integrate and certify the newer stages incrementally, starting with bounded adaptive/frozen ISAI. Do not enable any new path by default or claim a performance benefit until a same-input, full-solver comparison passes independent residual certification. This environment has no OpenCL platform and cannot resolve github.com via Git; the GitHub connector can save and verify commits but cannot execute the physical GPU benchmarks.
+
+## Additional standalone device primitives
+
+`device_ops.cl` adds packed FP16/FP32 inverse SpMV (FP64 accumulation, portable binary16 decode), tiled four-column block SpMM, and three independent launches for recycling projection. `device_check.py` exercises these and the frozen-pattern refresh with a C emulation or explicit actual OpenCL device. The local C emulation passed 89 comparisons including binary16 subnormal/large-exponent cases. Maximum projection consistency error was 2.0095036745715333e-14. OpenCL C syntax checked at 1.2, 2.0 and 3.0. These are primitives, not native LIS integration. Local actual device enumeration returned -1001; no physical GPU result.
+
+```sh
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python device_check.py --out device-emulation.json
+# Physical device, no CPU substitution:
+python device_check.py --device 0 --out device-physical.json
+# Explicitly labelled software runtime diagnostic (not a GPU pass):
+python device_check.py --device 0 --allow-cpu --out device-software.json
+```
+
+The driver is an isolated synthetic test harness, not a general untrusted-input OpenCL API.
