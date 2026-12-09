@@ -401,7 +401,7 @@ static int iterative_pencil_sequence(void)
     LIS_MATRIX K=NULL,B=NULL;
     LIS_VECTOR V[WIDTH]={0},R[WANTED]={0};
     double metric[N],mu[N],lambda[WANTED],rel[WANTED],maxres,kn,bn,rn,kv,bv,dot;
-    LIS_INT i,j,p,mode,steps=-1,rc=1;
+    LIS_INT i,j,p,mode,steps=-1,rc=1,err;
     for(mode=0;mode<2;++mode){
         for(i=0;i<N;++i){
             metric[i]=1.+.025*i;
@@ -414,9 +414,11 @@ static int iterative_pencil_sequence(void)
             int mate=i^1,lo=i&~1;
             double v=metric[i]*(i%2?.36*mu[lo]+.64*mu[lo+1]:.64*mu[lo]+.36*mu[lo+1]);
             double off=.48*(mu[lo]-mu[lo+1])*sqrt(metric[lo]*metric[lo+1]);
-            if(lis_matrix_set_value(LIS_INS_VALUE,i,i,metric[i],K) ||
-               lis_matrix_set_value(LIS_INS_VALUE,i,i,v,B) ||
-               lis_matrix_set_value(LIS_INS_VALUE,i,mate,off,B))goto done;
+            if(lis_matrix_set_value(LIS_INS_VALUE,i,i,metric[i],K))goto done;
+            /* Preserve canonical ascending columns: odd rows have
+             * their off-diagonal entry before the diagonal. */
+            if(lis_matrix_set_value(LIS_INS_VALUE,i,mate<i?mate:i,mate<i?off:v,B) ||
+               lis_matrix_set_value(LIS_INS_VALUE,i,mate<i?i:mate,mate<i?v:off,B))goto done;
         }
         if(lis_matrix_set_type(K,LIS_MATRIX_CSR) || lis_matrix_set_type(B,LIS_MATRIX_CSR) ||
            lis_matrix_assemble(K) || lis_matrix_assemble(B))goto done;
@@ -429,14 +431,22 @@ static int iterative_pencil_sequence(void)
             lambda[j]=rel[j]=-7.;
         }
         steps=-1;
-        if(lis_eigen_block_inverse_pencil(K,B,WIDTH,WANTED,V,R,lambda,rel,mode?.6:0.,
-            1e-8,1,128,24,1e-12,&steps)!=LIS_MAXITER || steps!=-1)goto done;
+        err=lis_eigen_block_inverse_pencil(K,B,WIDTH,WANTED,V,R,lambda,rel,mode?.6:0.,
+            1e-8,1,128,24,1e-12,&steps);
+        if(err!=LIS_MAXITER || steps!=-1){
+            fprintf(stderr,"ITERATIVE_PENCIL insufficient budget mode=%d status=%d steps=%d\n",(int)mode,(int)err,(int)steps);
+            goto done;
+        }
         for(j=0;j<WANTED;++j){
             if(lambda[j]!=-7. || rel[j]!=-7.)goto done;
             for(i=0;i<N;++i)if(R[j]->value[i]!=17.)goto done;
         }
-        if(lis_eigen_block_inverse_pencil(K,B,WIDTH,WANTED,V,R,lambda,rel,mode?.6:0.,
-            1e-8,128,128,24,1e-12,&steps) || steps<=1)goto done;
+        err=lis_eigen_block_inverse_pencil(K,B,WIDTH,WANTED,V,R,lambda,rel,mode?.6:0.,
+            1e-8,128,128,24,1e-12,&steps);
+        if(err || steps<=1){
+            fprintf(stderr,"ITERATIVE_PENCIL solve mode=%d status=%d steps=%d\n",(int)mode,(int)err,(int)steps);
+            goto done;
+        }
         maxres=0.;
         for(j=0;j<WANTED;++j){
             if(fabs(lambda[j]-1./mu[j])>1e-7 || rel[j]>1e-8)goto done;
