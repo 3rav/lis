@@ -860,10 +860,11 @@ static int lis_opencl_try_mpi_recycle(LIS_SOLVER solver,LIS_VECTOR r,lis_opencl_
     LIS_MATRIX A=solver->A;lis_opencl_state *state=lis_opencl_current_scope?&lis_opencl_current_scope->state:NULL;
     const double *diagonal=NULL;
     int precon=solver->options[LIS_OPTIONS_PRECON],budget,iter,ok,i;
-    int config[5],root[5],minbudget;
+    int config[6],root[6],minbudget,precision=lis_opencl_current_scope?lis_opencl_current_scope->precision:-1;
+    int accepted;
     double resid;
     ok=local_ok && lis_opencl_mpi_recycle_requested() && state && !state->disabled &&
-       lis_opencl_current_scope->precision==0 && !getenv("LIS_OPENCL_DEVICES") &&
+       precision>=0 && precision<=2 && (precision>0 || !getenv("LIS_OPENCL_DEVICES")) &&
        r && solver->x && solver->b && solver->precon &&
        precon==solver->precon->precon_type && (precon==LIS_PRECON_TYPE_NONE || precon==LIS_PRECON_TYPE_JACOBI) &&
        !solver->options[LIS_OPTIONS_ADDS] && solver->options[LIS_OPTIONS_SCALE]==LIS_SCALE_NONE &&
@@ -883,12 +884,16 @@ static int lis_opencl_try_mpi_recycle(LIS_SOLVER solver,LIS_VECTOR r,lis_opencl_
     budget=lis_opencl_trial_budget(solver->options[LIS_OPTIONS_MAXITER],getenv("LIS_OPENCL_TRIAL_MAXITER"));
     if(!lis_opencl_mpi_vote(A->comm,ok && budget>0))return 0;
     config[0]=recycle->target;config[1]=recycle->old;config[2]=recycle->fixed;
-    config[3]=precon;config[4]=solver->options[LIS_OPTIONS_RESTART];memcpy(root,config,sizeof(root));
-    if(MPI_Bcast(root,5,MPI_INT,0,A->comm)!=MPI_SUCCESS)return 0;
-    ok=1;for(i=0;i<5;++i)if(config[i]!=root[i])ok=0;
+    config[3]=precon;config[4]=solver->options[LIS_OPTIONS_RESTART];config[5]=precision;memcpy(root,config,sizeof(root));
+    if(MPI_Bcast(root,6,MPI_INT,0,A->comm)!=MPI_SUCCESS)return 0;
+    ok=1;for(i=0;i<6;++i)if(config[i]!=root[i])ok=0;
     if(!lis_opencl_mpi_vote(A->comm,ok) ||
        MPI_Allreduce(&budget,&minbudget,1,MPI_INT,MPI_MIN,A->comm)!=MPI_SUCCESS)return 0;
-    if(!lis_opencl_mpi_gmres_trial_recycle(state,solver,r,recycle->fixed?2:3,diagonal,minbudget,&iter,&resid,recycle)) {
+    if(precision>0)accepted=lis_opencl_fp32_mpi_recycle_dispatch(solver,precision,recycle->fixed,diagonal,minbudget,
+        recycle->target,recycle->old,recycle->seed,recycle->seedw,recycle->w,recycle->z,recycle->c,
+        &recycle->count,&recycle->updates,&recycle->rejects,&iter,&resid);
+    else accepted=lis_opencl_mpi_gmres_trial_recycle(state,solver,r,recycle->fixed?2:3,diagonal,minbudget,&iter,&resid,recycle);
+    if(!accepted) {
         lis_opencl_state_destroy(state);state->disabled=1;
         if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: MPI resident %s rejected; collective CPU fallback rank=%d (GPU budget=%d)\n",
             recycle->fixed?"GCRO-DR":"FGCRO-DR",(int)A->my_rank,minbudget);

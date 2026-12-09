@@ -16,13 +16,13 @@
 extern LIS_INT lis_fgcrodr_get_stats(LIS_SOLVER,LIS_UNSIGNED_INT *,LIS_UNSIGNED_INT *,LIS_UNSIGNED_INT *,LIS_UNSIGNED_INT *);
 extern LIS_INT lis_fgcrodr_get_policy_stats(LIS_SOLVER,LIS_UNSIGNED_INT *,LIS_UNSIGNED_INT *,LIS_UNSIGNED_INT *,LIS_UNSIGNED_INT *);
 extern LIS_INT lis_fgcrodr_validate_recycle(LIS_SOLVER,LIS_REAL *,LIS_REAL *);
-static int recycle_case(void)
+static int recycle_case(int precision)
 {
     enum { N=12 };
     LIS_MATRIX A=NULL;LIS_VECTOR b=NULL,x=NULL,exact=NULL;
     LIS_SOLVER solver=NULL;
     LIS_INT i,j,is,ie;int method,pc,step,fail=0,all=0,rank;
-    double diag;
+    double diag,tol=precision==1?1e-5:precision==2?1e-10:1e-12;
     LIS_UNSIGNED_INT builds,uses,cross,previous;
     LIS_REAL orth,relation;
     char options[256];
@@ -45,7 +45,7 @@ static int recycle_case(void)
         previous=0;
         if(lis_solver_create(&solver))fail=1;
         snprintf(options,sizeof(options),"-i %s -p %s -scale none -print none -restart 4 "
-            "-maxiter 150 -maxiter_noimp 0 -tol 1e-12 %s",method?"fgcrodr":"gcrodr",pc?"jacobi":"none",
+            "-maxiter 150 -maxiter_noimp 0 -tol %.17g %s",method?"fgcrodr":"gcrodr",pc?"jacobi":"none",tol,
             method?"-fgcrodr_k 1 -fgcrodr_intra 1":"-gcrodr_keep 1");
         if(!fail && lis_solver_set_option(options,solver))fail=1;
         MPI_Allreduce(&fail,&all,1,MPI_INT,MPI_MAX,MPI_COMM_WORLD);if(all)goto done;
@@ -59,8 +59,8 @@ static int recycle_case(void)
             if(lis_matvec(A,exact,b) || lis_vector_set_all(0.0,x))fail=1;
             MPI_Allreduce(&fail,&all,1,MPI_INT,MPI_MAX,MPI_COMM_WORLD);if(all)goto done;
             if(lis_solve(A,b,x,solver) || solver->retcode!=LIS_SUCCESS ||
-               !isfinite(solver->resid) || solver->resid>1e-12)fail=1;
-            for(i=is;i<ie;++i)if(!(fabs(x->value[i-is]-exact->value[i-is])<=1e-10))fail=1;
+               !isfinite(solver->resid) || solver->resid>tol)fail=1;
+            for(i=is;i<ie;++i)if(!(fabs(x->value[i-is]-exact->value[i-is])<=100*tol))fail=1;
             MPI_Allreduce(&fail,&all,1,MPI_INT,MPI_MAX,MPI_COMM_WORLD);if(all)goto done;
             if(method) {
                 if(lis_fgcrodr_get_stats(solver,&builds,NULL,&uses,NULL) || !builds || !uses ||
@@ -98,6 +98,8 @@ int main(int argc,char **argv)
     int cg=argc>1 && !strcmp(argv[1],"--cg");
     int krylov=argc>1 && !strcmp(argv[1],"--krylov");
     int recycle=argc>1 && !strcmp(argv[1],"--recycle");
+    int precision=argc>1 && !strcmp(argv[1],"--recycle-fp32")?1:argc>1 && !strcmp(argv[1],"--recycle-mixed")?2:0;
+    if(precision)recycle=1;
     int method;
     const char *names[]={"bicgstab","gmres","fgmres"};
     if(cg || krylov || recycle) { argc=1;argv[1]=NULL; }
@@ -105,7 +107,7 @@ int main(int argc,char **argv)
     MPI_Comm_rank(MPI_COMM_WORLD,&rank);
     MPI_Comm_size(MPI_COMM_WORLD,&size);
     if(size!=2) { lis_finalize(); return 77; }
-    if(recycle){int rc=recycle_case();lis_finalize();return rc;}
+    if(recycle){int rc=recycle_case(precision);lis_finalize();return rc;}
     if(lis_matrix_create(LIS_COMM_WORLD,&A) ||
        lis_matrix_set_size(A,0,4) || lis_matrix_get_range(A,&is,&ie)) fail=1;
     MPI_Allreduce(&fail,&allfail,1,MPI_INT,MPI_MAX,MPI_COMM_WORLD);

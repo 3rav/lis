@@ -60,6 +60,15 @@
 void lis_opencl_fp32_finalize_cache(void) { lis_fp32_cache_clear(); }
 #ifdef USE_MPI
 #include "lis_opencl_fp32_mpi.h"
+int lis_opencl_fp32_mpi_recycle_dispatch(LIS_SOLVER solver,int mode,int fixed,const double *diagonal,
+    int budget,int target,int old,const double *const *seed,const double *const *seedw,
+    double **w,double **z,double **c,int *count,int *updates,int *rejects,int *iterations,double *residual)
+{
+    lis_fp32_mpi_export snap={0};
+    snap.target=target;snap.old=old;snap.fixed=fixed;snap.seed=seed;snap.seedw=seedw;
+    snap.w=w;snap.z=z;snap.c=c;snap.count=count;snap.updates=updates;snap.rejects=rejects;
+    return lis_opencl_fp32_mpi_trial_ex(solver,fixed?2:3,mode,diagonal,budget,iterations,residual,&snap);
+}
 int lis_opencl_fp32_mpi_dispatch(LIS_SOLVER solver,int method,int mode,const double *diagonal,
     int budget,int *iterations,double *residual)
 {
