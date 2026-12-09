@@ -2738,6 +2738,24 @@ static int test_fsai_factor(lis_opencl_state *s)
         printf("FSAI cap=%d normalization product and alias PASS\n",cap);
         lis_opencl_fsai_destroy(s);
     }
+    /* Deliberately change the strongest neighbor; frozen rows retain
+     * the previous pattern, recompute normalization from new values. */
+    {
+        int fptr[N+1],fidx[NNZ],actual;
+        double fval[NNZ];uint64_t spent;
+        if(!lis_opencl_fsai_build(N,NNZ,p,j,a,2,gp,gj,gv,&work,1,&actual))goto done;
+        a[4*N]=a[4]=.5;
+        if(!lis_opencl_fsai_build_pattern(N,NNZ,p,j,a,2,fptr,fidx,fval,&spent,1,&actual,gp,gj,gp[N],0) ||
+           memcmp(gp,fptr,sizeof(gp)) || memcmp(gj,fidx,(size_t)gp[N]*sizeof(int)))goto done;
+        for(i=0;i<N;++i){
+            q=0.;
+            for(t=fptr[i];t<fptr[i+1];++t)for(u=fptr[i];u<fptr[i+1];++u)
+                q+=fval[t]*a[fidx[t]*N+fidx[u]]*fval[u];
+            if(fabs(q-1.)>1e-12 || !isfinite(q))goto done;
+        }
+        puts("FSAI frozen changed-value row normalization PASS");
+        a[4*N]=a[4]=.2/(1.+4);
+    }
     a[1]+=.125;
     if(lis_opencl_fsai_setup(s,N,NNZ,p,j,a,3) || s->fsai.ready)goto done;
     a[N]=a[1]=10.;

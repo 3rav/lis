@@ -447,6 +447,7 @@ jobs:
           cat fsai-factor.log
           test "$(grep -c '^FSAI cap=.* PASS' fsai-factor.log)" = 3
           grep -q '^FSAI asymmetric and local non-SPD rejection PASS' fsai-factor.log
+          grep -q '^FSAI frozen changed-value row normalization PASS' fsai-factor.log
           for cap in 1 3 8; do
             log="fsai-$cap.log"
             LIS_OPENCL_FSAI_CAP=$cap /tmp/native-isai --fsai > "$log" 2>&1 || { cat "$log"; exit 1; }
@@ -521,6 +522,29 @@ jobs:
           assert s.count('FSAI cache candidate')==7
           assert s.count('FSAI builder requested=2 actual=2')==4
           assert s.count('trial rejected')==1
+          PY
+      - name: FSAI frozen pattern refresh and bounded rebuild decisions
+        env:
+          LIS_OPENCL_FSAI_CACHE: '1'
+          LIS_OPENCL_CONTEXT_CACHE: '1'
+          LIS_OPENCL_FSAI_REFRESH: '1'
+          LIS_OPENCL_FSAI_BUILD_THREADS: '2'
+          OMP_DYNAMIC: 'FALSE'
+        run: |
+          /tmp/native-isai --fsai-refresh > fsai-refresh.log 2>&1 || { cat fsai-refresh.log; exit 1; }
+          cat fsai-refresh.log
+          python3 - <<'PY'
+          import re
+          s=open('fsai-refresh.log').read()
+          assert len(re.findall(r'^NATIVE_FSAI .* PASS',s,re.M))==7
+          assert s.count('resident FGMRES certified')==7
+          assert s.count('FSAI frozen refresh accepted age=1 pattern_buffers_reused=4')==1
+          assert s.count('exact FSAI cache hit')==2
+          assert s.count('exact FSAI cache miss')==5
+          assert s.count('FSAI refresh rebuild reason=age')==1
+          assert s.count('FSAI refresh rebuild reason=drift')==1
+          assert s.count('FSAI refresh rebuild reason=structure-or-policy')==1
+          assert s.count('FSAI cache candidate')==7
           PY
       - name: Archive logs
         if: always()

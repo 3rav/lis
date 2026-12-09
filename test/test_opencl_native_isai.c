@@ -380,7 +380,7 @@ static int fsai_trial(int n,int asymmetric,const char *method,int require,int va
     unsigned long before=lis_opencl_certified_count(),delta;
     if(n>64 || n<3)goto done;
     for(i=0;i<n;++i){
-        a[i][i]=4.+.01*i+(variant?.125:0.);
+        a[i][i]=4.+.01*i+.125*variant;
         for(j=0;j<n;++j)if(i!=j && abs(i-j)<=2)a[i][j]=-.65/(abs(i-j));
         want[i]=sin(.23*(i+1));
     }
@@ -438,9 +438,26 @@ static int fsai_cache_sequence(void)
     rc|=fsai_trial(24,0,"fgmres",1,1);
     return rc;
 }
+static int fsai_refresh_sequence(void)
+{
+    int rc=0;
+    if(setenv("LIS_OPENCL_FSAI_CAP","3",1) ||
+       setenv("LIS_OPENCL_FSAI_REFRESH_MAX_AGE","1",1) ||
+       setenv("LIS_OPENCL_FSAI_REFRESH_DRIFT_PCT","10",1))return 1;
+    rc|=fsai_trial(24,0,"fgmres",1,0);
+    rc|=fsai_trial(24,0,"fgmres",1,1);
+    rc|=fsai_trial(24,0,"fgmres",1,1);
+    rc|=fsai_trial(24,0,"fgmres",1,2);
+    rc|=fsai_trial(24,0,"fgmres",1,100);
+    rc|=fsai_trial(24,0,"fgmres",1,100);
+    if(setenv("LIS_OPENCL_FSAI_CAP","8",1))return 1;
+    rc|=fsai_trial(24,0,"fgmres",1,100);
+    return rc;
+}
 int main(int argc,char **argv)
 {
     int require=1,rc=0,m,s,r,cache=0,refresh=0,recycle=0,ras=0,automatic=0,block=0,pencil=0,tns=0,fsai=0;
+    if(argc>1 && !strcmp(argv[1],"--fsai-refresh")){fsai=3;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--fsai-cache")){fsai=2;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--fsai")){fsai=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--tns")){tns=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
@@ -453,7 +470,8 @@ int main(int argc,char **argv)
     if(argc>1 && !strcmp(argv[1],"--cache")){cache=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--cpu")){require=0;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(lis_initialize(&argc,&argv))return 1;
-    if(fsai==2)rc=fsai_cache_sequence();
+    if(fsai==3)rc=fsai_refresh_sequence();
+    else if(fsai==2)rc=fsai_cache_sequence();
     else if(fsai)rc=fsai_sequence(require);
     else if(tns)rc=tns_sequence(require);
     else if(pencil)rc=pencil_sequence();

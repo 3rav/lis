@@ -1381,11 +1381,19 @@ static inline double lis_opencl_fsai_entry(const int *p,const int *j,const doubl
  * Caller owns private candidate arrays of n*cap entries. */
 /* Independent row arithmetic shared by serial and parallel preparation. */
 static inline int lis_opencl_fsai_row(int i,const int *p,const int *j,const double *a,
-    const double *root,int cap,int *gj,double *gv)
+    const double *root,int cap,int *gj,double *gv,const int *frozen,int count)
 {
     int k,q,m,pos,t,u,v,cols[LIS_NATIVE_FSAI_CAP],nz=0;
     double score[LIS_NATIVE_FSAI_CAP],c[LIS_NATIVE_FSAI_CAP][LIS_NATIVE_FSAI_CAP],
         l[LIS_NATIVE_FSAI_CAP][LIS_NATIVE_FSAI_CAP],w[LIS_NATIVE_FSAI_CAP];
+    if(frozen){
+        if(count<1 || count>cap || frozen[count-1]!=i)return 0;
+        for(t=0;t<count;++t){
+            if(frozen[t]<0 || frozen[t]>i || (t && frozen[t]<=frozen[t-1]))return 0;
+            cols[t]=frozen[t];
+        }
+        m=count;
+    }else{
         m=0;
         for(q=p[i];q<p[i+1] && j[q]<i;++q){
             double s=fabs((a[q]/root[i])/root[j[q]]);
@@ -1400,6 +1408,7 @@ static inline int lis_opencl_fsai_row(int i,const int *p,const int *j,const doub
         }
         for(t=1;t<m;++t){k=cols[t];u=t;while(u && cols[u-1]>k){cols[u]=cols[u-1];--u;}cols[u]=k;}
         cols[m++]=i;
+    }
         memset(l,0,sizeof(l));
         for(t=0;t<m;++t)for(u=0;u<=t;++u){
             double s=t==u?1.:(lis_opencl_fsai_entry(p,j,a,cols[t],cols[u])/root[cols[t]])/root[cols[u]];
@@ -1443,14 +1452,15 @@ static inline int lis_opencl_fsai_row(int i,const int *p,const int *j,const doub
     return nz;
 }
 
-static inline int lis_opencl_fsai_build(int n,int nnz,const int *p,const int *j,const double *a,
-    int cap,int *gp,int *gj,double *gv,uint64_t *charged,int threads,int *actual)
+static inline int lis_opencl_fsai_build_pattern(int n,int nnz,const int *p,const int *j,const double *a,
+    int cap,int *gp,int *gj,double *gv,uint64_t *charged,int threads,int *actual,
+    const int *fp,const int *fj,int fnnz,uint64_t prior)
 {
     double *root=NULL;
     int i,k,q,m,nz=0,ok=0;
-    uint64_t work=0;
-    if(!charged || !actual)return 0;
-    *charged=0;*actual=0;
+    uint64_t work=prior;
+    if(!charged || !actual || prior>LIS_NATIVE_ISAI_WORK)return 0;
+    *charged=prior;*actual=0;
     if(threads<1 || threads>LIS_NATIVE_ISAI_THREADS)return 0;
 #ifndef _OPENMP
     if(threads!=1)return 0;
@@ -1460,6 +1470,7 @@ static inline int lis_opencl_fsai_build(int n,int nnz,const int *p,const int *j,
        p[0]!=0 || p[n]!=nnz ||
        (uint64_t)n*cap*(sizeof(int)+sizeof(double))>LIS_NATIVE_ISAI_BYTES ||
        !lis_native_isai_charge(&work,(uint64_t)nnz*(cap+40)))return 0;
+    if((fp && (!fj || fnnz<n || fnnz>n*cap || fp[0]!=0 || fp[n]!=fnnz)) || (!fp && fj))goto done;
     root=malloc((size_t)n*sizeof(double));if(!root)goto done;
     for(i=0;i<n;++i){
         double diag=0.;
@@ -1478,15 +1489,21 @@ static inline int lis_opencl_fsai_build(int n,int nnz,const int *p,const int *j,
      * Each row's actual selected count cannot exceed this lower-neighbor
      * count, including normalized-score underflow. No shared counter race. */
     for(i=0;i<n;++i){
-        m=1;
-        for(q=p[i];q<p[i+1] && j[q]<i && m<cap;++q)if(a[q]!=0.)++m;
+        if(fp){
+            if(fp[i]<0 || fp[i+1]<=fp[i] || fp[i+1]>fnnz || fp[i+1]-fp[i]>cap)goto done;
+            m=fp[i+1]-fp[i];
+        }else{
+            m=1;
+            for(q=p[i];q<p[i+1] && j[q]<i && m<cap;++q)if(a[q]!=0.)++m;
+        }
         if(!lis_native_isai_charge(&work,(uint64_t)m*m*(m+44)+8*(uint64_t)m))goto done;
     }
     ok=1;
     *actual=1;
     if(threads==1){
         for(i=0;i<n;++i){
-            gp[i+1]=lis_opencl_fsai_row(i,p,j,a,root,cap,gj+(size_t)i*cap,gv+(size_t)i*cap);
+            gp[i+1]=lis_opencl_fsai_row(i,p,j,a,root,cap,gj+(size_t)i*cap,gv+(size_t)i*cap,
+                    fp?fj+fp[i]:NULL,fp?fp[i+1]-fp[i]:0);
             if(!gp[i+1])ok=0;
         }
     }
@@ -1498,7 +1515,8 @@ static inline int lis_opencl_fsai_build(int n,int nnz,const int *p,const int *j,
             *actual=omp_get_num_threads();
 #pragma omp for schedule(static)
             for(i=0;i<n;++i){
-                gp[i+1]=lis_opencl_fsai_row(i,p,j,a,root,cap,gj+(size_t)i*cap,gv+(size_t)i*cap);
+                gp[i+1]=lis_opencl_fsai_row(i,p,j,a,root,cap,gj+(size_t)i*cap,gv+(size_t)i*cap,
+                    fp?fj+fp[i]:NULL,fp?fp[i+1]-fp[i]:0);
                 if(!gp[i+1])ok=0;
             }
         }
@@ -1516,6 +1534,12 @@ static inline int lis_opencl_fsai_build(int n,int nnz,const int *p,const int *j,
     }
 done:
     *charged=work;free(root);return ok;
+}
+
+static inline int lis_opencl_fsai_build(int n,int nnz,const int *p,const int *j,const double *a,
+    int cap,int *gp,int *gj,double *gv,uint64_t *charged,int threads,int *actual)
+{
+    return lis_opencl_fsai_build_pattern(n,nnz,p,j,a,cap,gp,gj,gv,charged,threads,actual,NULL,NULL,0,0);
 }
 
 /* Exact matrix bytes, not a hash or generation hint. Thread count is
@@ -1541,17 +1565,36 @@ static inline size_t lis_opencl_fsai_key(int n,int nnz,int cap,const int *p,cons
     return off;
 }
 
+/* Exact key prefix is dimensions, cap and CSR structure. Numerical
+ * drift uses the same normalized metric as ISAI; no hash-only match. */
+static inline int lis_opencl_fsai_refresh_match(const lis_opencl_isai_cache *c,int n,int nnz,int cap,
+    const int *p,const int *j,const double *a,size_t keybytes,double *drift)
+{
+    int policy[3]={n,nnz,cap};
+    size_t off=sizeof(policy),rows=((size_t)n+1)*sizeof(int),cols=(size_t)nnz*sizeof(int);
+    *drift=0.;
+    if(!keybytes || !c->key || c->bytes!=keybytes ||
+       memcmp(c->key,policy,sizeof(policy)) || memcmp(c->key+off,p,rows) ||
+       memcmp(c->key+off+rows,j,cols))return 0;
+    off+=rows+cols;
+    return lis_native_isai_drift_part(c->key,&off,c->bytes,a,(size_t)nnz,drift) && off==c->bytes;
+}
 static inline int lis_opencl_fsai_setup(lis_opencl_state *s,int n,int nnz,
     const int *p,const int *j,const double *a,int cap)
 {
-    int *gp=NULL,*gj=NULL,*tp=NULL,*tj=NULL,*next=NULL,i,k,q,nz,ok=0;
+    int *gp=NULL,*gj=NULL,*tp=NULL,*tj=NULL,*next=NULL,*fp=NULL,*fj=NULL,i,k,q,nz,ok=0;
+    int refreshed=0,age=0;
     double *gv=NULL,*tv=NULL;
     size_t rows,capacity,bytes,keybytes=0;
     lis_opencl_isai_cache *cached;
-    uint64_t charged=0;
+    uint64_t charged=0,estimate;
+    const char *refresh=getenv("LIS_OPENCL_FSAI_REFRESH");
+    int drift_pct=lis_native_isai_option(getenv("LIS_OPENCL_FSAI_REFRESH_DRIFT_PCT"),10,0,200);
+    int age_limit=lis_native_isai_option(getenv("LIS_OPENCL_FSAI_REFRESH_MAX_AGE"),4,0,1000);
     int actual=0,threads=lis_native_isai_option(getenv("LIS_OPENCL_FSAI_BUILD_THREADS"),1,1,LIS_NATIVE_ISAI_THREADS);
     cl_int err;
-    if(threads<1)return 0;
+    if(threads<1 || (refresh && strcmp(refresh,"0") && strcmp(refresh,"1")) ||
+       (refresh && !strcmp(refresh,"1") && (drift_pct<0 || age_limit<0)))return 0;
 #ifndef _OPENMP
     if(threads!=1)return 0;
 #endif
@@ -1560,8 +1603,8 @@ static inline int lis_opencl_fsai_setup(lis_opencl_state *s,int n,int nnz,
     capacity=(size_t)n*cap;rows=((size_t)n+1)*sizeof(int);bytes=(size_t)n*sizeof(double);
     /* Host and device candidate/transpose copies plus scratch, excluding
      * unrelated solver/runtime allocations. Bound before any allocation. */
-    if(4*(uint64_t)capacity*(sizeof(int)+sizeof(double))+4*(uint64_t)rows+
-       4*(uint64_t)bytes> LIS_NATIVE_ISAI_BYTES)return 0;
+    estimate=4*(uint64_t)capacity*(sizeof(int)+sizeof(double))+4*(uint64_t)rows+4*(uint64_t)bytes;
+    if(estimate>LIS_NATIVE_ISAI_BYTES)return 0;
     if(!p || !j || !a || !lis_opencl_state_init(s))return 0;
     cached=&s->fsai_cache;
     if(lis_opencl_fsai_cache_requested(s)) {
@@ -1576,9 +1619,36 @@ static inline int lis_opencl_fsai_setup(lis_opencl_state *s,int n,int nnz,
         }
         if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: exact FSAI cache miss\n");
     }
-    lis_opencl_isai_cache_release(&s->cl,cached);
     gp=malloc(rows);gj=malloc(capacity*sizeof(int));gv=malloc(capacity*sizeof(double));
-    if(!gp || !gj || !gv || !lis_opencl_fsai_build(n,nnz,p,j,a,cap,gp,gj,gv,&charged,threads,&actual))goto done;
+    if(!gp || !gj || !gv)goto done;
+    if(refresh && !strcmp(refresh,"1") && keybytes && cached->key){
+        double drift=0.;
+        int count=cached->nnz[0];
+        if(!lis_opencl_fsai_refresh_match(cached,n,nnz,cap,p,j,a,keybytes,&drift)){
+            if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: FSAI refresh rebuild reason=structure-or-policy\n");
+        }else if(cached->refresh_age>=age_limit || drift>drift_pct*.01){
+            if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: FSAI refresh rebuild reason=%s\n",
+                cached->refresh_age>=age_limit?"age":"drift");
+        }else if(count>=n && count<=n*cap &&
+           estimate+cached->bytes+cached->payload[0]+cached->payload[1]+rows+
+           (uint64_t)count*sizeof(int)+keybytes<=LIS_NATIVE_ISAI_BYTES) {
+            for(i=0;i<2;++i)for(k=0;k<3;++k)if(!cached->csr[i][k])goto done;
+            fp=malloc(rows);fj=malloc((size_t)count*sizeof(int));
+            if(fp && fj){
+                if(s->cl.clEnqueueReadBuffer(s->queue,cached->csr[0][0],CL_TRUE,0,rows,fp,0,NULL,NULL)!=CL_SUCCESS ||
+                   s->cl.clEnqueueReadBuffer(s->queue,cached->csr[0][1],CL_TRUE,0,(size_t)count*sizeof(int),fj,0,NULL,NULL)!=CL_SUCCESS)goto done;
+                refreshed=lis_opencl_fsai_build_pattern(n,nnz,p,j,a,cap,gp,gj,gv,&charged,threads,&actual,fp,fj,count,0);
+                if(refreshed && (memcmp(gp,fp,rows) || memcmp(gj,fj,(size_t)count*sizeof(int))))goto done;
+                if(refreshed)age=cached->refresh_age+1;
+                if(!refreshed && lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: FSAI refresh rebuild reason=restricted-row\n");
+            }
+        }
+    }
+    free(fp);fp=NULL;free(fj);fj=NULL;
+    if(!refreshed){
+        lis_opencl_isai_cache_release(&s->cl,cached);
+        if(!lis_opencl_fsai_build_pattern(n,nnz,p,j,a,cap,gp,gj,gv,&charged,threads,&actual,NULL,NULL,0,charged))goto done;
+    }
     if(lis_opencl_verbose() && threads>1)
         fprintf(stderr,"LIS OpenCL: FSAI builder requested=%d actual=%d\n",threads,actual);
     nz=gp[n];tp=calloc((size_t)n+1,sizeof(int));tj=malloc((size_t)nz*sizeof(int));
@@ -1590,12 +1660,19 @@ static inline int lis_opencl_fsai_setup(lis_opencl_state *s,int n,int nnz,
     for(i=0;i<n;++i)for(q=gp[i];q<gp[i+1];++q){
         k=next[gj[q]]++;tj[k]=i;tv[k]=gv[q];
     }
-    s->fsai.csr[0][0]=lis_opencl_const_buffer(s,rows,gp);
-    s->fsai.csr[0][1]=lis_opencl_const_buffer(s,(size_t)nz*sizeof(int),gj);
     s->fsai.csr[0][2]=lis_opencl_const_buffer(s,(size_t)nz*sizeof(double),gv);
-    s->fsai.csr[1][0]=lis_opencl_const_buffer(s,rows,tp);
-    s->fsai.csr[1][1]=lis_opencl_const_buffer(s,(size_t)nz*sizeof(int),tj);
     s->fsai.csr[1][2]=lis_opencl_const_buffer(s,(size_t)nz*sizeof(double),tv);
+    if(refreshed){
+        if(!s->fsai.csr[0][2] || !s->fsai.csr[1][2])goto done;
+        for(i=0;i<2;++i)for(k=0;k<2;++k){s->fsai.csr[i][k]=cached->csr[i][k];cached->csr[i][k]=NULL;}
+        lis_opencl_isai_cache_release(&s->cl,cached);
+        if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: FSAI frozen refresh accepted age=%d pattern_buffers_reused=4\n",age);
+    }else{
+        s->fsai.csr[0][0]=lis_opencl_const_buffer(s,rows,gp);
+        s->fsai.csr[0][1]=lis_opencl_const_buffer(s,(size_t)nz*sizeof(int),gj);
+        s->fsai.csr[1][0]=lis_opencl_const_buffer(s,rows,tp);
+        s->fsai.csr[1][1]=lis_opencl_const_buffer(s,(size_t)nz*sizeof(int),tj);
+    }
     for(i=0;i<2;++i)for(k=0;k<3;++k)if(!s->fsai.csr[i][k])goto done;
     if(keybytes) {
         uint64_t payload=(uint64_t)rows+(uint64_t)nz*(sizeof(int)+sizeof(double));
@@ -1605,7 +1682,7 @@ static inline int lis_opencl_fsai_setup(lis_opencl_state *s,int n,int nnz,
             cached->key=malloc(keybytes);
             if(cached->key && lis_opencl_fsai_key(n,nnz,cap,p,j,a,cached->key,keybytes,0)==keybytes){
                 cached->bytes=keybytes;cached->payload[0]=cached->payload[1]=(size_t)payload;
-                cached->nnz[0]=cached->nnz[1]=nz;
+                cached->nnz[0]=cached->nnz[1]=nz;cached->refresh_age=age;
             }else lis_opencl_isai_cache_release(&s->cl,cached);
         }
     }
@@ -1618,7 +1695,7 @@ workspace:
     if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: native FSAI selected cap=%d nnz=%d work=%llu\n",
         cap,nz,(unsigned long long)charged);
 done:
-    free(gp);free(gj);free(gv);free(tp);free(tj);free(tv);free(next);
+    free(gp);free(gj);free(gv);free(tp);free(tj);free(tv);free(next);free(fp);free(fj);
     if(!ok){lis_opencl_fsai_destroy(s);lis_opencl_isai_cache_release(&s->cl,&s->fsai_cache);}
     return ok;
 }
