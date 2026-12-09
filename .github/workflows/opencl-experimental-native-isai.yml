@@ -562,18 +562,7 @@ jobs:
           python3 - <<'PY'
           import re,math
           s=open('recycle-tns.log').read()
-          rows=re.findall(r'^RECYCLE_TNS step=(\d+) certification=(\d+) recycle_hits=(\d+) residual=(\S+) orth=(\S+) relation=(\S+)
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: experimental-native-isai-logs
-          path: |
-            *.log
-            isai-reuse/
-            tns-reuse/
-            fsai-reuse/
-          if-no-files-found: warn
-,s,re.M)
+          rows=re.findall(r'^RECYCLE_TNS step=(\d+) certification=(\d+) recycle_hits=(\d+) residual=(\S+) orth=(\S+) relation=(\S+)$',s,re.M)
           assert len(rows)==9
           assert s.count('resident FGCRO-DR certified')==8
           assert s.count('FGCRO-DR trial rejected')==1
