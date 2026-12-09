@@ -2694,7 +2694,7 @@ static int test_fsai_factor(lis_opencl_state *s)
     enum { N=5,NNZ=N*N };
     int p[N+1],j[NNZ],gp[N+1],gj[NNZ],i,k,t,u,cap,ok=0;
     double a[NNZ],gv[NNZ],rhs[N],ref[N],tmp[N],got[N],q;
-    uint64_t work;
+    uint64_t work;int actual;
     cl_mem db=NULL,dx=NULL;cl_int err;
     for(i=0;i<N;++i){
         p[i]=i*N;rhs[i]=1.+.2*i;
@@ -2709,7 +2709,7 @@ static int test_fsai_factor(lis_opencl_state *s)
     dx=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(rhs),NULL,&err);
     if(!dx || err!=CL_SUCCESS)goto done;
     for(cap=1;cap<=N;cap+=2){
-        if(!lis_opencl_fsai_build(N,NNZ,p,j,a,cap,gp,gj,gv,&work) || work>LIS_NATIVE_ISAI_WORK)goto done;
+        if(!lis_opencl_fsai_build(N,NNZ,p,j,a,cap,gp,gj,gv,&work,1,&actual) || work>LIS_NATIVE_ISAI_WORK)goto done;
         for(i=0;i<N;++i){
             if(gp[i+1]-gp[i]!=(i+1<cap?i+1:cap) || gj[gp[i+1]-1]!=i)goto done;
             q=0.;
@@ -2749,6 +2749,48 @@ done:
     if(db)s->cl.clReleaseMemObject(db);
     if(dx)s->cl.clReleaseMemObject(dx);
     return ok;
+}
+static int test_fsai_parallel(void)
+{
+#ifdef _OPENMP
+    enum { N=257,W=17,MAX=N*W,CAP=8 };
+    int *p=NULL,*j=NULL,*g0=NULL,*g1=NULL,*p0=NULL,*p1=NULL,i,k,nz=0,cap,threads,actual,ok=0;
+    double *a=NULL,*v0=NULL,*v1=NULL;
+    uint64_t w0,w1;
+    p=malloc((N+1)*sizeof(int));j=malloc(MAX*sizeof(int));a=malloc(MAX*sizeof(double));
+    p0=malloc((N+1)*sizeof(int));p1=malloc((N+1)*sizeof(int));
+    g0=malloc(N*CAP*sizeof(int));g1=malloc(N*CAP*sizeof(int));
+    v0=malloc(N*CAP*sizeof(double));v1=malloc(N*CAP*sizeof(double));
+    if(!p||!j||!a||!p0||!p1||!g0||!g1||!v0||!v1)goto done;
+    for(i=0;i<N;++i){
+        p[i]=nz;
+        for(k=i>8?i-8:0;k<N && k<=i+8;++k){
+            if(k!=i && (i+k)%5==0)continue;
+            j[nz]=k;a[nz++]=k==i?8.+.01*i:-.25/(1.+abs(i-k));
+        }
+    }
+    p[N]=nz;
+    for(cap=1;cap<=CAP;cap=cap==1?3:cap==3?8:9){
+        if(!lis_opencl_fsai_build(N,nz,p,j,a,cap,p0,g0,v0,&w0,1,&actual) || actual!=1)goto done;
+        for(threads=2;threads<=4;threads+=2){
+            if(!lis_opencl_fsai_build(N,nz,p,j,a,cap,p1,g1,v1,&w1,threads,&actual) ||
+               actual!=threads || w0!=w1 || memcmp(p0,p1,(N+1)*sizeof(int)) ||
+               memcmp(g0,g1,(size_t)p0[N]*sizeof(int)) ||
+               memcmp(v0,v1,(size_t)p0[N]*sizeof(double)))goto done;
+            printf("FSAI parallel cap=%d threads=%d coefficients=%d work=%llu bitwise PASS\n",
+                cap,actual,p0[N],(unsigned long long)w1);
+        }
+    }
+    a[1]+=.125;
+    if(lis_opencl_fsai_build(N,nz,p,j,a,3,p1,g1,v1,&w1,4,&actual))goto done;
+    a[1]-=.125;
+    if(lis_opencl_fsai_build(N,nz,p,j,a,3,p1,g1,v1,&w1,17,&actual))goto done;
+    ok=1;
+done:
+    free(p);free(j);free(a);free(p0);free(p1);free(g0);free(g1);free(v0);free(v1);return ok;
+#else
+    return 0;
+#endif
 }
 int main(int argc, char **argv)
 {
@@ -2952,6 +2994,9 @@ int main(int argc, char **argv)
     CHECK(lis_opencl_csr_spmv_cached(&s, 4, 5, ptr, idx, val, x, y));
     CHECK(s.api_version == selected.api_version);
     CHECK(s.c_version == selected.c_version);
+    if(argc==2 && !strcmp(argv[1],"--fsai-parallel")) {
+        CHECK(test_fsai_parallel());rc=0;goto done;
+    }
     if(argc==2 && !strcmp(argv[1],"--fsai-only")) {
         CHECK(test_fsai_factor(&s));rc=0;goto done;
     }

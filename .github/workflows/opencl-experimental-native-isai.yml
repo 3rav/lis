@@ -486,6 +486,22 @@ jobs:
               assert len(s['cases']['factor-selected']['factor_launches'])==5
               assert s['factor_warm_ratio']>0
           PY
+      - name: Deterministic parallel FSAI preparation
+        env:
+          OMP_DYNAMIC: 'FALSE'
+        run: |
+          /tmp/isai-refresh-device --fsai-parallel > fsai-parallel.log 2>&1 || { cat fsai-parallel.log; exit 1; }
+          cat fsai-parallel.log
+          test "$(grep -c '^FSAI parallel .* bitwise PASS' fsai-parallel.log)" = 6
+          for threads in 2 4; do
+            log="fsai-threads-$threads.log"
+            LIS_OPENCL_FSAI_CAP=3 LIS_OPENCL_FSAI_BUILD_THREADS=$threads /tmp/native-isai --fsai > "$log" 2>&1 || { cat "$log"; exit 1; }
+            cat "$log"
+            test "$(grep -c "FSAI builder requested=$threads actual=$threads" "$log")" = 2
+            test "$(grep -c 'resident FGMRES certified' "$log")" = 2
+          done
+          LIS_OPENCL_FSAI_CAP=3 LIS_OPENCL_FSAI_BUILD_THREADS=17 /tmp/native-isai --fsai --cpu > fsai-threads-invalid.log 2>&1 || { cat fsai-threads-invalid.log; exit 1; }
+          ! grep -q 'resident .* certified' fsai-threads-invalid.log
       - name: Archive logs
         if: always()
         uses: actions/upload-artifact@v4
