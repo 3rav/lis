@@ -1,0 +1,238 @@
+# OpenCL GPU qualification and continuation checkpoint — 2026-12-09
+
+## Resume here (read this first)
+
+This is the consolidated checkpoint of the PR306–313 review, integration and physical Windows GPU qualification. Continue on **opencl-upstream-pr306-313-integration** in fork **3rav/lis**. Do not merge to master/develop or change default solver/backend policy without explicit approval. The last code revision actually compiled and tested on the physical machine is **4353555f590e70fecf956a3e34fa02415dc7ccf5**. This report is documentation only.
+
+**Next action:** collect the pending tuned mixed-precision benchmark for Poisson1024 with 1/2/4 CPU threads (commands below); compare against the measured untuned one-thread baseline. Separately investigate the FEA mass-dominated AMG CI failures. Do not equate PoCL success with physical GPU success or assume FP32 tolerance equals FP64. No tuning results have been received yet.
+
+## Provenance and environment
+
+- Physical GPU: NVIDIA Quadro K1100M, driver 426.78, OpenCL API 1.2, kernel compiler CL1.2, real FP64 support. Second GPU: Intel HD Graphics 4600, driver 20.19.15.5058, verified FP32 two-device test. FP64 second compatible device absent in the reported test.
+- Windows 11 build 22631, MSYS2 UCRT64 / MinGW, Python 3.14.10 (MINGW GCC UCRT 16.2.0). Static LIS build, OpenMP enabled; benchmarks below use OMP_NUM_THREADS=1 unless stated otherwise.
+- Integration commit fa7164db6844b3bb3d256b9b09b3ec91695236ae (eight review branches, 31 files, ten CI workflows passed). Follow-up code checkpoint e2f62e6811f41fe5f8e68a336710d2f2766d2b21 (12 more commits, further regression and safety tests).
+- Original benchmark binary SHA256: 10ed5807f3c079a9426a0d31d3dbcc27a14ad0655c49c141e02ad15f368c5617. After FSAI fix: aa43e14323bae88963b4d44ab9f452eae13aee3958f4130330b96a80d2367c45.
+- Poisson128 original SHA256: 0abe0350cfbba4ad8afdd5a8328b30d8a47b32f6af6db3dc3d6744923ea4d491; sorted: 3d06c8fe94911e59844649bd5f853473762a32b215ee8ea075b41e7ab6122398.
+- Poisson256 sorted SHA256: a1fe2864b383ecc7e33740b5145c463c87ebc612f48606b5414a0e2c902763dd; Poisson1024 sorted: 32af57616d8e49b8d1417fae31802997deb482b90c501ccd2793065276db54cd.
+- Source evidence: user-provided terminal output and gpu-summary.txt, benchmark-summary.txt, gpu-diagnostics.txt, fsai-sorted-summary.txt, FSAI rebuild/test terminal output, reuse-summary.txt, scaling-summary.txt. This checkpoint preserves aggregate results and key diagnostic counters, not a byte-for-byte archive of raw logs or private workstation paths. Original raw logs, samples.csv and JSON summaries remain on the test workstation. No independent rerun on another physical GPU.
+
+## Review and integration history
+
+PR numbers refer to the reviewed upstream changes, not necessarily PR objects in this fork. All eight feature branches had their own CI passes before integration. 27 fixes on feature branches; 12 follow-ups on integration; one further FSAI fix on integration (40 fix commits total, plus integration commit). Original feature branches were not modified by the integration follow-ups.
+
+| Review | Feature branch (upstream/) | Last original branch head | Status / remaining |
+|---|---|---|---|
+| 306 | fea-dynamic-contrast-profiles | 1ad8b06ff5fafe494ef591d5d5bf4f923a5203a2 | Docs and alias cleanup; stronger 2D contrast fixture passed; mass AMG tests still fail. |
+| 307 | sell-fp64-opt-in | b8f47d7a43f1ff9fb179e3dd58a8e81b898f11f6 | Distribution check, invalid env diagnostics, device tests; SELL physical PASS, no speed benefit on regular Poisson. |
+| 308 | opencl-block-spmm-opt-in | 8ccbaca1a58bd883ad5ba839654ca048b36aa189 | Sentinel rollback, alias/NaN/Inf/width/memory rejection, public GPU path; throughput benchmark pending. |
+| 309 | opencl-native-tns-opt-in | 4f6f521d487bd51eed174b23b3e2dbb1e1cbc9e2 | Eligibility, partial allocation cleanup/retry, exact degree CI; physical TNS PASS. |
+| 310 | opencl-native-isai-fp64 | b5db95c6e00d32b6f6f940684f698d220942c949 | Guards, cleanup/retry, exact verbose CI; physical ISAI PASS. |
+| 311 | opencl-native-fsai-fp64 | 978528ea310c4b47cad6d80d3f3511218bf26dc3 | Work/space bounds, negative tests; unsorted CSR defect found and fixed on integration. |
+| 312 | opencl-native-recycle-fp64 | 3f25144bbf9438da0ff69365b5af54096fb643fc | 1 GiB conservative device workspace admission, detached candidate admission, grow/shrink/rollback regression, physical recycle PASS; larger/rank/pencil cases and leak validation pending. |
+| 313 | opencl-weighted-fp64-partition | 1187d9396245d56fa75486144f40f742e2c0287a | Mock weight and empty-slice recovery; actual FP64 multi-GPU remains unqualified. |
+
+Combined code enforces mutually exclusive native TNS/ISAI/FSAI policy for eligible FGMRES, tests incompatible command/adaptive modes and CPU fallback. ASan/UBSan tests run on CI with detect_leaks=0, so no leak-free claim. All experimental features remain opt-in. The initial mistaken manual root Makefile.in depcomp addition was reverted; source archive explicitly verifies config/depcomp. No master/develop merge.
+
+## Physical functional tests (e2f62e6)
+
+Environment:
+```bash
+export OMP_NUM_THREADS=1 LIS_OPENCL=1 LIS_OPENCL_DEVICE=0
+export LIS_OPENCL_VERBOSE=1 LIS_OPENCL_MIN_VERSION=auto
+export LIS_OPENCL_CG=1 LIS_OPENCL_BICGSTAB=1 LIS_OPENCL_GMRES=1
+set -o pipefail
+./test/test_opencl_csr.exe 2>&1 | tee gpu-csr.log
+./test/test_opencl_cg.exe --require-resident 2>&1 | tee gpu-solvers.log
+```
+
+Baseline resident FP64: 20/20 (CG 2, BiCGSTAB 6, GMRES 6, FGMRES 6). No fallback among those certified cases. CSR, DOT/NRM2, fused operations, ILU FP64/packed FP32, MFAMG primitives, CGS2, SELL refresh and structural rebuild, injected event rollback, irregular CSR and dynamic recycle grow/shrink/reject/recover passed. Command buffer and subgroup paths skipped as unavailable; portable alternatives verified. FP64 multi-device skipped.
+
+| Feature | Observed result |
+|---|---|
+| SELL | 2 resident certifications; launches 13/14, builds=1, fallback=0, C=32 sigma=256 slots=384 |
+| Block SpMM | widths 2/3/5/8/32, empty rows and rollback PASS; public path completed rows=7 rhs=5 tile=4, alias CPU fallback PASS |
+| TNS | degrees 0,2,4,8,16: 6 positive certifications each (30/30), 2 expected negative cases each; unit allocation retry PASS |
+| ISAI | 12/12 certified on 64/100 rows, scaled and unscaled, 3 RHS; 13–15 iterations, max residual 8.57e-9 |
+| FSAI | cap 1/3/8: 2 positive certifications each (6/6), 2 expected negatives each; iterations 14/15, 7/8, 7/8 (24/64 rows) |
+| GCRO-DR | 4 resident certifications |
+| FGCRO-DR | 6 resident certifications; all 4 GCRO/FGCRO identity/Jacobi sequences PASS |
+| FP32 and mixed | primitive, reductions, mixed corrections, FP64 certification, triangular/MFAMG, packed FP16 and actual NVIDIA+Intel FP32 partition PASS |
+
+80 positive resident solver certifications in this functional summary (20 baseline + 2 SELL + 30 TNS + 12 ISAI + 6 FSAI + 10 recycle); 16 expected TNS/FSAI negative certifications, not solver failures. FP32 primitive tests and SpMM not included in the 80.
+
+```bash
+LIS_OPENCL_SPMV=sell LIS_OPENCL_ADAPTIVE=0 ./test/test_opencl_cg.exe --sell --require-resident
+./test/test_opencl_csr.exe --spmm-only
+LIS_OPENCL_BLOCK_SPMM=1 ./test/test_opencl_cg.exe --block-spmm
+./test/test_opencl_csr.exe --tns-only
+for degree in 0 2 4 8 16; do
+  LIS_OPENCL_ADAPTIVE=0 LIS_OPENCL_ILU_TNS_DEGREE=$degree ./test/test_opencl_cg.exe --tns --require-resident
+done
+LIS_OPENCL_ADAPTIVE=0 LIS_OPENCL_ILU_NATIVE_ISAI=1 ./test/test_opencl_cg.exe --isai --require-resident
+./test/test_opencl_csr.exe --fsai-only
+for cap in 1 3 8; do
+  LIS_OPENCL_ADAPTIVE=0 LIS_OPENCL_FSAI_CAP=$cap ./test/test_opencl_cg.exe --fsai --require-resident
+done
+LIS_OPENCL_RECYCLE=1 ./test/test_opencl_cg.exe --recycle --require-resident
+./test/test_opencl_fp32.exe --require-device
+```
+
+## Initial benchmark: shifted 2D Poisson, 16,384 rows / 81,408 NNZ
+
+Matrix is the 5-point stencil with diagonal 4.1 and off-diagonal -1, known x=ones, b=A*x, tolerance 1e-8, FP64, three separate-process repeats, one CPU thread, adaptive=0. Median wall_s in milliseconds. Speedup = CPU/GPU (greater than one favors GPU). Certified execution required; fallback is not GPU performance.
+
+| Case | CPU ms | GPU ms | CPU/GPU |
+|---|---:|---:|---:|
+| CG CSR | 23 | 188 | 0.1223 |
+| CG SELL | 24 | 212 | 0.1132 |
+| FGMRES Jacobi | 120 | 453 | 0.2649 |
+| FGMRES ILUT exact | 31 | 493 | 0.0629 |
+| TNS 0 | 33 | 489 | 0.0675 |
+| TNS 2 | 29 | 276 | 0.1051 |
+| TNS 4 | 29 | 232 | 0.1250 |
+| TNS 8 | 29 | 217 | 0.1336 |
+| TNS 16 | 30 | 233 | 0.1288 |
+| ISAI | 29 | 313 | 0.0927 |
+| FSAI 1/3/8 (original unsorted input) | ~115–117 | INVALID | none |
+
+| Preconditioner | Iterations | Preconditioner kernel launches | Independent residual |
+|---|---:|---:|---:|
+| ILUT exact | 13 | 13208 (508 L + 508 U levels) | 2.9544863e-9 |
+| TNS 8 | 14 | 252 | 4.5442639e-9 |
+| ISAI | 33 | 66 | 6.1177575e-9 |
+
+TNS8: 2.27x faster than GPU exact ILUT, 52.4x fewer preconditioner launches. ISAI 1.58x faster than GPU exact ILUT. No CPU speedup on this size. SELL slower on regular stencil; test irregular real matrices later.
+
+## FSAI defect, diagnosis and fix
+
+All 9 original benchmark FSAI requests (cap=1,3,8, three each) rejected at setup, then CPU fallback correctly solved in 85 iterations, residual 8.904533028e-9. Root cause: Matrix Market import preserves row entry order; original generator writes diagonal first, violating strict canonical CSR. Sorting the input file alone made all 9 certified GPU runs pass with unchanged binary.
+
+| Sorted input, old binary | CPU Jacobi ms | GPU FSAI ms | Iterations | G nnz | FSAI launches |
+|---|---:|---:|---:|---:|---:|
+| cap=1 | 117 | 554 | 85 | 16384 | 170 |
+| cap=3 | 117 | 323 | 44 | 48896 | 88 |
+| cap=8 | 119 | 319 | 44 | 48896 | 88 |
+
+Fix commit **4353555f590e70fecf956a3e34fa02415dc7ccf5**: private heapsort of index/value arrays only if row disorder is detected; input validation, strict duplicate rejection, exact symmetry and local SPD checks remain. Same 256 MiB / 200M operation budgets include private copies and sort work; authoritative CSR untouched. Diagnostics sorted_copy=0/1 and rejection reason. Files: src/matvec/lis_opencl_ilu.h, test/test_opencl_csr.c, OPENCL.md.
+
+Physical verification on new binary: MinGW recompile PASS; unit test confirms sorted_copy=1, unchanged input, duplicate/asymmetry/local-SPD rejection, allocation failure and retry. Original unsorted Poisson128 FSAI cap=3 now 3/3 accepted, CPU median 122 ms, GPU 356 ms, speedup 0.3426966, errors empty. Compared to old sorted 323 ms, cannot attribute entire 33 ms difference to sorting (different runs and binary). Final large-case iteration count not included in submitted post-fix summary; do not claim it was measured as 44 without raw samples.
+
+## Context and resource reuse — Poisson128, fixed binary
+
+CG/Jacobi, 7 solves per process (one cold + six warm), one CPU thread. Warm median wall times in ms. CPU uses native CPU reference solver at the requested tolerance, not necessarily single-precision CPU arithmetic.
+
+| Precision | Tol | CPU warm | GPU cold cache-on | GPU warm cache-off | GPU warm cache-on | Cache gain | CPU/GPU warm | Iter GPU | Residual GPU |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| FP64 | 1e-8 | 26.5 | 199 | 132.5 | 77.5 | 1.710 | 0.342 | 83 | 9.53358e-9 |
+| FP32 | 1e-5 | 21 | 230 | 112.5 | 46.5 | 2.419 | 0.452 | 56 | 4.86673e-6 |
+| Mixed | 1e-8 | 26.5 | 195 | 137 | 71.5 | 1.916 | 0.371 | 85 | 7.45819e-9 |
+
+42/42 GPU solves certified, errors empty. 6/6 context hits for each precision. FP32/mixed each 6 solves with zero CSR uploads and zero work allocations. FP64 zero such solves; context reuse alone works. Distinguish reuse from numerical factor/recycle caches. Cold samples in different processes may include driver/compiler warmup noise.
+
+## Scaling — fixed binary, CG/Jacobi, 5 solves per process
+
+Source: scaling-summary.txt, nine cases, each five CPU + five GPU cache-off + five GPU cache-on. All nine errors arrays empty: 90 GPU and 45 CPU valid runs. Warm median excludes first solve; one CPU thread; no tune. Time in seconds. FP32 tolerance 1e-5, FP64/mixed 1e-8. Cache-off and cache-on timings are separate processes.
+
+| Grid | N | Precision | CPU cold | CPU warm | GPU cold cache-off | GPU warm cache-off | GPU cold cache-on | GPU warm cache-on | CPU/GPU warm | CPU/GPU cold |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 256 | 65536 | FP32 | .051 | .0505 | .223 | .1615 | .204 | .084 | .60119 | .25000 |
+| 256 | 65536 | FP64 | .072 | .075 | .664 | .207 | .249 | .140 | .53571 | .28916 |
+| 256 | 65536 | mixed | .065 | .070 | .264 | .1805 | .233 | .115 | .60870 | .27897 |
+| 512 | 262144 | FP32 | .189 | .188 | .416 | .277 | .338 | .205 | .91707 | .55917 |
+| 512 | 262144 | FP64 | .291 | .299 | .615 | .467 | .559 | .407 | .73464 | .52057 |
+| 512 | 262144 | mixed | .295 | .305 | .541 | .382 | .435 | .304 | 1.00329 | .67816 |
+| 1024 | 1048576 | FP32 | .847 | .8505 | 1.250 | .7925 | .914 | .6945 | 1.22462 | .92670 |
+| 1024 | 1048576 | FP64 | 1.395 | 1.3845 | 1.945 | 1.503 | 1.632 | 1.4235 | .97260 | .85478 |
+| 1024 | 1048576 | mixed | 1.348 | 1.319 | 1.615 | 1.155 | 1.257 | 1.0465 | 1.26039 | 1.07239 |
+
+NNZ: 326656 / 1308672 / 5238784 respectively. For 1024, iterations GPU/CPU: FP32 54/51, FP64 82/82, mixed 83/82. Independent residuals GPU: 5.27740195679215e-6, 9.676083288101e-9, 8.788844001082e-9 respectively. Four context hits for cached cases; FP32/mixed four zero-upload and zero-work-allocation solves; FP64 none.
+
+Key result: mixed at 1,048,576 rows has 1.260x warm and 1.072x cold CPU-to-GPU speedup, 26.5% shorter GPU warm time than FP64 GPU at equal tolerance. FP32 warm speedup 1.225x, but lower accuracy. Mixed at 262k is essentially parity, not a significant win (0.3%). These are shifted synthetic SPD matrices with x=ones, not representative proof for all FEA matrices, other RHS, heterogeneous devices, or multi-threaded CPUs. Do not hard-code a universal 262k threshold.
+
+## Reproduce / resume on MSYS2 UCRT64
+
+Existing checkout: pull only when ready; the checkpoint is docs-only. If using a fresh checkout, use the actual project configure options in OPENCL.md / configure-opencl.sh; do not use test-only PoCL device macros for physical GPU. Current checkout built successfully with:
+```bash
+git pull --ff-only origin opencl-upstream-pr306-313-integration
+git rev-parse HEAD
+make -C src -j4
+rm -f test/test_opencl_csr.exe test/bench_opencl_native.exe
+make -C test -j4 test_opencl_csr.exe bench_opencl_native.exe
+export OMP_NUM_THREADS=1 LIS_OPENCL=1 LIS_OPENCL_DEVICE=0
+export LIS_OPENCL_VERBOSE=1 LIS_OPENCL_MIN_VERSION=auto
+export LIS_OPENCL_CG=1 LIS_OPENCL_BICGSTAB=1 LIS_OPENCL_GMRES=1
+```
+
+Generate canonical sorted matrices (existing Poisson128 original is unsorted; use that original for FSAI regression):
+```bash
+python - <<'PY'
+for m in (128, 256, 512, 1024):
+    n = m*m
+    nnz = n + 4*m*(m-1)
+    with open(f"poisson{m}-canonical.mtx", "w") as f:
+        f.write("%%MatrixMarket matrix coordinate real general\n")
+        f.write(f"{n} {n} {nnz}\n")
+        for i in range(n):
+            entries = [(i, 4.1)]
+            if i%m: entries.append((i-1, -1))
+            if i%m<m-1: entries.append((i+1, -1))
+            if i>=m: entries.append((i-m, -1))
+            if i<n-m: entries.append((i+m, -1))
+            for j,v in sorted(entries):
+                f.write(f"{i+1} {j+1} {v}\n")
+    print(m,n,nnz)
+PY
+```
+For historical naming, the sorted 256/512/1024 files are poisson256.mtx, poisson512.mtx, poisson1024.mtx. Keep original poisson128.mtx. Check hashes before comparing.
+
+Example original benchmark and FSAI regression:
+```bash
+LIS_OPENCL_ADAPTIVE=0 LIS_OPENCL_ILU_TNS_DEGREE=8 \
+python tools/benchmark_opencl.py ./test/bench_opencl_native.exe poisson128.mtx known \
+  --solver fgmres --precon ilut --precision fp64 --tol 1e-8 --require-gpu \
+  --repeats 3 --threads 1 --out "tns8-$(date +%Y%m%d-%H%M%S)"
+./test/test_opencl_csr.exe --fsai-only
+LIS_OPENCL_ADAPTIVE=0 LIS_OPENCL_FSAI_CAP=3 \
+python tools/benchmark_opencl.py ./test/bench_opencl_native.exe poisson128.mtx known \
+  --solver fgmres --precon jacobi --precision fp64 --tol 1e-8 --require-gpu \
+  --repeats 3 --threads 1 --out "fsai-fixed-$(date +%Y%m%d-%H%M%S)"
+```
+
+**Next pending benchmark (run this first, no code change needed):**
+```bash
+RUN=tuning-k1100-$(date +%Y%m%d-%H%M%S)
+for threads in 1 2 4; do
+  python tools/benchmark_opencl_reuse.py ./test/bench_opencl_native.exe poisson1024.mtx \
+    --solver cg --precon jacobi --precision mixed --tol 1e-8 \
+    --repeats 7 --threads "$threads" --compare-cpu --tune \
+    --out "$RUN/mixed-tuned-$threads"
+done
+find "$RUN" -name summary.json -print -exec cat {} \; > tuning-summary.txt
+git rev-parse HEAD >> tuning-summary.txt
+```
+For fair tuning isolation, also run the same 1/2/4-thread grid without --tune with the same repeat count (new output directories). Record CPU model, physical cores, power/thermal conditions if possible. Save raw JSON, logs and samples; inspect actual selected SpMV mode and certification. Do not treat 1/2/4 threads as GPU-only changes; host work may vary too.
+
+## Open issues / priority queue
+
+1. **FEA quickstart CI failure:** at 4353555, run [48374009202](https://github.com/3rav/lis/actions/runs/48374009202), serial job 148553687251, step Full generic FEA profile regression. test_mass_dominated_contract fails for spd-amg and sequence-amg (2304x2304, 6816 NNZ, exit 1 != 0); test_contrast_2d_contract passes. Investigate actual benchmark error, do not delete assertions or silently narrow the test. Independent of GPU FSAI.
+2. Collect tuning-summary.txt, paired no-tune reference, compare threaded CPU and GPU at equal tolerance. Determine whether performance crossover is still present.
+3. FP64 CSR/work-buffer reuse: confirm profile counters and ownership, invalidation, structure/value mutation, per-solve lifetime and bounded memory before implementation. Use existing FP32 cache designs as reference, not blindly copy. Preserve CPU fallback and physical residual certification.
+4. Mixed/FP32: profile transfers, reductions, host synchronization; compare NVIDIA vs Intel separately and FP32/mixed multi-device weight policies with actual certification. No FP64 multi-device claim.
+5. Real FEA matrices (irregular rows, contrast, elasticity, transient sequences), distinct RHS and values, total/setup/application/iteration time, independent residual, peak memory. TNS degree sweep, ISAI caps, FSAI caps, SELL and block SpMM throughput. Consider automatic policy only after evidence on multiple sizes/devices; keep existing defaults.
+6. Recycle robustness: larger/rank-deficient/pencil boundary and restart limits, rollback/recovery, CPU/GPU metadata consistency, leak checking (ASan CI leak detection currently disabled), no universal VRAM proof from estimate.
+
+## CI checkpoint (checked 2026-12-09, exact code commit 4353555)
+
+| Workflow | Status at checkpoint | Run |
+|---|---|---:|
+| OpenCL native validation | success | 48374009169 |
+| OpenCL FP32 foundation | success | 48374009116 |
+| OpenCL Autotools and source archive | success | 48374009387 |
+| FEA source distribution | success | 48374009093 |
+| Advanced FEA workflows P1 | success | 48374009125 |
+| Advanced FEA multiphysics | success | 48374009009 |
+| FEA arc-length continuation | success | 48374008981 |
+| FEA quickstart | failure (AMG cases above) | 48374009202 |
+| LIS extended regressions | in progress when checked | 48374009107 |
+
+[Integration Actions](https://github.com/3rav/lis/actions?query=branch%3Aopencl-upstream-pr306-313-integration). Recheck run state when resuming; documentation commit is not a new qualified binary. Keep this checkpoint updated after each significant benchmark/fix.
