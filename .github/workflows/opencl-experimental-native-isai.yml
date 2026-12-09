@@ -64,7 +64,7 @@ jobs:
           PY
       - name: Native vector and packed ISAI matrix
         run: |
-          for storage in fp64 fp32 fp16; do
+          for storage in fp64 fp32 fp16 bf16; do
             for lanes in 1 4 16; do
               log="packed-$storage-$lanes.log"
               LIS_OPENCL_ILU_NATIVE_ISAI=1 LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE="$storage" LIS_OPENCL_ILU_NATIVE_ISAI_LANES="$lanes" /tmp/native-isai > "$log" 2>&1 || { cat "$log"; exit 1; }
@@ -146,7 +146,7 @@ jobs:
           LIS_OPENCL_ISAI_BUILD_THREADS: '2'
           OMP_DYNAMIC: 'FALSE'
         run: |
-          for storage in fp64 fp32 fp16; do
+          for storage in fp64 fp32 fp16 bf16; do
             log="refresh-$storage.log"
             LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE=$storage LIS_OPENCL_ILU_NATIVE_ISAI_LANES=4 /tmp/native-isai --refresh > "$log" 2>&1 || { cat "$log"; exit 1; }
             cat "$log"
@@ -324,6 +324,37 @@ jobs:
           cat parilu0.log
           grep -q '^PARILU0 dense factor coefficients=36 .* PASS' parilu0.log
           grep -q '^PARILU0 invalid pattern, pivot and insufficient sweep rejection PASS' parilu0.log
+      - name: BF16 flexible recycling with packed refresh and storage invalidation
+        env:
+          LIS_OPENCL_RECYCLE: '1'
+          LIS_OPENCL_RECYCLE_ISAI: '1'
+          LIS_OPENCL_ILU_NATIVE_ISAI: '1'
+          LIS_OPENCL_ISAI_CACHE: '1'
+          LIS_OPENCL_RECYCLE_CACHE: '1'
+          LIS_OPENCL_CONTEXT_CACHE: '1'
+          LIS_OPENCL_ISAI_REFRESH: '1'
+          LIS_OPENCL_ISAI_REFRESH_MAX_PCT: '100'
+          LIS_OPENCL_ISAI_REFRESH_DEVICE: '1'
+          LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE: bf16
+          LIS_OPENCL_ILU_NATIVE_ISAI_LANES: '1'
+          LIS_OPENCL_ISAI_BUILD_THREADS: '2'
+        run: |
+          /tmp/native-isai --recycle-isai > recycle-bf16.log 2>&1 || { cat recycle-bf16.log; exit 1; }
+          cat recycle-bf16.log
+          python3 - <<'PY'
+          import re
+          s=open('recycle-bf16.log').read()
+          assert len(re.findall(r'^RECYCLE_ISAI ',s,re.M))==9
+          assert s.count('resident FGCRO-DR certified')==8
+          assert s.count('native ISAI storage=bf16 ')==4
+          assert s.count('native ISAI storage=fp16 ')==4
+          assert s.count('ISAI numeric refresh accepted')==1
+          assert 'ISAI device refresh accepted; inverse values resident' not in s
+          assert s.count('exact ISAI cache hit')==3
+          assert s.count('combined ISAI/recycle cache candidate')==7
+          assert s.count('FGCRO-DR trial rejected')==1
+          assert len(re.findall(r'exact recycle cache hit count=',s))==6
+          PY
       - name: Archive logs
         if: always()
         uses: actions/upload-artifact@v4

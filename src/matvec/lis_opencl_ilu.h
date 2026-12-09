@@ -413,9 +413,29 @@ static inline uint16_t lis_native_isai_half(double a)
     code+=(int)base+(frac>.5 || (frac==.5 && ((int)base&1)));
     return (uint16_t)(code | (signbit(a)?0x8000:0));
 }
+/* Direct round-to-nearest-even from binary64 to normalized BF16.
+ * Input is finite and |a|<=1. No intermediate float (double rounding).
+ * Only coefficients are compact; all solver arithmetic remains FP64. */
+static inline uint16_t lis_native_isai_bf16(double a)
+{
+    double b=fabs(a),v,base,frac;
+    int e,code;
+    if(b<0x1p-126){v=ldexp(b,133);code=0;}
+    else {frexp(b,&e);code=(e+126)*128;v=ldexp(b,8-e)-128.;}
+    base=floor(v);frac=v-base;
+    code+=(int)base+(frac>.5 || (frac==.5 && ((int)base&1)));
+    return (uint16_t)(code | (signbit(a)?0x8000:0));
+}
+static inline double lis_native_isai_bf16_value(uint16_t h)
+{
+    unsigned e=(h>>7)&255u,m=h&127u;
+    double v=e==255u?(m?NAN:INFINITY):e?ldexp((double)(128u+m),(int)e-134):ldexp((double)m,-133);
+    return (h&0x8000u)?-v:v;
+}
 static inline int lis_native_isai_pack(int n,int mode,const int *mp,const int *mj,
     const double *mv,void *packed,int16_t *scale)
 {
+    if(mode<1 || mode>3)return 0;
     for(int i=0;i<n;++i){
         double max=0.;int e=0,diag=0;
         for(int j=mp[i];j<mp[i+1];++j)if(fabs(mv[j])>max)max=fabs(mv[j]);
@@ -428,8 +448,9 @@ static inline int lis_native_isai_pack(int n,int mode,const int *mp,const int *m
                 float v=(float)a;
                 ((float *)packed)[j]=v;d=ldexp((double)v,e);
             }else{
-                uint16_t v=lis_native_isai_half(a);
-                ((uint16_t *)packed)[j]=v;d=ldexp(lis_opencl_half_value(v),e);
+                uint16_t v=mode==3?lis_native_isai_bf16(a):lis_native_isai_half(a);
+                ((uint16_t *)packed)[j]=v;
+                d=ldexp(mode==3?lis_native_isai_bf16_value(v):lis_opencl_half_value(v),e);
             }
             if(!isfinite(d))return 0;
             if(mj[j]==i){if(d==0.)return 0;diag=1;}
@@ -445,7 +466,7 @@ static inline int lis_native_isai_upload_values(lis_opencl_state *s,int n,const 
     void *packed=NULL;
     int16_t *scale=NULL,zero=0;
     cl_mem values=NULL,scales=NULL;
-    size_t item=p->isai_storage==2?sizeof(uint16_t):p->isai_storage==1?sizeof(float):sizeof(double);
+    size_t item=p->isai_storage>=2?sizeof(uint16_t):p->isai_storage==1?sizeof(float):sizeof(double);
     int ok=0;
     if(p->isai_storage){
         packed=malloc((size_t)mp[n]*item);scale=malloc((size_t)n*sizeof(*scale));
@@ -468,7 +489,7 @@ static inline int lis_native_isai_factor(lis_opencl_state *s,int n,int upper,int
     lis_opencl_ilu *p=&s->ilu;
     int *mp=NULL,*mj=NULL,ok=0;
     double *mv=NULL;
-    size_t item=p->isai_storage==2?sizeof(uint16_t):p->isai_storage==1?sizeof(float):sizeof(double);
+    size_t item=p->isai_storage>=2?sizeof(uint16_t):p->isai_storage==1?sizeof(float):sizeof(double);
     size_t capacity=(size_t)n*cap;
     uint64_t visits=initial_work;int actual=0;
     mp=malloc(((size_t)n+1)*sizeof(int));mj=malloc(capacity*sizeof(int));mv=malloc(capacity*sizeof(double));
@@ -918,6 +939,7 @@ static inline int lis_native_isai_prepare(lis_opencl_state *s,int n,
     if(!storage || !strcmp(storage,"fp64"))p->isai_storage=0;
     else if(!strcmp(storage,"fp32"))p->isai_storage=1;
     else if(!strcmp(storage,"fp16"))p->isai_storage=2;
+    else if(!strcmp(storage,"bf16"))p->isai_storage=3;
     else return 0;
     if(p->isai_storage==1 && (sizeof(float)!=4 || FLT_RADIX!=2 || FLT_MANT_DIG!=24 || FLT_MAX_EXP!=128))return 0;
     p->isai_lanes=lanes;
@@ -983,7 +1005,7 @@ static inline int lis_native_isai_prepare(lis_opencl_state *s,int n,
     if(lis_opencl_verbose()){
         fprintf(stderr,"LIS OpenCL: native ISAI selected L_cap=%d U_cap=%d target_pct=%d exact_factor_uploads=0\n",l,u,pct);
         fprintf(stderr,"LIS OpenCL: native ISAI storage=%s lanes=%d local=%zu payload_L=%zu payload_U=%zu\n",
-            p->isai_storage==2?"fp16":p->isai_storage==1?"fp32":"fp64",lanes,p->isai_local,p->isai_payload[0],p->isai_payload[1]);
+            p->isai_storage==3?"bf16":p->isai_storage==2?"fp16":p->isai_storage==1?"fp32":"fp64",lanes,p->isai_local,p->isai_payload[0],p->isai_payload[1]);
     }
     return 1;
 }
