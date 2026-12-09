@@ -1,7 +1,7 @@
 name: Experimental native ISAI
 on:
   push:
-    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-adaptive-precon-runtime]
+    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-adaptive-precon-runtime, feature/opencl-adaptive-fea-cost]
     paths:
       - 'src/matvec/lis_opencl_*.h'
       - 'src/matvec/lis_matvec_csr.c'
@@ -535,6 +535,51 @@ jobs:
           assert len(rows)==12 and [int(r[0]) for r in rows]==list(range(12))
           assert all(math.isfinite(float(r[1])) and float(r[1])>0 and 0<=float(r[3])<=1e-7 for r in rows)
           print('PASS: changed RHS, age expiry and matrix invalidation; fresh TNS quality gates='+str(len(fresh)))
+          PY
+      - name: Coupled 3-DOF grid full cost and rejected-trial recovery
+        run: |
+          for mode in cpu exact tns isai auto revalidate reject; do
+            log="adaptive-grid-$mode.log"
+            case "$mode" in
+              cpu) LIS_OPENCL=0 /tmp/native-isai --auto-precon-grid-cost --cpu > "$log" 2>&1 || { cat "$log"; exit 1; };;
+              exact) LIS_OPENCL_CONTEXT_CACHE=1 /tmp/native-isai --auto-precon-grid-cost > "$log" 2>&1 || { cat "$log"; exit 1; };;
+              tns) LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_ILU_TNS_DEGREE=4 /tmp/native-isai --auto-precon-grid-cost > "$log" 2>&1 || { cat "$log"; exit 1; };;
+              isai) LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_ILU_NATIVE_ISAI=1 /tmp/native-isai --auto-precon-grid-cost > "$log" 2>&1 || { cat "$log"; exit 1; };;
+              auto) LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_PRECON_AUTO=tns /tmp/native-isai --auto-precon-grid-cost > "$log" 2>&1 || { cat "$log"; exit 1; };;
+              revalidate) LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_PRECON_AUTO=tns-revalidate /tmp/native-isai --auto-precon-grid-cost > "$log" 2>&1 || { cat "$log"; exit 1; };;
+              reject) LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_PRECON_AUTO=tns-revalidate /tmp/native-isai --auto-precon-grid-reject > "$log" 2>&1 || { cat "$log"; exit 1; };;
+            esac
+            cat "$log"
+          done
+          python3 - <<'PY'
+          import math,re
+          for mode in ('cpu','exact','tns','isai','auto','revalidate','reject'):
+              s=open(f'adaptive-grid-{mode}.log').read()
+              rows=re.findall(r'^ADAPTIVE_GRID rows=768 pass=(\d+) iterations=(\d+) original_residual=(\S+) certification=([01]) PASS$',s,re.M)
+              cost=re.findall(r'^ADAPTIVE_COST pass=(\d+) solve_s=(\S+) independent_check_s=(\S+) forward_error=(\S+) iterations=(\d+)$',s,re.M)
+              assert len(rows)==len(cost)==6 and [int(r[0]) for r in rows]==list(range(6))
+              expected=[0]*6 if mode=='cpu' else [1,1,0,1,1,1] if mode=='reject' else [1]*6
+              assert [int(r[3]) for r in rows]==expected
+              assert all(math.isfinite(float(r[2])) and 0<=float(r[2])<=1e-8 for r in rows)
+              assert all(math.isfinite(float(c[1])) and float(c[1])>0 and 0<=float(c[3])<=1e-7 for c in cost)
+              assert [int(r[1]) for r in rows]==[int(c[4]) for c in cost]
+              assert all(int(r[1])>0 for r in rows)
+              assert s.count('resident FGMRES certified')==sum(expected)
+              if mode=='exact':assert all(int(r[1])>1 for r in rows)
+              if mode=='reject':
+                  assert s.count('FGMRES trial rejected')==1
+                  events=re.findall(r'adaptive precon cache (hit|miss)|adaptive precon certified selected=(tns|exact)|FGMRES trial (rejected)',s)
+                  tags=[a if a else 'cert' if b else 'reject' for a,b,c in events]
+                  i=tags.index('reject')
+                  assert tags[i+1]=='miss',tags
+              if mode in ('revalidate','reject'):
+                  assert s.count('adaptive precon cache hit selected=')>=1
+                  assert s.count('adaptive precon cache miss')>=2
+              if mode=='tns':assert s.count('native TNS selected degree=4')==6
+              if mode=='isai':assert s.count('native ISAI selected')==6
+              wall=[float(c[1]) for c in cost]
+              print(f'ADAPTIVE_GRID_SUMMARY mode={mode} total_s={sum(wall):.9g} first_s={wall[0]:.9g} warm_mean_s={sum(wall[1:])/5:.9g} iterations={sum(int(r[1]) for r in rows)} certified={sum(expected)}')
+          print('PASS: 42 coupled-grid full-solve cost and recovery observations')
           PY
       - name: BF16 flexible recycling with packed refresh and storage invalidation
         env:
