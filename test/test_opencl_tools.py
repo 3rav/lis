@@ -180,6 +180,29 @@ class OfflineTools(unittest.TestCase):
         with self.assertRaises(ValueError):
             reuse.adaptive_evidence(gpu+full+pilot+cert+fresh.replace("0.0001","0.1")+pilot+hit+cert,2,"tns-revalidate",True)
 
+    def test_block_evidence(self):
+        gpu="LIS OpenCL: device type=GPU vendor=test name=card driver=1\n"
+        resident="LIS OpenCL: resident FGMRES certified in 3 iterations\n"
+        lu=("LIS OpenCL: native block LU selected dof=3 blocks=4 inverse_nnz=36 pivot_swaps=1\n"
+            "LIS OpenCL: native block LU certified dof=3 iterations=3 applications=3 spmv_launches=3\n"+
+            resident+"LIS OpenCL: native FSAI applications=3 spmv_launches=3\n")
+        ilu=("LIS OpenCL: native block ILU0 selected dof=3 blocks=4 nnzb=12 levels_L=3 levels_U=3 dropped=2 pivot_swaps=1\n"
+             "LIS OpenCL: native block ILU0 certified dof=3 iterations=3 applications=3 level_launches=18\n"+resident)
+        spd=("LIS OpenCL: native block Jacobi selected dof=3 blocks=4 factor_nnz=24 work=123\n"
+             "LIS OpenCL: native block Jacobi certified dof=3 iterations=3 applications=3\n"+
+             resident+"LIS OpenCL: native FSAI applications=3 spmv_launches=6\n")
+        local=spd.replace("work=123\n","work=123\nLIS OpenCL: native block Jacobi local-only dof=3 block_csr_nnz=36 original_nnz=48\n")
+        for policy,trace,k in (("block3-lu",lu,3),("block3-ilu0",ilu,18),("block3",spd,6),("block3-local",local,6)):
+            self.assertEqual(reuse.block_evidence(gpu+trace*2,2,policy,True,12)["factor_launches"],[k,k])
+            self.assertEqual(reuse.block_evidence(gpu+resident*2,2,policy,False,12)["factor"],"jacobi")
+            for bad in (gpu+trace, gpu+trace*3, gpu+trace.replace("applications=3","applications=2")*2,
+                        gpu+trace*2+"LIS OpenCL: trial rejected\n"):
+                with self.assertRaises(ValueError):reuse.block_evidence(bad,2,policy,True,12)
+        with self.assertRaises(ValueError):reuse.block_evidence(gpu+lu*2,2,"block3",True,12)
+        with self.assertRaises(ValueError):reuse.block_evidence(gpu+ilu.replace("level_launches=18","level_launches=17")*2,2,"block3-ilu0",True,12)
+        with self.assertRaises(ValueError):reuse.block_evidence(gpu+lu*2,2,"block3-lu",True,13)
+        with self.assertRaises(ValueError):reuse.block_evidence(gpu+lu*2,2,"block3-lu",False,12)
+
     def test_sell_cache_evidence(self):
         gpu="LIS OpenCL: device type=GPU vendor=test name=card driver=1\n"
         def trace(i,enabled=True):

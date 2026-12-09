@@ -1,7 +1,7 @@
 name: Experimental native ISAI
 on:
   push:
-    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-adaptive-precon-runtime, feature/opencl-adaptive-fea-cost, feature/opencl-adaptive-local-benchmark, feature/opencl-adaptive-fsai, feature/opencl-adaptive-multi-full-solve, feature/opencl-precon-execution-key, feature/opencl-adaptive-multi-cache, feature/opencl-block-jacobi-3-6, feature/opencl-block-jacobi-local-spd, feature/opencl-block-lu-3-6, feature/opencl-block-lu-single-spmv, feature/opencl-block-ilu0-host, feature/opencl-block-ilu0-device, feature/opencl-block-ilu0-fgmres]
+    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-adaptive-precon-runtime, feature/opencl-adaptive-fea-cost, feature/opencl-adaptive-local-benchmark, feature/opencl-adaptive-fsai, feature/opencl-adaptive-multi-full-solve, feature/opencl-precon-execution-key, feature/opencl-adaptive-multi-cache, feature/opencl-block-jacobi-3-6, feature/opencl-block-jacobi-local-spd, feature/opencl-block-lu-3-6, feature/opencl-block-lu-single-spmv, feature/opencl-block-ilu0-host, feature/opencl-block-ilu0-device, feature/opencl-block-ilu0-fgmres, feature/opencl-block-local-benchmark]
     paths:
       - 'src/matvec/lis_opencl_*.h'
       - 'src/matvec/lis_matvec_csr.c'
@@ -1128,6 +1128,42 @@ jobs:
               assert errors==['physical GPU evidence missing'],(path,errors)
           print('PASS: actual software logs satisfy numeric witnesses but cannot qualify physical GPU')
           PY
+      - name: Controlled local Matrix Market block factor comparison
+        run: |
+          cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/bench_opencl_native.c src/.libs/liblis.a -ldl -lm -o /tmp/block-local-bench
+          python3 - <<'PY'
+          rows=[]
+          n=36
+          for i in range(n):
+              row={j:(4.+.01*i if j==i else -.12) for j in range((i//3)*3,(i//3+1)*3)}
+              for j in (i-3,i+3):
+                  if 0<=j<n:row[j]=-.2
+              if i<3:row[n-3+i]=-.2
+              if i>=n-3:row[i-(n-3)]=-.2
+              rows.extend((i+1,j+1,v) for j,v in sorted(row.items()))
+          with open('/tmp/block-local.mtx','w') as f:
+              f.write('%%MatrixMarket matrix coordinate real general\n')
+              f.write(f'{n} {n} {len(rows)}\n')
+              for i,j,v in rows:f.write(f'{i} {j} {v}\n')
+          PY
+          for policy in block3 block3-local block3-lu block3-ilu0; do
+            python3 tools/benchmark_opencl_reuse.py /tmp/block-local-bench /tmp/block-local.mtx --solver fgmres --precon jacobi --tol 1e-10 --repeats 3 --block-precon "$policy" --compare-cpu --allow-software --measurement-group ci-block --out "block-local-$policy" || { cat "block-local-$policy"/*.log; exit 1; }
+          done
+          python3 tools/benchmark_opencl_reuse.py select --solves 10 block-local-block3/summary.json block-local-block3-local/summary.json block-local-block3-lu/summary.json block-local-block3-ilu0/summary.json > block-local-advisory.log
+          python3 - <<'PY'
+          import json
+          for p in ('block3','block3-local','block3-lu','block3-ilu0'):
+              s=json.load(open(f'block-local-{p}/summary.json'))
+              assert not s['errors'] and not s['physical_gpu']
+              assert s['factor_policy']==dict(kind='block',value=p)
+              assert all(len(c['samples'])==3 for c in s['cases'].values())
+              assert s['cases']['factor-selected']['context_hits']==2
+              assert s['cases']['factor-selected']['value']==p
+              assert s['factor_sequence_ratio']>0
+          s=json.load(open('block-local-advisory.log'))
+          assert s['selected']['case']=='cpu'
+          print('PASS: 36 local Matrix Market block cost observations, CPU-only advisory on software runtime')
+          PY
       - name: Controlled ISAI cache reuse benchmark (software OpenCL)
         run: |
           cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/bench_opencl_native.c src/.libs/liblis.a -ldl -lm -o /tmp/isai-benchmark
@@ -1389,4 +1425,5 @@ jobs:
             isai-reuse/
             tns-reuse/
             fsai-reuse/
+            block-local-*/
           if-no-files-found: warn

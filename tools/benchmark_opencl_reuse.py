@@ -179,6 +179,79 @@ def adaptive_evidence(log, count, policy, selected):
                 bounds_skips=skipped,pilot_seconds=pilots)
 
 
+def block_evidence(log, count, policy, selected, rows):
+    """Match each complete device solve with its own block setup and action."""
+    m=re.fullmatch(r"block([36])(-local|-lu|-ilu0)?",policy)
+    if not m or count<1 or rows<1 or "trial rejected" in log:
+        raise ValueError("invalid block trial")
+    bs=int(m[1]);mode=m[2] or ""
+    if rows%bs:
+        raise ValueError("incomplete contiguous block")
+    devices=sorted(set(re.findall(r"^LIS OpenCL: device type=([^\r\n]+)",log,re.M)))
+    if len(devices)!=1 or devices[0].split()[0] not in ("GPU","CPU"):
+        raise ValueError("missing or inconsistent runtime device identity")
+    events=re.findall(r"^LIS OpenCL: (native block [^\r\n]+|native FSAI (?:selected |applications=)[^\r\n]+|resident FGMRES certified in [1-9]\d* iterations)$",log,re.M)
+    if "native ISAI" in log or "exact FSAI cache hit" in log or "native TNS" in log:
+        raise ValueError("conflicting factor or cache")
+    if not selected:
+        if len(events)!=count or any(not e.startswith("resident FGMRES certified") for e in events):
+            raise ValueError("unexpected block factor in baseline")
+        return dict(device=devices[0],factor="jacobi")
+    pos=0;applications=[];launches=[];levels=[];nnzb=[]
+    def take(pattern):
+        nonlocal pos
+        if pos>=len(events):
+            raise ValueError("missing ordered block evidence")
+        match=re.fullmatch(pattern,events[pos]);pos+=1
+        if not match:
+            raise ValueError("unexpected block evidence")
+        return tuple(map(int,match.groups()))
+    for _ in range(count):
+        if mode=="-local":
+            # The local extraction trace is emitted after the underlying
+            # block Jacobi setup succeeds.
+            pass
+        if mode=="-ilu0":
+            b,n,nb,l,u,d,p=take(r"native block ILU0 selected dof=(\d+) blocks=(\d+) nnzb=(\d+) levels_L=(\d+) levels_U=(\d+) dropped=(\d+) pivot_swaps=(\d+)")
+            if not (b==bs and n==rows//bs and n<=nb<=1048576//(bs*bs) and 1<=l<=512 and 1<=u<=512):
+                raise ValueError("invalid block ILU0 shape or levels")
+            b,i,a,k=take(r"native block ILU0 certified dof=(\d+) iterations=(\d+) applications=(\d+) level_launches=(\d+)")
+            if k!=a*(l+u):
+                raise ValueError("wrong level launches")
+            levels.append([l,u]);nnzb.append(nb)
+        elif mode=="-lu":
+            b,n,nz,p=take(r"native block LU selected dof=(\d+) blocks=(\d+) inverse_nnz=(\d+) pivot_swaps=(\d+)")
+            if b!=bs or n!=rows//bs or nz!=rows*bs:
+                raise ValueError("invalid block inverse shape")
+            b,i,a,k=take(r"native block LU certified dof=(\d+) iterations=(\d+) applications=(\d+) spmv_launches=(\d+)")
+            if k!=a:
+                raise ValueError("wrong single-SpMV count")
+        else:
+            b,n,nz,w=take(r"native block Jacobi selected dof=(\d+) blocks=(\d+) factor_nnz=(\d+) work=(\d+)")
+            if b!=bs or n!=rows//bs or nz!=rows*(bs+1)//2 or w<=0:
+                raise ValueError("invalid block SPD shape")
+            if mode=="-local":
+                b,nz,orig=take(r"native block Jacobi local-only dof=(\d+) block_csr_nnz=(\d+) original_nnz=(\d+)")
+                if b!=bs or not rows<=nz<=min(orig,rows*bs):
+                    raise ValueError("invalid local extraction")
+            b,i,a=take(r"native block Jacobi certified dof=(\d+) iterations=(\d+) applications=(\d+)")
+            k=2*a
+        (it,)=take(r"resident FGMRES certified in ([1-9]\d*) iterations")
+        if b!=bs or not i==a==it or a<1:
+            raise ValueError("wrong block applications")
+        if mode!="-ilu0":
+            ca,ck=take(r"native FSAI applications=(\d+) spmv_launches=(\d+)")
+            if (ca,ck)!=(a,k):
+                raise ValueError("inconsistent actual block counters")
+        applications.append(a);launches.append(k)
+    if pos!=len(events):
+        raise ValueError("unexpected trailing block evidence")
+    return dict(device=devices[0],factor="block",value=policy,
+                applications=applications,factor_launches=launches,
+                launch_kind="level" if mode=="-ilu0" else "spmv",
+                block_levels=levels,block_nnz=nnzb)
+
+
 def sell_cache_evidence(log, count, enabled, precision, c=32, sigma=256):
     """Require actual SELL kernel launches and exact retained mirror reuse."""
     if count < 2 or precision not in ("fp64","fp32","mixed") or "trial rejected" in log:
@@ -357,6 +430,7 @@ def main():
     factor.add_argument("--tns-degree",type=int,choices=range(17),help="compare native exact ILUT and TNS with equal context reuse")
     factor.add_argument("--fsai-cap",type=int,choices=range(1,33),help="compare Jacobi and FSAI with equal context reuse")
     factor.add_argument("--adaptive-precon",choices=("tns","tns-guarded","tns-cache","tns-revalidate"),help="compare exact ILUT and an explicit adaptive policy with equal context reuse")
+    factor.add_argument("--block-precon",choices=tuple(f"block{b}{s}" for b in (3,6) for s in ("","-local","-lu","-ilu0")),help="compare Jacobi and explicit contiguous-node block factor with equal context reuse")
     p.add_argument("--isai-storage", choices=("fp64","fp32","fp16","bf16"), default="fp64")
     p.add_argument("--isai-lanes", type=int, choices=(1,2,4,8,16,32,64), default=1)
     p.add_argument("--isai-build-threads", type=int, choices=range(1,17), default=1)
@@ -364,14 +438,14 @@ def main():
     p.add_argument("--out", type=Path, default=Path("opencl-reuse"))
     p.add_argument("--sequence-solves",type=int,help="advisory identical-matrix cost model; requires --isai-cache --compare-cpu")
     a = p.parse_args()
-    factor_kind="tns" if a.tns_degree is not None else "fsai" if a.fsai_cap is not None else "adaptive" if a.adaptive_precon is not None else None
-    factor_value=a.tns_degree if factor_kind=="tns" else a.fsai_cap if factor_kind=="fsai" else a.adaptive_precon
+    factor_kind="tns" if a.tns_degree is not None else "fsai" if a.fsai_cap is not None else "adaptive" if a.adaptive_precon is not None else "block" if a.block_precon is not None else None
+    factor_value=a.tns_degree if factor_kind=="tns" else a.fsai_cap if factor_kind=="fsai" else a.block_precon if factor_kind=="block" else a.adaptive_precon
     if a.sell_cache and (a.isai_cache or factor_kind or a.tune):
         p.error("--sell-cache is a separate controlled comparison")
     if a.measurement_group is not None and (not a.measurement_group.strip() or len(a.measurement_group)>128):
         p.error("invalid measurement group")
     if factor_kind and (a.isai_cache or a.tune or a.solver!="fgmres" or a.precision!="fp64" or
-                        a.threads!=1 or a.precon!=("jacobi" if factor_kind=="fsai" else "ilut")):
+                        a.threads!=1 or a.precon!=("jacobi" if factor_kind in ("fsai","block") else "ilut")):
         p.error("factor comparison requires FP64 FGMRES, one thread and matching ILUT/Jacobi baseline; no ISAI or tuning")
     if a.sequence_solves is not None and (not 1<=a.sequence_solves<=1000000 or not a.isai_cache or not a.compare_cpu):
         p.error("--sequence-solves requires --isai-cache --compare-cpu and 1..1000000 solves")
@@ -414,6 +488,10 @@ def main():
     if factor_kind:
         env.update(LIS_OPENCL_ADAPTIVE="0",LIS_OPENCL_COMMAND_BUFFER="0",
                    LIS_OPENCL_ILU_NATIVE_ISAI="0",LIS_OPENCL_ILU_BATCH_LEVELS="0",OMP_DYNAMIC="FALSE")
+        if factor_kind=="block":
+            # Block policies reject even present-but-zero incompatible controls.
+            for k in ("LIS_OPENCL_COMMAND_BUFFER","LIS_OPENCL_ILU_BATCH_LEVELS"):
+                env.pop(k,None)
     cmd = [str(a.binary.resolve()), str(a.matrix.resolve()), str(a.rhs.resolve()) if a.rhs is not None else "known", a.solver, a.precon, format(a.tol, ".17g")]
     summary = dict(binary_sha256=digest(a.binary), matrix_sha256=digest(a.matrix),
                    rhs_sha256=digest(a.rhs) if a.rhs is not None else None, command=cmd,
@@ -447,7 +525,7 @@ def main():
             if factor_kind:
                 settings.update(LIS_OPENCL_CONTEXT_CACHE="1" if enabled>=0 else "0",LIS_OPENCL_TUNE_CACHE="0")
                 if enabled==1:
-                    settings[{"tns":"LIS_OPENCL_ILU_TNS_DEGREE","fsai":"LIS_OPENCL_FSAI_CAP","adaptive":"LIS_OPENCL_PRECON_AUTO"}[factor_kind]]=str(factor_value)
+                    settings[{"tns":"LIS_OPENCL_ILU_TNS_DEGREE","fsai":"LIS_OPENCL_FSAI_CAP","adaptive":"LIS_OPENCL_PRECON_AUTO","block":"LIS_OPENCL_PRECON_AUTO"}[factor_kind]]=str(factor_value)
             with csv_path.open("wb") as out, log_path.open("wb") as log:
                 proc = subprocess.run(cmd, stdout=out, stderr=log, timeout=a.timeout, env=settings)
             log = log_path.read_text(errors="replace")
@@ -459,7 +537,10 @@ def main():
                 raise ValueError(f"unexpected context cache hits: {hits}")
             evidence = isai_cache_evidence(log,a.repeats,enabled,a.isai_storage,a.isai_lanes) if a.isai_cache and enabled>=0 else {}
             if factor_kind and enabled>=0:
-                evidence=adaptive_evidence(log,a.repeats,factor_value,bool(enabled)) if factor_kind=="adaptive" else factor_evidence(log,a.repeats,factor_kind,factor_value,bool(enabled))
+                if factor_kind=="block":
+                    evidence=block_evidence(log,a.repeats,factor_value,bool(enabled),int(rows[0]["rows"]))
+                else:
+                    evidence=adaptive_evidence(log,a.repeats,factor_value,bool(enabled)) if factor_kind=="adaptive" else factor_evidence(log,a.repeats,factor_kind,factor_value,bool(enabled))
             if a.sell_cache and enabled>=0:evidence=sell_cache_evidence(log,a.repeats,bool(enabled),a.precision)
             if enabled>=0 and "device" not in evidence:
                 devices=sorted(set(re.findall(r"^LIS OpenCL: device type=([^\r\n]+)",log,re.M)))
@@ -483,7 +564,7 @@ def main():
             summary["physical_gpu"]=summary["device_type"]=="GPU"
             summary["factor_warm_ratio"]=baseline["warm_median_s"]/selected["warm_median_s"]
             summary["factor_cold_ratio"]=baseline["cold_s"]/selected["cold_s"]
-            if factor_kind=="adaptive":
+            if factor_kind in ("adaptive","block"):
                 totals={name:sum(float(row["wall_s"]) for row in case["samples"]) for name,case in summary["cases"].items()}
                 summary["measured_sequence_seconds"]=totals
                 summary["factor_sequence_ratio"]=totals["factor-baseline"]/totals["factor-selected"]
