@@ -78,6 +78,11 @@ jobs:
         run: |
           /tmp/opencl-csr
           /tmp/opencl-csr --resident-block-primitives
+          cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H examples/fea_quickstart/test_block_pcg.c src/.libs/liblis.a -ldl -lm -o /tmp/block-pcg
+          LIS_OPENCL_BLOCK_SPMM=1 LIS_OPENCL_BLOCK_CG=1 /tmp/block-pcg >/tmp/resident-block.log 2>&1 || { cat /tmp/resident-block.log; exit 1; }
+          cat /tmp/resident-block.log
+          grep -q 'resident block PCG certified rows=8 rhs=2 steps=1' /tmp/resident-block.log
+          grep -q 'resident block trial rejected; unchanged CPU recovery' /tmp/resident-block.log
           if LIS_OPENCL=0 /tmp/opencl-cg --require-resident; then echo 'FAIL: disabled backend passed strict test'; exit 1; fi
           /tmp/opencl-cg --require-resident > /tmp/opencl-cg.log 2>&1 || { cat /tmp/opencl-cg.log; exit 1; }
           cat /tmp/opencl-cg.log

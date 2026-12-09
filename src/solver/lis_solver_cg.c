@@ -61,6 +61,10 @@
 extern void *lis_opencl_block_solve_begin(void);
 extern void lis_opencl_block_solve_end(void *);
 extern LIS_INT lis_opencl_block_solve_product(void *,LIS_MATRIX,LIS_INT,LIS_VECTOR [],LIS_VECTOR [],int);
+extern int lis_opencl_block_cg_trial(void *,LIS_MATRIX,int,LIS_VECTOR [],LIS_VECTOR [],
+    LIS_VECTOR [],LIS_VECTOR,const double *,int,double,int *,
+    LIS_INT (*)(LIS_INT,const LIS_SCALAR *,const LIS_SCALAR *,LIS_SCALAR *),
+    LIS_INT (*)(LIS_INT,LIS_SCALAR *));
 #define LIS_BLOCK_WORK_BEGIN() lis_opencl_block_solve_begin()
 #define LIS_BLOCK_WORK_END(t) lis_opencl_block_solve_end(t)
 #define LIS_BLOCK_WORK_PRODUCT(t,a,k,x,y,p) lis_opencl_block_solve_product(t,a,k,x,y,p)
@@ -1832,6 +1836,13 @@ static LIS_INT lis_solve_block_cg_impl(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
     err=lis_bcg_residual(block_workspace,a,k,b,x,r,bn,relative_residual);if(err)goto fail;
     if(k>1 && maxiter>0)
     {
+#if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI) && \
+    !defined(_COMPLEX) && !defined(USE_COMPLEX) && \
+    !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
+        if(lis_opencl_block_cg_trial(block_workspace,a,k,b,x,r,invdiag,bn,maxiter,tol,
+           block_steps,lis_bcg_small_solve,lis_bcg_symmetrize))err=LIS_SUCCESS;
+        else
+#endif
         err=lis_bcg_segment(block_workspace,a,k,x,r,p,ap,invdiag,bn,maxiter,tol,block_steps);
         if(err!=LIS_SUCCESS && err!=LIS_MAXITER && err!=LIS_BREAKDOWN)goto fail;
         err=lis_bcg_residual(block_workspace,a,k,b,x,r,bn,relative_residual);if(err)goto fail;
