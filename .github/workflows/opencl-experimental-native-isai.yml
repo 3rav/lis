@@ -728,6 +728,28 @@ jobs:
           LIS_OPENCL_PRECON_AUTO=fsai LIS_OPENCL_FSAI_CACHE=1 /tmp/native-isai --fsai --cpu > adaptive-fsai-incompatible.log 2>&1 || { cat adaptive-fsai-incompatible.log; exit 1; }
           test "$(grep -c '^NATIVE_FSAI .*certification=0 PASS$' adaptive-fsai-incompatible.log)" = 4
           ! grep -q 'adaptive FSAI selected=' adaptive-fsai-incompatible.log
+      - name: Adaptive FSAI exact decision cache age and recovery
+        run: |
+          LIS_OPENCL_PRECON_AUTO=fsai-cache LIS_OPENCL_CONTEXT_CACHE=1 /tmp/native-isai --fsai-adaptive-cache > adaptive-fsai-cache.log 2>&1 || { cat adaptive-fsai-cache.log; exit 1; }
+          cat adaptive-fsai-cache.log
+          python3 - <<'PY'
+          import math,re
+          s=open('adaptive-fsai-cache.log').read()
+          events=re.findall(r'adaptive FSAI cache (miss|hit)|adaptive FSAI certified iterations=(\d+)|FGMRES trial (rejected)',s)
+          tags=[a if a else 'cert' if b else 'reject' for a,b,c in events]
+          assert tags==['miss','cert']+['hit','cert']*8+['miss','cert']+['miss','cert','hit','cert','miss','reject','miss','cert','hit','cert'],tags
+          hits=re.findall(r'adaptive FSAI cache hit selected=(fsai|jacobi) age=(\d+) iterations=(\d+) total_s=(\S+)',s)
+          assert [int(r[1]) for r in hits]==list(range(1,9))+[1,1]
+          assert all(0<int(r[2])<=64 and math.isfinite(float(r[3])) and float(r[3])>0 for r in hits)
+          assert len(re.findall(r'adaptive FSAI selected=',s))==4
+          rows=re.findall(r'^NATIVE_FSAI .*iterations=(\d+) residual=(\S+) certification=([01]) PASS$',s,re.M)
+          assert len(rows)==15 and [int(r[2]) for r in rows]==[1]*12+[0,1,1]
+          assert all(math.isfinite(float(r[1])) and 0<=float(r[1])<=1e-10 for r in rows)
+          print('PASS: adaptive FSAI exact decision cache, 10 hits, age expiry, mutation and rejected trial recovery')
+          PY
+          LIS_OPENCL_PRECON_AUTO=fsai-cache LIS_OPENCL_CONTEXT_CACHE=0 /tmp/native-isai --fsai > adaptive-fsai-cache-off.log 2>&1 || { cat adaptive-fsai-cache-off.log; exit 1; }
+          test "$(grep -c 'adaptive FSAI selected=' adaptive-fsai-cache-off.log)" = 2
+          ! grep -q 'adaptive FSAI cache hit' adaptive-fsai-cache-off.log
       - name: BF16 flexible recycling with packed refresh and storage invalidation
         env:
           LIS_OPENCL_RECYCLE: '1'
