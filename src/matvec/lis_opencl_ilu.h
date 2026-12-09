@@ -2010,6 +2010,14 @@ static inline int lis_opencl_tns_prepare_impl(lis_opencl_state *s,int degree,int
 static inline int lis_opencl_tns_prepare(lis_opencl_state *s,int degree)
 { return lis_opencl_tns_prepare_impl(s,degree,1); }
 
+/* A very accurate single direct action is evidence to avoid further
+ * measurement, not permission to publish a solution. */
+static inline int lis_opencl_adaptive_short_guard(double defect,double tol)
+{
+    return isfinite(defect) && defect>=0. && isfinite(tol) && tol>0. &&
+        tol<=1. && defect<=.1*tol;
+}
+
 /* Proxy quality is relative action defect, NOT predicted convergence.
  * Penalize measured preparation by the bounded assumed apply count. */
 static inline int lis_opencl_adaptive_tns_choice(double direct,double tns,double setup,

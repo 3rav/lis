@@ -376,7 +376,7 @@ done:
  * original CSR independently on CPU. No probe output becomes a solve
  * iterate and no timings/choices are persisted. */
 static int lis_opencl_precon_auto_tns(lis_opencl_state *s,LIS_MATRIX A,
-    const double *r,int budget)
+    const double *r,int budget,int guarded,double tol)
 {
     enum {DEGREE=4};
     lis_opencl_ilu *p=&s->ilu;int n=A->n,i,j,k,mode,round,chosen=0,ok=1,expected=budget<64?budget:64;
@@ -404,6 +404,30 @@ static int lis_opencl_precon_auto_tns(lis_opencl_state *s,LIS_MATRIX A,
     if(!in || err!=CL_SUCCESS)goto done;
     out=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
     if(!out || err!=CL_SUCCESS)goto done;
+    /* Opt-in short-solve guard: a single exact apply can demonstrate
+     * that another expensive candidate is not worth measuring. This
+     * is a heuristic only, not a convergence or solution certificate. */
+    if(guarded){
+        norm=0.;
+        for(i=0;i<n;++i)norm=hypot(norm,r[i]);
+        if(!(norm>0.) || !isfinite(norm))goto done;
+        if(s->cl.clEnqueueWriteBuffer(s->queue,in,CL_TRUE,0,bytes,r,0,NULL,NULL)!=CL_SUCCESS ||
+           !lis_opencl_ilu_apply_direct(s,n,in,out) ||
+           s->cl.clFinish(s->queue)!=CL_SUCCESS ||
+           s->cl.clEnqueueReadBuffer(s->queue,out,CL_TRUE,0,bytes,z,0,NULL,NULL)!=CL_SUCCESS){ok=0;goto done;}
+        defect=0.;
+        for(i=0;i<n;++i){
+            ax=0.;for(j=A->ptr[i];j<A->ptr[i+1];++j)ax+=A->value[j]*z[A->index[j]];
+            defect=hypot(defect,r[i]-ax);
+        }
+        defect/=norm;
+        if(!isfinite(defect)){ok=0;goto done;}
+        if(lis_opencl_adaptive_short_guard(defect,tol)){
+            if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: adaptive precon short guard selected=exact defect=%.9g tol=%.9g\n",defect,tol);
+            goto done;
+        }
+        if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: adaptive precon short guard continue defect=%.9g tol=%.9g\n",defect,tol);
+    }
     started=lis_opencl_spmv_tune_now();
     if(!lis_opencl_tns_prepare_impl(s,DEGREE,0))goto done;
     end=lis_opencl_spmv_tune_now();setup=started>=0. && end>=started?end-started:-1.;
@@ -535,7 +559,7 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     if(auto_precon){
         const char *isai=getenv("LIS_OPENCL_ILU_NATIVE_ISAI"),*cmd=getenv("LIS_OPENCL_COMMAND_BUFFER");
         const char *batch=getenv("LIS_OPENCL_ILU_BATCH_LEVELS");
-        if(strcmp(auto_precon,"tns") || parilut || fsai || tns || method!=3 ||
+        if((strcmp(auto_precon,"tns") && strcmp(auto_precon,"tns-guarded")) || parilut || fsai || tns || method!=3 ||
            precon!=LIS_PRECON_TYPE_ILUT || A->is_scaled || lis_opencl_current_scope->precision!=0 ||
            getenv("LIS_OPENCL_DEVICES") || lis_opencl_policy_on("LIS_OPENCL_ADAPTIVE",1) ||
            (isai && strcmp(isai,"0")) || (cmd && strcmp(cmd,"0")) || (batch && strcmp(batch,"0")))return 0;
@@ -620,7 +644,8 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
             pc->ilut_perm,pc->ilutp_colperm,pc->ilut_row_scale,pc->ilut_col_scale,
             pc->ilutp_fp32_l,pc->ilutp_fp32_u,hl,hu,sl,su);
         if(accepted && tns_degree>=0)accepted=lis_opencl_tns_prepare(state,tns_degree);
-        if(accepted && auto_precon)accepted=lis_opencl_precon_auto_tns(state,A,r->value,budget);
+        if(accepted && auto_precon)accepted=lis_opencl_precon_auto_tns(state,A,r->value,budget,
+            !strcmp(auto_precon,"tns-guarded"),solver->tol);
         if(accepted && lis_opencl_ilu_cpu_preferred(state,A,pc,r->value)!=0) accepted=0;
         lis_opencl_profile_stop(&state->profile,LIS_CL_PROF_PRECON,profile_started);
         if (!accepted) {
