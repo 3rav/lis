@@ -136,6 +136,10 @@ Krylov iterations. Resident trials avoid these repeated transfers.
 Do not enable experimental paths as production performance defaults
 without measured, certified CPU/GPU timings.
 
+## Experimental native FSAI (serial host construction, FP64)
+
+Set `LIS_OPENCL=1`, `LIS_OPENCL_GMRES=1`, `LIS_OPENCL_ADAPTIVE=0` and `LIS_OPENCL_FSAI_CAP=1..32` for serial real FP64 FGMRES with `-p jacobi`. On an eligible device trial, FSAI replaces the diagonal application with G^T G, using two existing CSR SpMV operations. The host builds normalized restricted inverse rows from the strongest lower neighbors and diagonal, with deterministic tie-breaking and local Cholesky checks. The input must be canonical sorted CSR with finite coefficients, exact symmetry and positive diagonal. Local SPD checks do not certify global SPD. Estimated additional payload is bounded by 256 MiB and construction work by 200 million charged operations. Rejected setups or solves use the original CPU path; independent physical residual certification remains mandatory. Unset preserves existing behavior. No public API/ABI change, new kernels, parallel builder, persistent inverse cache, refresh, recycling, MPI, mixed precision or physical GPU speed claim.
+
 ## SpMV and fused vector tuning
 
 `LIS_OPENCL_SPMV=scalar` (default) assigns one work-item to each CSR row.
