@@ -1,7 +1,7 @@
 name: Experimental native ISAI
 on:
   push:
-    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-adaptive-precon-runtime, feature/opencl-adaptive-fea-cost, feature/opencl-adaptive-local-benchmark, feature/opencl-adaptive-fsai, feature/opencl-adaptive-multi-full-solve, feature/opencl-precon-execution-key, feature/opencl-adaptive-multi-cache, feature/opencl-block-jacobi-3-6, feature/opencl-block-jacobi-local-spd]
+    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-adaptive-precon-runtime, feature/opencl-adaptive-fea-cost, feature/opencl-adaptive-local-benchmark, feature/opencl-adaptive-fsai, feature/opencl-adaptive-multi-full-solve, feature/opencl-precon-execution-key, feature/opencl-adaptive-multi-cache, feature/opencl-block-jacobi-3-6, feature/opencl-block-jacobi-local-spd, feature/opencl-block-lu-3-6]
     paths:
       - 'src/matvec/lis_opencl_*.h'
       - 'src/matvec/lis_matvec_csr.c'
@@ -995,6 +995,36 @@ jobs:
               assert s.count('FGMRES trial rejected')==1 and s.count('resident FGMRES certified')==3
               assert 'exact FSAI cache hit' not in s
               print(f'PASS: local SPD block Jacobi {bs} DOF, three resident and five CPU solutions')
+          PY
+      - name: Pivoted block LU inverse Jacobi 3 and 6 DOF
+        run: |
+          cc -std=c11 -O2 -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/block-lu-device
+          /tmp/block-lu-device --block-lu-only > block-lu-action.log 2>&1 || { cat block-lu-action.log; exit 1; }
+          cat block-lu-action.log
+          for bs in 3 6; do
+            grep -Fx "BLOCK_LU dof=$bs pivot action alias singular and ill-conditioned rejection PASS" block-lu-action.log
+            log="block-lu-$bs.log"
+            LIS_OPENCL_PRECON_AUTO="block$bs-lu" LIS_OPENCL_CONTEXT_CACHE=1 /tmp/native-isai --block-lu > "$log" 2>&1 || { cat "$log"; exit 1; }
+            cat "$log"
+          done
+          python3 - <<'PY'
+          import math,re
+          for bs in (3,6):
+              s=open(f'block-lu-{bs}.log').read()
+              rows=re.findall(r'^BLOCK_JACOBI_SOLVE dof=(\d+) rows=(\d+) coupled=(\d+) asymmetric=(\d+) method=(\w+) iterations=(\d+) residual=(\S+) forward_error=(\S+) solve_s=(\S+) certification=(\d+) PASS$',s,re.M)
+              assert len(rows)==8 and [int(r[9]) for r in rows]==[1,1,1,0,0,0,0,1],rows
+              assert [r[3] for r in rows]==['5','5','4','6','5','5','5','5']
+              assert [r[1] for r in rows]==['24','24','24','24','25','24','24','24']
+              assert all(int(r[0])==bs and int(r[5])>0 and math.isfinite(float(r[6])) and 0<=float(r[6])<=1e-10 and math.isfinite(float(r[7])) and 0<=float(r[7])<=1e-8 and math.isfinite(float(r[8])) and float(r[8])>0 for r in rows)
+              cert=re.findall(r'native block LU certified dof=(\d+) iterations=(\d+) applications=(\d+)',s)
+              assert len(cert)==4 and all(int(b)==bs and int(i)==int(a)>0 for b,i,a in cert)
+              assert [i for b,i,a in cert]==[r[5] for r in rows if r[9]=='1']
+              assert cert[0][1]=='1' and all(int(i)>1 for b,i,a in cert[1:])
+              selections=re.findall(r'native block LU selected dof=(\d+) blocks=(\d+) inverse_nnz=(\d+) pivot_swaps=(\d+)',s)
+              assert len(selections)==5 and all(tuple(map(int,x[:3]))==(bs,24//bs,24*bs) and int(x[3])>0 for x in selections)
+              assert s.count('FGMRES trial rejected')==1 and s.count('resident FGMRES certified')==4
+              assert 'exact FSAI cache hit' not in s
+              print(f'PASS: block LU {bs} DOF, four resident and four CPU solutions')
           PY
       - name: BF16 flexible recycling with packed refresh and storage invalidation
         env:

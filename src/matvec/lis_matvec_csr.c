@@ -972,7 +972,7 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     const double *diagonal = NULL;
     const char *name = method == 0 ? "CG" : method == 1 ? "BiCGSTAB" :
         method == 2 ? "GMRES" : "FGMRES";
-    int iter, precon, accepted, ilu, amg, budget,tns_degree=-1,fsai_cap=0,parilut_fill=0,auto_fsai=0,auto_multi=0,block_size=0,block_local=0;
+    int iter, precon, accepted, ilu, amg, budget,tns_degree=-1,fsai_cap=0,parilut_fill=0,auto_fsai=0,auto_multi=0,block_size=0,block_local=0,block_lu=0;
     const char *parilut=getenv("LIS_OPENCL_PARILUT_FILL");
     const char *auto_precon=getenv("LIS_OPENCL_PRECON_AUTO");
     const char *fsai=getenv("LIS_OPENCL_FSAI_CAP");
@@ -1046,6 +1046,8 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
         else if(!strcmp(auto_precon,"block6"))block_size=6;
         else if(!strcmp(auto_precon,"block3-local")){block_size=3;block_local=1;}
         else if(!strcmp(auto_precon,"block6-local")){block_size=6;block_local=1;}
+        else if(!strcmp(auto_precon,"block3-lu")){block_size=3;block_local=block_lu=1;}
+        else if(!strcmp(auto_precon,"block6-lu")){block_size=6;block_local=block_lu=1;}
     }
     if(auto_fsai || block_size){
         const char *isai=getenv("LIS_OPENCL_ILU_NATIVE_ISAI");
@@ -1133,7 +1135,8 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     if(fsai_cap || block_size) {
         lis_opencl_profile_begin(&state->profile);
         profile_started=lis_opencl_profile_now(&state->profile);
-        accepted=block_local?lis_opencl_block_jacobi_local_setup(state,A->n,A->nnz,A->ptr,A->index,A->value,block_size):
+        accepted=block_lu?lis_opencl_block_lu_setup(state,A->n,A->nnz,A->ptr,A->index,A->value,block_size):
+            block_local?lis_opencl_block_jacobi_local_setup(state,A->n,A->nnz,A->ptr,A->index,A->value,block_size):
             block_size?lis_opencl_block_jacobi_setup(state,A->n,A->nnz,A->ptr,A->index,A->value,block_size):
             lis_opencl_fsai_setup(state,A->n,A->nnz,A->ptr,A->index,A->value,fsai_cap);
         lis_opencl_profile_stop(&state->profile,LIS_CL_PROF_PRECON,profile_started);
@@ -1231,7 +1234,9 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
             state->precon_choice.certified=1;state->precon_choice.iterations=iter;
         }
     }
-    if(block_size && lis_opencl_verbose())
+    if(block_lu && lis_opencl_verbose())
+        fprintf(stderr,"LIS OpenCL: native block LU certified dof=%d iterations=%d applications=%zu\n",block_size,iter,state->fsai.applies);
+    else if(block_size && lis_opencl_verbose())
         fprintf(stderr,"LIS OpenCL: native block Jacobi certified dof=%d iterations=%d applications=%zu\n",block_size,iter,state->fsai.applies);
     else if(auto_multi && lis_opencl_verbose())
         fprintf(stderr,"LIS OpenCL: adaptive multi certified iterations=%d\n",iter);

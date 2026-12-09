@@ -2955,6 +2955,59 @@ done:
     if(out)s->cl.clReleaseMemObject(out);
     return ok;
 }
+static int test_block_lu(lis_opencl_state *s)
+{
+    enum {N=12,NNZ=N*N};
+    int p[N+1],j[NNZ],i,k,bs,alias,ok=0;
+    double a[NNZ],rhs[N],want[N],got[N],b[6][6]={{0}},inv[6][6];
+    cl_mem in=NULL,out=NULL;cl_int err;
+    in=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(rhs),NULL,&err);
+    if(!in || err!=CL_SUCCESS)goto done;
+    out=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(rhs),NULL,&err);
+    if(!out || err!=CL_SUCCESS)goto done;
+    for(bs=3;bs<=6;bs+=3){
+        int swaps=0;
+        for(i=0;i<N;++i){
+            p[i]=i*N;want[i]=sin(.3*(i+1));
+            for(k=0;k<N;++k){
+                j[i*N+k]=k;
+                a[i*N+k]=i==k?3.:i/bs==k/bs?-.1/(1.+abs(i-k)):.02;
+            }
+        }
+        p[N]=NNZ;
+        for(i=0;i<N;i+=bs){
+            a[i*N+i]=.125;a[(i+1)*N+i]=2.;a[i*N+i+1]=1.;
+        }
+        for(i=0;i<N;++i){
+            rhs[i]=0.;
+            for(k=i-i%bs;k<i-i%bs+bs;++k)rhs[i]+=a[i*N+k]*want[k];
+        }
+        for(i=0;i<bs;++i)for(k=0;k<bs;++k)b[i][k]=a[i*N+k];
+        if(!lis_opencl_block_lu_inverse(bs,b,inv,&swaps) || swaps<1)goto done;
+        if(!lis_opencl_block_lu_setup(s,N,NNZ,p,j,a,bs) || s->fsai.nnz!=N*bs)goto done;
+        for(alias=0;alias<2;++alias){
+            cl_mem dst=alias?in:out;
+            if(s->cl.clEnqueueWriteBuffer(s->queue,in,CL_TRUE,0,sizeof(rhs),rhs,0,NULL,NULL)!=CL_SUCCESS ||
+               !lis_opencl_fsai_apply(s,N,in,dst) ||
+               s->cl.clEnqueueReadBuffer(s->queue,dst,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+               !matches(got,want,N))goto done;
+        }
+        if(s->fsai.applies!=2 || s->fsai.launches!=4)goto done;
+        lis_opencl_fsai_destroy(s);
+        for(k=0;k<bs;++k)a[N+k]=a[k];
+        if(lis_opencl_block_lu_setup(s,N,NNZ,p,j,a,bs) || s->fsai.ready)goto done;
+        memset(b,0,sizeof(b));for(i=0;i<bs;++i)b[i][i]=1.;
+        b[0][0]=1e-10;swaps=0;
+        if(lis_opencl_block_lu_inverse(bs,b,inv,&swaps))goto done;
+        printf("BLOCK_LU dof=%d pivot action alias singular and ill-conditioned rejection PASS\n",bs);
+    }
+    ok=1;
+done:
+    lis_opencl_fsai_destroy(s);
+    if(in)s->cl.clReleaseMemObject(in);
+    if(out)s->cl.clReleaseMemObject(out);
+    return ok;
+}
 static int test_fsai_parallel(void)
 {
 #ifdef _OPENMP
@@ -3621,6 +3674,9 @@ int main(int argc, char **argv)
     }
     if(argc==2 && !strcmp(argv[1],"--fsai-parallel")) {
         CHECK(test_fsai_parallel());rc=0;goto done;
+    }
+    if(argc==2 && !strcmp(argv[1],"--block-lu-only")) {
+        CHECK(test_block_lu(&s));rc=0;goto done;
     }
     if(argc==2 && !strcmp(argv[1],"--block-jacobi-only")) {
         CHECK(test_block_jacobi(&s));rc=0;goto done;
