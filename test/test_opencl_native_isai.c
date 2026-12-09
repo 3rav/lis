@@ -476,6 +476,49 @@ done:
     for(j=0;j<WANTED;++j)if(R[j])lis_vector_destroy(R[j]);
     if(K)lis_matrix_destroy(K);if(B)lis_matrix_destroy(B);return rc;
 }
+/* Long exact triangular schedules, small off-diagonal entries. The
+ * TNS quality gate should pass; actual timing still decides whether
+ * to retain TNS. Independent full CSR certificate remains mandatory. */
+static int adaptive_quality_sequence(void)
+{
+    enum {N=256};
+    LIS_MATRIX A=NULL;LIS_VECTOR b=NULL,x=NULL;LIS_SOLVER solver=NULL;
+    double want[N],rhs[N],res,norm,ax;int i,j,pass,rc=1;
+    unsigned long before;
+    if(lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,N))goto done;
+    for(i=0;i<N;++i){
+        if(i>0 && lis_matrix_set_value(LIS_INS_VALUE,i,i-1,-.06,A))goto done;
+        if(lis_matrix_set_value(LIS_INS_VALUE,i,i,4.+(i%7)*.125,A))goto done;
+        if(i+1<N && lis_matrix_set_value(LIS_INS_VALUE,i,i+1,-.04,A))goto done;
+    }
+    if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
+       lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x))goto done;
+    for(pass=0;pass<3;++pass){
+        for(i=0;i<N;++i)want[i]=sin(.17*(i+1+pass))+.25*cos(.31*(i+2));
+        for(i=0;i<N;++i){
+            rhs[i]=0.;for(j=A->ptr[i];j<A->ptr[i+1];++j)rhs[i]+=A->value[j]*want[A->index[j]];
+            if(lis_vector_set_value(LIS_INS_VALUE,i,rhs[i],b))goto done;
+        }
+        if(lis_solver_create(&solver) || lis_vector_set_all(0.,x) ||
+           lis_solver_set_option("-i fgmres -p ilut -scale none -print none -initx_zeros true -restart 30 -maxiter 300 -maxiter_noimp 0 -tol 1e-8 -ilut_drop 0.005 -ilut_rate 8 -ilut_rcm 0 -ilut_row_scale 0 -ilut_equil 0 -ilutp 0",solver))goto done;
+        before=lis_opencl_certified_count();
+        if(lis_solve(A,b,x,solver) || solver->retcode!=LIS_SUCCESS ||
+           lis_opencl_certified_count()-before!=1 || !isfinite(solver->resid) ||
+           solver->resid>1e-8)goto done;
+        res=norm=0.;
+        for(i=0;i<N;++i){
+            ax=0.;for(j=A->ptr[i];j<A->ptr[i+1];++j)ax+=A->value[j]*x->value[A->index[j]];
+            res=hypot(res,rhs[i]-ax);norm=hypot(norm,rhs[i]);
+        }
+        if(!(norm>0. && res/norm<=1e-8))goto done;
+        printf("ADAPTIVE_QUALITY rows=%d pass=%d iterations=%d original_residual=%.17g PASS\n",N,pass,(int)solver->iter,res/norm);
+        lis_solver_destroy(solver);solver=NULL;
+    }
+    rc=0;
+done:
+    if(solver)lis_solver_destroy(solver);if(b)lis_vector_destroy(b);if(x)lis_vector_destroy(x);
+    if(A)lis_matrix_destroy(A);return rc;
+}
 static int parilut_sequence(int require)
 {
     int rc=0,m,r;
@@ -581,10 +624,11 @@ static int fsai_refresh_sequence(void)
 }
 int main(int argc,char **argv)
 {
-    int require=1,rc=0,m,s,r,cache=0,refresh=0,recycle=0,ras=0,automatic=0,block=0,pencil=0,pencil_iter=0,tns=0,fsai=0,parilut=0;
+    int require=1,rc=0,m,s,r,cache=0,refresh=0,recycle=0,ras=0,automatic=0,block=0,pencil=0,pencil_iter=0,tns=0,fsai=0,parilut=0,adaptive_quality=0;
     if(argc>1 && !strcmp(argv[1],"--fsai-refresh")){fsai=3;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--fsai-cache")){fsai=2;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--fsai")){fsai=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
+    if(argc>1 && !strcmp(argv[1],"--auto-precon-quality")){adaptive_quality=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && (!strcmp(argv[1],"--parilut") || !strcmp(argv[1],"--auto-precon"))){parilut=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--tns")){tns=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--pencil-iterative")){pencil_iter=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
@@ -604,6 +648,7 @@ int main(int argc,char **argv)
     else if(fsai)rc=fsai_sequence(require);
     else if(tns)rc=tns_sequence(require);
     else if(parilut)rc=parilut_sequence(require);
+    else if(adaptive_quality)rc=adaptive_quality_sequence();
     else if(pencil)rc=pencil_sequence();
     else if(pencil_iter)rc=iterative_pencil_sequence();
     else if(block)rc=block_spmm_sequence();

@@ -375,6 +375,27 @@ jobs:
           LIS_OPENCL_PRECON_AUTO=invalid /tmp/native-isai --auto-precon --cpu > auto-precon-invalid.log 2>&1 || { cat auto-precon-invalid.log; exit 1; }
           test "$(grep -c '^NATIVE_ISAI .*certification=0$' auto-precon-invalid.log)" = 8
           ! grep -q 'adaptive precon selected=' auto-precon-invalid.log
+          LIS_OPENCL_PRECON_AUTO=tns LIS_OPENCL_CONTEXT_CACHE=1 /tmp/native-isai --auto-precon-quality > auto-precon-quality.log 2>&1 || { cat auto-precon-quality.log; exit 1; }
+          cat auto-precon-quality.log
+          python3 - <<'PY'
+          import math,re
+          s=open('auto-precon-quality.log').read()
+          rows=re.findall(r'adaptive precon selected=(tns|exact) degree=4 direct_s=([^ ]+) tns_s=([^ ]+) setup_s=([^ ]+) exact_q0=([^ ]+) exact_q1=([^ ]+) tns_q0=([^ ]+) tns_q1=([^ ]+) expected=64',s)
+          assert len(rows)==3,rows
+          selected=[]
+          for choice,*values in rows:
+              direct,tns,setup,e0,e1,q0,q1=map(float,values)
+              assert all(math.isfinite(x) and x>=0 for x in (direct,tns,setup,e0,e1,q0,q1))
+              assert direct>0 and tns>0
+              assert q0<=.9 and q1<=.9 and q0<=1.1*e0+.001 and q1<=1.1*e1+.001,values
+              # Text logs round timings; only compare well-separated decisions.
+              ratio=(tns+setup/64)/direct
+              if abs(ratio-.9)>1e-6:assert (choice=='tns')==(ratio<.9),rows
+              selected.append(choice)
+          assert re.findall(r'adaptive precon certified selected=(tns|exact) applications=[1-9][0-9]*',s)==selected
+          assert len(re.findall(r'^ADAPTIVE_QUALITY rows=256 .* PASS',s,re.M))==3
+          print('PASS: adaptive quality-eligible measured candidates, actual selections='+','.join(selected))
+          PY
       - name: BF16 flexible recycling with packed refresh and storage invalidation
         env:
           LIS_OPENCL_RECYCLE: '1'
