@@ -2810,6 +2810,82 @@ done:
     return 0;
 #endif
 }
+/* Strict device test, with no full vector read between block updates
+ * and Gram. Dyadic inputs make every reference sum exact. */
+static int test_resident_block_primitives(lis_opencl_state *s)
+{
+    enum { N=259, KMAX=8 };
+    double u[N*KMAX],v[N*KMAX],coeff[KMAX*KMAX],actual[N*KMAX],want[N*KMAX];
+    double gram[KMAX*KMAX],ref[KMAX*KMAX];
+    const int widths[]={2,3,8};
+    cl_mem du=NULL,dv=NULL,dc=NULL,dout=NULL;
+    cl_event event=NULL;
+    cl_int err,status;
+    size_t bytes,cbytes;
+    int i,j,a,b,k,wi,ok=0;
+    for(wi=0;wi<3;++wi) {
+        k=widths[wi];bytes=(size_t)N*k*sizeof(double);cbytes=(size_t)k*k*sizeof(double);
+        for(i=0;i<N*k;++i){u[i]=(i%13-6)*.125;v[i]=(i%11-5)*.25;}
+        for(i=0;i<k*k;++i)coeff[i]=(i%7-3)*.125;
+        du=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,bytes,u,&err);
+        if(!du || err!=CL_SUCCESS)goto done;
+        dv=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,bytes,v,&err);
+        if(!dv || err!=CL_SUCCESS)goto done;
+        dc=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,cbytes,coeff,&err);
+        if(!dc || err!=CL_SUCCESS)goto done;
+        dout=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
+        if(!dout || err!=CL_SUCCESS)goto done;
+        for(a=0;a<k;++a)for(b=0;b<k;++b) {
+            double sum=0.;
+            for(i=0;i<N;++i)sum+=u[i*k+a]*v[i*k+b];
+            ref[a*k+b]=sum;
+        }
+        if(!lis_opencl_block_gram(s,N,k,du,dv,gram) || !matches(gram,ref,k*k))goto done;
+        if(lis_opencl_block_gram(s,N,0,du,dv,gram) ||
+           lis_opencl_block_axpy(s,N,k,1.,dv,du,dc,du,&event) || event)goto done;
+        /* Separate output then in-place update using immutable U. */
+        if(!lis_opencl_block_axpy(s,N,k,1.,dv,du,dc,dout,&event))goto done;
+        if(s->cl.clReleaseEvent(event)!=CL_SUCCESS)goto done;
+        event=NULL;
+        if(!lis_opencl_block_axpy(s,N,k,-.5,dout,du,dc,dout,&event))goto done;
+        for(i=0;i<N;++i)for(j=0;j<k;++j) {
+            double sum=0.;
+            for(a=0;a<k;++a)sum+=u[i*k+a]*coeff[a*k+j];
+            want[i*k+j]=v[i*k+j]+.5*sum;
+        }
+        for(a=0;a<k;++a)for(b=0;b<k;++b) {
+            double sum=0.;
+            for(i=0;i<N;++i)sum+=u[i*k+a]*want[i*k+b];
+            ref[a*k+b]=sum;
+        }
+        if(!lis_opencl_block_gram(s,N,k,du,dout,gram) || !matches(gram,ref,k*k) ||
+           s->cl.clEnqueueReadBuffer(s->queue,dout,CL_TRUE,0,bytes,actual,1,&event,NULL)!=CL_SUCCESS ||
+           s->cl.clGetEventInfo(event,CL_EVENT_COMMAND_EXECUTION_STATUS,sizeof(status),&status,NULL)!=CL_SUCCESS ||
+           status!=CL_COMPLETE || !matches(actual,want,N*k))goto done;
+        if(s->cl.clReleaseEvent(event)!=CL_SUCCESS)goto done;
+        event=NULL;
+        /* Nonfinite reduction must leave the caller's Gram untouched. */
+        actual[0]=NAN;
+        if(s->cl.clEnqueueWriteBuffer(s->queue,dout,CL_TRUE,0,bytes,actual,0,NULL,NULL)!=CL_SUCCESS)goto done;
+        for(i=0;i<k*k;++i)gram[i]=99.;
+        if(lis_opencl_block_gram(s,N,k,du,dout,gram))goto done;
+        for(i=0;i<k*k;++i)if(gram[i]!=99.)goto done;
+        s->cl.clReleaseMemObject(du);du=NULL;
+        s->cl.clReleaseMemObject(dv);dv=NULL;
+        s->cl.clReleaseMemObject(dc);dc=NULL;
+        s->cl.clReleaseMemObject(dout);dout=NULL;
+        printf("PASS: resident block primitives rows=%d rhs=%d\n",N,k);
+    }
+    ok=1;
+done:
+    if(event)s->cl.clReleaseEvent(event);
+    if(du)s->cl.clReleaseMemObject(du);
+    if(dv)s->cl.clReleaseMemObject(dv);
+    if(dc)s->cl.clReleaseMemObject(dc);
+    if(dout)s->cl.clReleaseMemObject(dout);
+    return ok;
+}
+
 int main(int argc, char **argv)
 {
     int ptr[] = {0, 2, 2, 4, 5};
@@ -3012,6 +3088,9 @@ int main(int argc, char **argv)
     CHECK(lis_opencl_csr_spmv_cached(&s, 4, 5, ptr, idx, val, x, y));
     CHECK(s.api_version == selected.api_version);
     CHECK(s.c_version == selected.c_version);
+    if(argc==2 && !strcmp(argv[1],"--resident-block-primitives")) {
+        CHECK(test_resident_block_primitives(&s));rc=0;goto done;
+    }
     if(argc==2 && !strcmp(argv[1],"--fsai-parallel")) {
         CHECK(test_fsai_parallel());rc=0;goto done;
     }
