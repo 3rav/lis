@@ -38,6 +38,8 @@ def main():
     p.add_argument("--require-subgroups", action="store_true")
     p.add_argument("--require-command-buffer", action="store_true")
     p.add_argument("--require-multigpu", action="store_true")
+    p.add_argument("--require-session", action="store_true",
+                   help="require five independently certified persistent SELL solves")
     p.add_argument("--spirv", type=Path, help="trusted generated module; require actual IL selection")
     p.add_argument("--timeout", type=int, default=600)
     args = p.parse_args()
@@ -121,12 +123,25 @@ def main():
         for fmt, cases in (("fp32", 3), ("fp16", 3 if args.half else 0)):
             if log.count("ILU storage " + fmt) != cases:
                 errors.append(f"{mode}: unexpected actual {fmt} storage count")
+    if args.require_session:
+        log = run("persistent-sell", native, more=("--require-session",),
+                  settings={"LIS_OPENCL_SPMV": "sell",
+                            "LIS_OPENCL_SELL_C": "32",
+                            "LIS_OPENCL_SELL_SIGMA": "256"}, expect_gpu=True)
+        if "PASS: certified persistent SELL session" not in log:
+            errors.append("persistent SELL: strict session test did not pass")
+        if len(re.findall(r"^LIS OpenCL: resident CG certified in \d+ iterations", log, re.M)) != 5:
+            errors.append("persistent SELL: expected five resident CG certifications")
+        matches = re.findall(r"^Session completed: solves=5 CSR uploads=7 SELL builds=2 refreshes=2 launches=([1-9]\d*) fallback=0$", log, re.M)
+        if len(matches) != 1:
+            errors.append("persistent SELL: cache counters missing or inconsistent")
     summary = dict(passed=not errors, errors=errors,
                    binary_sha256={str(csr): digest(csr), str(native): digest(native)},
                    settings={k: v for k, v in env.items() if k.startswith("LIS_OPENCL") or k == "OMP_NUM_THREADS"},
                    spirv_sha256=digest(args.spirv) if args.spirv else None,
                    required=dict(cl31=args.require_cl31, subgroups=args.require_subgroups,
                                  command_buffer=args.require_command_buffer, multigpu=args.require_multigpu,
+                                 session=args.require_session,
                                  spirv=bool(args.spirv), half=args.half),
                    results=results)
     (args.out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
