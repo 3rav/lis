@@ -935,7 +935,8 @@ certify:
            !lis_opencl_vec_nrm2(s,n,v[0],&delta) ||
            !isfinite(zn) || !isfinite(delta) || delta>1e-8*fmax(1.0,zn)) goto done;
     }
-    if(fixed_companion && lis_cl_command_event(&s->cl,&s->ilu.cmd_event,1)!=1) goto done;
+    if(fixed_companion && (lis_cl_command_event(&s->cl,&s->ilu.cmd_event,1)!=1 ||
+       !lis_opencl_amg_coarse_ok(s))) goto done;
     if(snapshot && !lis_opencl_recycle_snapshot(s,n,recycle_count,ptr,idx,val,rc,rzu,diagonal,companion?rw:NULL,snapshot)) goto done;
     if(snapshot) {
         snapshot->updates=updates;snapshot->rejects=rejects;

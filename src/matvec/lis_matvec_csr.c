@@ -543,7 +543,8 @@ static int lis_opencl_gcrodr_requested(LIS_SOLVER solver)
         (solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_NONE ||
          solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_JACOBI ||
          solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_ILU ||
-         solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_ILUT);
+         solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_ILUT ||
+         solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_MFAMG);
 }
 
 void lis_opencl_gcrodr_prepare(LIS_SOLVER solver)
@@ -573,6 +574,15 @@ static int lis_opencl_recycle_setup_ilu(lis_opencl_state *state,LIS_SOLVER solve
         NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL);
 }
 
+/* Use the established exporter; grouped/unsupported hierarchies stay
+ * native. The callback remains valid only during the enclosing solve. */
+static int lis_opencl_recycle_setup_mfamg(lis_opencl_state *state,LIS_SOLVER solver)
+{
+    lis_opencl_mfamg_view view;
+    if(!lis_opencl_mfamg_export(solver,&view)) return 0;
+    return lis_opencl_amg_setup(state,&view);
+}
+
 int lis_opencl_try_gcrodr(LIS_SOLVER solver,LIS_VECTOR r,int target,double bnrm)
 {
     LIS_MATRIX A;
@@ -582,7 +592,7 @@ int lis_opencl_try_gcrodr(LIS_SOLVER solver,LIS_VECTOR r,int target,double bnrm)
     double *zc[LIS_OPENCL_GMRES_LIMIT],*cc[LIS_OPENCL_GMRES_LIMIT],*uc[LIS_OPENCL_GMRES_LIMIT];
     const double *diagonal=NULL;
     double resid;
-    int i,old,iter,budget,accepted,ilu;
+    int i,old,iter,budget,accepted,ilu,amg;
     if(!lis_opencl_gcrodr_requested(solver)) return 0;
     A=solver->A;
     if(!A || !r || !solver->x || !solver->b || !solver->precon ||
@@ -607,6 +617,7 @@ int lis_opencl_try_gcrodr(LIS_SOLVER solver,LIS_VECTOR r,int target,double bnrm)
     }
     ilu=solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_ILU ||
         solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_ILUT;
+    amg=solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_MFAMG;
     old=solver->recycle_valid?solver->recycle_dim:0;
     if(old<0 || old>target) return 0;
     for(i=0;i<target;++i) {
@@ -624,11 +635,12 @@ int lis_opencl_try_gcrodr(LIS_SOLVER solver,LIS_VECTOR r,int target,double bnrm)
     state=&lis_opencl_current_scope->state;
     if(state->disabled) return 0;
     state->cache_allowed=1;
-    if(ilu && !lis_opencl_recycle_setup_ilu(state,solver)) {
+    if((ilu && !lis_opencl_recycle_setup_ilu(state,solver)) ||
+       (amg && !lis_opencl_recycle_setup_mfamg(state,solver))) {
         lis_opencl_state_destroy(state);state->disabled=1;return 0;
     }
     snap.capacity=target;snap.zu=zc;snap.c=cc;
-    if(ilu) {snap.w=uc;snap.seedw=seedw;snap.domain_pencil=1;}
+    if(ilu || amg) {snap.w=uc;snap.seedw=seedw;snap.domain_pencil=1;}
     else snap.u=uc;
     accepted=lis_opencl_gmres_trial_recycle_export(state,A->n,A->nnz,A->ptr,A->index,A->value,
         solver->b->value,r->value,diagonal,solver->x->value,bnrm,solver->tol,budget,
@@ -699,6 +711,10 @@ int lis_opencl_try_fgcrodr(LIS_SOLVER solver,LIS_VECTOR r,int target,int old,
     if((solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_ILU ||
         solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_ILUT) &&
        !lis_opencl_recycle_setup_ilu(state,solver)) {
+        lis_opencl_state_destroy(state);state->disabled=1;return 0;
+    }
+    if(solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_MFAMG &&
+       !lis_opencl_recycle_setup_mfamg(state,solver)) {
         lis_opencl_state_destroy(state);state->disabled=1;return 0;
     }
     snap.capacity=target;snap.w=w;snap.zu=z;snap.c=c;snap.seedw=seedw;
