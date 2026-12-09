@@ -479,29 +479,46 @@ done:
 /* Long exact triangular schedules, small off-diagonal entries. The
  * TNS quality gate should pass; actual timing still decides whether
  * to retain TNS. Independent full CSR certificate remains mandatory. */
-static int adaptive_quality_sequence(int cache_test)
+static int adaptive_quality_sequence(int cache_test,int require)
 {
-    enum {N=256};
+    enum {N=768,SIDE=16};
+    int grid=cache_test>=3,n=grid?N:256;
     LIS_MATRIX A=NULL;LIS_VECTOR b=NULL,x=NULL;LIS_SOLVER solver=NULL;
     double want[N],rhs[N],res,norm,ax,started,solve_s,check_s,err,wn;int i,j,pass,rc=1;
     unsigned long before;
-    if(lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,N))goto done;
-    for(i=0;i<N;++i){
-        if(i>0 && lis_matrix_set_value(LIS_INS_VALUE,i,i-1,-.06,A))goto done;
-        if(lis_matrix_set_value(LIS_INS_VALUE,i,i,4.+(i%7)*.125,A))goto done;
-        if(i+1<N && lis_matrix_set_value(LIS_INS_VALUE,i,i+1,-.04,A))goto done;
+    if(lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,n))goto done;
+    for(i=0;i<n;++i){
+        if(grid){
+            int node=i/3,dof=i%3,other;
+            /* Connected synthetic 2-D grid with three coupled scalar
+             * unknowns per node, not an assembled elasticity matrix. */
+            if(node%SIDE && lis_matrix_set_value(LIS_INS_VALUE,i,i-3,-1.5,A))goto done;
+            if(node%SIDE!=SIDE-1 && lis_matrix_set_value(LIS_INS_VALUE,i,i+3,-.5,A))goto done;
+            if(node>=SIDE && lis_matrix_set_value(LIS_INS_VALUE,i,i-3*SIDE,-1.,A))goto done;
+            if(node<SIDE*(SIDE-1) && lis_matrix_set_value(LIS_INS_VALUE,i,i+3*SIDE,-1.,A))goto done;
+            for(other=0;other<3;++other)if(other!=dof &&
+                lis_matrix_set_value(LIS_INS_VALUE,i,3*node+other,-.12,A))goto done;
+            if(lis_matrix_set_value(LIS_INS_VALUE,i,i,4.7+.05*(node%7)+.03*dof,A))goto done;
+        }else{
+            if(i>0 && lis_matrix_set_value(LIS_INS_VALUE,i,i-1,-.06,A))goto done;
+            if(lis_matrix_set_value(LIS_INS_VALUE,i,i,4.+(i%7)*.125,A))goto done;
+            if(i+1<n && lis_matrix_set_value(LIS_INS_VALUE,i,i+1,-.04,A))goto done;
+        }
     }
     if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
        lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x))goto done;
-    for(pass=0;pass<(cache_test==2?12:cache_test==1?7:3);++pass){
+    for(pass=0;pass<(grid?6:cache_test==2?12:cache_test==1?7:3);++pass){
         int rhs_id=cache_test==1?(pass<2?0:1):pass;
-        if((cache_test==1 && pass==4) || (cache_test==2 && pass==10)){
+        int expected=grid && cache_test==4 && pass==2?0:require;
+        if(cache_test==4 && pass==2 && setenv("LIS_OPENCL_TRIAL_MAXITER","1",1))goto done;
+        if(cache_test==4 && pass==3 && setenv("LIS_OPENCL_TRIAL_MAXITER","0",1))goto done;
+        if((cache_test==1 && pass==4) || (cache_test==2 && pass==10) || (grid && pass==4)){
             for(j=A->ptr[0];j<A->ptr[1];++j)if(A->index[j]==0)A->value[j]+=.125;
         }
         if(cache_test==1 && pass==5 && setenv("LIS_OPENCL_PRECON_AUTO","tns",1))goto done;
         if(cache_test==1 && pass==6 && setenv("LIS_OPENCL_PRECON_AUTO","tns-cache",1))goto done;
-        for(i=0;i<N;++i)want[i]=sin(.17*(i+1+rhs_id))+.25*cos(.31*(i+2));
-        for(i=0;i<N;++i){
+        for(i=0;i<n;++i)want[i]=sin(.17*(i+1+rhs_id))+.25*cos(.31*(i+2));
+        for(i=0;i<n;++i){
             rhs[i]=0.;for(j=A->ptr[i];j<A->ptr[i+1];++j)rhs[i]+=A->value[j]*want[A->index[j]];
             if(lis_vector_set_value(LIS_INS_VALUE,i,rhs[i],b))goto done;
         }
@@ -510,12 +527,12 @@ static int adaptive_quality_sequence(int cache_test)
         before=lis_opencl_certified_count();
         started=lis_wtime();
         if(lis_solve(A,b,x,solver) || solver->retcode!=LIS_SUCCESS ||
-           lis_opencl_certified_count()-before!=1 || !isfinite(solver->resid) ||
+           lis_opencl_certified_count()-before!=(unsigned long)expected || !isfinite(solver->resid) ||
            solver->resid>1e-8)goto done;
         solve_s=lis_wtime()-started;
         started=lis_wtime();
         res=norm=err=wn=0.;
-        for(i=0;i<N;++i){
+        for(i=0;i<n;++i){
             ax=0.;for(j=A->ptr[i];j<A->ptr[i+1];++j)ax+=A->value[j]*x->value[A->index[j]];
             res=hypot(res,rhs[i]-ax);norm=hypot(norm,rhs[i]);
             err=hypot(err,x->value[i]-want[i]);wn=hypot(wn,want[i]);
@@ -525,7 +542,8 @@ static int adaptive_quality_sequence(int cache_test)
            !isfinite(solve_s) || solve_s<=0. || !isfinite(check_s) || check_s<0.)goto done;
         printf("ADAPTIVE_COST pass=%d solve_s=%.17g independent_check_s=%.17g forward_error=%.17g iterations=%d\n",
             pass,solve_s,check_s,err/wn,(int)solver->iter);
-        printf("ADAPTIVE_QUALITY rows=%d pass=%d iterations=%d original_residual=%.17g PASS\n",N,pass,(int)solver->iter,res/norm);
+        if(grid)printf("ADAPTIVE_GRID rows=%d pass=%d iterations=%d original_residual=%.17g certification=%d PASS\n",n,pass,(int)solver->iter,res/norm,expected);
+        else printf("ADAPTIVE_QUALITY rows=%d pass=%d iterations=%d original_residual=%.17g PASS\n",n,pass,(int)solver->iter,res/norm);
         lis_solver_destroy(solver);solver=NULL;
     }
     rc=0;
@@ -642,6 +660,8 @@ int main(int argc,char **argv)
     if(argc>1 && !strcmp(argv[1],"--fsai-refresh")){fsai=3;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--fsai-cache")){fsai=2;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--fsai")){fsai=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
+    if(argc>1 && !strcmp(argv[1],"--auto-precon-grid-reject")){adaptive_quality=5;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
+    if(argc>1 && !strcmp(argv[1],"--auto-precon-grid-cost")){adaptive_quality=4;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--auto-precon-revalidate")){adaptive_quality=3;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--auto-precon-cache")){adaptive_quality=2;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--auto-precon-quality")){adaptive_quality=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
@@ -664,7 +684,7 @@ int main(int argc,char **argv)
     else if(fsai)rc=fsai_sequence(require);
     else if(tns)rc=tns_sequence(require);
     else if(parilut)rc=parilut_sequence(require);
-    else if(adaptive_quality)rc=adaptive_quality_sequence(adaptive_quality-1);
+    else if(adaptive_quality)rc=adaptive_quality_sequence(adaptive_quality-1,require);
     else if(pencil)rc=pencil_sequence();
     else if(pencil_iter)rc=iterative_pencil_sequence();
     else if(block)rc=block_spmm_sequence();
