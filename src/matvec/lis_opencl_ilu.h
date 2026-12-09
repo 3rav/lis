@@ -2048,6 +2048,27 @@ static inline int lis_opencl_tns_drop_candidate(lis_opencl_state *s)
     p->tns_kernel=NULL;p->tns_enabled=p->tns_degree=0;
     return ok;
 }
+/* Release only the measured ISAI candidate, preserving the exact
+ * triangular factor and schedule. Cache/refresh are excluded by caller. */
+static inline int lis_opencl_adaptive_isai_drop(lis_opencl_state *s)
+{
+    lis_opencl_ilu *p=&s->ilu;int i,j,ok=1;
+    for(i=0;i<2;++i){
+        for(j=0;j<3;++j)if(p->isai_csr[i][j]){
+            if(s->cl.clReleaseMemObject(p->isai_csr[i][j])!=CL_SUCCESS)ok=0;
+            p->isai_csr[i][j]=NULL;
+        }
+        if(p->isai_scale[i] && s->cl.clReleaseMemObject(p->isai_scale[i])!=CL_SUCCESS)ok=0;
+        if(p->isai_tmp[i] && s->cl.clReleaseMemObject(p->isai_tmp[i])!=CL_SUCCESS)ok=0;
+        p->isai_scale[i]=p->isai_tmp[i]=NULL;
+        p->isai_nnz[i]=0;p->isai_payload[i]=0;
+    }
+    if(p->isai_kernel && s->cl.clReleaseKernel(p->isai_kernel)!=CL_SUCCESS)ok=0;
+    p->isai_kernel=NULL;p->isai_enabled=0;
+    p->isai_applies=p->isai_launches=0;
+    return ok;
+}
+
 static inline cl_mem lis_opencl_tns_factor(lis_opencl_state *s,int n,int upper,
     cl_mem rhs,cl_mem a,cl_mem b)
 {
