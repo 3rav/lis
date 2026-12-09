@@ -2904,6 +2904,57 @@ done:
     if(dx)s->cl.clReleaseMemObject(dx);
     return ok;
 }
+/* Independent block action witness: r=B*x, where B is the
+ * diagonal block part of a matrix with nonzero off-block couplings. */
+static int test_block_jacobi(lis_opencl_state *s)
+{
+    enum {N=12,NNZ=N*N};
+    int p[N+1],j[NNZ],i,k,bs,alias,ok=0;
+    double a[NNZ],rhs[N],want[N],got[N];
+    cl_mem in=NULL,out=NULL;cl_int err;
+    in=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(rhs),NULL,&err);
+    if(!in || err!=CL_SUCCESS)goto done;
+    out=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(rhs),NULL,&err);
+    if(!out || err!=CL_SUCCESS)goto done;
+    for(bs=3;bs<=6;bs+=3){
+        for(i=0;i<N;++i){
+            p[i]=i*N;want[i]=sin(.3*(i+1));
+            for(k=0;k<N;++k){
+                j[i*N+k]=k;
+                a[i*N+k]=i==k?4.+.125*i:i/bs==k/bs?-.25/(1.+abs(i-k)):.01/(1.+abs(i-k));
+            }
+        }
+        p[N]=NNZ;
+        for(i=0;i<N;++i){
+            rhs[i]=0.;
+            for(k=i-i%bs;k<i-i%bs+bs;++k)rhs[i]+=a[i*N+k]*want[k];
+        }
+        if(!lis_opencl_block_jacobi_setup(s,N,NNZ,p,j,a,bs) ||
+           s->fsai.nnz!=N*(bs+1)/2)goto done;
+        for(alias=0;alias<2;++alias){
+            cl_mem dst=alias?in:out;
+            if(s->cl.clEnqueueWriteBuffer(s->queue,in,CL_TRUE,0,sizeof(rhs),rhs,0,NULL,NULL)!=CL_SUCCESS ||
+               !lis_opencl_fsai_apply(s,N,in,dst) ||
+               s->cl.clEnqueueReadBuffer(s->queue,dst,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+               !matches(got,want,N))goto done;
+        }
+        if(s->fsai.applies!=2 || s->fsai.launches!=4)goto done;
+        lis_opencl_fsai_destroy(s);
+        printf("BLOCK_JACOBI dof=%d inverse action and alias PASS\n",bs);
+    }
+    if(lis_opencl_block_jacobi_setup(s,N,NNZ,p,j,a,4) || s->fsai.ready)goto done;
+    a[1]+=.125;
+    if(lis_opencl_block_jacobi_setup(s,N,NNZ,p,j,a,3) || s->fsai.ready)goto done;
+    a[1]=a[N]=10.;
+    if(lis_opencl_block_jacobi_setup(s,N,NNZ,p,j,a,6) || s->fsai.ready)goto done;
+    puts("BLOCK_JACOBI invalid size, asymmetric and local non-SPD rejection PASS");
+    ok=1;
+done:
+    lis_opencl_fsai_destroy(s);
+    if(in)s->cl.clReleaseMemObject(in);
+    if(out)s->cl.clReleaseMemObject(out);
+    return ok;
+}
 static int test_fsai_parallel(void)
 {
 #ifdef _OPENMP
@@ -3570,6 +3621,9 @@ int main(int argc, char **argv)
     }
     if(argc==2 && !strcmp(argv[1],"--fsai-parallel")) {
         CHECK(test_fsai_parallel());rc=0;goto done;
+    }
+    if(argc==2 && !strcmp(argv[1],"--block-jacobi-only")) {
+        CHECK(test_block_jacobi(&s));rc=0;goto done;
     }
     if(argc==2 && !strcmp(argv[1],"--fsai-only")) {
         CHECK(test_fsai_factor(&s));rc=0;goto done;
