@@ -161,6 +161,47 @@ class OfflineTools(unittest.TestCase):
         with self.assertRaises(ValueError):
             reuse.factor_evidence(gpu+cert*2,2,"tns",2,False)
 
+    def test_sell_cache_evidence(self):
+        gpu="LIS OpenCL: device type=GPU vendor=test name=card driver=1\n"
+        def trace(i,enabled=True):
+            hit=int(enabled and i>0)
+            return ("LIS OpenCL: FP32 SELL launches=10 builds=%d refreshes=0 fallback=0 cache_hits=%d\n"%(1-hit,hit)
+                    +("LIS OpenCL: FP32 SELL cache candidate bytes=3340\n" if enabled else ""))
+        log=gpu+"".join(trace(i) for i in range(3))
+        self.assertEqual(reuse.sell_cache_evidence(log,3,True,"mixed")["sell_hits"],2)
+        self.assertEqual(reuse.sell_cache_evidence(gpu+"".join(trace(i,False) for i in range(3)),3,False,"fp32")["sell_builds"],3)
+        for bad in (log.replace("fallback=0","fallback=1"),log.replace("cache_hits=1","cache_hits=0"),
+                    log.replace("refreshes=0","refreshes=1"),log.replace("launches=10","launches=0")):
+            with self.assertRaises(ValueError):reuse.sell_cache_evidence(bad,3,True,"mixed")
+
+    def test_select_preconditioner(self):
+        import copy
+        def report(precon,kind,device="GPU vendor=test name=card driver=1"):
+            def case(actual,times,**kw):
+                return dict(samples=[dict(valid=True,solver="fgmres",precon=precon,rows="32",nnz="128",
+                     actual=actual,status="0",relative_residual="1e-12",independent_relative_residual="2e-12",
+                     wall_s=str(x)) for x in times],**kw)
+            return dict(errors=[],measurement_group="one-session",binary_sha256="a"*64,matrix_sha256="b"*64,
+                rhs_sha256=None,platform="test",cpu_identity="test",command=["bin","A","known","fgmres",precon,"1e-10"],
+                precision="fp64",settings={"OMP_NUM_THREADS":"1"},physical_gpu=device.startswith("GPU "),
+                software_allowed=False,comparison="native-factor",cases={
+                    "cpu":case("cpu",[1.,1.,1.]),
+                    "factor-baseline":case("resident-opencl",[2.,.9,.9],device=device,factor="exact-ilut"),
+                    "factor-selected":case("resident-opencl",[4.,.2,.25],device=device,factor=kind,value=2)})
+        a=report("ilut","tns")
+        b=report("jacobi","fsai")
+        self.assertEqual(reuse.select_preconditioner([a,b],1)["selected"]["case"],"cpu")
+        self.assertEqual(reuse.select_preconditioner([a,b],100)["selected"]["case"],"factor-selected")
+        soft=report("ilut","tns","CPU vendor=test name=PoCL driver=1")
+        self.assertEqual(reuse.select_preconditioner([soft],100)["selected"]["case"],"cpu")
+        for key,value in (("measurement_group","other"),("matrix_sha256","c"*64),("cpu_identity","other")):
+            wrong=copy.deepcopy(b);wrong[key]=value
+            with self.assertRaises(ValueError):reuse.select_preconditioner([a,wrong],10)
+        wrong=copy.deepcopy(a);wrong["cases"]["factor-selected"]["samples"][1]["independent_relative_residual"]="1"
+        with self.assertRaises(ValueError):reuse.select_preconditioner([wrong],10)
+        wrong=copy.deepcopy(a);wrong["software_allowed"]=True
+        self.assertEqual(reuse.select_preconditioner([wrong],100)["selected"]["case"],"cpu")
+
     def test_structure_cache_sequence(self):
         def case(i, hit):
             return (f"structure-cache case={i}\n" + ("LIS OpenCL: context cache hit\n" if i else "")

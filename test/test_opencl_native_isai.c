@@ -391,6 +391,91 @@ done:
     for(j=0;j<N;++j){if(V[j])lis_vector_destroy(V[j]);if(W[j])lis_vector_destroy(W[j]);if(R[j])lis_vector_destroy(R[j]);}
     if(K)lis_matrix_destroy(K);if(B)lis_matrix_destroy(B);return rc;
 }
+/* Partial-space iterative pencil, not a full-space projection. K is
+ * positive, B symmetric (signed for buckling); known separated leading
+ * reciprocal eigenvalues. Independent physical residual and failure
+ * publication guard for a one-cycle insufficient budget. */
+static int iterative_pencil_sequence(void)
+{
+    enum {N=32,WIDTH=4,WANTED=2};
+    LIS_MATRIX K=NULL,B=NULL;
+    LIS_VECTOR V[WIDTH]={0},R[WANTED]={0};
+    double metric[N],mu[N],lambda[WANTED],rel[WANTED],maxres,kn,bn,rn,kv,bv,dot;
+    LIS_INT i,j,p,mode,steps=-1,rc=1,err;
+    for(mode=0;mode<2;++mode){
+        for(i=0;i<N;++i){
+            metric[i]=1.+.025*i;
+            mu[i]=i==0?.95:i==1?.75:i==2?.27:.1+.003*i;
+            if(mode && i>=4 && i%3==0)mu[i]=-.4-.001*i;
+        }
+        if(lis_matrix_create(LIS_COMM_WORLD,&K) || lis_matrix_create(LIS_COMM_WORLD,&B) ||
+           lis_matrix_set_size(K,0,N) || lis_matrix_set_size(B,0,N))goto done;
+        for(i=0;i<N;++i){
+            int mate=i^1,lo=i&~1;
+            double v=metric[i]*(i%2?.36*mu[lo]+.64*mu[lo+1]:.64*mu[lo]+.36*mu[lo+1]);
+            double off=.48*(mu[lo]-mu[lo+1])*sqrt(metric[lo]*metric[lo+1]);
+            if(lis_matrix_set_value(LIS_INS_VALUE,i,i,metric[i],K))goto done;
+            /* Preserve canonical ascending columns: odd rows have
+             * their off-diagonal entry before the diagonal. */
+            if(lis_matrix_set_value(LIS_INS_VALUE,i,mate<i?mate:i,mate<i?off:v,B) ||
+               lis_matrix_set_value(LIS_INS_VALUE,i,mate<i?i:mate,mate<i?v:off,B))goto done;
+        }
+        if(lis_matrix_set_type(K,LIS_MATRIX_CSR) || lis_matrix_set_type(B,LIS_MATRIX_CSR) ||
+           lis_matrix_assemble(K) || lis_matrix_assemble(B))goto done;
+        for(j=0;j<WIDTH;++j){
+            if(lis_vector_duplicate(K,&V[j]))goto done;
+            for(i=0;i<N;++i)V[j]->value[i]=sin(.17*(i+1)*(j+1))+.1*cos(.31*(i+2)*(j+2));
+        }
+        for(j=0;j<WANTED;++j){
+            if(lis_vector_duplicate(K,&R[j]) || lis_vector_set_all(17.,R[j]))goto done;
+            lambda[j]=rel[j]=-7.;
+        }
+        steps=-1;
+        err=lis_eigen_block_inverse_pencil(K,B,WIDTH,WANTED,V,R,lambda,rel,mode?.6:0.,
+            1e-8,1,128,24,1e-12,&steps);
+        if(err!=LIS_MAXITER || steps!=-1){
+            fprintf(stderr,"ITERATIVE_PENCIL insufficient budget mode=%d status=%d steps=%d\n",(int)mode,(int)err,(int)steps);
+            goto done;
+        }
+        for(j=0;j<WANTED;++j){
+            if(lambda[j]!=-7. || rel[j]!=-7.)goto done;
+            for(i=0;i<N;++i)if(R[j]->value[i]!=17.)goto done;
+        }
+        err=lis_eigen_block_inverse_pencil(K,B,WIDTH,WANTED,V,R,lambda,rel,mode?.6:0.,
+            1e-8,128,128,24,1e-12,&steps);
+        if(err || steps<=1){
+            fprintf(stderr,"ITERATIVE_PENCIL solve mode=%d status=%d steps=%d\n",(int)mode,(int)err,(int)steps);
+            goto done;
+        }
+        maxres=0.;
+        for(j=0;j<WANTED;++j){
+            if(fabs(lambda[j]-1./mu[j])>1e-7 || rel[j]>1e-8)goto done;
+            rn=kn=bn=0.;
+            for(i=0;i<N;++i){
+                kv=metric[i]*R[j]->value[i];bv=0.;
+                for(p=B->ptr[i];p<B->ptr[i+1];++p)bv+=B->value[p]*R[j]->value[B->index[p]];
+                rn=hypot(rn,kv-lambda[j]*bv);kn=hypot(kn,kv);bn=hypot(bn,bv);
+            }
+            rn/=kn+fabs(lambda[j])*bn;
+            if(!isfinite(rn) || rn>1e-8)goto done;
+            if(rn>maxres)maxres=rn;
+            for(p=0;p<=j;++p){
+                dot=0.;for(i=0;i<N;++i)dot+=metric[i]*R[p]->value[i]*R[j]->value[i];
+                if(fabs(dot-(p==j?1.:0.))>1e-8)goto done;
+            }
+        }
+        printf("ITERATIVE_PENCIL kind=%s rows=%d width=%d wanted=%d steps=%d residual=%.17g PASS\n",
+            mode?"buckling":"frequency",N,WIDTH,WANTED,(int)steps,maxres);
+        for(j=0;j<WIDTH;++j){lis_vector_destroy(V[j]);V[j]=NULL;}
+        for(j=0;j<WANTED;++j){lis_vector_destroy(R[j]);R[j]=NULL;}
+        lis_matrix_destroy(K);K=NULL;lis_matrix_destroy(B);B=NULL;
+    }
+    puts("ITERATIVE_PENCIL insufficient budget preserves outputs PASS");rc=0;
+done:
+    for(j=0;j<WIDTH;++j)if(V[j])lis_vector_destroy(V[j]);
+    for(j=0;j<WANTED;++j)if(R[j])lis_vector_destroy(R[j]);
+    if(K)lis_matrix_destroy(K);if(B)lis_matrix_destroy(B);return rc;
+}
 static int tns_sequence(int require)
 {
     int rc=0,m,r;
@@ -485,11 +570,12 @@ static int fsai_refresh_sequence(void)
 }
 int main(int argc,char **argv)
 {
-    int require=1,rc=0,m,s,r,cache=0,refresh=0,recycle=0,ras=0,automatic=0,block=0,pencil=0,tns=0,fsai=0;
+    int require=1,rc=0,m,s,r,cache=0,refresh=0,recycle=0,ras=0,automatic=0,block=0,pencil=0,pencil_iter=0,tns=0,fsai=0;
     if(argc>1 && !strcmp(argv[1],"--fsai-refresh")){fsai=3;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--fsai-cache")){fsai=2;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--fsai")){fsai=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--tns")){tns=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
+    if(argc>1 && !strcmp(argv[1],"--pencil-iterative")){pencil_iter=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--pencil")){pencil=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--block-spmm")){block=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--auto-refresh")){automatic=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
@@ -506,6 +592,7 @@ int main(int argc,char **argv)
     else if(fsai)rc=fsai_sequence(require);
     else if(tns)rc=tns_sequence(require);
     else if(pencil)rc=pencil_sequence();
+    else if(pencil_iter)rc=iterative_pencil_sequence();
     else if(block)rc=block_spmm_sequence();
     else if(automatic)rc=auto_refresh_sequence();
     else if(ras)rc=ras_guard_sequence();

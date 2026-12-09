@@ -1,7 +1,7 @@
 name: OpenCL FP32 foundation
 on:
   push:
-    branches: [opencl-upstream-integration-fp32, opencl-review-r2-05-fp32, opencl-perf-fp32, opencl-perf-v2.1.27, opencl-perf-v2.1.27-reduce-sync, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres]
+    branches: [opencl-upstream-integration-fp32, opencl-review-r2-05-fp32, opencl-perf-fp32, opencl-perf-v2.1.27, opencl-perf-v2.1.27-reduce-sync, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration]
   pull_request:
     paths:
       - 'src/matvec/lis_opencl_fp32.h'
@@ -40,6 +40,10 @@ jobs:
           LIS_OPENCL_DEVICE=0 LIS_OPENCL_FP32_SPMV=sell /tmp/fp32 --require-device >/tmp/fp32-sell.log 2>&1 || { cat /tmp/fp32-sell.log; exit 1; }
           cat /tmp/fp32-sell.log
           grep -q '^PASS: actual FP32 SELL permutation' /tmp/fp32-sell.log
+          LIS_OPENCL_DEVICE=0 LIS_OPENCL_FP32_SPMV=sell-tune LIS_OPENCL_VERBOSE=1 /tmp/fp32 --require-device >/tmp/fp32-sell-tune.log 2>&1 || { cat /tmp/fp32-sell-tune.log; exit 1; }
+          cat /tmp/fp32-sell-tune.log
+          grep -q '^PASS: measured FP32 CSR/SELL tuning' /tmp/fp32-sell-tune.log
+          grep -Eq 'FP32 SELL tune .*choice=[012] .*candidates=[1-9][0-9]*$' /tmp/fp32-sell-tune.log
           LIS_OPENCL_DEVICE=0 LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_FP32_CSR_CACHE=1 LIS_OPENCL_SELL_CACHE=1 LIS_OPENCL_FP32_SPMV=sell /tmp/fp32 --require-device >/tmp/fp32-sell-cache.log 2>&1 || { cat /tmp/fp32-sell-cache.log; exit 1; }
           cat /tmp/fp32-sell-cache.log
           grep -q '^PASS: persistent FP32 SELL exact CSR key' /tmp/fp32-sell-cache.log
@@ -57,6 +61,7 @@ jobs:
           cc -std=c11 -O1 -g -fsanitize=undefined -fno-sanitize-recover=all -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_fp32.c -ldl -lm -o /tmp/fp32-ubsan
           LIS_OPENCL_DEVICE=0 /tmp/fp32-ubsan --require-device
           LIS_OPENCL_DEVICE=0 LIS_OPENCL_FP32_SPMV=sell /tmp/fp32-ubsan --require-device
+          LIS_OPENCL_DEVICE=0 LIS_OPENCL_FP32_SPMV=sell-tune /tmp/fp32-ubsan --require-device
           LIS_OPENCL_DEVICE=0 LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_FP32_CSR_CACHE=1 LIS_OPENCL_SELL_CACHE=1 LIS_OPENCL_FP32_SPMV=sell /tmp/fp32-ubsan --require-device
           LIS_OPENCL_DEVICE=0 LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_FP32_CSR_CACHE=1 LIS_OPENCL_FP32_WORK_CACHE=1 /tmp/fp32-ubsan --require-device
       - name: Address and undefined behavior sanitizers (host code)
@@ -95,6 +100,12 @@ jobs:
           test "$(grep -c 'auto precision=cpu' /tmp/auto-missing.log)" = 8
           if grep -q 'resident .* certified' /tmp/auto-missing.log; then exit 1; fi
           LIS_OPENCL_PRECISION=mixed LIS_OPENCL_FP32_SPMV=group /tmp/krylov --require-resident
+          for precision in fp32 mixed; do
+            LIS_OPENCL_PRECISION=$precision LIS_OPENCL_FP32_SPMV=sell-tune /tmp/krylov --sell-require-resident > /tmp/tune-$precision.log 2>&1 || { cat /tmp/tune-$precision.log; exit 1; }
+            cat /tmp/tune-$precision.log
+            test "$(grep -c 'original residual=.* PASS' /tmp/tune-$precision.log)" = 8
+            test "$(grep -c 'FP32 SELL tune baseline_s=' /tmp/tune-$precision.log)" = 8
+          done
           for precision in fp32 mixed; do
             LIS_OPENCL_PRECISION=$precision LIS_OPENCL_FP32_SPMV=sell /tmp/krylov --sell-require-resident > /tmp/sell-$precision.log 2>&1 || { cat /tmp/sell-$precision.log; exit 1; }
             cat /tmp/sell-$precision.log
@@ -190,6 +201,9 @@ jobs:
           test "$(grep -c 'FP32 work allocations=0 reuses=[1-9]' /tmp/profile.log)" = 2
           python3 test/test_opencl_tools.py
           python3 tools/benchmark_opencl_reuse.py test/bench_opencl_native /tmp/poisson.mtx --precision mixed --tol 1e-5 --repeats 3 --compare-cpu --allow-software --out /tmp/strict-reuse
+          python3 tools/benchmark_opencl_reuse.py test/bench_opencl_native /tmp/poisson.mtx --precision mixed --tol 1e-5 --repeats 3 --compare-cpu --sell-cache --measurement-group ci-pocl --allow-software --out /tmp/strict-sell-reuse
+          python3 tools/benchmark_opencl_reuse.py select --solves 100 /tmp/strict-sell-reuse/summary.json >/tmp/selection.json
+          python3 -c 'import json; d=json.load(open("/tmp/selection.json")); assert d["selected"]["case"]=="cpu"'
   mpi-fp32:
     runs-on: ubuntu-latest
     timeout-minutes: 30

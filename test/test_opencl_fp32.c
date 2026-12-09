@@ -535,6 +535,38 @@ done:
 }
 #endif
 
+static int test_fp32_sell_tune(void)
+{
+    enum {N=256,NNZ=N*3};
+    lis_opencl_fp32_state f={0};int p[N+1],j[NNZ],i,k,pass,nnz=0,rc=0;
+    float a[NNZ],x[N],y[N],ref;
+    for(i=0;i<N;++i){
+        p[i]=nnz;x[i]=(float)(i%11-5);
+        j[nnz]=i;a[nnz++]=4.f;
+        j[nnz]=(i+1)%N;a[nnz++]=-1.f;
+        if(i%2){j[nnz]=(i+N-1)%N;a[nnz++]=-2.f;}
+    }
+    p[N]=nnz;
+    for(pass=0;pass<5;++pass){
+        if(pass==1)x[0]+=2.f;
+        if(pass==2)a[0]+=1.f;
+        if(pass==3)j[1]=2;
+        if(pass==4)x[1]-=1.f;
+        CHECK(lis_opencl_fp32_spmv_cached(&f,N,nnz,p,j,a,x,y));
+        for(i=0;i<N;++i){
+            ref=0.f;for(k=p[i];k<p[i+1];++k)ref+=a[k]*x[j[k]];
+            CHECK(y[i]==ref);
+        }
+        CHECK(f.inner.sell_tune_done && f.inner.sell_tune_choice>=0 &&
+              f.inner.sell_tune_choice<=2 &&
+              f.inner.sell_tune_runs==(size_t)(pass>=3?3:pass>=2?2:1));
+    }
+    CHECK(f.inner.sell_tune_candidates>0);
+    puts("PASS: measured FP32 CSR/SELL tuning, exact output, reuse and mutation invalidation");
+done:
+    lis_opencl_fp32_destroy(&f);return !rc;
+}
+
 int main(int argc,char **argv)
 {
     lis_opencl_fp32_state f={0};
@@ -600,6 +632,7 @@ int main(int argc,char **argv)
         CHECK(test_fp32_sell_faults());
     }
 #endif
+    if(getenv("LIS_OPENCL_FP32_SPMV") && !strcmp(getenv("LIS_OPENCL_FP32_SPMV"),"sell-tune"))CHECK(test_fp32_sell_tune());
     CHECK(test_fp32_idle_cache());
     CHECK(test_fp32_certified());
     CHECK(test_fp32_preconditioners());

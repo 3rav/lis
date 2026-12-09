@@ -2607,6 +2607,60 @@ done:
     if(idx)s->cl.clReleaseMemObject(idx);
     return ok;
 }
+static int test_parilut_sparse(lis_opencl_state *s)
+{
+    enum {N=1024,NNZ=N*3,MAX=N*4};
+    const int jp[]={0,1,2,0,1,3,0,2,3,1,2,3};
+    const double av[]={1.,-.12,.15,.11,1.,-.13,-.14,1.,.12,.17,-.16,1.};
+    int *p=NULL,*j=NULL,*op=NULL,*oj=NULL,*p2=NULL,*j2=NULL;
+    double *a=NULL,*ov=NULL,*v2=NULL;
+    int i,q,k,c,b,ok=0,nz,nz2;uint64_t work,work2;double defect,defect2,worst=0.;
+    p=malloc((N+1)*sizeof(int));j=malloc(NNZ*sizeof(int));a=malloc(NNZ*sizeof(double));
+    op=malloc((N+1)*sizeof(int));oj=malloc(MAX*sizeof(int));ov=malloc(MAX*sizeof(double));
+    p2=malloc((N+1)*sizeof(int));j2=malloc(MAX*sizeof(int));v2=malloc(MAX*sizeof(double));
+    if(!p||!j||!a||!op||!oj||!ov||!p2||!j2||!v2)goto done;
+    for(i=0;i<N;++i){
+        p[i]=3*i;b=i/4*4;
+        for(q=0;q<3;++q){j[3*i+q]=b+jp[(i%4)*3+q];a[3*i+q]=av[(i%4)*3+q];}
+    }
+    p[N]=NNZ;
+    for(i=0;i<MAX;++i)ov[i]=123.;
+    if(lis_opencl_parilut_sparse(s,N,NNZ,p,j,a,3,2,16,1,1e-12,1e-10,1e-10,
+          NNZ,op,oj,ov,&nz,&work,&defect) || nz)goto done;
+    for(i=0;i<MAX;++i)if(ov[i]!=123.)goto done;
+    if(!lis_opencl_parilut_sparse(s,N,NNZ,p,j,a,3,2,16,1,1e-12,1e-10,1e-10,
+          MAX,op,oj,ov,&nz,&work,&defect) ||
+       !lis_opencl_parilut_sparse(s,N,NNZ,p,j,a,3,2,16,1,1e-12,1e-10,1e-10,
+          MAX,p2,j2,v2,&nz2,&work2,&defect2) ||
+       nz!=nz2 || nz<=NNZ || work!=work2 || work>LIS_NATIVE_ISAI_WORK ||
+       memcmp(op,p2,(N+1)*sizeof(int)) || memcmp(oj,j2,(size_t)nz*sizeof(int)) ||
+       !matches(ov,v2,nz))goto done;
+    /* Independently check full A-LU in each four-row diagonal block.
+     * Reject every coefficient outside its block (not merely restricted
+     * pattern defect), and compare deterministic repeated construction. */
+    for(b=0;b<N;b+=4){
+        double A[16]={0},L[16]={0},U[16]={0};
+        for(i=0;i<4;++i){
+            L[i*4+i]=1.;
+            for(q=p[b+i];q<p[b+i+1];++q)A[i*4+j[q]-b]=a[q];
+            for(q=op[b+i];q<op[b+i+1];++q){
+                c=oj[q]-b;if(c<0||c>=4)goto done;
+                if(c<i)L[i*4+c]=ov[q];else U[i*4+c]=ov[q];
+            }
+        }
+        for(i=0;i<4;++i)for(c=0;c<4;++c){
+            double sum=0.;for(k=0;k<4;++k)sum+=L[i*4+k]*U[k*4+c];
+            if(!isfinite(sum))goto done;
+            worst=fmax(worst,fabs(A[i*4+c]-sum));
+        }
+    }
+    if(worst>1e-10 || !isfinite(defect) || defect>1e-10)goto done;
+    printf("PARILUT sparse rows=%d original=%d selected=%d full_defect=%.17g charged=%llu PASS\n",
+        N,NNZ,nz,worst,(unsigned long long)work);
+    puts("PARILUT sparse deterministic repeat and capacity rejection PASS");ok=1;
+done:
+    free(p);free(j);free(a);free(op);free(oj);free(ov);free(p2);free(j2);free(v2);return ok;
+}
 static int test_parilu0_numeric(lis_opencl_state *s)
 {
     enum { N=6,NNZ=N*N };
@@ -3367,6 +3421,9 @@ int main(int argc, char **argv)
     }
     if(argc==2 && !strcmp(argv[1],"--tns-only")) {
         CHECK(test_tns_polynomial(&s));rc=0;goto done;
+    }
+    if(argc==2 && !strcmp(argv[1],"--parilut-sparse")) {
+        CHECK(test_parilut_sparse(&s));rc=0;goto done;
     }
     if(argc==2 && !strcmp(argv[1],"--parilu0-only")) {
         CHECK(test_parilu0_numeric(&s));rc=0;goto done;
