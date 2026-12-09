@@ -770,8 +770,10 @@ typedef struct {
     cl_program program;
     cl_kernel kernel, spmv_group, sell_kernel;
     cl_mem sell_buffers[4]; /* offset, row map, columns, values */
-    int sell_attempted, sell_c, sell_sigma, sell_slots;
-    size_t sell_calls, sell_fallbacks, sell_builds, sell_local;
+    int sell_attempted, sell_c, sell_sigma, sell_slots, sell_values_dirty;
+    int *sell_csr_to_slot;
+    double *sell_host_values;
+    size_t sell_calls, sell_fallbacks, sell_builds, sell_local, sell_refreshes;
     size_t spmv_local;
     int spmv_policy, spmv_group_checked;
     size_t spmv_scalar_calls, spmv_group_calls;
@@ -878,7 +880,7 @@ static void lis_opencl_amg_destroy(lis_opencl_state *s)
     memset(p,0,sizeof(*p));
 }
 
-/* Any changed CSR byte invalidates the device-only SELL mirror. */
+/* Changed CSR structure invalidates the mirror; values alone mark it dirty. */
 static void lis_opencl_sell_invalidate(lis_opencl_state *s)
 {
     int i;
@@ -886,7 +888,10 @@ static void lis_opencl_sell_invalidate(lis_opencl_state *s)
         if(s->sell_buffers[i]) s->cl.clReleaseMemObject(s->sell_buffers[i]);
         s->sell_buffers[i]=NULL;
     }
+    free(s->sell_csr_to_slot); s->sell_csr_to_slot=NULL;
+    free(s->sell_host_values); s->sell_host_values=NULL;
     s->sell_attempted=0;
+    s->sell_values_dirty=0;
     s->sell_slots=0;
 }
 
@@ -1198,7 +1203,10 @@ static int lis_opencl_upload_matrix(lis_opencl_state *s, int slot,
     size_t bytes = s->sizes[slot];
     if (s->valid[slot] && memcmp(s->shadow[slot], host, bytes) == 0)
         return 1;
-    lis_opencl_sell_invalidate(s);
+    if(slot<2) lis_opencl_sell_invalidate(s);
+    else if(s->sell_buffers[3]) s->sell_values_dirty=1;
+    /* Do not trust a stale host shadow if the transfer fails. */
+    s->valid[slot]=0;
     if (s->cl.clEnqueueWriteBuffer(s->queue, s->buffers[slot], CL_TRUE,
                             0, bytes, host, 0, NULL, NULL) != CL_SUCCESS)
         return 0;
@@ -1254,8 +1262,9 @@ static inline int lis_opencl_spmv_group_init(lis_opencl_state *s)
     return s->spmv_local>=2;
 }
 
-/* Conversion is lazy and cached for an identical CSR snapshot. Never
- * modify the native CSR, vector numbering, diagonal or preconditioner. */
+/* Conversion is lazy and cached for an identical CSR pattern. Values
+ * are refreshed from the authoritative CSR snapshot only when dirty.
+ * Never modify native CSR, vector numbering, diagonal or preconditioner. */
 static int lis_opencl_sell_prepare(lis_opencl_state *s,int n)
 {
     lis_sell m={0};
@@ -1264,7 +1273,18 @@ static int lis_opencl_sell_prepare(lis_opencl_state *s,int n)
     void *host[4];
     cl_int err;
     int i;
-    if(s->sell_attempted) return s->sell_buffers[3]!=NULL;
+    if(s->sell_attempted) {
+        if(!s->sell_buffers[3]) return 0;
+        if(!s->sell_values_dirty) return 1;
+        lis_sell_refresh_values((int)nnz,s->sell_csr_to_slot,
+                                (const double *)s->shadow[2],s->sell_host_values);
+        if(s->cl.clEnqueueWriteBuffer(s->queue,s->sell_buffers[3],CL_TRUE,0,
+               (size_t)s->sell_slots*sizeof(double),s->sell_host_values,
+               0,NULL,NULL)!=CL_SUCCESS) goto fail;
+        s->sell_values_dirty=0;
+        ++s->sell_refreshes;
+        return 1;
+    }
     s->sell_attempted=1;
     if(nnz>INT_MAX || s->sizes[1]%sizeof(int) ||
        nnz>SIZE_MAX/sizeof(double) || s->sizes[2]!=nnz*sizeof(double)) return 0;
@@ -1292,6 +1312,10 @@ static int lis_opencl_sell_prepare(lis_opencl_state *s,int n)
         if(err!=CL_SUCCESS || !s->sell_buffers[i]) goto fail;
     }
     s->sell_slots=m.slots;
+    /* Transfer host ownership only after all four device buffers succeed. */
+    s->sell_csr_to_slot=m.csr_to_sell; m.csr_to_sell=NULL;
+    s->sell_host_values=m.value; m.value=NULL;
+    s->sell_values_dirty=0;
     ++s->sell_builds;
     lis_sell_free(&m);
     return 1;
