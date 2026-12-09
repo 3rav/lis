@@ -1255,6 +1255,53 @@ jobs:
           test "$rc" = 2
           grep -Fx 'invalid LIS_OPENCL_BENCH_RECYCLE_K' diagnostic-recycle-invalid.log
           echo 'PASS: explicit local FGCRO-DR benchmark controls and resident certification'
+      - name: External Matrix Market MFAMG interpolation basis
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          n=24
+          rows=[(i+1,j+1,2. if i==j else -1.) for i in range(n) for j in range(max(0,i-1),min(n,i+2))]
+          Path('/tmp/mfamg-file-A.mtx').write_text('%%MatrixMarket matrix coordinate real general\n'+f'{n} {n} {len(rows)}\n'+''.join(f'{i} {j} {v}\n' for i,j,v in rows))
+          modes=[[1.]*n,[float(i%2) if i<10 else 0. for i in range(n)]]
+          Path('/tmp/mfamg-array.mtx').write_text('%%MatrixMarket matrix array real general\n% two explicit columns\n'+f'{n} 2\n'+''.join(f'{v}\n' for mode in modes for v in mode))
+          entries=[(i+1,k+1,v) for k,mode in enumerate(modes) for i,v in enumerate(mode) if v]
+          Path('/tmp/mfamg-coordinate.mtx').write_text('%%MatrixMarket matrix coordinate real general\n'+f'{n} 2 {len(entries)}\n'+''.join(f'{i} {k} {v}\n' for i,k,v in entries))
+          for name,data in {
+              'rows':'%%MatrixMarket matrix array real general\n23 2\n',
+              'duplicate':'%%MatrixMarket matrix coordinate real general\n24 2 2\n1 1 1\n1 1 2\n',
+              'nonfinite':'%%MatrixMarket matrix coordinate real general\n24 1 1\n1 1 nan\n',
+              'truncated':'%%MatrixMarket matrix array real general\n24 1\n1\n',
+              'zero':'%%MatrixMarket matrix coordinate real general\n24 2 1\n1 1 1\n',
+              'trailing':'%%MatrixMarket matrix coordinate real general\n24 1 1\n1 1 1\n2 1 1\n',
+          }.items(): Path('/tmp/mfamg-bad-'+name+'.mtx').write_text(data)
+          PY
+          for format in array coordinate; do
+            LIS_OPENCL=0 LIS_MFAMG_DIAG=1 LIS_OPENCL_BENCH_MFAMG_BASIS_FILE="/tmp/mfamg-$format.mtx" LIS_OPENCL_BENCH_MFAMG_FINE_AGG_FACTOR=2 LIS_OPENCL_BENCH_MFAMG_DEEP_MERGE=1 LIS_OPENCL_BENCH_MAXITER=200 /tmp/block-local-bench /tmp/mfamg-file-A.mtx known fgmres mfamg 1e-10 > "mfamg-file-$format.csv" 2> "mfamg-file-$format.log" || { cat "mfamg-file-$format.log" "mfamg-file-$format.csv"; exit 1; }
+            cat "mfamg-file-$format.log" "mfamg-file-$format.csv"
+            grep -Fx "LIS benchmark: MFAMG interpolation basis=file rows=24 modes=2 format=$format" "mfamg-file-$format.log"
+            grep -F 'LIS_MFAMG_DIAG_TRANSFER level=0' "mfamg-file-$format.log"
+          done
+          python3 - <<'PY'
+          import csv,math
+          from pathlib import Path
+          for f in ('array','coordinate'):
+              lines=Path(f'mfamg-file-{f}.csv').read_text().splitlines()
+              start=next(i for i,line in enumerate(lines) if line.startswith('requested,solver,precon,'))
+              rows=list(csv.DictReader(lines[start:]))
+              assert len(rows)==1 and rows[0]['status']=='0' and float(rows[0]['independent_relative_residual'])<=1e-10,rows
+              log=Path(f'mfamg-file-{f}.log').read_text().splitlines()
+              norms=[float(line.split('norm=')[1]) for line in log if line.startswith('LIS benchmark: MFAMG basis column=')]
+              assert len(norms)==2 and math.isclose(norms[0],math.sqrt(24)) and math.isclose(norms[1],math.sqrt(5)),norms
+          PY
+          for invalid in rows duplicate nonfinite truncated zero trailing; do
+            set +e
+            LIS_OPENCL=0 LIS_OPENCL_BENCH_MFAMG_BASIS_FILE="/tmp/mfamg-bad-$invalid.mtx" /tmp/block-local-bench /tmp/mfamg-file-A.mtx known fgmres mfamg > mfamg-bad.log 2>&1
+            rc=$?
+            set -e
+            test "$rc" = 2
+            grep -Fx 'invalid LIS_OPENCL_BENCH_MFAMG_BASIS_FILE or basis setup failed' mfamg-bad.log
+          done
+          echo 'PASS: external interpolation basis, matching coordinate/array norms, independent CPU residual and malformed input rejection'
       - name: Controlled ISAI cache reuse benchmark (software OpenCL)
         run: |
           cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/bench_opencl_native.c src/.libs/liblis.a -ldl -lm -o /tmp/isai-benchmark
