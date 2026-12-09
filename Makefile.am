@@ -774,3 +774,30 @@ EXTRA_DIST += configure-opencl.sh OPENCL.md tools/build_opencl_spirv.py tools/be
               tools/benchmark_spmv_policy.py tools/benchmark_spmv_tune.py
 
 EXTRA_DIST += doc/opencl-fp32.md doc/opencl-upstream-review.md tools/qualify_opencl_fp32.py
+
+# Preserve the experimental OpenCL sources and historical qualification reports.
+EXTRA_DIST += doc/opencl-experimental-native-isai-ci.json \
+              doc/opencl-experimental-native-isai-packed-ci.json \
+              doc/opencl-experimental-overlap-audit-20261209.md \
+              doc/opencl-experimental-persistent-isai-ci.json \
+              doc/opencl-experimental-v9-v15-ci.json \
+              doc/opencl-recycling-stage6.md \
+              doc/opencl-unified-experimental.md \
+              test/test_opencl_native_isai.c \
+              tools/opencl_experimental_v9_v15/README.md \
+              tools/opencl_experimental_v9_v15/compare_policies.py \
+              tools/opencl_experimental_v9_v15/device-emulation.json \
+              tools/opencl_experimental_v9_v15/device_check.py \
+              tools/opencl_experimental_v9_v15/device_ops.cl \
+              tools/opencl_experimental_v9_v15/experimental.cl \
+              tools/opencl_experimental_v9_v15/native-pack-local.json \
+              tools/opencl_experimental_v9_v15/native-rows-local.json \
+              tools/opencl_experimental_v9_v15/parilut_reference.py \
+              tools/opencl_experimental_v9_v15/policy-results.json \
+              tools/opencl_experimental_v9_v15/research.py \
+              tools/opencl_experimental_v9_v15/results.json \
+              tools/opencl_experimental_v9_v15/solve_device.py \
+              tools/opencl_experimental_v9_v15/test_native_pack.py \
+              tools/opencl_experimental_v9_v15/test_native_rows.py \
+              tools/opencl_experimental_v9_v15/test_research.py \
+              tools/qualify_opencl_recycling.py

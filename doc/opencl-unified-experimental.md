@@ -20,3 +20,7 @@ Historical CI reports describe their original commits only. The new combined com
 2. Recover earlier inverse-cache and parallel-row prototypes if available; implement exact-key cache, deterministic row construction and bounded numeric refresh incrementally using the existing ownership contracts.
 3. Qualify flexible recycling with ISAI first. Preserve historical physical Z and independent residual and basis certification. Fixed GCRO-DR remains excluded until its actual preconditioner relation is established.
 4. Reuse existing block API and eigen/reference tools; no second recycling or block solver engine.
+
+## Integration CI observation
+
+On the first integration commit `99e741a68129be7f7c20dba3f04850bb2cec34e0`, [distribution run 48267419238](https://github.com/3rav/lis/actions/runs/48267419238) passed regeneration but failed archive completeness in job 148176283500. Its assertion listed 25 missing experimental documents, reports, tools and the native ISAI test. Both `Makefile.am` and its checked-in `Makefile.in` now list those exact 25 paths; the strict distribution assertion is unchanged. The archive build and runtime steps on that first run were skipped, not passed. The generated list layout was checked with Automake 1.17 on a minimal local fixture; full regeneration and distribution validation must run on the follow-up commit.
