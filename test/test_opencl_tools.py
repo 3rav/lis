@@ -24,6 +24,7 @@ class OfflineTools(unittest.TestCase):
     def test_extract(self):
         source = spv.extract(spv.HEADER.read_text(encoding="utf-8"))
         self.assertIn(b"__kernel void lis_halo_spmv(", source)
+        self.assertIn(b"__kernel void sell_spmv(", source)
         self.assertNotIn(b"lis_dot_subgroup(", source)
         self.assertEqual(spv.fingerprint(b"hello"), 0x4f9f2cab)
         self.assertNotEqual(spv.fingerprint(source), spv.fingerprint(source + b"\n"))
@@ -58,6 +59,14 @@ class OfflineTools(unittest.TestCase):
         data = "opencl,cg,jacobi,3,7,0,3,1e-14,2e-14,0.2\n"
         log = "LIS OpenCL: resident CG certified in 3 iterations\n"
         self.assertTrue(bench.read_result(header + data, log, "opencl", "cg", 1e-12, 0)["valid"])
+        sell = ("LIS OpenCL: device type=GPU vendor=test name=GPU driver=test\n"
+                "LIS OpenCL: SELL launches=7 builds=1 fallback=0 C=32 sigma=256 slots=320\n")
+        for extra, valid in ((sell, True), ("", False),
+                             (sell.replace("fallback=0", "fallback=1"), False),
+                             (sell.replace("type=GPU", "type=CPU"), False),
+                             (sell.replace("launches=7", "launches=0"), False)):
+            self.assertEqual(bench.read_result(header + data, log + extra,
+                             "opencl", "cg", 1e-12, 0, "sell")["valid"], valid)
         self.assertFalse(bench.read_result(header + data, "", "opencl", "cg", 1e-12, 0)["valid"])
         self.assertFalse(bench.read_result(header + data, log, "opencl", "cg", 1e-12, 1)["valid"])
         self.assertFalse(bench.read_result(header + data.replace("1e-14", "1e-3"), log,
