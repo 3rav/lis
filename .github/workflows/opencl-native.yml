@@ -127,6 +127,17 @@ jobs:
           /tmp/opencl-cg --recycle-mfamg --require-resident
           LIS_OPENCL=0 /tmp/opencl-cg --recycle-mfamg
           LIS_OPENCL_TRIAL_MAXITER=1 /tmp/opencl-cg --recycle-mfamg
+      - name: Native FP32 and mixed recycling against original FP64 operator
+        env:
+          LIS_OPENCL: "1"
+          LIS_OPENCL_RECYCLE: "1"
+          LIS_OPENCL_VERBOSE: "1"
+          OMP_NUM_THREADS: "1"
+        run: |
+          LIS_OPENCL_PRECISION=fp32 /tmp/opencl-cg --recycle-fp32 --require-resident
+          LIS_OPENCL_PRECISION=mixed /tmp/opencl-cg --recycle-mixed --require-resident
+          LIS_OPENCL=0 /tmp/opencl-cg --recycle-fp32
+          LIS_OPENCL_PRECISION=mixed LIS_OPENCL_TRIAL_MAXITER=1 /tmp/opencl-cg --recycle-mixed
       - name: Device-resident CGS2 coefficient updates
         env:
           LIS_OPENCL: "1"

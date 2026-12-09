@@ -14,6 +14,9 @@ void lis_opencl_fp32_finalize_cache(void);
 int lis_opencl_fp32_mpi_dispatch(LIS_SOLVER solver,int method,int mode,const double *diagonal,
     int budget,int *iterations,double *residual);
 #else
+int lis_opencl_fp32_serial_recycle_dispatch(LIS_SOLVER solver,int mode,int fixed,const double *diagonal,
+    int budget,int target,int old,const double *const *seed,const double *const *seedw,
+    double **w,double **z,double **c,int *count,int *updates,int *rejects,int *iterations,double *residual);
 int lis_opencl_fp32_serial_dispatch(LIS_SOLVER solver,int method,int mode,const double *diagonal,
     int budget,int *iterations,double *residual);
 #endif

@@ -538,8 +538,11 @@ static int lis_opencl_gcrodr_requested(LIS_SOLVER solver)
 {
     const char *enabled=getenv("LIS_OPENCL_RECYCLE");
     return enabled && !strcmp(enabled,"1") && lis_opencl_requested() &&
-        lis_opencl_current_scope && lis_opencl_current_scope->precision==0 &&
-        !getenv("LIS_OPENCL_DEVICES") && solver &&
+        lis_opencl_current_scope && lis_opencl_current_scope->precision>=0 &&
+        lis_opencl_current_scope->precision<=2 && !getenv("LIS_OPENCL_DEVICES") && solver &&
+        (lis_opencl_current_scope->precision==0 ||
+         solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_NONE ||
+         solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_JACOBI) &&
         (solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_NONE ||
          solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_JACOBI ||
          solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_ILU ||
@@ -642,7 +645,10 @@ int lis_opencl_try_gcrodr(LIS_SOLVER solver,LIS_VECTOR r,int target,double bnrm)
     snap.capacity=target;snap.zu=zc;snap.c=cc;
     if(ilu || amg) {snap.w=uc;snap.seedw=seedw;snap.domain_pencil=1;}
     else snap.u=uc;
-    accepted=lis_opencl_gmres_trial_recycle_export(state,A->n,A->nnz,A->ptr,A->index,A->value,
+    if(lis_opencl_current_scope->precision>0)
+        accepted=lis_opencl_fp32_serial_recycle_dispatch(solver,lis_opencl_current_scope->precision,1,diagonal,
+            budget,target,old,seed,seedw,uc,zc,cc,&snap.count,&snap.updates,&snap.rejects,&iter,&resid);
+    else accepted=lis_opencl_gmres_trial_recycle_export(state,A->n,A->nnz,A->ptr,A->index,A->value,
         solver->b->value,r->value,diagonal,solver->x->value,bnrm,solver->tol,budget,
         solver->options[LIS_OPTIONS_RESTART],&iter,&resid,old,seed,
         target,lis_opencl_harmonic_select,NULL,&snap);
@@ -718,7 +724,10 @@ int lis_opencl_try_fgcrodr(LIS_SOLVER solver,LIS_VECTOR r,int target,int old,
         lis_opencl_state_destroy(state);state->disabled=1;return 0;
     }
     snap.capacity=target;snap.w=w;snap.zu=z;snap.c=c;snap.seedw=seedw;
-    accepted=lis_opencl_gmres_trial_recycle_export(state,A->n,A->nnz,A->ptr,A->index,A->value,
+    if(lis_opencl_current_scope->precision>0)
+        accepted=lis_opencl_fp32_serial_recycle_dispatch(solver,lis_opencl_current_scope->precision,0,diagonal,
+            budget,target,old,seed,seedw,w,z,c,&snap.count,&snap.updates,&snap.rejects,&iter,&resid);
+    else accepted=lis_opencl_gmres_trial_recycle_export(state,A->n,A->nnz,A->ptr,A->index,A->value,
         solver->b->value,r->value,diagonal,solver->x->value,solver->bnrm,solver->tol,budget,
         solver->options[LIS_OPTIONS_RESTART],&iter,&resid,old,seed,
         target,lis_opencl_harmonic_select,NULL,&snap);

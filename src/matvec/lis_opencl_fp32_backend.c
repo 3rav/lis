@@ -66,6 +66,19 @@ int lis_opencl_fp32_mpi_dispatch(LIS_SOLVER solver,int method,int mode,const dou
     return lis_opencl_fp32_mpi_trial(solver,method,mode,diagonal,budget,iterations,residual);
 }
 #else
+int lis_opencl_fp32_serial_recycle_dispatch(LIS_SOLVER solver,int mode,int fixed,const double *diagonal,
+    int budget,int target,int old,const double *const *seed,const double *const *seedw,
+    double **w,double **z,double **c,int *count,int *updates,int *rejects,int *iterations,double *residual)
+{
+    LIS_MATRIX A=solver->A;
+    extern int lis_opencl_harmonic_select(int,int,const double *,const double *,int,double *);
+    if(getenv("LIS_OPENCL_DEVICES"))return 0;
+    return lis_opencl_fp32_recycle_certified(mode,fixed,A->n,A->nnz,A->ptr,A->index,A->value,
+        solver->b->value,diagonal,solver->x->value,solver->bnrm,solver->tol,budget,
+        solver->options[LIS_OPTIONS_RESTART],target,old,seed,seedw,w,z,c,count,updates,rejects,
+        iterations,residual,lis_opencl_harmonic_select);
+}
+
 int lis_opencl_fp32_serial_dispatch(LIS_SOLVER solver,int method,int precision,const double *diagonal,
     int budget,int *iterations,double *residual)
 {

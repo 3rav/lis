@@ -493,16 +493,96 @@ done:
     return rc;
 }
 
+/* Strict original-operator acceptance in FP32 and mixed modes, with
+ * an in-place value change. Tolerances match the requested precision;
+ * an independent residual and native basis invariant are required. */
+static int recycle_precision_sequence(int strict,int flexible,int jacobi,int mixed)
+{
+    enum { N=12 };
+    LIS_MATRIX A=NULL;LIS_VECTOR b=NULL,x=NULL;LIS_SOLVER solver=NULL;
+    int i,j,step,rc=1;
+    double tol=mixed?1e-10:1e-5,want[N],rhs,ax,rn,bn;
+    char options[256];LIS_REAL orth=0,relation=0;
+    LIS_UNSIGNED_INT builds=0,uses=0,cross=0,previous=0;
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+    unsigned long before;
+#else
+    (void)strict;
+#endif
+    snprintf(options,sizeof(options),"-i %s -p %s -restart 4 %s -maxiter 150 "
+        "-maxiter_noimp 0 -tol %.17g -scale none -print none",flexible?"fgcrodr":"gcrodr",
+        jacobi?"jacobi":"none",flexible?"-fgcrodr_k 1 -fgcrodr_intra 1":"-gcrodr_keep 1",tol);
+    if(lis_solver_create(&solver) || lis_solver_set_option(options,solver) ||
+       lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,N))goto done;
+    for(i=0;i<N;++i)if(lis_matrix_set_value(LIS_INS_VALUE,i,i,2.4+0.07*i,A) ||
+        (i>0 && lis_matrix_set_value(LIS_INS_VALUE,i,i-1,-0.5,A)) ||
+        (i+1<N && lis_matrix_set_value(LIS_INS_VALUE,i,i+1,-0.7,A)))goto done;
+    if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
+       lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x))goto done;
+    for(step=0;step<2;++step) {
+        if(step) {
+            for(i=0;i<N;++i)for(j=A->ptr[i];j<A->ptr[i+1];++j)
+                if(A->index[j]==i)A->value[j]+=0.01;
+            if(lis_matrix_mark_values_changed(A))goto done;
+        }
+        for(i=0;i<N;++i)want[i]=1.0+0.03*i+0.02*step*(i%3);
+        for(i=0;i<N;++i) {
+            rhs=0;for(j=A->ptr[i];j<A->ptr[i+1];++j)rhs+=A->value[j]*want[A->index[j]];
+            if(lis_vector_set_value(LIS_INS_VALUE,i,rhs,b))goto done;
+        }
+        if(lis_vector_set_all(0.0,x))goto done;
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+        before=lis_opencl_certified_count();
+#endif
+        if(lis_solve(A,b,x,solver) || solver->retcode!=LIS_SUCCESS ||
+           !isfinite(solver->resid) || solver->resid>tol)goto done;
+#ifdef LIS_TEST_RESIDENT_AVAILABLE
+        if(strict && lis_opencl_certified_count()-before!=1ul)goto done;
+#endif
+        rn=bn=0;
+        for(i=0;i<N;++i) {
+            ax=0;for(j=A->ptr[i];j<A->ptr[i+1];++j)ax+=A->value[j]*x->value[A->index[j]];
+            rn=hypot(rn,b->value[i]-ax);bn=hypot(bn,b->value[i]);
+            if(!(fabs(x->value[i]-want[i])<=50*tol))goto done;
+        }
+        if(!isfinite(rn) || !(bn>0) || rn/bn>tol)goto done;
+        if(flexible) {
+            if(lis_fgcrodr_get_stats(solver,&builds,NULL,&uses,NULL) || !builds || !uses ||
+               lis_fgcrodr_get_policy_stats(solver,&cross,NULL,NULL,NULL) ||
+               lis_fgcrodr_validate_recycle(solver,&orth,&relation) ||
+               !isfinite(orth) || !isfinite(relation) || orth>1e-8 || relation>1e-8)goto done;
+        }else {
+            if(!solver->recycle_valid || solver->recycle_dim!=1 || !solver->recycle_builds)goto done;
+            cross=solver->recycle_cross_uses;
+            for(i=0;i<N;++i) {
+                ax=0;for(j=A->ptr[i];j<A->ptr[i+1];++j)
+                    ax+=A->value[j]*solver->recycle_zu[0]->value[A->index[j]];
+                if(!isfinite(ax) || fabs(ax-solver->recycle_c[0]->value[i])>1e-8)goto done;
+            }
+        }
+        if(step && cross<=previous)goto done;previous=cross;
+    }
+    rc=0;
+done:
+    if(solver)lis_solver_destroy(solver);if(x)lis_vector_destroy(x);
+    if(b)lis_vector_destroy(b);if(A)lis_matrix_destroy(A);
+    fprintf(rc?stderr:stdout,"%s: %s %s recycle %s\n",rc?"FAIL":"PASS",
+        flexible?"FGCRO-DR":"GCRO-DR",mixed?"mixed":"FP32",jacobi?"Jacobi":"identity");
+    return rc;
+}
+
 int main(int argc,char **argv)
 {
-    int method,pc,rc=0,strict=0,structure=0,recycle=0,factors=0,cache=0,amg=0;
+    int method,pc,rc=0,strict=0,structure=0,recycle=0,factors=0,cache=0,amg=0,precision=0;
     unsigned int certified=0;
-    while(argc>1 && (!strcmp(argv[1],"--require-resident") || !strcmp(argv[1],"--structure-cache") || !strcmp(argv[1],"--recycle") || !strcmp(argv[1],"--recycle-factors") || !strcmp(argv[1],"--recycle-cache") || !strcmp(argv[1],"--recycle-mfamg"))) {
+    while(argc>1 && (!strcmp(argv[1],"--require-resident") || !strcmp(argv[1],"--structure-cache") || !strcmp(argv[1],"--recycle") || !strcmp(argv[1],"--recycle-factors") || !strcmp(argv[1],"--recycle-cache") || !strcmp(argv[1],"--recycle-mfamg") || !strcmp(argv[1],"--recycle-fp32") || !strcmp(argv[1],"--recycle-mixed"))) {
         if(!strcmp(argv[1],"--structure-cache")) structure=1;
         else if(!strcmp(argv[1],"--recycle")) recycle=1;
         else if(!strcmp(argv[1],"--recycle-factors")) factors=1;
         else if(!strcmp(argv[1],"--recycle-cache")) cache=1;
         else if(!strcmp(argv[1],"--recycle-mfamg")) amg=1;
+        else if(!strcmp(argv[1],"--recycle-fp32")) precision=1;
+        else if(!strcmp(argv[1],"--recycle-mixed")) precision=2;
         else strict=1;
         memmove(argv+1,argv+2,(size_t)(argc-1)*sizeof(*argv));
         --argc; /* Preserve argv[0] and the terminating NULL. */
@@ -525,6 +605,11 @@ int main(int argc,char **argv)
         lis_finalize();return 1;
     }
 #endif
+    if(precision) {
+        for(method=0;method<2;++method)for(pc=0;pc<2;++pc)
+            rc|=recycle_precision_sequence(strict,method,pc,precision==2);
+        lis_finalize();return rc;
+    }
     if(amg) {
         for(method=0;method<2;++method) for(pc=1;pc<=2;++pc)
             rc|=recycle_mfamg_sequence(strict,method,pc==1?1:4);
