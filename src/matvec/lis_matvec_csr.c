@@ -371,7 +371,8 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     const double *diagonal = NULL;
     const char *name = method == 0 ? "CG" : method == 1 ? "BiCGSTAB" :
         method == 2 ? "GMRES" : "FGMRES";
-    int iter, precon, accepted, ilu, amg, budget;
+    int iter, precon, accepted, ilu, amg, budget,tns_degree=-1;
+    const char *tns=getenv("LIS_OPENCL_ILU_TNS_DEGREE");
     double resid,profile_started;
     if (!lis_opencl_krylov_requested(method) ||
         !lis_opencl_current_scope || !A || !r || !solver->x || !solver->b ||
@@ -434,6 +435,14 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
             return 0;
         }
     }
+    if(tns) {
+        const char *isai=getenv("LIS_OPENCL_ILU_NATIVE_ISAI"),*cmd=getenv("LIS_OPENCL_COMMAND_BUFFER");
+        const char *batch=getenv("LIS_OPENCL_ILU_BATCH_LEVELS");
+        tns_degree=lis_native_isai_option(tns,-1,0,16);
+        if(tns_degree<0 || method!=3 || precon!=LIS_PRECON_TYPE_ILUT ||
+           lis_opencl_current_scope->precision!=0 || lis_opencl_policy_on("LIS_OPENCL_ADAPTIVE",1) ||
+           (isai && strcmp(isai,"0")) || (cmd && strcmp(cmd,"0")) || (batch && strcmp(batch,"0")))return 0;
+    }
     if(lis_opencl_current_scope->precision>0) {
         int mode=lis_opencl_current_scope->precision;
         accepted=lis_opencl_fp32_serial_dispatch(solver,method,mode,diagonal,budget,&iter,&resid);
@@ -470,6 +479,8 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
             pc->ilut_apply_active || solver->ilut_schur ||
             (pc->ilutp_symbolic_factor && !pc->ilutp_symbolic_valid))
             return 0;
+        if(tns_degree>=0 && (pc->half || fp32 || pc->ilut_perm || pc->ilutp_colperm ||
+           pc->ilut_row_scale || pc->ilut_col_scale || pc->ilutp_symbolic_factor))return 0;
         if (pc->half && !lis_opencl_half_ilu_export(pc,&hl,&hu,&sl,&su)) return 0;
         lis_opencl_profile_begin(&state->profile);
         profile_started=lis_opencl_profile_now(&state->profile);
@@ -478,6 +489,7 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
             pc->U->nnz,pc->U->index,pc->U->value,pc->D->value,
             pc->ilut_perm,pc->ilutp_colperm,pc->ilut_row_scale,pc->ilut_col_scale,
             pc->ilutp_fp32_l,pc->ilutp_fp32_u,hl,hu,sl,su);
+        if(accepted && tns_degree>=0)accepted=lis_opencl_tns_prepare(state,tns_degree);
         if(accepted && lis_opencl_ilu_cpu_preferred(state,A,pc,r->value)!=0) accepted=0;
         lis_opencl_profile_stop(&state->profile,LIS_CL_PROF_PRECON,profile_started);
         if (!accepted) {
@@ -547,6 +559,7 @@ static int lis_opencl_gcrodr_requested(LIS_SOLVER solver)
 {
     const char *enabled=getenv("LIS_OPENCL_RECYCLE");
     const char *isai=getenv("LIS_OPENCL_ILU_NATIVE_ISAI");
+    if(getenv("LIS_OPENCL_ILU_TNS_DEGREE"))return 0;
     /* A flexible physical Z basis can carry historically applied ISAI
      * directions. Fixed GCRO-DR must never substitute an approximate
      * operator for the native CPU preconditioner. Explicit combined
@@ -872,6 +885,7 @@ static int lis_opencl_mpi_recycle_requested(void)
 {
     const char *recycle=getenv("LIS_OPENCL_RECYCLE"),*mpi=getenv("LIS_OPENCL_MPI_RECYCLE");
     const char *isai=getenv("LIS_OPENCL_ILU_NATIVE_ISAI");
+    if(getenv("LIS_OPENCL_ILU_TNS_DEGREE"))return 0;
     /* The existing collective eligibility vote rejects any incompatible rank. */
     if(isai && strcmp(isai,"0"))return 0;
     return lis_opencl_requested() && recycle && !strcmp(recycle,"1") &&

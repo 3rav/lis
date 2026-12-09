@@ -1181,7 +1181,7 @@ static inline int lis_opencl_ilu_apply_direct(lis_opencl_state *s,int n,cl_mem r
     cl_int first,upper;
     int l;
     size_t global;
-    if(p->isai_enabled || !p->ready || p->n!=n || !r || !z) return 0;
+    if(p->isai_enabled || p->tns_enabled || !p->ready || p->n!=n || !r || !z) return 0;
     if(p->work) {
         if(!lis_opencl_ilu_map(s,n,0,p->in_map,p->in_scale,r,x)) return 0;
     } else if(r!=x && !lis_opencl_vec_copy(s,n,r,x)) return 0;
@@ -1374,6 +1374,69 @@ static inline int lis_native_isai_spmv(lis_opencl_state *s,int n,int upper,cl_me
     }else if(s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&g,NULL,0,NULL,NULL)!=CL_SUCCESS)return 0;
     ++p->isai_launches;return 1;
 }
+/* Explicit opt-in after ordinary factor setup. No shared dispatch or
+ * recycle cache changes. The diagonal is already reciprocal. */
+static inline int lis_opencl_tns_prepare(lis_opencl_state *s,int degree)
+{
+    lis_opencl_ilu *p=&s->ilu;
+    cl_int err;
+    size_t bytes;
+    int i;
+    if(degree<0 || degree>16 || !p->ready || p->n<=0 || p->isai_enabled ||
+       p->tns_enabled || p->tns_kernel || p->work || p->cmd_policy || p->batch ||
+       p->tri[0].mode || p->tri[1].mode ||
+       !lis_opencl_size_mul((uintmax_t)p->n,sizeof(double),&bytes) ||
+       bytes>SIZE_MAX/3 || 3*(uint64_t)bytes>UINT64_C(128)*1024*1024)return 0;
+    p->tns_kernel=lis_opencl_optional_kernel(s,"lis_tns_step",&err);
+    if(!p->tns_kernel || err!=CL_SUCCESS)return 0;
+    for(i=0;i<3;++i) {
+        p->tns_tmp[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
+        if(!p->tns_tmp[i] || err!=CL_SUCCESS)return 0;
+    }
+    p->tns_enabled=1;p->tns_degree=degree;
+    if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: native TNS selected degree=%d\n",degree);
+    return 1;
+}
+
+static inline cl_mem lis_opencl_tns_factor(lis_opencl_state *s,int n,int upper,
+    cl_mem rhs,cl_mem a,cl_mem b)
+{
+    lis_opencl_ilu *p=&s->ilu;lis_opencl_tri *t=&p->tri[upper];
+    cl_kernel k=p->tns_kernel;cl_int initial,step,rows=n,u=upper;
+    size_t global=(size_t)n;cl_mem old=b,next=a,tmp;
+    if(!rhs || !a || !b || rhs==a || rhs==b || a==b)return NULL;
+    if(s->cl.clSetKernelArg(k,0,sizeof(rows),&rows)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,1,sizeof(u),&u)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,3,sizeof(t->ptr),&t->ptr)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,4,sizeof(t->idx),&t->idx)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,5,sizeof(t->val),&t->val)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,6,sizeof(p->diag),&p->diag)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,7,sizeof(rhs),&rhs)!=CL_SUCCESS)return NULL;
+    for(step=0;step<=p->tns_degree;++step) {
+        initial=step==0;
+        if(s->cl.clSetKernelArg(k,2,sizeof(initial),&initial)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,8,sizeof(old),&old)!=CL_SUCCESS ||
+           s->cl.clSetKernelArg(k,9,sizeof(next),&next)!=CL_SUCCESS ||
+           s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&global,NULL,0,NULL,NULL)!=CL_SUCCESS)return NULL;
+        ++p->tns_launches;tmp=old;old=next;next=tmp;
+    }
+    return old;
+}
+
+static inline int lis_opencl_tns_apply(lis_opencl_state *s,int n,cl_mem r,cl_mem z)
+{
+    lis_opencl_ilu *p=&s->ilu;cl_mem low,high,other;
+    int i;
+    if(!p->tns_enabled || n!=p->n || !r || !z)return 0;
+    for(i=0;i<3;++i)if(r==p->tns_tmp[i] || z==p->tns_tmp[i])return 0;
+    low=lis_opencl_tns_factor(s,n,0,r,p->tns_tmp[0],p->tns_tmp[1]);
+    if(!low)return 0;
+    other=low==p->tns_tmp[0]?p->tns_tmp[1]:p->tns_tmp[0];
+    high=lis_opencl_tns_factor(s,n,1,low,other,p->tns_tmp[2]);
+    if(!high || !lis_opencl_vec_copy(s,n,high,z))return 0;
+    ++p->tns_applies;return 1;
+}
+
 static inline int lis_native_isai_apply(lis_opencl_state *s,int n,cl_mem r,cl_mem z)
 {
     lis_opencl_ilu *p=&s->ilu;cl_mem rhs=r;
@@ -1395,6 +1458,7 @@ static inline int lis_opencl_ilu_apply(lis_opencl_state *s,int n,cl_mem r,cl_mem
     int event;
     if(!p->ready || p->n!=n || !r || !z) return 0;
     if(p->isai_enabled)return lis_native_isai_apply(s,n,r,z);
+    if(p->tns_enabled)return lis_opencl_tns_apply(s,n,r,z);
     if(p->batch_auto && !p->batch_decided && !p->cmd_policy && !lis_opencl_ilu_auto_select(s,n,r,z)) return 0;
     if(!lis_opencl_ilu_cmd_prepare(s,n))
         return lis_opencl_ilu_apply_direct(s,n,r,z);

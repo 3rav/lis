@@ -411,6 +411,33 @@ jobs:
           assert s['cases']['inverse-cache-1']['inverse_builds']==2
           assert s['cases']['inverse-cache-1']['inverse_hits']==4
           PY
+      - name: Native triangular Neumann polynomial and certified FGMRES
+        env:
+          LIS_OPENCL_ILU_NATIVE_ISAI: '0'
+          LIS_OPENCL_COMMAND_BUFFER: '0'
+          LIS_OPENCL_ILU_BATCH_LEVELS: '0'
+          LIS_OPENCL_RECYCLE: '1'
+        run: |
+          /tmp/isai-refresh-device --tns-only > tns-poly.log 2>&1 || { cat tns-poly.log; exit 1; }
+          cat tns-poly.log
+          test "$(grep -c '^TNS degree=.* PASS' tns-poly.log)" = 5
+          for degree in 0 2 4; do
+            log="tns-$degree.log"
+            LIS_OPENCL_ILU_TNS_DEGREE=$degree /tmp/native-isai --tns > "$log" 2>&1 || { cat "$log"; exit 1; }
+            cat "$log"
+            python3 - "$log" "$degree" <<'PY'
+          import re,sys
+          s=open(sys.argv[1]).read();d=int(sys.argv[2])
+          assert s.count('resident FGMRES certified')==6
+          assert s.count('native TNS selected degree=')==6
+          counters=re.findall(r'native TNS degree=(\d+) applications=(\d+) launches=(\d+)',s)
+          assert len(counters)==6 and all(int(k)==d and int(a)>0 and int(b)==2*(d+1)*int(a) for k,a,b in counters)
+          assert 'resident GMRES certified' not in s and 'resident FGCRO-DR certified' not in s
+          PY
+          done
+          LIS_OPENCL_ILU_TNS_DEGREE=17 /tmp/native-isai --tns --cpu > tns-rejected.log 2>&1 || { cat tns-rejected.log; exit 1; }
+          ! grep -q 'native TNS selected' tns-rejected.log
+          ! grep -q 'resident .* certified' tns-rejected.log
       - name: Archive logs
         if: always()
         uses: actions/upload-artifact@v4

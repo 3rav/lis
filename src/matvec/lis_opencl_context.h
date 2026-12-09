@@ -166,6 +166,11 @@ static void lis_opencl_ilu_destroy(lis_opencl_state *s)
     if(p->batch) s->cl.clReleaseKernel(p->batch);
     if(p->cooperative) s->cl.clReleaseKernel(p->cooperative);
     if(p->isai_kernel) s->cl.clReleaseKernel(p->isai_kernel);
+    if(p->tns_kernel)s->cl.clReleaseKernel(p->tns_kernel);
+    for(k=0;k<3;++k)if(p->tns_tmp[k])s->cl.clReleaseMemObject(p->tns_tmp[k]);
+    if(p->tns_enabled && lis_opencl_verbose())
+        fprintf(stderr,"LIS OpenCL: native TNS degree=%d applications=%zu launches=%zu\n",
+            p->tns_degree,p->tns_applies,p->tns_launches);
     for(k=0;k<2;++k){
         for(int j=0;j<3;++j)if(p->isai_csr[k][j])s->cl.clReleaseMemObject(p->isai_csr[k][j]);
         if(p->isai_tmp[k])s->cl.clReleaseMemObject(p->isai_tmp[k]);

@@ -150,3 +150,7 @@ python3 tools/benchmark_opencl_reuse.py test/bench_opencl_native /local/K.mtx --
 ```
 
 Never use `--allow-software` for physical qualification. Do not copy private matrices into the repository or CI artifacts. Physical GPU, realistic CalculiX sequences, end-to-end memory, production eigensolver integration and large MPI tests are still open.
+
+## v31a — native truncated triangular Neumann series
+
+The v22 TNS reference is now ported to an opt-in resident FGMRES/ILUT path, `LIS_OPENCL_ILU_TNS_DEGREE=0..16` (unset preserves the existing exact triangular path). It reuses existing FP64 scalar factor CSR and reciprocal upper diagonal. Each application performs two fixed-degree Jacobi polynomials, with immutable RHS and ping-pong buffers: initialization plus degree sweeps per factor. Three additional device vectors are bounded to 128 MiB of payload. The existing original-system FP64 residual certificate remains authoritative; rejected trials retry on CPU. Initial scope is plain serial unpermuted ILUT with adaptive policy off; ordered/packed/RAS/Schur factors, command buffer, batching, ISAI combinations, other solvers and recycle dispatch are excluded. This does not change CPU ILUT or fixed GCRO-DR mathematics. Native tests compare degrees 0..4 against independent host polynomial and exact substitution at the nilpotent degree, including aliased input/output; end-to-end FGMRES requires actual TNS kernel launches and correct unsupported-policy fallback. No hardware speed claim. FSAI remains separate research work.

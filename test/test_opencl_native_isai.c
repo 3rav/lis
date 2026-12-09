@@ -362,9 +362,20 @@ done:
     for(j=0;j<N;++j){if(V[j])lis_vector_destroy(V[j]);if(W[j])lis_vector_destroy(W[j]);if(R[j])lis_vector_destroy(R[j]);}
     if(K)lis_matrix_destroy(K);if(B)lis_matrix_destroy(B);return rc;
 }
+static int tns_sequence(int require)
+{
+    int rc=0,m,r;
+    for(m=8;m<=10;m+=2)for(r=0;r<3;++r)rc|=trial(m,0,r,require,0);
+    /* Ordered/equilibrated native factors are not yet supported. */
+    rc|=trial(8,1,0,0,0);
+    rc|=trial_mode(8,0,1,0,0,"gmres",NULL);
+    rc|=trial_mode(8,0,1,0,0,"fgcrodr",NULL);
+    return rc;
+}
 int main(int argc,char **argv)
 {
-    int require=1,rc=0,m,s,r,cache=0,refresh=0,recycle=0,ras=0,automatic=0,block=0,pencil=0;
+    int require=1,rc=0,m,s,r,cache=0,refresh=0,recycle=0,ras=0,automatic=0,block=0,pencil=0,tns=0;
+    if(argc>1 && !strcmp(argv[1],"--tns")){tns=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--pencil")){pencil=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--block-spmm")){block=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--auto-refresh")){automatic=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
@@ -374,7 +385,8 @@ int main(int argc,char **argv)
     if(argc>1 && !strcmp(argv[1],"--cache")){cache=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--cpu")){require=0;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(lis_initialize(&argc,&argv))return 1;
-    if(pencil)rc=pencil_sequence();
+    if(tns)rc=tns_sequence(require);
+    else if(pencil)rc=pencil_sequence();
     else if(block)rc=block_spmm_sequence();
     else if(automatic)rc=auto_refresh_sequence();
     else if(ras)rc=ras_guard_sequence();
