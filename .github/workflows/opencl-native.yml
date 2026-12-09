@@ -1,7 +1,7 @@
 name: OpenCL native validation
 on:
   push:
-    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, feature/opencl-recycling-stage6, feature/opencl-unified-experimental, feature/opencl-resident-block-primitives, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-adaptive-precon-runtime]
+    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, feature/opencl-recycling-stage6, feature/opencl-unified-experimental, feature/opencl-resident-block-primitives, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-adaptive-precon-runtime, feature/native-cpu-policy-validation]
   workflow_dispatch:
     inputs:
       build_spirv:
@@ -366,6 +366,52 @@ jobs:
           cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/test_opencl_cg.c src/.libs/liblis.a -lm -o /tmp/lis-cpu
           OMP_NUM_THREADS=1 LIS_OPENCL=0 /tmp/lis-cpu
           if readelf -d /tmp/lis-cpu | grep -i 'NEEDED.*OpenCL'; then exit 1; fi
+      - name: Native CPU ignores accelerator-only policies
+        run: |
+          cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/test_opencl_native_isai.c src/.libs/liblis.a -lm -o /tmp/lis-cpu-policy
+          if readelf -d /tmp/lis-cpu-policy | grep -i 'NEEDED.*OpenCL'; then exit 1; fi
+          if nm /tmp/lis-cpu-policy | grep -E ' (T|U) (clEnqueue|clCreate|clGetPlatform|clGetDevice)'; then exit 1; fi
+          for threads in 1 2; do
+            export OMP_NUM_THREADS="$threads" OMP_DYNAMIC=FALSE LIS_OPENCL_VERBOSE=1
+            LIS_OPENCL=0 /tmp/lis-cpu-policy --auto-precon-grid-cost --cpu > "/tmp/cpu-$threads-base.log" 2>&1
+            for policy in tns tns-guarded tns-cache tns-revalidate isai parilut; do
+              LIS_OPENCL=1 LIS_OPENCL_PRECON_AUTO="$policy" LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_ADAPTIVE=0 /tmp/lis-cpu-policy --auto-precon-grid-cost --cpu > "/tmp/cpu-$threads-$policy.log" 2>&1 || { cat "/tmp/cpu-$threads-$policy.log"; exit 1; }
+            done
+            LIS_OPENCL=1 LIS_OPENCL_FSAI_CAP=3 LIS_OPENCL_FSAI_CACHE=1 /tmp/lis-cpu-policy --fsai --cpu > "/tmp/cpu-$threads-fsai.log" 2>&1 || { cat "/tmp/cpu-$threads-fsai.log"; exit 1; }
+          done
+          python3 - <<'PY'
+          import math,re
+          total=0
+          for threads in (1,2):
+              baseline=None
+              for policy in ('base','tns','tns-guarded','tns-cache','tns-revalidate','isai','parilut'):
+                  s=open(f'/tmp/cpu-{threads}-{policy}.log').read()
+                  rows=re.findall(r'^ADAPTIVE_GRID rows=768 pass=(\d+) iterations=([1-9]\d*) original_residual=(\S+) certification=0 PASS$',s,re.M)
+                  assert len(rows)==6 and [int(r[0]) for r in rows]==list(range(6)),s
+                  assert all(math.isfinite(float(r[2])) and 0<=float(r[2])<=1e-8 for r in rows)
+                  assert 'LIS OpenCL:' not in s,s
+                  # Same native solver and input: compare iteration count,
+                  # without requiring bit-identical floating reductions.
+                  iterations=[r[1] for r in rows]
+                  if baseline is None:baseline=iterations
+                  else:assert iterations==baseline,(threads,policy,iterations,baseline)
+                  total+=len(rows)
+              s=open(f'/tmp/cpu-{threads}-fsai.log').read()
+              rows=re.findall(r'^NATIVE_FSAI .*iterations=([1-9]\d*) residual=(\S+) certification=0 PASS$',s,re.M)
+              assert len(rows)==4 and all(math.isfinite(float(r)) and 0<=float(r)<=1e-10 for _,r in rows),s
+              assert 'LIS OpenCL:' not in s,s
+              total+=len(rows)
+          assert total==92
+          print('PASS: 92 CPU-only solves, accelerator flags inert, one and two OpenMP threads')
+          PY
+      - name: Verify native block and pencil APIs without OpenCL
+        run: |
+          export OMP_NUM_THREADS=1 LIS_OPENCL=1 LIS_OPENCL_BLOCK_SPMM=1 LIS_OPENCL_BLOCK_SELL=1 LIS_OPENCL_SPMV=sell
+          /tmp/lis-cpu-policy --block-spmm > /tmp/cpu-block.log 2>&1 || { cat /tmp/cpu-block.log; exit 1; }
+          /tmp/lis-cpu-policy --pencil-iterative > /tmp/cpu-pencil.log 2>&1 || { cat /tmp/cpu-pencil.log; exit 1; }
+          cat /tmp/cpu-block.log /tmp/cpu-pencil.log
+          test "$(grep -c '^BLOCK_SPMM rhs=.* PASS$' /tmp/cpu-block.log)" = 7
+          ! grep -q 'LIS OpenCL:' /tmp/cpu-block.log /tmp/cpu-pencil.log
   mpi-kernel:
     runs-on: ubuntu-latest
     timeout-minutes: 30

@@ -9,8 +9,18 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+/* This same fixture is also built against a true CPU-only library.
+ * No OpenCL symbols are expected in that configuration. These private
+ * test witnesses are identically zero; production code is unchanged. */
+#if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI) && \
+    !defined(_COMPLEX) && !defined(USE_COMPLEX) && \
+    !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
 extern unsigned long lis_opencl_certified_count(void);
 extern unsigned long lis_opencl_recycle_cache_hit_count(void);
+#else
+static unsigned long lis_opencl_certified_count(void) { return 0; }
+static unsigned long lis_opencl_recycle_cache_hit_count(void) { return 0; }
+#endif
 /* Existing internal diagnostics, as in test_opencl_cg.c. */
 extern LIS_INT lis_fgcrodr_get_stats(LIS_SOLVER,LIS_UNSIGNED_INT *,LIS_UNSIGNED_INT *,LIS_UNSIGNED_INT *,LIS_UNSIGNED_INT *);
 extern LIS_INT lis_fgcrodr_get_policy_stats(LIS_SOLVER,LIS_UNSIGNED_INT *,LIS_UNSIGNED_INT *,LIS_UNSIGNED_INT *,LIS_UNSIGNED_INT *);
