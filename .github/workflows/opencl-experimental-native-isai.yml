@@ -250,6 +250,29 @@ jobs:
           cat ras-guard.log
           test "$(grep -c '^RAS_GUARD ' ras-guard.log)" = 6
           ! grep -Eq 'resident (F?GCRO-DR|FGMRES) certified|native ISAI applications=' ras-guard.log
+      - name: Bounded automatic refresh policy
+        env:
+          LIS_OPENCL_ILU_NATIVE_ISAI: '1'
+          LIS_OPENCL_ISAI_CACHE: '1'
+          LIS_OPENCL_CONTEXT_CACHE: '1'
+          LIS_OPENCL_ISAI_REFRESH: '1'
+          LIS_OPENCL_ISAI_REFRESH_AUTO: '1'
+        run: |
+          /tmp/native-isai --auto-refresh > auto-refresh.log 2>&1 || { cat auto-refresh.log; exit 1; }
+          cat auto-refresh.log
+          python3 - <<'PY'
+          import re
+          s=open('auto-refresh.log').read()
+          assert len(re.findall(r'^NATIVE_ISAI ',s,re.M))==7
+          assert s.count('resident FGMRES certified')==7
+          assert s.count('exact ISAI cache hit')==2
+          assert s.count('ISAI auto refresh candidate')==1
+          assert s.count('ISAI numeric refresh accepted')==1
+          assert s.count('ISAI auto rebuild reason=age')==1
+          assert s.count('ISAI auto rebuild reason=drift')==1
+          assert s.count('ISAI auto rebuild reason=structure-or-no-cache')==2
+          assert s.count('native ISAI factor upper=')==8
+          PY
       - name: Archive logs
         if: always()
         uses: actions/upload-artifact@v4

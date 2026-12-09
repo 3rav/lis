@@ -197,7 +197,7 @@ typedef struct {
     unsigned char *key;
     size_t bytes,payload[2];
     cl_mem csr[2][3],scale[2];
-    int nnz[2],refreshed,refresh_pct;
+    int nnz[2],refreshed,refresh_pct,refresh_age;
 } lis_opencl_isai_cache;
 static inline void lis_opencl_isai_cache_release(lis_cl_api *cl,lis_opencl_isai_cache *c)
 {

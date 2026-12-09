@@ -527,6 +527,46 @@ static inline size_t lis_native_isai_key(unsigned char *key,size_t limit,int wri
     }
     return off;
 }
+/* Compare numeric bytes only after exact structural matching. Symmetric
+ * relative change is bounded in [0,2], with no overflow on finite inputs.
+ * Zero crossings are conservatively large changes. This is a policy
+ * screen, not an estimate of condition number or convergence. */
+static inline int lis_native_isai_drift_part(const unsigned char *key,size_t *off,
+    size_t limit,const double *values,size_t n,double *worst)
+{
+    size_t j;
+    if(*off>limit || n>(limit-*off)/sizeof(double) || (n && !values))return 0;
+    for(j=0;j<n;++j) {
+        double old,now=values[j],scale,d;
+        memcpy(&old,key+*off+j*sizeof(double),sizeof(double));
+        if(!isfinite(old) || !isfinite(now))return 0;
+        scale=fmax(fabs(old),fabs(now));
+        d=scale?fabs(old/scale-now/scale):0.;
+        if(d>*worst)*worst=d;
+    }
+    *off+=n*sizeof(double);return 1;
+}
+static inline int lis_native_isai_drift(const lis_opencl_isai_cache *c,const int policy[6],
+    const int *lc,int *const *li,double *const *lv,
+    const int *uc,int *const *ui,double *const *uv,const double *di,double *worst)
+{
+    size_t off=6*sizeof(int);
+    int n=policy[0],k,i;
+    *worst=0.;
+    if(!c->key || c->bytes>LIS_OPENCL_ISAI_CACHE_BYTES ||
+       lis_native_isai_key(c->key,c->bytes,2,policy,lc,li,lv,uc,ui,uv,di)!=c->bytes ||
+       !lis_native_isai_drift_part(c->key,&off,c->bytes,di,(size_t)n,worst))return 0;
+    for(k=0;k<2;++k) {
+        const int *counts=k?uc:lc;double *const *val=k?uv:lv;
+        for(i=0;i<n;++i) {
+            size_t skip=((size_t)counts[i]+1)*sizeof(int);
+            if(off>c->bytes || skip>c->bytes-off)return 0;
+            off+=skip;
+            if(!lis_native_isai_drift_part(c->key,&off,c->bytes,val[i],(size_t)counts[i],worst))return 0;
+        }
+    }
+    return off==c->bytes;
+}
 static inline int lis_native_isai_cache_take(lis_opencl_state *s,const int policy[6],
     int refresh_enabled,int refresh_pct,const int *lc,int *const *li,double *const *lv,
     const int *uc,int *const *ui,double *const *uv,const double *di)
@@ -749,7 +789,14 @@ static inline int lis_native_isai_prepare(lis_opencl_state *s,int n,
     const char *refresh=getenv("LIS_OPENCL_ISAI_REFRESH");
     const char *device_refresh=getenv("LIS_OPENCL_ISAI_REFRESH_DEVICE");
     int refresh_pct=lis_native_isai_option(getenv("LIS_OPENCL_ISAI_REFRESH_MAX_PCT"),50,0,100);
-    uint64_t bytes,spent[2]={0,0};cl_int err;int policy[6],refresh_enabled,refreshed=0;
+    const char *auto_refresh=getenv("LIS_OPENCL_ISAI_REFRESH_AUTO");
+    int drift_pct=lis_native_isai_option(getenv("LIS_OPENCL_ISAI_REFRESH_DRIFT_PCT"),10,0,200);
+    int age_limit=lis_native_isai_option(getenv("LIS_OPENCL_ISAI_REFRESH_MAX_AGE"),4,0,1000);
+    uint64_t bytes,spent[2]={0,0};cl_int err;
+    int policy[6],refresh_enabled,refreshed=0,automatic=0,age=0;
+    if(auto_refresh && strcmp(auto_refresh,"0") && strcmp(auto_refresh,"1"))return 0;
+    automatic=auto_refresh && !strcmp(auto_refresh,"1");
+    if(automatic && (drift_pct<0 || age_limit<0))return 0;
     if(threads<1 || (device_refresh && strcmp(device_refresh,"0") && strcmp(device_refresh,"1")) ||
        (refresh && strcmp(refresh,"0") && strcmp(refresh,"1")) ||
        (refresh && !strcmp(refresh,"1") && refresh_pct<0))return 0;
@@ -781,9 +828,27 @@ static inline int lis_native_isai_prepare(lis_opencl_state *s,int n,
     policy[0]=n;policy[1]=l;policy[2]=u;policy[3]=pct;
     policy[4]=p->isai_storage;policy[5]=lanes;
     if(!lis_native_isai_cache_take(s,policy,refresh_enabled,refresh_pct,lc,li,lv,uc,ui,uv,di)) {
-        if(refresh_enabled)
+        int try_refresh=refresh_enabled;
+        if(try_refresh && automatic) {
+            lis_opencl_isai_cache *cached=&s->isai_cache;
+            double drift=0.;
+            if(!lis_opencl_isai_cache_requested(s) ||
+               !lis_native_isai_drift(cached,policy,lc,li,lv,uc,ui,uv,di,&drift)) {
+                try_refresh=0;
+                if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: ISAI auto rebuild reason=structure-or-no-cache\n");
+            }else if(cached->refresh_age>=age_limit || drift>drift_pct*.01) {
+                try_refresh=0;
+                if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: ISAI auto rebuild reason=%s drift=%.17g age=%d\n",
+                    cached->refresh_age>=age_limit?"age":"drift",drift,cached->refresh_age);
+            }else if(lis_opencl_verbose())
+                fprintf(stderr,"LIS OpenCL: ISAI auto refresh candidate drift=%.17g age=%d\n",drift,cached->refresh_age);
+        }
+        if(try_refresh) {
+            int old_age=s->isai_cache.refresh_age;
             refreshed=lis_native_isai_cache_refresh(s,policy,threads,refresh_pct,
                 device_refresh && !strcmp(device_refresh,"1"),bytes,spent,lc,li,lv,uc,ui,uv,di);
+            if(refreshed)age=old_age<1000?old_age+1:1000;
+        }
         if(s->disabled)return 0;
         if(!refreshed) {
             lis_opencl_isai_cache_release(&s->cl,&s->isai_cache);
@@ -794,6 +859,7 @@ static inline int lis_native_isai_prepare(lis_opencl_state *s,int n,
         if(s->isai_cache.key) {
             s->isai_cache.refreshed=refreshed;
             s->isai_cache.refresh_pct=refreshed?refresh_pct:0;
+            s->isai_cache.refresh_age=age;
         }
     }
     for(int k=0;k<2;++k){

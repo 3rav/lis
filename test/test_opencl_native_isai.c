@@ -210,16 +210,34 @@ done:
     if(rc)fprintf(stderr,"FAIL combined ISAI recycling sequence\n");
     return rc;
 }
+static int auto_refresh_sequence(void)
+{
+    int rc=0;
+    if(setenv("LIS_OPENCL_ISAI_REFRESH_MAX_PCT","100",1) ||
+       setenv("LIS_OPENCL_ISAI_REFRESH_DRIFT_PCT","200",1) ||
+       setenv("LIS_OPENCL_ISAI_REFRESH_MAX_AGE","1",1))return 1;
+    rc|=trial(8,0,0,1,0); /* no cache */
+    rc|=trial(8,0,1,1,1); /* accepted refresh */
+    rc|=trial(8,0,2,1,1); /* exact hit, not a refresh generation */
+    rc|=trial(8,0,0,1,0); /* age cap, rebuild */
+    if(setenv("LIS_OPENCL_ISAI_REFRESH_DRIFT_PCT","0",1))return 1;
+    rc|=trial(8,0,1,1,1); /* drift cap, rebuild */
+    rc|=trial(8,0,2,1,1); /* exact hit */
+    rc|=trial(10,0,0,1,0); /* structure mismatch */
+    return rc;
+}
 int main(int argc,char **argv)
 {
-    int require=1,rc=0,m,s,r,cache=0,refresh=0,recycle=0,ras=0;
+    int require=1,rc=0,m,s,r,cache=0,refresh=0,recycle=0,ras=0,automatic=0;
+    if(argc>1 && !strcmp(argv[1],"--auto-refresh")){automatic=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--ras-guard")){ras=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--recycle-isai")){recycle=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--refresh")){refresh=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--cache")){cache=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--cpu")){require=0;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(lis_initialize(&argc,&argv))return 1;
-    if(ras)rc=ras_guard_sequence();
+    if(automatic)rc=auto_refresh_sequence();
+    else if(ras)rc=ras_guard_sequence();
     else if(recycle)rc=recycle_isai_sequence();
     else if(refresh)rc=refresh_sequence();
     else if(cache)rc=cache_sequence();
