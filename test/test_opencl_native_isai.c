@@ -728,6 +728,19 @@ static int fsai_cost_sequence(int require)
     for(i=0;i<6;++i)rc|=fsai_trial(64,0,"fgmres",require,i<3?0:1);
     return rc;
 }
+static int fsai_adaptive_cache_sequence(void)
+{
+    int rc=0,i;
+    for(i=0;i<10;++i)rc|=fsai_trial(24,0,"fgmres",1,0);
+    rc|=fsai_trial(24,0,"fgmres",1,1);
+    rc|=fsai_trial(24,0,"fgmres",1,1);
+    if(setenv("LIS_OPENCL_TRIAL_MAXITER","1",1))return 1;
+    rc|=fsai_trial(24,0,"fgmres",0,1);
+    if(setenv("LIS_OPENCL_TRIAL_MAXITER","0",1))return 1;
+    rc|=fsai_trial(24,0,"fgmres",1,1);
+    rc|=fsai_trial(24,0,"fgmres",1,1);
+    return rc;
+}
 static int fsai_cache_sequence(void)
 {
     int rc=0;
@@ -764,6 +777,7 @@ static int fsai_refresh_sequence(void)
 int main(int argc,char **argv)
 {
     int require=1,rc=0,m,s,r,cache=0,refresh=0,recycle=0,ras=0,automatic=0,block=0,pencil=0,pencil_iter=0,tns=0,fsai=0,parilut=0,adaptive_quality=0;
+    if(argc>1 && !strcmp(argv[1],"--fsai-adaptive-cache")){fsai=4;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--fsai-cost")){fsai=5;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--fsai-refresh")){fsai=3;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--fsai-cache")){fsai=2;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
@@ -788,7 +802,8 @@ int main(int argc,char **argv)
     if(argc>1 && !strcmp(argv[1],"--cache")){cache=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--cpu")){require=0;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(lis_initialize(&argc,&argv))return 1;
-    if(fsai==5)rc=fsai_cost_sequence(require);
+    if(fsai==4)rc=fsai_adaptive_cache_sequence();
+    else if(fsai==5)rc=fsai_cost_sequence(require);
     else if(fsai==3)rc=fsai_refresh_sequence();
     else if(fsai==2)rc=fsai_cache_sequence();
     else if(fsai)rc=fsai_sequence(require);
