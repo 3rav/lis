@@ -6,6 +6,7 @@ on:
       - 'src/matvec/lis_opencl_*.h'
       - 'src/matvec/lis_matvec_csr.c'
       - 'test/test_opencl_native_isai.c'
+      - 'test/test_opencl_csr.c'
       - '.github/workflows/opencl-experimental-native-isai.yml'
   workflow_dispatch:
 permissions:
@@ -160,6 +161,40 @@ jobs:
               assert int(work)<=200_000_000
           PY
           done
+      - name: Device frozen-pattern refresh coefficients and resident solve
+        env:
+          LIS_OPENCL_ILU_NATIVE_ISAI: '1'
+          LIS_OPENCL_ISAI_CACHE: '1'
+          LIS_OPENCL_CONTEXT_CACHE: '1'
+          LIS_OPENCL_ISAI_REFRESH: '1'
+          LIS_OPENCL_ISAI_REFRESH_DEVICE: '1'
+          LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE: fp64
+          LIS_OPENCL_ILU_NATIVE_ISAI_LANES: '4'
+          LIS_OPENCL_ISAI_BUILD_THREADS: '2'
+          OMP_DYNAMIC: 'FALSE'
+        run: |
+          cc -std=c11 -O2 -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/isai-refresh-device
+          /tmp/isai-refresh-device --isai-refresh-only > device-coefficients.log 2>&1 || { cat device-coefficients.log; exit 1; }
+          cat device-coefficients.log
+          grep -q 'PASS: device ISAI refresh coefficients and defect rejection' device-coefficients.log
+          /tmp/native-isai --refresh > device-refresh.log 2>&1 || { cat device-refresh.log; exit 1; }
+          cat device-refresh.log
+          python - <<'PY'
+          import re
+          s=open('device-refresh.log').read()
+          assert len(re.findall(r'^NATIVE_ISAI ',s,re.M))==10
+          assert s.count('resident FGMRES certified')==10
+          assert s.count('exact ISAI cache hit')==3
+          assert s.count('ISAI device refresh accepted; inverse values resident')==2
+          assert s.count('ISAI numeric refresh accepted')==2
+          assert s.count('ISAI numeric refresh rejected; rebuilding')==2
+          assert s.count('ISAI cached refresh policy incompatible')==2
+          assert s.count('native ISAI factor upper=')==10
+          assert len(re.findall(r'ISAI device refresh factor upper=[01].*status=ok',s))==4
+          assert len(re.findall(r'ISAI device refresh factor upper=[01].*status=rejected',s))==2
+          for work in re.findall(r'visits(?:_bound)?=(\d+)',s):
+              assert int(work)<=200_000_000
+          PY
       - name: Archive logs
         if: always()
         uses: actions/upload-artifact@v4

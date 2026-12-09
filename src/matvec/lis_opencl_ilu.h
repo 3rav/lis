@@ -560,13 +560,101 @@ miss:
         fprintf(stderr,"LIS OpenCL: exact ISAI cache miss\n");
     return 0;
 }
+/* Device numeric refresh: the native factors are validated and uploaded
+ * transiently; immutable inverse ptr/idx remain on device. No inverse
+ * coefficients or patterns are downloaded. A failed trial owns only
+ * private output. Charge an upper bound on row visits, including
+ * validation, before launching, and retain it on rejection. */
+static inline int lis_native_isai_device_factor(lis_opencl_state *s,int n,int upper,int cap,int nnz,
+    double target,const int *counts,int *const *indices,double *const *values,const double *di,
+    cl_mem mp,cl_mem mj,uint64_t extra_limit,uint64_t *spent,cl_mem *out)
+{
+    int i,j,total=0,maxrow=0,off=0,ok=0,enqueued=0;
+    int *tp=NULL,*tj=NULL,*status=NULL;
+    double *tv=NULL;
+    int dummy_i=0;double dummy_v=0.;
+    cl_mem buf[6]={NULL,NULL,NULL,NULL,NULL,NULL},args[8];
+    cl_kernel kernel=NULL;
+    cl_int err;
+    uint64_t bound,extra;
+    size_t global;
+    *spent=0;
+    if(!out || *out || n<=0 || cap<1 || cap>LIS_NATIVE_ISAI_CAP || n>=INT_MAX/cap ||
+       nnz<n || nnz>n*cap || !counts || !indices || !values || !di || !mp || !mj ||
+       !isfinite(target) || target<0. || target>1.)return 0;
+    for(i=0;i<n;++i) {
+        int m=counts[i];
+        if(m<0 || m>INT_MAX-total || (m && (!indices[i] || !values[i])))return 0;
+        total+=m;if(m>maxrow)maxrow=m;
+    }
+    /* n*cap is already int-bounded; the following product fits uint64. */
+    bound=(uint64_t)n+total+(uint64_t)nnz*((uint64_t)maxrow+2);
+    extra=2*((uint64_t)(n+1)*sizeof(int)+(uint64_t)(total?total:1)*(sizeof(int)+sizeof(double))+
+        (uint64_t)n*(sizeof(double)+sizeof(int)))+(uint64_t)nnz*sizeof(double);
+    if(bound>LIS_NATIVE_ISAI_WORK || extra>extra_limit || extra>SIZE_MAX)return 0;
+    *spent=bound;
+    for(i=0;i<n;++i) {
+        if(!isfinite(di[i]) || di[i]==0.)goto done;
+        for(j=0;j<counts[i];++j) {
+            int col=indices[i][j];
+            if(col<0 || col>=n || (upper?col<=i:col>=i) || !isfinite(values[i][j]))goto done;
+        }
+    }
+    kernel=lis_opencl_optional_kernel(s,"lis_isai_refresh_fp64",&err);
+    if(!kernel || err!=CL_SUCCESS)goto done;
+    tp=malloc(((size_t)n+1)*sizeof(int));status=malloc((size_t)n*sizeof(int));
+    if(total){tj=malloc((size_t)total*sizeof(int));tv=malloc((size_t)total*sizeof(double));}
+    if(!tp || !status || (total && (!tj || !tv)))goto done;
+    tp[0]=0;
+    for(i=0;i<n;++i) {
+        int m=counts[i];
+        if(m) {
+            memcpy(tj+off,indices[i],(size_t)m*sizeof(int));
+            memcpy(tv+off,values[i],(size_t)m*sizeof(double));
+        }
+        off+=m;tp[i+1]=off;status[i]=-1;
+    }
+    buf[0]=lis_opencl_const_buffer(s,((size_t)n+1)*sizeof(int),tp);
+    buf[1]=lis_opencl_const_buffer(s,(size_t)(total?total:1)*sizeof(int),total?tj:&dummy_i);
+    buf[2]=lis_opencl_const_buffer(s,(size_t)(total?total:1)*sizeof(double),total?tv:&dummy_v);
+    buf[3]=lis_opencl_const_buffer(s,(size_t)n*sizeof(double),di);
+    buf[4]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,(size_t)nnz*sizeof(double),NULL,&err);
+    if(err!=CL_SUCCESS || !buf[4])goto done;
+    buf[5]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,(size_t)n*sizeof(int),status,&err);
+    if(err!=CL_SUCCESS || !buf[5])goto done;
+    for(i=0;i<6;++i)if(!buf[i])goto done;
+    if(s->cl.clSetKernelArg(kernel,0,sizeof(cl_int),&n)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(kernel,1,sizeof(cl_int),&upper)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(kernel,2,sizeof(cl_int),&cap)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(kernel,3,sizeof(cl_int),&nnz)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(kernel,4,sizeof(cl_double),&target)!=CL_SUCCESS)goto done;
+    args[0]=buf[0];args[1]=buf[1];args[2]=buf[2];args[3]=buf[3];
+    args[4]=mp;args[5]=mj;args[6]=buf[4];args[7]=buf[5];
+    for(i=0;i<8;++i)if(s->cl.clSetKernelArg(kernel,(cl_uint)(i+5),sizeof(cl_mem),&args[i])!=CL_SUCCESS)goto done;
+    global=(size_t)n;enqueued=1;
+    /* This optional operation writes only private candidate buffers.
+     * Drain before any fallback, never retry against a broken queue. */
+    if(s->cl.clEnqueueNDRangeKernel(s->queue,kernel,1,NULL,&global,NULL,0,NULL,NULL)!=CL_SUCCESS ||
+       s->cl.clEnqueueReadBuffer(s->queue,buf[5],CL_TRUE,0,(size_t)n*sizeof(int),status,0,NULL,NULL)!=CL_SUCCESS)goto done;
+    for(i=0;i<n;++i)if(status[i]!=0)goto done;
+    *out=buf[4];buf[4]=NULL;ok=1;
+done:
+    if(enqueued && !ok && s->cl.clFinish(s->queue)!=CL_SUCCESS)s->disabled=1;
+    for(i=0;i<6;++i)if(buf[i])s->cl.clReleaseMemObject(buf[i]);
+    if(kernel)s->cl.clReleaseKernel(kernel);
+    free(tp);free(tj);free(tv);free(status);
+    if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: ISAI device refresh factor upper=%d visits_bound=%llu status=%s\n",
+        upper,(unsigned long long)*spent,ok?"ok":"rejected");
+    return ok;
+}
+
 /* Numeric refresh uses the actual cached inverse pattern, read back only
  * after exact factor structure/policy comparison. New values/scales are
  * private until both factors succeed. Keep existing immutable CSR ptr/idx
  * buffers; never publish an old numerical key with refreshed coefficients.
  * Charge failed refresh work against the subsequent full builder. */
 static inline int lis_native_isai_cache_refresh(lis_opencl_state *s,const int policy[6],
-    int threads,int max_pct,uint64_t setup_bytes,uint64_t spent[2],
+    int threads,int max_pct,int device_refresh,uint64_t setup_bytes,uint64_t spent[2],
     const int *lc,int *const *li,double *const *lv,
     const int *uc,int *const *ui,double *const *uv,const double *di)
 {
@@ -577,10 +665,24 @@ static inline int lis_native_isai_cache_refresh(lis_opencl_state *s,const int po
     if(!lis_opencl_isai_cache_requested(s) || !c->key || c->bytes>LIS_OPENCL_ISAI_CACHE_BYTES ||
        setup_bytes+(uint64_t)c->bytes+c->payload[0]+c->payload[1]>LIS_NATIVE_ISAI_BYTES ||
        lis_native_isai_key(c->key,c->bytes,2,policy,lc,li,lv,uc,ui,uv,di)!=c->bytes)return 0;
+    if(device_refresh && p->isai_storage && lis_opencl_verbose())
+        fprintf(stderr,"LIS OpenCL: ISAI device refresh unsupported for packed storage; using host refresh\n");
     for(k=0;k<2;++k) {
         int cap=policy[k+1],nnz=c->nnz[k],actual=0,accepted=0;
         int *mp=NULL,*mj=NULL;double *mv=NULL;
         if(nnz<n || nnz>n*cap || !c->csr[k][0] || !c->csr[k][1] || !c->csr[k][2])goto done;
+        if(device_refresh && !p->isai_storage) {
+            uint64_t extra=LIS_NATIVE_ISAI_BYTES-setup_bytes-c->bytes-c->payload[0]-c->payload[1];
+            int16_t zero=0;
+            accepted=lis_native_isai_device_factor(s,n,k,cap,nnz,max_pct*.01,
+                k?uc:lc,k?ui:li,k?uv:lv,di,c->csr[k][0],c->csr[k][1],extra,&spent[k],&values[k]);
+            if(accepted && p->isai_lanes>1) {
+                scales[k]=lis_opencl_const_buffer(s,sizeof(zero),&zero);
+                accepted=scales[k]!=NULL;
+            }
+            if(!accepted)goto done;
+            continue;
+        }
         mp=malloc(((size_t)n+1)*sizeof(int));mj=malloc((size_t)nnz*sizeof(int));
         mv=malloc((size_t)nnz*sizeof(double));
         if(mp && mj && mv &&
@@ -602,6 +704,8 @@ static inline int lis_native_isai_cache_refresh(lis_opencl_state *s,const int po
         p->isai_nnz[k]=c->nnz[k];p->isai_payload[k]=c->payload[k];
     }
     lis_opencl_isai_cache_release(&s->cl,c);ok=1;
+    if(device_refresh && !p->isai_storage && lis_opencl_verbose())
+        fprintf(stderr,"LIS OpenCL: ISAI device refresh accepted; inverse values resident, transient native factor uploads\n");
 done:
     for(k=0;k<2;++k) {
         if(values[k])s->cl.clReleaseMemObject(values[k]);
@@ -643,9 +747,11 @@ static inline int lis_native_isai_prepare(lis_opencl_state *s,int n,
     int lanes=lis_native_isai_option(getenv("LIS_OPENCL_ILU_NATIVE_ISAI_LANES"),1,1,64);
     int threads=lis_native_isai_option(getenv("LIS_OPENCL_ISAI_BUILD_THREADS"),1,1,LIS_NATIVE_ISAI_THREADS);
     const char *refresh=getenv("LIS_OPENCL_ISAI_REFRESH");
+    const char *device_refresh=getenv("LIS_OPENCL_ISAI_REFRESH_DEVICE");
     int refresh_pct=lis_native_isai_option(getenv("LIS_OPENCL_ISAI_REFRESH_MAX_PCT"),50,0,100);
     uint64_t bytes,spent[2]={0,0};cl_int err;int policy[6],refresh_enabled,refreshed=0;
-    if(threads<1 || (refresh && strcmp(refresh,"0") && strcmp(refresh,"1")) ||
+    if(threads<1 || (device_refresh && strcmp(device_refresh,"0") && strcmp(device_refresh,"1")) ||
+       (refresh && strcmp(refresh,"0") && strcmp(refresh,"1")) ||
        (refresh && !strcmp(refresh,"1") && refresh_pct<0))return 0;
     refresh_enabled=refresh && !strcmp(refresh,"1");
     if(lanes<1 || (lanes&(lanes-1)))return 0;
@@ -676,7 +782,9 @@ static inline int lis_native_isai_prepare(lis_opencl_state *s,int n,
     policy[4]=p->isai_storage;policy[5]=lanes;
     if(!lis_native_isai_cache_take(s,policy,refresh_enabled,refresh_pct,lc,li,lv,uc,ui,uv,di)) {
         if(refresh_enabled)
-            refreshed=lis_native_isai_cache_refresh(s,policy,threads,refresh_pct,bytes,spent,lc,li,lv,uc,ui,uv,di);
+            refreshed=lis_native_isai_cache_refresh(s,policy,threads,refresh_pct,
+                device_refresh && !strcmp(device_refresh,"1"),bytes,spent,lc,li,lv,uc,ui,uv,di);
+        if(s->disabled)return 0;
         if(!refreshed) {
             lis_opencl_isai_cache_release(&s->cl,&s->isai_cache);
             if(!lis_native_isai_factor(s,n,0,l,pct*.01,threads,lc,li,lv,di,spent[0]) ||

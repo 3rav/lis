@@ -2534,6 +2534,48 @@ static cl_int CL_API_CALL failed_event_release(cl_event event)
     return CL_INVALID_EVENT;
 }
 
+/* Direct device coefficient witness, independent of the full solver.
+ * Unsorted duplicate factor entries are intentional. The host builder
+ * supplies a restricted pattern; device results must match its FP64
+ * coefficients, and a deliberately narrow pattern must be rejected. */
+static int test_isai_device_refresh(lis_opencl_state *s)
+{
+    enum { N=4,CAP=4 };
+    int lower[]={0,1,3,2},upper[]={2,3,1,0};
+    int a0[]={0,1},a1[]={1,0,1},a2[]={0,2};
+    int b0[]={3,1},b1[]={3,2,3},b2[]={3};
+    double l0[]={-.2,.0},l1[]={.12,-.3,.04},l2[]={-.21,.17};
+    double u0[]={.31,-.2},u1[]={-.1,.23,.05},u2[]={.19};
+    int *li[]={NULL,a0,a1,a2},*ui[]={b0,b1,b2,NULL};
+    double *lv[]={NULL,l0,l1,l2},*uv[]={u0,u1,u2,NULL};
+    double d[]={.5,.75,.625,.8},ref[N*CAP],got[N*CAP];
+    int mp[N+1],mj[N*CAP],dp[]={0,1,2,3,4},dj[]={0,1,2,3};
+    uint64_t work,spent;cl_mem ptr=NULL,idx=NULL,out=NULL;
+    int ok=0,k;
+    for(k=0;k<2;++k) {
+        const int *counts=k?upper:lower;
+        int *const *indices=k?ui:li;double *const *values=k?uv:lv;
+        if(!lis_native_isai_rows(N,k,CAP,0.,counts,indices,values,d,mp,mj,ref,&work))goto done;
+        ptr=lis_opencl_const_buffer(s,sizeof(mp),mp);
+        idx=lis_opencl_const_buffer(s,(size_t)mp[N]*sizeof(int),mj);
+        if(!ptr || !idx || !lis_native_isai_device_factor(s,N,k,CAP,mp[N],1e-12,counts,indices,values,d,
+           ptr,idx,LIS_NATIVE_ISAI_BYTES,&spent,&out) || !spent || spent>LIS_NATIVE_ISAI_WORK ||
+           s->cl.clEnqueueReadBuffer(s->queue,out,CL_TRUE,0,(size_t)mp[N]*sizeof(double),got,0,NULL,NULL)!=CL_SUCCESS ||
+           !matches(got,ref,mp[N]))goto done;
+        s->cl.clReleaseMemObject(out);out=NULL;
+        s->cl.clReleaseMemObject(ptr);ptr=NULL;s->cl.clReleaseMemObject(idx);idx=NULL;
+        ptr=lis_opencl_const_buffer(s,sizeof(dp),dp);idx=lis_opencl_const_buffer(s,sizeof(dj),dj);
+        if(!ptr || !idx || lis_native_isai_device_factor(s,N,k,CAP,N,.01,counts,indices,values,d,
+           ptr,idx,LIS_NATIVE_ISAI_BYTES,&spent,&out) || out || !spent || s->disabled)goto done;
+        s->cl.clReleaseMemObject(ptr);ptr=NULL;s->cl.clReleaseMemObject(idx);idx=NULL;
+    }
+    ok=1;
+done:
+    if(out)s->cl.clReleaseMemObject(out);
+    if(ptr)s->cl.clReleaseMemObject(ptr);
+    if(idx)s->cl.clReleaseMemObject(idx);
+    return ok;
+}
 int main(int argc, char **argv)
 {
     int ptr[] = {0, 2, 2, 4, 5};
@@ -2736,6 +2778,11 @@ int main(int argc, char **argv)
     CHECK(lis_opencl_csr_spmv_cached(&s, 4, 5, ptr, idx, val, x, y));
     CHECK(s.api_version == selected.api_version);
     CHECK(s.c_version == selected.c_version);
+    if(argc==2 && !strcmp(argv[1],"--isai-refresh-only")) {
+        CHECK(test_isai_device_refresh(&s));
+        puts("PASS: device ISAI refresh coefficients and defect rejection");
+        rc=0;goto done;
+    }
     printf("OpenCL runtime %d.%d, kernel language %s\n",
            s.api_version / 100, (s.api_version % 100) / 10,
            lis_opencl_build_option(s.c_version));
