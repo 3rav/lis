@@ -378,7 +378,9 @@ static int test_spmv_sell(lis_opencl_state *s)
     int ptr[N+1],idx[MAXNNZ],i,j,nnz=0,pass,ok=0;
     int previous=s->spmv_policy, old_c=s->sell_c, old_sigma=s->sell_sigma;
     size_t calls=s->sell_calls,builds=s->sell_builds,falls=s->sell_fallbacks;
-    size_t scalar=s->spmv_scalar_calls;
+    size_t scalar=s->spmv_scalar_calls,refreshes=s->sell_refreshes;
+    cl_mem mirror[4]={0};
+    int *map=NULL;
     double val[MAXNNZ],x[NP],ref[N],y[N];
     for(i=0;i<NP;++i) x[i]=(double)(i%11-5);
     for(i=0;i<N;++i) {
@@ -392,21 +394,32 @@ static int test_spmv_sell(lis_opencl_state *s)
     ptr[N]=nnz;
     s->spmv_policy=3;s->sell_c=32;s->sell_sigma=256;
     lis_opencl_sell_invalidate(s);
-    /* New vector reuses mirror; each CSR mutation must repack. */
-    for(pass=0;pass<5;++pass) {
+    /* New vector and unchanged values reuse the mirror. Numeric-only
+     * changes write the existing values buffer; structural changes repack. */
+    for(pass=0;pass<8;++pass) {
         if(pass==1) x[0]+=1;
         if(pass==2) val[0]+=1;
-        if(pass==3) idx[0]=NP-1;
-        if(pass==4) ++ptr[2]; /* shift one stored entry to preceding row */
+        if(pass==3) val[0]=0;
+        if(pass==5) idx[0]=NP-1;
+        if(pass==6) ++ptr[2]; /* shift one stored entry to preceding row */
+        if(pass==7) val[nnz-1]-=2;
         for(i=0;i<N;++i) {
             ref[i]=0;
             for(j=ptr[i];j<ptr[i+1];++j) ref[i]+=val[j]*x[idx[j]];
         }
         if(!lis_opencl_csr_spmv_local(s,N,NP,nnz,ptr,idx,val,x,y) ||
            !matches(y,ref,N) || s->sell_calls!=calls+(size_t)pass+1 ||
-           s->sell_builds!=builds+(size_t)(pass>1?pass:1) ||
-           s->sell_fallbacks!=falls || s->spmv_scalar_calls!=scalar)
+           s->sell_builds!=builds+(size_t)(pass>=6?3:pass>=5?2:1) ||
+           s->sell_refreshes!=refreshes+(size_t)(pass>=7?3:pass>=3?2:pass>=2?1:0) ||
+           s->sell_fallbacks!=falls || s->spmv_scalar_calls!=scalar || s->sell_values_dirty)
             goto done;
+        if(pass==0 || pass==5 || pass==6) {
+            memcpy(mirror,s->sell_buffers,sizeof(mirror));
+            map=s->sell_csr_to_slot;
+        } else {
+            if(map!=s->sell_csr_to_slot) goto done;
+            for(j=0;j<4;++j) if(mirror[j]!=s->sell_buffers[j]) goto done;
+        }
     }
     /* One long row and many empty rows must exceed the padding cap.
      * Two calls must both use scalar CSR, without a new SELL build. */
@@ -416,12 +429,12 @@ static int test_spmv_sell(lis_opencl_state *s)
     for(j=0;j<nnz;++j) ref[N-1]+=val[j]*x[idx[j]];
     for(pass=0;pass<2;++pass)
         if(!lis_opencl_csr_spmv_local(s,N,NP,nnz,ptr,idx,val,x,y) ||
-           !matches(y,ref,N) || s->sell_calls!=calls+5 ||
-           s->sell_builds!=builds+4 ||
+           !matches(y,ref,N) || s->sell_calls!=calls+8 ||
+           s->sell_builds!=builds+3 || s->sell_refreshes!=refreshes+3 ||
            s->sell_fallbacks!=falls+(size_t)pass+1 ||
            s->spmv_scalar_calls!=scalar+(size_t)pass+1)
             goto done;
-    puts("PASS: actual SELL SpMV, cache refresh and padding fallback");
+    puts("PASS: actual SELL SpMV, numeric-only refresh, structural rebuild and padding fallback");
     ok=1;
 done:
     lis_opencl_sell_invalidate(s);
