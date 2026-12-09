@@ -361,6 +361,54 @@ done:
     lis_opencl_fp32_destroy(&f);return !rc;
 }
 
+#ifdef LIS_FP32_CONTEXT_CACHE
+static int test_fp32_sell_cache(void)
+{
+    enum {N=64,NNZ=N*3};
+    lis_opencl_fp32_state f={0};int p[N+1],j[NNZ],i,k,pass,nnz=0,rc=0;
+    float a[NNZ],x[N],y[N],ref;
+    static const int builds[]={1,0,0,1,0,0,1};
+    static const int hits[]={0,1,1,0,1,1,0};
+    static const int refresh[]={0,0,1,0,0,0,0};
+    static const int uploads[]={3,0,1,1,0,0,3};
+    lis_fp32_cache_clear();
+    for(i=0;i<N;++i){
+        p[i]=nnz;x[i]=(float)(i%11-5);
+        j[nnz]=i;a[nnz++]=4.f;
+        j[nnz]=(i+1)%N;a[nnz++]=-1.f;
+        if(i%2){j[nnz]=(i+N-1)%N;a[nnz++]=-2.f;}
+    }
+    p[N]=nnz;
+    for(pass=0;pass<7;++pass){
+        if(pass==1)x[0]+=2.f;
+        if(pass==2)a[0]+=1.f;
+        if(pass==3)j[1]=2;
+        if(pass==4)x[1]-=1.f;
+        f.inner.cache_allowed=1;
+        CHECK(lis_opencl_fp32_spmv_cached(&f,N,nnz,p,j,a,x,y));
+        for(i=0;i<N;++i){
+            ref=0.f;for(k=p[i];k<p[i+1];++k)ref+=a[k]*x[j[k]];
+            CHECK(y[i]==ref);
+        }
+        CHECK(f.inner.sell_calls==1 && f.inner.sell_builds==(size_t)builds[pass] &&
+              f.inner.sell_cache_hits==(size_t)hits[pass] &&
+              f.inner.sell_refreshes==(size_t)refresh[pass] &&
+              f.inner.matrix_uploads==(size_t)uploads[pass] &&
+              !f.inner.sell_fallbacks);
+        /* Simulate the certified publication boundary in a direct test.
+         * The penultimate trial is rejected even though its SpMV is valid. */
+        f.inner.cache_accepted=pass!=5;
+        lis_opencl_fp32_destroy(&f);
+        if(pass==5)CHECK(!lis_fp32_idle.context && !lis_fp32_idle.sell_map);
+        else CHECK(lis_fp32_idle.context && lis_fp32_idle.sell_map);
+    }
+    puts("PASS: persistent FP32 SELL exact CSR key, refresh, rebuild and rejected publication");
+done:
+    f.inner.cache_accepted=0;
+    lis_opencl_fp32_destroy(&f);lis_fp32_cache_clear();return !rc;
+}
+#endif
+
 int main(int argc,char **argv)
 {
     lis_opencl_fp32_state f={0};
@@ -420,6 +468,10 @@ int main(int argc,char **argv)
     if(getenv("LIS_OPENCL_FP32_SPMV") && !strcmp(getenv("LIS_OPENCL_FP32_SPMV"),"group"))CHECK(f.inner.group_calls>0);
     if(getenv("LIS_OPENCL_FP32_SPMV") && !strcmp(getenv("LIS_OPENCL_FP32_SPMV"),"tune"))CHECK(f.inner.tuning_runs>0);
     if(getenv("LIS_OPENCL_FP32_SPMV") && !strcmp(getenv("LIS_OPENCL_FP32_SPMV"),"sell"))CHECK(test_fp32_sell());
+#ifdef LIS_FP32_CONTEXT_CACHE
+    if(lis_fp32_sell_cache_requested() && lis_fp32_env_on("LIS_OPENCL_CONTEXT_CACHE"))
+        CHECK(test_fp32_sell_cache());
+#endif
     CHECK(test_fp32_idle_cache());
     CHECK(test_fp32_certified());
     CHECK(test_fp32_preconditioners());

@@ -60,7 +60,8 @@ typedef struct {
     int *sell_map;
     float *sell_values;
     int sell_c,sell_sigma,sell_slots,sell_attempted,sell_dirty;
-    size_t sell_builds,sell_refreshes,sell_calls,sell_fallbacks;
+    size_t sell_builds,sell_refreshes,sell_calls,sell_fallbacks,sell_cache_hits;
+    int sell_cache_pending;
     size_t group_width, group_calls, fused_calls, tuning_runs;
     cl_kernel vec_update, vec_reduce, jacobi;
     cl_mem reduction[2];
@@ -117,6 +118,17 @@ static inline void lis_fp32_work_end(lis_opencl_state *s,int ok)
     s->work_cursor=0;
     if(!ok || (on && !strcmp(on,"0")))lis_fp32_work_release(&s->cl,&s->work);
 }
+static inline void lis_fp32_sell_reset(lis_opencl_state *s)
+{
+    int i;
+    for(i=0;i<4;++i){
+        if(s->sell_buffers[i])s->cl.clReleaseMemObject(s->sell_buffers[i]);
+        s->sell_buffers[i]=NULL;
+    }
+    free(s->sell_map);s->sell_map=NULL;
+    free(s->sell_values);s->sell_values=NULL;
+    s->sell_slots=s->sell_attempted=s->sell_dirty=s->sell_cache_pending=0;
+}
 /* Exclusive idle ownership. No queues, kernels or factors are retained.
  * Optional CSR shadows and uninitialized work storage are bounded. */
 #ifdef LIS_FP32_CONTEXT_CACHE
@@ -130,6 +142,12 @@ typedef struct {
     size_t sizes[3];
     unsigned char *shadow[3];
     lis_fp32_work_pool work;
+    /* SELL borrows the exact retained CSR structure key, not its storage.
+     * All four buffers and the mapping remain exclusively owned. */
+    cl_mem sell_buffers[4];
+    int *sell_map;
+    float *sell_values;
+    int sell_c,sell_sigma,sell_slots;
 } lis_fp32_idle_entry;
 static lis_fp32_idle_entry lis_fp32_idle;
 static atomic_flag lis_fp32_idle_lock=ATOMIC_FLAG_INIT;
@@ -145,6 +163,18 @@ static inline int lis_fp32_cache_enabled(const lis_opencl_state *s)
     return s->cache_allowed && s->fp32 && lis_fp32_env_on("LIS_OPENCL_CONTEXT_CACHE") &&
         !getenv("LIS_OPENCL_DEVICES") && !il;
 }
+static inline int lis_fp32_sell_cache_requested(void)
+{
+    const char *on=getenv("LIS_OPENCL_SELL_CACHE"),*policy=getenv("LIS_OPENCL_FP32_SPMV");
+    return on && !strcmp(on,"1") && policy && !strcmp(policy,"sell") &&
+           lis_fp32_env_on("LIS_OPENCL_FP32_CSR_CACHE");
+}
+static inline void lis_fp32_idle_sell_release(lis_fp32_idle_entry *e)
+{
+    int i;
+    for(i=0;i<4;++i)if(e->sell_buffers[i])e->cl.clReleaseMemObject(e->sell_buffers[i]);
+    free(e->sell_map);free(e->sell_values);
+}
 static inline void lis_fp32_idle_release(lis_fp32_idle_entry *e)
 {
     int i;
@@ -152,6 +182,7 @@ static inline void lis_fp32_idle_release(lis_fp32_idle_entry *e)
         if(e->buffers[i])e->cl.clReleaseMemObject(e->buffers[i]);
         free(e->shadow[i]);
     }
+    lis_fp32_idle_sell_release(e);
     lis_fp32_work_release(&e->cl,&e->work);
     if(e->program)e->cl.clReleaseProgram(e->program);
     if(e->context)e->cl.clReleaseContext(e->context);
@@ -185,6 +216,14 @@ static inline int lis_fp32_cache_take(lis_opencl_state *s)
             free(e.shadow[i]);
         }
     }
+    if(lis_fp32_sell_cache_requested() && s->valid[0] && s->valid[1] && s->valid[2] &&
+       e.sell_buffers[0] && e.sell_buffers[1] && e.sell_buffers[2] && e.sell_buffers[3] &&
+       e.sell_map && e.sell_values && e.sell_slots>0){
+        memcpy(s->sell_buffers,e.sell_buffers,sizeof(s->sell_buffers));
+        s->sell_map=e.sell_map;s->sell_values=e.sell_values;
+        s->sell_c=e.sell_c;s->sell_sigma=e.sell_sigma;s->sell_slots=e.sell_slots;
+        s->sell_attempted=s->sell_cache_pending=1;
+    }else lis_fp32_idle_sell_release(&e);
     if(lis_fp32_env_on("LIS_OPENCL_FP32_WORK_CACHE"))s->work=e.work;
     else lis_fp32_work_release(&s->cl,&e.work);
     if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: FP32 context cache hit (CSR retained=%d)\n",s->valid[0] && s->valid[1] && s->valid[2]);
@@ -192,7 +231,8 @@ static inline int lis_fp32_cache_take(lis_opencl_state *s)
 }
 static inline void lis_fp32_cache_put(lis_opencl_state *s,int finished)
 {
-    lis_fp32_idle_entry old,e={0};size_t bytes=0,workbytes=0;int i,csr,work;
+    lis_fp32_idle_entry old,e={0};size_t bytes=0,workbytes=0;int i,csr,work,sell=0;
+    uint64_t sellbytes=0;
     if(!finished || !s->cache_accepted || !lis_fp32_cache_enabled(s) || !s->context || !s->program)return;
     csr=lis_fp32_env_on("LIS_OPENCL_FP32_CSR_CACHE");
     for(i=0;i<3 && csr;++i){
@@ -205,6 +245,21 @@ static inline void lis_fp32_cache_put(lis_opencl_state *s,int finished)
         if(s->work.size[i]>64u*1024u*1024u-workbytes)work=0;
         else workbytes+=s->work.size[i];
     }
+    if(csr && lis_fp32_sell_cache_requested() && !s->disabled &&
+       s->sell_calls && !s->sell_dirty && s->sell_c>0 && s->sell_slots>0 &&
+       s->sell_map && s->sell_values && s->sizes[0]>=2*sizeof(int) &&
+       s->sizes[0]%sizeof(int)==0 && s->sizes[1]%sizeof(int)==0 &&
+       s->sizes[2]/sizeof(float)==s->sizes[1]/sizeof(int) &&
+       s->sizes[2]%sizeof(float)==0){
+        uint64_t rows=s->sizes[0]/sizeof(int)-1,nnz=s->sizes[1]/sizeof(int);
+        uint64_t slices=(rows+(uint64_t)s->sell_c-1)/(uint64_t)s->sell_c;
+        sellbytes=(slices+1+rows+(uint64_t)s->sell_slots+nnz)*sizeof(int)+
+            2*(uint64_t)s->sell_slots*sizeof(float);
+        sell=sellbytes<=UINT64_C(64)*1024*1024 &&
+            sellbytes+2*(uint64_t)bytes+(work?workbytes:0)<=UINT64_C(128)*1024*1024;
+        for(i=0;i<4;++i)if(!s->sell_buffers[i])sell=0;
+    }
+    if(!sell)lis_fp32_sell_reset(s);
     if(!work)lis_fp32_work_release(&s->cl,&s->work);
     if(!csr)for(i=0;i<3;++i)if(s->buffers[i]){
         s->cl.clReleaseMemObject(s->buffers[i]);s->buffers[i]=NULL;
@@ -217,6 +272,14 @@ static inline void lis_fp32_cache_put(lis_opencl_state *s,int finished)
         s->buffers[i]=NULL;s->shadow[i]=NULL;
     }
     if(work){e.work=s->work;memset(&s->work,0,sizeof(s->work));}
+    if(sell){
+        memcpy(e.sell_buffers,s->sell_buffers,sizeof(e.sell_buffers));
+        memset(s->sell_buffers,0,sizeof(s->sell_buffers));
+        e.sell_map=s->sell_map;e.sell_values=s->sell_values;
+        e.sell_c=s->sell_c;e.sell_sigma=s->sell_sigma;e.sell_slots=s->sell_slots;
+        s->sell_map=NULL;s->sell_values=NULL;
+        if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: FP32 SELL cache candidate bytes=%llu\n",(unsigned long long)sellbytes);
+    }
     old=lis_fp32_idle;lis_fp32_idle=e;
     memset(&s->cl,0,sizeof(s->cl));s->context=NULL;s->program=NULL;
     lis_fp32_unlock();lis_fp32_idle_release(&old);
@@ -227,25 +290,13 @@ static inline void lis_fp32_cache_clear(void) {}
 static inline int lis_fp32_cache_take(lis_opencl_state *s) {(void)s;return 0;}
 static inline void lis_fp32_cache_put(lis_opencl_state *s,int finished) {(void)s;(void)finished;}
 #endif
-static inline void lis_fp32_sell_reset(lis_opencl_state *s)
-{
-    int i;
-    for(i=0;i<4;++i){
-        if(s->sell_buffers[i])s->cl.clReleaseMemObject(s->sell_buffers[i]);
-        s->sell_buffers[i]=NULL;
-    }
-    free(s->sell_map);s->sell_map=NULL;
-    free(s->sell_values);s->sell_values=NULL;
-    s->sell_slots=s->sell_attempted=s->sell_dirty=0;
-}
 static void lis_opencl_state_destroy(lis_opencl_state *s)
 {
     int i,finished=s->queue && s->cl.clFinish(s->queue)==CL_SUCCESS;
     lis_fp32_command_clear(s);
     if(lis_opencl_verbose() && (s->sell_calls || s->sell_fallbacks))
-        fprintf(stderr,"LIS OpenCL: FP32 SELL launches=%zu builds=%zu refreshes=%zu fallback=%zu\n",
-            s->sell_calls,s->sell_builds,s->sell_refreshes,s->sell_fallbacks);
-    lis_fp32_sell_reset(s);
+        fprintf(stderr,"LIS OpenCL: FP32 SELL launches=%zu builds=%zu refreshes=%zu fallback=%zu cache_hits=%zu\n",
+            s->sell_calls,s->sell_builds,s->sell_refreshes,s->sell_fallbacks,s->sell_cache_hits);
     if(s->sell_kernel)s->cl.clReleaseKernel(s->sell_kernel);
     for (i = 3; i < 5; ++i)
         if (s->buffers[i]) s->cl.clReleaseMemObject(s->buffers[i]);
@@ -261,6 +312,7 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
     if (s->kernel) s->cl.clReleaseKernel(s->kernel);
     if (s->queue) s->cl.clReleaseCommandQueue(s->queue);
     lis_fp32_cache_put(s,finished);
+    lis_fp32_sell_reset(s);
     lis_fp32_work_release(&s->cl,&s->work);
     for(i=0;i<3;++i)if(s->buffers[i])s->cl.clReleaseMemObject(s->buffers[i]);
     if (s->program) s->cl.clReleaseProgram(s->program);
@@ -546,6 +598,15 @@ static inline int lis_fp32_sell_layout(int *c,int *sigma)
         *sigma=(int)v;}
     return 1;
 }
+static inline int lis_fp32_sell_kernel_ready(lis_opencl_state *s)
+{
+    cl_int err;
+    if(s->sell_kernel)return 1;
+    s->sell_kernel=s->cl.clCreateKernel(s->program,"lis_sell_spmv32",&err);
+    if(err==CL_SUCCESS && s->sell_kernel)return 1;
+    if(s->sell_kernel)s->cl.clReleaseKernel(s->sell_kernel);
+    s->sell_kernel=NULL;return 0;
+}
 static inline int lis_fp32_sell_prepare(lis_opencl_state *s,int n)
 {
     lis_sell m={0};size_t nnz=s->sizes[1]/sizeof(int),bytes[4];
@@ -560,6 +621,8 @@ static inline int lis_fp32_sell_prepare(lis_opencl_state *s,int n)
     }
     if(s->sell_attempted){
         if(!s->sell_buffers[3])return 0;
+        if(!lis_fp32_sell_kernel_ready(s))goto fail;
+        if(s->sell_cache_pending){++s->sell_cache_hits;s->sell_cache_pending=0;}
         if(!s->sell_dirty)return 1;
         for(j=0;j<nnz;++j)
             s->sell_values[s->sell_map[j]]=((const float *)s->shadow[2])[j];
@@ -572,13 +635,7 @@ static inline int lis_fp32_sell_prepare(lis_opencl_state *s,int n)
             (const int *)s->shadow[1],c,sigma))return 0;
     values=calloc((size_t)m.slots,sizeof(float));if(!values)goto fail;
     for(j=0;j<nnz;++j)values[m.csr_to_sell[j]]=((const float *)s->shadow[2])[j];
-    if(!s->sell_kernel){
-        s->sell_kernel=s->cl.clCreateKernel(s->program,"lis_sell_spmv32",&err);
-        if(err!=CL_SUCCESS || !s->sell_kernel){
-            if(s->sell_kernel)s->cl.clReleaseKernel(s->sell_kernel);
-            s->sell_kernel=NULL;goto fail;
-        }
-    }
+    if(!lis_fp32_sell_kernel_ready(s))goto fail;
     bytes[0]=((size_t)m.nslices+1)*sizeof(int);
     bytes[1]=(size_t)n*sizeof(int);bytes[2]=(size_t)m.slots*sizeof(int);
     bytes[3]=(size_t)m.slots*sizeof(float);
