@@ -10,6 +10,10 @@
 #include <stdlib.h>
 extern unsigned long lis_opencl_certified_count(void);
 extern unsigned long lis_opencl_recycle_cache_hit_count(void);
+/* Existing internal diagnostics, as in test_opencl_cg.c. */
+extern LIS_INT lis_fgcrodr_get_stats(LIS_SOLVER,LIS_UNSIGNED_INT *,LIS_UNSIGNED_INT *,LIS_UNSIGNED_INT *,LIS_UNSIGNED_INT *);
+extern LIS_INT lis_fgcrodr_get_policy_stats(LIS_SOLVER,LIS_UNSIGNED_INT *,LIS_UNSIGNED_INT *,LIS_UNSIGNED_INT *,LIS_UNSIGNED_INT *);
+extern LIS_INT lis_fgcrodr_validate_recycle(LIS_SOLVER,LIS_REAL *,LIS_REAL *);
 static int trial(int m,int scaled,int rhs,int require,int changed)
 {
     int n=m*m,i,j,rc=1;
