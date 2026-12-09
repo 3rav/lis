@@ -306,6 +306,18 @@ jobs:
           PY
           LIS_OPENCL_SPMV=invalid /tmp/block-krylov > block-krylov-fallback.log 2>&1 || { cat block-krylov-fallback.log; exit 1; }
           ! grep -q 'block SpMM completed' block-krylov-fallback.log
+      - name: Native block projection for frequency and signed buckling pencils
+        env:
+          LIS_OPENCL_BLOCK_SPMM: '1'
+          LIS_OPENCL_GENERIC_SPMV: '0'
+        run: |
+          /tmp/native-isai --pencil > pencil.log 2>&1 || { cat pencil.log; exit 1; }
+          cat pencil.log
+          test "$(grep -c 'block SpMM completed rows=6 rhs=6' pencil.log)" = 4
+          grep -q '^BLOCK_PENCIL kind=frequency positive=6 .* PASS' pencil.log
+          grep -q '^BLOCK_PENCIL kind=buckling positive=4 .* PASS' pencil.log
+          LIS_OPENCL_BLOCK_SPMM=0 /tmp/native-isai --pencil > pencil-cpu.log 2>&1 || { cat pencil-cpu.log; exit 1; }
+          ! grep -q 'block SpMM completed' pencil-cpu.log
       - name: Archive logs
         if: always()
         uses: actions/upload-artifact@v4

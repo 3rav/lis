@@ -4,6 +4,7 @@
 #include "lis_config.h"
 #endif
 #include "lislib.h"
+#include "lis_esolver.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -276,9 +277,95 @@ done:
     for(j=0;j<MAX;++j){if(X[j])lis_vector_destroy(X[j]);if(Y[j])lis_vector_destroy(Y[j]);}
     if(A)lis_matrix_destroy(A);return rc;
 }
+/* Full-space projected generalized eigenproblem witness. The metric is
+ * positive diagonal; signed G is never used as an SPD metric. Products
+ * go through the native B-Gram API; physical pencil checks use CPU data. */
+static int pencil_sequence(void)
+{
+    enum { N=6 };
+    const double frequency[N]={2.,3.,5.,8.,12.,16.};
+    const double reciprocal[N]={.5,-.4,.25,-.2,.125,.0625};
+    LIS_MATRIX K=NULL,B=NULL;
+    LIS_VECTOR V[N]={0},W[N]={0},R[N]={0};
+    double metric[N],Q[N*N],a[N*N],g[N*N],kmat[N*N],bmat[N*N];
+    double eval[N],evec[N*N],err,maxres,maxorth;
+    int i,j,k,mode,rc=1,used[N],positive;
+    LIS_INT sweeps;
+    for(mode=0;mode<2;++mode) {
+        const double *spectrum=mode?reciprocal:frequency;
+        memset(Q,0,sizeof(Q));memset(used,0,sizeof(used));positive=0;
+        for(i=0;i<N;i+=2) {
+            Q[i*N+i]=Q[(i+1)*N+i+1]=.8;
+            Q[i*N+i+1]=-.6;Q[(i+1)*N+i]=.6;
+        }
+        for(i=0;i<N;++i)metric[i]=1.+.25*i;
+        for(i=0;i<N;++i)for(j=0;j<N;++j) {
+            double q=0.;
+            for(k=0;k<N;++k)q+=Q[i*N+k]*spectrum[k]*Q[j*N+k];
+            q*=sqrt(metric[i])*sqrt(metric[j]);
+            kmat[i*N+j]=mode?(i==j?metric[i]:0.):q;
+            bmat[i*N+j]=mode?q:(i==j?metric[i]:0.);
+        }
+        if(lis_matrix_create(LIS_COMM_WORLD,&K) || lis_matrix_create(LIS_COMM_WORLD,&B) ||
+           lis_matrix_set_size(K,0,N) || lis_matrix_set_size(B,0,N))goto done;
+        for(i=0;i<N;++i)for(j=0;j<N;++j) {
+            if(kmat[i*N+j] && lis_matrix_set_value(LIS_INS_VALUE,i,j,kmat[i*N+j],K))goto done;
+            if(bmat[i*N+j] && lis_matrix_set_value(LIS_INS_VALUE,i,j,bmat[i*N+j],B))goto done;
+        }
+        if(lis_matrix_set_type(K,LIS_MATRIX_CSR) || lis_matrix_set_type(B,LIS_MATRIX_CSR) ||
+           lis_matrix_assemble(K) || lis_matrix_assemble(B))goto done;
+        for(j=0;j<N;++j) {
+            if(lis_vector_duplicate(K,&V[j]) || lis_vector_duplicate(K,&W[j]) ||
+               lis_vector_duplicate(K,&R[j]))goto done;
+            for(i=0;i<N;++i)V[j]->value[i]=i==j?1./sqrt(metric[i]):0.;
+        }
+        if(lis_eigen_block_bgram(mode?K:B,N,V,N,V,W,g) ||
+           lis_eigen_block_bgram(mode?B:K,N,V,N,V,W,a))goto done;
+        for(i=0;i<N;++i)for(j=0;j<N;++j)
+            if(!isfinite(g[i*N+j]) || fabs(g[i*N+j]-(i==j?1.:0.))>1e-12 ||
+               !isfinite(a[i*N+j]) || fabs(a[i*N+j]-a[j*N+i])>1e-12)goto done;
+        if(lis_eigen_projected_solve(N,a,eval,evec,&sweeps,&err) ||
+           lis_eigen_ritz_reconstruct(N,V,N,evec,N,R))goto done;
+        maxres=maxorth=0.;
+        for(j=0;j<N;++j) {
+            int best=-1;
+            double lambda=mode?1./eval[j]:eval[j],rn=0.,kn=0.,bn=0.;
+            if(!isfinite(lambda))goto done;
+            for(k=0;k<N;++k)if(!used[k] && fabs(eval[j]-spectrum[k])<1e-10){best=k;break;}
+            if(best<0)goto done;
+            used[best]=1;if(lambda>0.)++positive;
+            for(i=0;i<N;++i) {
+                double kv=0.,bv=0.;
+                for(k=0;k<N;++k){kv+=kmat[i*N+k]*R[j]->value[k];bv+=bmat[i*N+k]*R[j]->value[k];}
+                rn=hypot(rn,kv-lambda*bv);kn=hypot(kn,kv);bn=hypot(bn,bv);
+            }
+            if(!(kn+fabs(lambda)*bn>0.))goto done;
+            rn/=kn+fabs(lambda)*bn;
+            if(!isfinite(rn) || rn>1e-11)goto done;
+            if(rn>maxres)maxres=rn;
+            for(k=0;k<=j;++k) {
+                double dot=0.;
+                for(i=0;i<N;++i)dot+=metric[i]*R[j]->value[i]*R[k]->value[i];
+                dot=fabs(dot-(j==k?1.:0.));
+                if(!isfinite(dot) || dot>1e-11)goto done;
+                if(dot>maxorth)maxorth=dot;
+            }
+        }
+        if(positive!=(mode?4:N))goto done;
+        printf("BLOCK_PENCIL kind=%s positive=%d residual=%.17g orth=%.17g PASS\n",
+            mode?"buckling":"frequency",positive,maxres,maxorth);
+        for(j=0;j<N;++j){lis_vector_destroy(V[j]);V[j]=NULL;lis_vector_destroy(W[j]);W[j]=NULL;lis_vector_destroy(R[j]);R[j]=NULL;}
+        lis_matrix_destroy(K);K=NULL;lis_matrix_destroy(B);B=NULL;
+    }
+    rc=0;
+done:
+    for(j=0;j<N;++j){if(V[j])lis_vector_destroy(V[j]);if(W[j])lis_vector_destroy(W[j]);if(R[j])lis_vector_destroy(R[j]);}
+    if(K)lis_matrix_destroy(K);if(B)lis_matrix_destroy(B);return rc;
+}
 int main(int argc,char **argv)
 {
-    int require=1,rc=0,m,s,r,cache=0,refresh=0,recycle=0,ras=0,automatic=0,block=0;
+    int require=1,rc=0,m,s,r,cache=0,refresh=0,recycle=0,ras=0,automatic=0,block=0,pencil=0;
+    if(argc>1 && !strcmp(argv[1],"--pencil")){pencil=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--block-spmm")){block=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--auto-refresh")){automatic=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--ras-guard")){ras=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
@@ -287,7 +374,8 @@ int main(int argc,char **argv)
     if(argc>1 && !strcmp(argv[1],"--cache")){cache=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--cpu")){require=0;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(lis_initialize(&argc,&argv))return 1;
-    if(block)rc=block_spmm_sequence();
+    if(pencil)rc=pencil_sequence();
+    else if(block)rc=block_spmm_sequence();
     else if(automatic)rc=auto_refresh_sequence();
     else if(ras)rc=ras_guard_sequence();
     else if(recycle)rc=recycle_isai_sequence();
