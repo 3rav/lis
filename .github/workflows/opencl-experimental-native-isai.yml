@@ -1,7 +1,7 @@
 name: Experimental native ISAI
 on:
   push:
-    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-adaptive-precon-runtime, feature/opencl-adaptive-fea-cost, feature/opencl-adaptive-local-benchmark, feature/opencl-adaptive-fsai]
+    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-adaptive-precon-runtime, feature/opencl-adaptive-fea-cost, feature/opencl-adaptive-local-benchmark, feature/opencl-adaptive-fsai, feature/opencl-adaptive-fsai-cost]
     paths:
       - 'src/matvec/lis_opencl_*.h'
       - 'src/matvec/lis_matvec_csr.c'
@@ -728,6 +728,42 @@ jobs:
           LIS_OPENCL_PRECON_AUTO=fsai LIS_OPENCL_FSAI_CACHE=1 /tmp/native-isai --fsai --cpu > adaptive-fsai-incompatible.log 2>&1 || { cat adaptive-fsai-incompatible.log; exit 1; }
           test "$(grep -c '^NATIVE_FSAI .*certification=0 PASS$' adaptive-fsai-incompatible.log)" = 4
           ! grep -q 'adaptive FSAI selected=' adaptive-fsai-incompatible.log
+      - name: FSAI complete solve sequence cost
+        run: |
+          for mode in cpu jacobi fsai auto; do
+            log="fsai-cost-$mode.log"
+            case "$mode" in
+              cpu) LIS_OPENCL=0 LIS_OPENCL_CONTEXT_CACHE=0 /tmp/native-isai --fsai-cost --cpu > "$log" 2>&1 || { cat "$log"; exit 1; };;
+              jacobi) LIS_OPENCL_CONTEXT_CACHE=0 /tmp/native-isai --fsai-cost > "$log" 2>&1 || { cat "$log"; exit 1; };;
+              fsai) LIS_OPENCL_CONTEXT_CACHE=0 LIS_OPENCL_FSAI_CAP=3 /tmp/native-isai --fsai-cost > "$log" 2>&1 || { cat "$log"; exit 1; };;
+              auto) LIS_OPENCL_CONTEXT_CACHE=0 LIS_OPENCL_PRECON_AUTO=fsai /tmp/native-isai --fsai-cost > "$log" 2>&1 || { cat "$log"; exit 1; };;
+            esac
+            cat "$log"
+          done
+          python3 - <<'PY'
+          import math,re
+          for mode in ('cpu','jacobi','fsai','auto'):
+              s=open(f'fsai-cost-{mode}.log').read()
+              rows=re.findall(r'^FSAI_COST rows=64 variant=(\d+) wall_s=(\S+) forward_error=(\S+) iterations=(\d+) certification=([01])$',s,re.M)
+              res=re.findall(r'^NATIVE_FSAI rows=64 asymmetric=0 method=fgmres iterations=(\d+) residual=(\S+) certification=([01]) PASS$',s,re.M)
+              assert len(rows)==len(res)==6 and [int(r[0]) for r in rows]==[0,0,0,1,1,1]
+              assert all(math.isfinite(float(r[1])) and float(r[1])>0 and 0<=float(r[2])<=1e-8 and int(r[3])>0 for r in rows)
+              assert all(math.isfinite(float(r[1])) and 0<=float(r[1])<=1e-10 for r in res)
+              assert [r[3] for r in rows]==[r[0] for r in res]
+              assert all(int(r[-1])==(mode!='cpu') for r in rows+res)
+              assert s.count('resident FGMRES certified')==(0 if mode=='cpu' else 6)
+              assert 'context cache hit' not in s and 'trial rejected' not in s
+              if mode=='auto':
+                  choices=re.findall(r'adaptive FSAI selected=(fsai|jacobi) .*selected_iter=(\d+)',s)
+                  assert len(choices)==6 and [r[1] for r in choices]==[r[3] for r in rows]
+              elif mode=='fsai':
+                  assert s.count('native FSAI selected cap=3')==6
+              else:
+                  assert 'native FSAI selected' not in s
+              wall=[float(r[1]) for r in rows]
+              print(f'FSAI_COST_SUMMARY mode={mode} total_s={sum(wall):.9g} first_s={wall[0]:.9g} subsequent_mean_s={sum(wall[1:])/5:.9g} iterations={sum(int(r[3]) for r in rows)} certified={sum(int(r[-1]) for r in rows)}')
+          print('PASS: 24 complete FSAI/Jacobi solve cost observations')
+          PY
       - name: BF16 flexible recycling with packed refresh and storage invalidation
         env:
           LIS_OPENCL_RECYCLE: '1'
