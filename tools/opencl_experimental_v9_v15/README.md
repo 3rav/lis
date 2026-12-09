@@ -23,11 +23,11 @@ for v in CL1.2 CL2.0 CL3.0; do clang -x cl -cl-std=$v -fsyntax-only experimental
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python test_research.py --out reproduced.json
 ```
 
-The optional v13 composition uses the previously distributed v8 package:
+The optional v13 composition uses the byte-identical v8 ParILUT reference now included in this directory:
 ```sh
-OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python test_research.py --v8 /path/to/lis-safe-v8 --out reproduced-all.json
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python test_research.py --v8 . --out reproduced-all.json
 ```
-Original v8 ZIP SHA256: 72f110d33cd88fc0f142ad390b8a0f0abbf556784f7c6f809bb9b3b981213402.
+Original v8 ZIP SHA256 (provenance): 72f110d33cd88fc0f142ad390b8a0f0abbf556784f7c6f809bb9b3b981213402.
 The recorded results.json includes this optional composition. The no-v8 run does not include those four checks/solves. Do not equate synthetic correctness with qualified OpenCL acceleration.
 
 ## Next qualification gate
