@@ -1,7 +1,7 @@
 name: Experimental native ISAI
 on:
   push:
-    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres]
+    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-iterative-pencils]
     paths:
       - 'src/matvec/lis_opencl_*.h'
       - 'src/matvec/lis_matvec_csr.c'
@@ -318,6 +318,15 @@ jobs:
           grep -q '^BLOCK_PENCIL kind=buckling positive=4 .* PASS' pencil.log
           LIS_OPENCL_BLOCK_SPMM=0 /tmp/native-isai --pencil > pencil-cpu.log 2>&1 || { cat pencil-cpu.log; exit 1; }
           ! grep -q 'block SpMM completed' pencil-cpu.log
+          LIS_OPENCL_BLOCK_FGMRES=1 /tmp/native-isai --pencil-iterative > pencil-iterative.log 2>&1 || { cat pencil-iterative.log; exit 1; }
+          cat pencil-iterative.log
+          grep -q '^ITERATIVE_PENCIL kind=frequency rows=32 width=4 wanted=2 .* PASS' pencil-iterative.log
+          grep -q '^ITERATIVE_PENCIL kind=buckling rows=32 width=4 wanted=2 .* PASS' pencil-iterative.log
+          grep -q '^ITERATIVE_PENCIL insufficient budget preserves outputs PASS' pencil-iterative.log
+          grep -q 'block SpMM completed rows=32 rhs=4' pencil-iterative.log
+          LIS_OPENCL=0 LIS_OPENCL_BLOCK_SPMM=0 /tmp/native-isai --pencil-iterative > pencil-iterative-cpu.log 2>&1 || { cat pencil-iterative-cpu.log; exit 1; }
+          test "$(grep -c '^ITERATIVE_PENCIL kind=.* PASS' pencil-iterative-cpu.log)" = 2
+          ! grep -q 'block SpMM completed' pencil-iterative-cpu.log
       - name: Bounded native frozen-pattern ParILU numeric primitive
         run: |
           /tmp/isai-refresh-device --parilu0-only > parilu0.log 2>&1 || { cat parilu0.log; exit 1; }
