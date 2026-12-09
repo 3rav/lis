@@ -99,6 +99,26 @@ class OfflineTools(unittest.TestCase):
             path.touch()
             self.assertEqual(qualify.executable(Path(d),"test_opencl_csr"),path.resolve())
 
+    def test_isai_cache_evidence(self):
+        device="LIS OpenCL: device type=CPU vendor=test name=PoCL driver=test\n"
+        build="LIS OpenCL: native ISAI factor upper=0 cap=12 nnz=3 visits=4 status=ok\nLIS OpenCL: native ISAI factor upper=1 cap=24 nnz=3 visits=4 status=ok\n"
+        miss="LIS OpenCL: exact ISAI cache miss\n"
+        hit="LIS OpenCL: exact ISAI cache hit\n"
+        cert="LIS OpenCL: native ISAI storage=fp64 lanes=1 local=0 payload_L=12 payload_U=12\nLIS OpenCL: resident FGMRES certified in 3 iterations\n"
+        apply="LIS OpenCL: native ISAI applications=3 spmv_launches=6\n"
+        candidate="LIS OpenCL: ISAI cache candidate key=16 payload=24\n"
+        cold=miss+build+cert+candidate+apply
+        warm=hit+cert+candidate+apply
+        log=device+cold+warm+warm
+        self.assertEqual(reuse.isai_cache_evidence(log,3,1,"fp64",1)["inverse_hits"],2)
+        self.assertEqual(reuse.isai_cache_evidence(device+(build+cert+apply)*3,3,0,"fp64",1)["inverse_builds"],6)
+        for bad in (device+warm+cold+warm,log.replace("spmv_launches=6","spmv_launches=5"),
+                    log.replace("status=ok","status=rejected",1),log.replace("type=CPU","type=UNKNOWN"),
+                    log.replace(candidate,"",1),log.replace("storage=fp64","storage=fp16",1),
+                    log+"LIS OpenCL: device type=GPU vendor=test name=other driver=test\n"):
+            with self.assertRaises(ValueError):
+                reuse.isai_cache_evidence(bad,3,1,"fp64",1)
+
     def test_structure_cache_sequence(self):
         def case(i, hit):
             return (f"structure-cache case={i}\n" + ("LIS OpenCL: context cache hit\n" if i else "")
