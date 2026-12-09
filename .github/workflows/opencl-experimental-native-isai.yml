@@ -1178,8 +1178,14 @@ jobs:
           grep -F 'FGMRES trial rejected; retrying on CPU' diagnostic-bounded.log
           python3 - <<'PY'
           import csv
-          rows=list(csv.DictReader(open('diagnostic-bounded.csv')))
-          assert len(rows)==1 and int(rows[0]['status'])!=0 and int(rows[0]['iterations'])==1,rows
+          from pathlib import Path
+          lines=Path('diagnostic-bounded.csv').read_text().splitlines()
+          # LIS emits a matrix-size preamble before the benchmark CSV.
+          start=next(i for i,line in enumerate(lines) if line.startswith('requested,solver,precon,'))
+          rows=list(csv.DictReader(lines[start:]))
+          # Legacy CPU FGMRES reports maxiter+1 after exhausting its loop.
+          assert len(rows)==1 and int(rows[0]['status'])==4 and int(rows[0]['iterations'])==2,rows
+          assert float(rows[0]['relative_residual'])>1e-14
           assert float(rows[0]['independent_relative_residual'])>1e-14
           PY
           LIS_OPENCL_BENCH_MAXITER=100 LIS_OPENCL_GMRES_TRACE=1 /tmp/block-local-bench /tmp/block-local.mtx known fgmres jacobi 1e-10 > diagnostic-accepted.csv 2> diagnostic-accepted.log
