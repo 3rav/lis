@@ -380,6 +380,9 @@ extern LIS_INT lis_fgcrodr_get_policy_stats(
   
 
 /************************************************/
+/* Internal named fixed-diagonal Block FGMRES callback (research). */
+extern LIS_INT lis_bfg_diag_precon(LIS_INT direction,LIS_VECTOR v,LIS_VECTOR z,void *data);
+
 /* Exact right-nullspace projection */
 extern LIS_INT lis_solver_project_nullspace(LIS_SOLVER solver, LIS_VECTOR vector);
 

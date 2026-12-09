@@ -126,6 +126,9 @@ jobs:
           cat /tmp/resident-bfg.log
           grep -q '^Resident Block FGMRES certifications: 1$' /tmp/resident-bfg.log
           grep -q '^Restarted Block FGMRES certifications: 1$' /tmp/resident-bfg.log
+          grep -q '^Diagonal Block FGMRES certifications: 1$' /tmp/resident-bfg.log
+          grep -Eq 'resident block FGMRES diagonal applications=[1-9][0-9]* batches=[1-9][0-9]*$' /tmp/resident-bfg.log
+          grep -q '^PASS: Block FGMRES diagonal and invalid diagonal/alias guards' /tmp/resident-bfg.log
           grep -Eq 'resident block FGMRES certified rows=96 rhs=2 .*cycles=[2-9][0-9]*$' /tmp/resident-bfg.log
           grep -q 'resident block FGMRES certified rows=96 rhs=2' /tmp/resident-bfg.log
           grep -q 'resident block FGMRES rejected; unchanged CPU recovery' /tmp/resident-bfg.log
@@ -133,10 +136,13 @@ jobs:
           LIS_OPENCL=0 /tmp/block-pcg >/tmp/cpu-bfg.log 2>&1 || { cat /tmp/cpu-bfg.log; exit 1; }
           grep -q '^Resident Block FGMRES certifications: 0$' /tmp/cpu-bfg.log
           grep -q '^Restarted Block FGMRES certifications: 0$' /tmp/cpu-bfg.log
+          grep -q '^Diagonal Block FGMRES certifications: 0$' /tmp/cpu-bfg.log
           LIS_OPENCL_SPMV=sell LIS_OPENCL_BLOCK_SELL=1 LIS_OPENCL_BLOCK_SPMM=1 LIS_OPENCL_BLOCK_FGMRES=1 /tmp/block-pcg >/tmp/resident-bfg-sell.log 2>&1 || { cat /tmp/resident-bfg-sell.log; exit 1; }
           cat /tmp/resident-bfg-sell.log
           grep -q '^Resident Block FGMRES certifications: 1$' /tmp/resident-bfg-sell.log
           grep -q '^Restarted Block FGMRES certifications: 1$' /tmp/resident-bfg-sell.log
+          grep -q '^Diagonal Block FGMRES certifications: 1$' /tmp/resident-bfg-sell.log
+          grep -q 'resident block FGMRES diagonal applications=14 batches=14' /tmp/resident-bfg-sell.log
           grep -q 'block SELL launches=14 fallback=0 builds=1 refreshes=0' /tmp/resident-bfg-sell.log
           grep -q 'block SELL launches=15 fallback=0 builds=1 refreshes=0' /tmp/resident-bfg-sell.log
           if LIS_OPENCL=0 /tmp/opencl-cg --require-resident; then echo 'FAIL: disabled backend passed strict test'; exit 1; fi

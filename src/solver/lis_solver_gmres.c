@@ -60,7 +60,7 @@ extern void lis_opencl_block_solve_end(void *);
 extern LIS_INT lis_opencl_block_solve_product(void *,LIS_MATRIX,LIS_INT,LIS_VECTOR [],LIS_VECTOR [],int);
 #define LIS_BLOCK_FGMRES_RESIDENT 1
 extern int lis_opencl_block_fgmres_trial(void *,LIS_MATRIX,int,LIS_VECTOR [],LIS_VECTOR [],
-    LIS_VECTOR [],const double *,int,int,double,LIS_INT *,LIS_INT *,double *,
+    LIS_VECTOR [],LIS_VECTOR,const double *,int,int,double,LIS_INT *,LIS_INT *,double *,
     LIS_INT (*)(LIS_INT,LIS_INT,LIS_INT,
       LIS_SCALAR [LIS_BLOCK_FGMRES_MAX_RHS+LIS_BLOCK_FGMRES_MAX_RESTART][LIS_BLOCK_FGMRES_MAX_RESTART],
       LIS_SCALAR [LIS_BLOCK_FGMRES_MAX_RHS+LIS_BLOCK_FGMRES_MAX_RESTART][LIS_BLOCK_FGMRES_MAX_RHS],
@@ -2404,6 +2404,30 @@ static LIS_INT lis_bfg_overlap(LIS_VECTOR a,LIS_VECTOR b,size_t bytes)
 }
 #endif
 
+/* Internal named fixed-diagonal callback, not a new public solver API.
+ * The resident path recognizes this exact function only. A caller's
+ * arbitrary callback retains its invocation order and error semantics. */
+LIS_INT lis_bfg_diag_precon(LIS_INT direction,LIS_VECTOR v,LIS_VECTOR z,void *data)
+{
+    (void)direction;
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX)
+    (void)v;(void)z;(void)data;return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_VECTOR d=(LIS_VECTOR)data;LIS_INT i;
+    if(!v || !z || !d || v->label!=LIS_LABEL_VECTOR || z->label!=LIS_LABEL_VECTOR ||
+       d->label!=LIS_LABEL_VECTOR || !v->value || !z->value || !d->value ||
+       v->n<=0 || v->n!=d->n || v->n!=z->n ||
+       v->precision!=LIS_PRECISION_DEFAULT || z->precision!=LIS_PRECISION_DEFAULT ||
+       d->precision!=LIS_PRECISION_DEFAULT || sizeof(LIS_SCALAR)!=sizeof(double))
+        return LIS_ERR_ILL_ARG;
+    for(i=0;i<v->n;++i){
+        double a=d->value[i],b=v->value[i];
+        if(!isfinite(a) || a==0. || !isfinite(b*a))return LIS_BREAKDOWN;
+    }
+    for(i=0;i<v->n;++i)z->value[i]=d->value[i]*v->value[i];
+    return LIS_SUCCESS;
+#endif
+}
 #undef __FUNC__
 #define __FUNC__ "lis_solve_block_fgmres"
 LIS_INT lis_solve_block_fgmres(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
@@ -2418,7 +2442,7 @@ LIS_INT lis_solve_block_fgmres(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
     LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,"block FGMRES requires a non-MPI real build\n");
     return LIS_ERR_NOT_IMPLEMENTED;
 #else
-    LIS_VECTOR v[BFG_N]={0},z[BFG_M]={0},r[BFG_K]={0},w[BFG_K]={0};
+    LIS_VECTOR v[BFG_N]={0},z[BFG_M]={0},r[BFG_K]={0},w[BFG_K]={0},invdiag=NULL;
     LIS_SCALAR h[BFG_N][BFG_M],f[BFG_N][BFG_K],y[BFG_M][BFG_K];
     LIS_REAL bn[BFG_K],norm;
     void *block_workspace=NULL;
@@ -2445,6 +2469,12 @@ LIS_INT lis_solve_block_fgmres(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
             if(lis_bfg_overlap(x[j],b[i],bytes) ||
                (i!=j && lis_bfg_overlap(x[j],x[i],bytes)))
                 return LIS_ERR_ILL_ARG;
+    if(precon==lis_bfg_diag_precon){
+        invdiag=(LIS_VECTOR)user_data;
+        if(!lis_bfg_vector_ok(a,invdiag))return LIS_ERR_ILL_ARG;
+        for(j=0;j<k;++j)if(lis_bfg_overlap(invdiag,x[j],bytes))return LIS_ERR_ILL_ARG;
+        for(i=0;i<a->n;++i)if(!isfinite(invdiag->value[i]) || invdiag->value[i]==0.)return LIS_ERR_ILL_ARG;
+    }
     block_workspace=LIS_BLOCK_WORK_BEGIN();
     *directions=*block_matvecs=0;
     for(j=0;j<k;j++)relative_residual[j]=HUGE_VAL;
@@ -2460,7 +2490,7 @@ LIS_INT lis_solve_block_fgmres(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
     if(!active){err=LIS_SUCCESS;goto done;}
     if(!max_directions){err=LIS_MAXITER;goto done;}
 #ifdef LIS_BLOCK_FGMRES_RESIDENT
-    if(!precon && active==k && lis_opencl_block_fgmres_trial(block_workspace,a,k,b,x,r,bn,
+    if((!precon || invdiag) && active==k && lis_opencl_block_fgmres_trial(block_workspace,a,k,b,x,r,invdiag,bn,
         max_directions,restart,tol,directions,block_matvecs,relative_residual,lis_bfg_least_squares)){
         err=LIS_SUCCESS;goto done;
     }
