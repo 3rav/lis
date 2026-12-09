@@ -40,6 +40,7 @@ jobs:
           python device_check.py --out ci-emulation.json
           python compare_policies.py --out ci-policies.json
           python test_native_rows.py --out ci-native-rows.json
+          python test_native_pack.py --out ci-native-pack.json
           python solve_device.py --out ci-solve-emulation.json
       - name: Explicit PoCL CPU runtime diagnostic (not a GPU pass)
         run: |

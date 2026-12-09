@@ -1,0 +1,8 @@
+{
+  "scope": "Local GCC/UBSan test of mirrored native packing helpers; regression extracts actual source in CI.",
+  "half_encoding_bitwise": 162882,
+  "packed_row_array_bitwise": 400,
+  "invalid_pack_rejected": 12,
+  "max_abs_bit_difference": 0,
+  "physical_gpu": false
+}
