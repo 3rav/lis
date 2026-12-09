@@ -13,6 +13,7 @@ typedef struct {
     cl_program program, optional_program;
     int api_version,c_version;
     lis_opencl_tune_snapshot tune;
+    lis_opencl_precon_snapshot precon_choice;
     lis_opencl_recycle_cache recycle;
     lis_opencl_isai_cache isai,fsai;
     lis_opencl_sell_cache sell;
@@ -35,6 +36,7 @@ static inline void lis_opencl_idle_release(lis_opencl_idle_context *c)
     if(c->program) c->cl.clReleaseProgram(c->program);
     if(c->context) c->cl.clReleaseContext(c->context);
     lis_opencl_tune_snapshot_free(&c->tune);
+    lis_opencl_precon_snapshot_free(&c->precon_choice);
     lis_cl_unload(&c->cl);
     memset(c,0,sizeof(*c));
 }
@@ -68,6 +70,7 @@ static inline int lis_opencl_cache_take_impl(lis_opencl_state *s,int enabled)
     lis_cl_unload(&s->cl);s->cl=c.cl;
     s->context=c.context;s->program=c.program;s->optional_program=c.optional_program;
     s->optional_checked=c.optional_program!=NULL;s->prior_tune=c.tune;
+    s->precon_choice=c.precon_choice;
     s->recycle=c.recycle;s->isai_cache=c.isai;s->fsai_cache=c.fsai;s->sell_cache=c.sell;
     if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: context cache hit\n");
     return 1;
@@ -104,7 +107,20 @@ static inline void lis_opencl_cache_put_impl(lis_opencl_state *s,int enabled,int
             (s->recycle.companion?3u:2u)*sizeof(double);
         if(retained>UINT64_C(128)*1024*1024)lis_opencl_sell_cache_release(&s->cl,&s->sell_cache);
     }
+    if(s->precon_choice.key) {
+        uint64_t retained=(uint64_t)s->precon_choice.bytes+s->sell_cache.bytes+(save?bytes:0);
+        const char *policy=getenv("LIS_OPENCL_PRECON_AUTO");
+        retained+=(uint64_t)s->isai_cache.bytes+s->isai_cache.payload[0]+s->isai_cache.payload[1];
+        retained+=(uint64_t)s->fsai_cache.bytes+s->fsai_cache.payload[0]+s->fsai_cache.payload[1];
+        retained+=(uint64_t)s->recycle.bytes+(uint64_t)s->recycle.n*s->recycle.count*
+            (s->recycle.companion?3u:2u)*sizeof(double);
+        if(!policy || strcmp(policy,"tns-cache") || !s->precon_choice.certified ||
+           s->disabled || s->precon_choice.bytes>LIS_OPENCL_PRECON_KEY_MAX ||
+           retained>UINT64_C(128)*1024*1024)
+            lis_opencl_precon_snapshot_free(&s->precon_choice);
+    }
     if(!lis_opencl_cache_lock())return;
+    c.precon_choice=s->precon_choice;memset(&s->precon_choice,0,sizeof(s->precon_choice));
     if(save) {
         c.tune.valid=1;c.tune.key_mode=save_tune;c.tune.fused=s->tune_cached_fused;
         c.tune.subgroup=s->subgroup_policy;c.tune.mode=s->tune_cached_mode;
@@ -138,6 +154,7 @@ static inline void lis_opencl_cache_put(lis_opencl_state *s)
     lis_opencl_cache_put_impl(s,lis_opencl_cache_enabled(s),key);
 }
 #else
+static inline int lis_opencl_cache_enabled(const lis_opencl_state *s) { (void)s;return 0; }
 static inline void lis_opencl_cache_clear(void) {}
 static inline int lis_opencl_cache_take(lis_opencl_state *s) { (void)s;return 0; }
 static inline void lis_opencl_cache_put(lis_opencl_state *s) { (void)s; }
@@ -469,6 +486,7 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
     for (i = 0; i < 3; ++i) free(s->shadow[i]);
     free(s->result);
     lis_opencl_tune_snapshot_free(&s->prior_tune);
+    lis_opencl_precon_snapshot_free(&s->precon_choice);
     lis_cl_unload(&s->cl);
     if(s->profile.enabled) {
         double end=lis_opencl_profile_now(&s->profile);

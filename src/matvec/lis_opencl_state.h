@@ -166,6 +166,19 @@ typedef struct {
     int sell_explicit,sell_request_c,sell_request_sigma,sell_c,sell_sigma;
 } lis_opencl_tune_snapshot;
 
+/* Exact input decision only; no borrowed pointers or retained kernels. */
+#define LIS_OPENCL_PRECON_KEY_MAX (8u*1024u*1024u)
+typedef struct {
+    unsigned char *key;
+    size_t bytes;
+    int selected,ready,certified,age,iterations;
+} lis_opencl_precon_snapshot;
+
+static inline void lis_opencl_precon_snapshot_free(lis_opencl_precon_snapshot *p)
+{
+    free(p->key);memset(p,0,sizeof(*p));
+}
+
 static inline void lis_opencl_tune_snapshot_free(lis_opencl_tune_snapshot *t)
 {
     int i;
@@ -237,6 +250,7 @@ typedef struct {
     lis_opencl_profile profile;
     int cache_allowed;
     lis_opencl_tune_snapshot prior_tune;
+    lis_opencl_precon_snapshot precon_choice;
     lis_opencl_recycle_cache recycle;
     size_t recycle_cache_hits;
     lis_opencl_isai_cache isai_cache,fsai_cache;
