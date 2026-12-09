@@ -1363,6 +1363,29 @@ jobs:
           test "$rc" = 2
           grep -F 'ILUTP benchmark profile requires LIS_OPENCL=0' composite-bad.log
           echo 'PASS: matched native ILUTP CPU profile and composite with explicit interpolation basis'
+      - name: Standalone native ISAI with matched pivoted ILUTP profile
+        run: |
+          OMP_NUM_THREADS=1 LIS_OPENCL=1 LIS_OPENCL_GMRES=1 LIS_OPENCL_PRECISION=fp64 LIS_OPENCL_ADAPTIVE=0 LIS_OPENCL_COMMAND_BUFFER=0 LIS_OPENCL_ILU_NATIVE_ISAI=1 LIS_OPENCL_ILU_NATIVE_ISAI_L_CAP=4 LIS_OPENCL_ILU_NATIVE_ISAI_U_CAP=6 LIS_OPENCL_ILU_NATIVE_ISAI_TARGET_PCT=20 LIS_OPENCL_BENCH_ILUTP_PROFILE=1 LIS_OPENCL_BENCH_MAXITER=200 LIS_OPENCL_TRIAL_MAXITER=200 LIS_OPENCL_GMRES_TRACE=1 /tmp/block-local-bench /tmp/mfamg-file-A.mtx known fgmres ilut 1e-10 > ilutp-isai-profile.csv 2> ilutp-isai-profile.log || { cat ilutp-isai-profile.log ilutp-isai-profile.csv; exit 1; }
+          cat ilutp-isai-profile.log ilutp-isai-profile.csv
+          grep -Fx 'LIS benchmark: native ILUTP OpenCL ISAI requested profile threshold=0.5 equil=1 rcm=1 drop=0.005 rate=8 composite=0' ilutp-isai-profile.log
+          grep -F 'native ISAI selected L_cap=4 U_cap=6 target_pct=20 exact_factor_uploads=0' ilutp-isai-profile.log
+          grep -F 'resident FGMRES certified' ilutp-isai-profile.log
+          ! grep -F 'trial rejected' ilutp-isai-profile.log
+          python3 - <<'PY'
+          import csv
+          from pathlib import Path
+          lines=Path('ilutp-isai-profile.csv').read_text().splitlines()
+          start=next(i for i,line in enumerate(lines) if line.startswith('requested,solver,precon,'))
+          rows=list(csv.DictReader(lines[start:]))
+          assert len(rows)==1 and rows[0]['requested']=='opencl' and rows[0]['precon']=='ilut' and rows[0]['status']=='0' and float(rows[0]['independent_relative_residual'])<=1e-10,rows
+          PY
+          set +e
+          LIS_OPENCL=1 LIS_OPENCL_ILU_NATIVE_ISAI=0 LIS_OPENCL_BENCH_ILUTP_PROFILE=1 /tmp/block-local-bench /tmp/mfamg-file-A.mtx known fgmres ilut > ilutp-isai-bad.log 2>&1
+          rc=$?
+          set -e
+          test "$rc" = 2
+          grep -F 'ILUTP benchmark profile requires LIS_OPENCL=0' ilutp-isai-bad.log
+          echo 'PASS: standalone transformed native ILUTP factors with explicit resident ISAI and independent certificate'
       - name: Controlled ISAI cache reuse benchmark (software OpenCL)
         run: |
           cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/bench_opencl_native.c src/.libs/liblis.a -ldl -lm -o /tmp/isai-benchmark

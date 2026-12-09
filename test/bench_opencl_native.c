@@ -137,7 +137,7 @@ int main(int argc,char **argv)
     double bnorm=0,actual=0;
     char options[512],*end;
     int rc=1,repeat,repeats=1,maxiter=10000,restart=40,recycle_k=0,option_len;
-    int fine_factor=0,deep_merge=0,smooth_steps=1,is_mfamg,composite;
+    int fine_factor=0,deep_merge=0,smooth_steps=1,is_mfamg,composite,profile_gpu=0;
     const char *ilutp_profile=getenv("LIS_OPENCL_BENCH_ILUTP_PROFILE");
     const char *basis_file=getenv("LIS_OPENCL_BENCH_MFAMG_BASIS_FILE");
     const char *basis_mode=getenv("LIS_OPENCL_BENCH_MFAMG_BASIS");
@@ -174,12 +174,23 @@ int main(int argc,char **argv)
     }
     composite=!strcmp(argv[4],"mfamg_ilutp");
     is_mfamg=composite || !strcmp(argv[4],"mfamg");
-    /* Matched CPU-only native ILUTP and residual composition diagnostic. */
+    /* Standalone transformed factors may be tested with native ISAI.
+     * The composite remains CPU-only until its own resident path exists. */
     if(composite || ilutp_profile) {
+        const char *isai=getenv("LIS_OPENCL_ILU_NATIVE_ISAI");
+        const char *precision=getenv("LIS_OPENCL_PRECISION");
+        const char *adaptive=getenv("LIS_OPENCL_ADAPTIVE");
+        const char *cmd=getenv("LIS_OPENCL_COMMAND_BUFFER");
+        profile_gpu=!composite && enabled && !strcmp(enabled,"1") &&
+            isai && !strcmp(isai,"1") && precision && !strcmp(precision,"fp64") &&
+            adaptive && !strcmp(adaptive,"0") && (!cmd || !strcmp(cmd,"0")) &&
+            !getenv("LIS_OPENCL_DEVICES") && !getenv("LIS_OPENCL_PRECON_AUTO") &&
+            !getenv("LIS_OPENCL_PARILUT_FILL") && !getenv("LIS_OPENCL_FSAI_CAP") &&
+            !getenv("LIS_OPENCL_ILU_TNS_DEGREE");
         if(!ilutp_profile || strcmp(ilutp_profile,"1") ||
            (!composite && strcmp(argv[4],"ilut")) ||
-           !enabled || strcmp(enabled,"0") || strcmp(argv[3],"fgmres")) {
-            fprintf(stderr,"ILUTP benchmark profile requires LIS_OPENCL=0, FGMRES, ilut or mfamg_ilutp, and profile=1\n");return 2;
+           !enabled || (strcmp(enabled,"0") && !profile_gpu) || strcmp(argv[3],"fgmres")) {
+            fprintf(stderr,"ILUTP benchmark profile requires LIS_OPENCL=0 or explicit standalone FP64 native ISAI (no adaptive/command buffer/alternative precon), FGMRES, ilut or mfamg_ilutp, and profile=1\n");return 2;
         }
     }
     if(basis_file || basis_mode || fine_option || deep_option || smooth_option) {
@@ -296,7 +307,8 @@ int main(int argc,char **argv)
             " -ilutp 1 -ilutp_threshold 0.5 -ilut_equil 1 -ilut_rcm 1 -ilut_drop 0.005 -ilut_rate 8");
         if(added<0 || added>=(int)(sizeof(options)-(size_t)option_len)) goto done;
         option_len+=added;
-        fprintf(stderr,"LIS benchmark: native ILUTP CPU profile threshold=0.5 equil=1 rcm=1 drop=0.005 rate=8 composite=%d\n",composite);
+        fprintf(stderr,"LIS benchmark: native ILUTP %s profile threshold=0.5 equil=1 rcm=1 drop=0.005 rate=8 composite=%d\n",
+            profile_gpu?"OpenCL ISAI requested":"CPU",composite);
     }
     for(repeat=0;repeat<repeats;++repeat) {
     rc=1;actual=0;residual=0;iter=0;status=LIS_SUCCESS;
