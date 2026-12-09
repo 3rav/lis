@@ -669,6 +669,38 @@ jobs:
           assert all(math.isfinite(v) and v>0 for v in s['measured_sequence_seconds'].values())
           print('PASS: local adaptive benchmark certified samples and exact decision evidence')
           PY
+      - name: Runtime adaptive ParILUT with separate exact schedule
+        run: |
+          LIS_OPENCL_PRECON_AUTO=parilut /tmp/native-isai --auto-precon > adaptive-parilut-grid.log 2>&1 || { cat adaptive-parilut-grid.log; exit 1; }
+          cat adaptive-parilut-grid.log
+          python3 - <<'PY'
+          import math,re
+          s=open('adaptive-parilut-grid.log').read()
+          rows=re.findall(r'adaptive ParILUT selected=(parilut|exact) direct_s=(\S+) parilut_s=(\S+) setup_s=(\S+) exact_q0=(\S+) exact_q1=(\S+) parilut_q0=(\S+) parilut_q1=(\S+) expected=64',s)
+          assert len(rows)==6,rows
+          for choice,*values in rows:
+              d,a,setup,e0,e1,q0,q1=map(float,values)
+              assert all(math.isfinite(v) for v in (d,a,setup,e0,e1,q0,q1))
+              assert d>0 and a>0 and setup>=0
+              eligible=all(0<=q<=.9 and 0<=e and q<=1.1*e+.001 for e,q in [(e0,q0),(e1,q1)])
+              ratio=(a+setup/64)/d
+              if abs(ratio-.9)>1e-6:assert (choice=='parilut')==(eligible and ratio<.9),rows
+              if choice=='parilut':assert eligible
+          selected=re.findall(r'adaptive ParILUT certified selected=(parilut|exact) applications=([1-9]\d*)',s)
+          assert [a for a,b in selected]==[r[0] for r in rows]
+          actual=re.findall(r'^NATIVE_ISAI .*iterations=(\d+) residual=\S+ certification=1$',s,re.M)
+          assert actual==[b for a,b in selected]
+          assert len(re.findall(r'^NATIVE_ISAI .*certification=0$',s,re.M))==2
+          assert s.count('native ParILUT selected fill=1')==6
+          assert s.count('native ParILUT applications=')==sum(a=='parilut' for a,b in selected)
+          print('PASS: adaptive ParILUT measured and certified choices='+','.join(a for a,b in selected))
+          PY
+          LIS_OPENCL_PRECON_AUTO=parilut LIS_OPENCL_TRIAL_MAXITER=1 /tmp/native-isai --auto-precon --cpu > adaptive-parilut-reject.log 2>&1 || { cat adaptive-parilut-reject.log; exit 1; }
+          test "$(grep -c '^NATIVE_ISAI .*certification=0$' adaptive-parilut-reject.log)" = 8
+          ! grep -q 'adaptive ParILUT certified' adaptive-parilut-reject.log
+          LIS_OPENCL_PRECON_AUTO=parilut LIS_OPENCL_PARILUT_FILL=2 /tmp/native-isai --auto-precon --cpu > adaptive-parilut-incompatible.log 2>&1 || { cat adaptive-parilut-incompatible.log; exit 1; }
+          test "$(grep -c '^NATIVE_ISAI .*certification=0$' adaptive-parilut-incompatible.log)" = 8
+          ! grep -q 'adaptive ParILUT selected=' adaptive-parilut-incompatible.log
       - name: BF16 flexible recycling with packed refresh and storage invalidation
         env:
           LIS_OPENCL_RECYCLE: '1'
