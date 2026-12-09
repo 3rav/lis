@@ -2,9 +2,9 @@
 
 ## Resume here (read this first)
 
-This is the consolidated checkpoint of the PR306–313 review, integration and physical Windows GPU qualification. Continue on **opencl-upstream-pr306-313-integration** in fork **3rav/lis**. Do not merge to master/develop or change default solver/backend policy without explicit approval. The last code revision actually compiled and tested on the physical machine is **4353555f590e70fecf956a3e34fa02415dc7ccf5**. This report is documentation only.
+This is the consolidated checkpoint of the PR306–313 review, integration and physical Windows GPU qualification. Continue on **opencl-upstream-pr306-313-integration** in fork **3rav/lis**. Do not merge to master/develop or change default solver/backend policy without explicit approval. The latest code revision with a successful physical mixed-precision tune-cache benchmark is **b35ff258ab4ec55cbc206ca96f0f7266137db654** (new binary SHA256 below); the preceding full qualification used 4353555f590e70fecf956a3e34fa02415dc7ccf5. This report is documentation only.
 
-**Next action:** collect the matched untuned (scalar FP32 SpMV) mixed-precision benchmark with 1/2/4 CPU threads, verify the new FP32 tune-cache fix on physical GPU, and investigate the FEA mass-dominated AMG CI failures. Tuned results are now recorded below: 42/42 GPU runs certified, but the tuned bundle was slower than the previous untuned one-thread experiment. Do not equate PoCL success with physical GPU success or assume FP32 tolerance equals FP64.
+**Next action:** collect the matched untuned (scalar FP32 SpMV) mixed-precision benchmark with 1/2/4 CPU threads, explicitly verify the tune-cache mutation regression (missing PASS marker in physical unit log), and investigate the FEA mass-dominated AMG CI failures. Tuned results are now recorded below: 42/42 GPU runs certified, but the tuned bundle was slower than the previous untuned one-thread experiment. Do not equate PoCL success with physical GPU success or assume FP32 tolerance equals FP64.
 
 ## Provenance and environment
 
@@ -279,3 +279,28 @@ Upload untuned-summary.txt and tuning-diagnostics.txt. Then use paired/interleav
 ## Raw tuning diagnostics and follow-up fix
 
 Source: tuning-diagnostics.txt. 42 fresh FP32 autotunes, all 42 selected scalar, 42 resident mixed CG certifications (83 iterations); 18/18 warm context hits nevertheless retuned. Median of the logged three-launch timing batches: scalar 0.01657045 s, group 0.298934 s (18.04x). Code confirms each solve creates a fresh spmv_choice and the idle FP32 cache did not retain the measured choice. The three timed launches plus warmups explain a substantial part of the observed overhead; no claim that they explain every millisecond. New follow-up implementation stores only a measured choice with the exact retained CSR and existing device/program cache, invalidates on any upload/resize, checks group width on restore, respects LIS_OPENCL_TUNE_CACHE, updates benchmark diagnostic counting and extends idle-cache regression tests. No default policy change. This follow-up code is NOT yet physically qualified; 4353555 remains the last physically tested revision. Run `LIS_OPENCL_FP32_SPMV=tune ./test/test_opencl_fp32.exe --require-device` after rebuild, then repeat --tune benchmark. Expect one fresh tuning measurement and six reuse messages per cache-on seven-solve process, seven fresh measurements with cache disabled, independent residual certification. Also collect the outstanding untuned 1/2/4-thread baseline. CI pending on new code.
+
+## FP32 tuning-cache follow-up — physical benchmark received 2026-12-09
+
+Code revision b35ff258ab4ec55cbc206ca96f0f7266137db654, new benchmark binary SHA256 b5e1eafa5ef3ae396b0c42dd96b30b770c5ab0374e00fc1cfe2948f69cd1f2f9. Source: uploaded gpu-tune-fixed.log and summary.json. Same Poisson1024 SHA256 32af57616d8e49b8d1417fae31802997deb482b90c501ccd2793065276db54cd; mixed CG/Jacobi, tol 1e-8, OMP_NUM_THREADS=1, --tune, seven solves per process. All 14 GPU and 7 CPU samples valid, errors empty. GPU 83 iterations, independent residual 8.7888440010818067e-9; CPU 82 iterations, independent residual 9.6760827084313213e-9.
+
+| Case | Cold s | Warm median s | Context hits | Tune hits | Zero CSR upload solves | Zero work allocation solves |
+|---|---:|---:|---:|---:|---:|---:|
+| GPU cache-off | 2.034 | 1.5685 | 0 | 0 | 0 | 0 |
+| GPU cache-on | 1.690 | 1.040 | 6 | 6 | 6 | 6 |
+| CPU | 1.282 | 1.2675 | 0 | 0 | 0 | 0 |
+
+Warm cache gain 1.50817x; CPU/GPU warm speedup 1.21875x; cold speedup 0.75858x. Versus old tuned 1-thread GPU warm 1.4795 s: 29.7% shorter time, 1.423x faster. Prior untuned GPU 1.0465 s: effectively parity (0.6% difference, separate experiments). Cold tuning still incurs overhead, do not enable tuning by default. Six measured reuse hits directly establish that the cross-solve tuning cache works on physical GPU for unchanged CSR.
+
+Physical standalone FP32 log has nine PASS lines (primitive/reduction, mixed transactional certification, MFAMG, two-device FP32, mutations/overflow); no FAIL line. However it does not contain either "PASS: FP32 tuning cache exact CSR reuse and value/index/row invalidation" or the existing "PASS: exclusive FP32 idle context and exact cross-solve CSR cache". Do not claim this dedicated regression ran. Check cache environment, build flags and executable provenance; explicitly set context/CSR/work/tune cache env flags, rebuild the test object if needed, require the marker. CI OpenCL FP32 foundation run 48378012130 succeeded (FP32, MPI FP32, FP64 regression jobs); OpenCL native 48378011953 succeeded; seven workflows green, FEA quickstart 48378011995 failed, extended regression 48378011961 still running when checked. The CI log has existing idle-context PASS markers but the new tuning-specific PASS marker was not found in inspected output. Add a dedicated CI invocation and require its marker if needed, including tune-cache disabled case.
+
+Next physical commands:
+```bash
+export LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_FP32_CSR_CACHE=1
+export LIS_OPENCL_FP32_WORK_CACHE=1 LIS_OPENCL_TUNE_CACHE=1
+set -o pipefail
+LIS_OPENCL_FP32_SPMV=tune LIS_OPENCL_VERBOSE=1 \
+  ./test/test_opencl_fp32.exe --require-device 2>&1 | tee gpu-tune-cache-regression.log
+grep -F 'PASS: FP32 tuning cache exact CSR reuse and value/index/row invalidation' gpu-tune-cache-regression.log
+```
+If marker absent, inspect env and compile configuration before claiming mutation coverage. The matched untuned 1/2/4-thread baseline remains outstanding (see preceding commands). FEA/AMG CI failure is independent and remains priority. Documentation only in this checkpoint.
