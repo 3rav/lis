@@ -20,7 +20,6 @@ jobs:
       LIS_OPENCL_VERBOSE: '1'
       LIS_OPENCL_PRECISION: fp64
       LIS_OPENCL_TRIAL_MAXITER: '0'
-      LIS_OPENCL_FSAI_CACHE: '0'
     steps:
       - uses: actions/checkout@v4
       - name: Install PoCL runtime
