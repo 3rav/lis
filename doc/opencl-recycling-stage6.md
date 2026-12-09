@@ -44,3 +44,7 @@ The private solve is now connected to native GCRO-DR when LIS_OPENCL=1 and LIS_O
 ## Dynamic regression tolerance correction
 
 CI exposed a failure in the dynamic standalone test. The independent diagonal reference yields relative residual about 9.37e-13 with maximum absolute solution error about 1.53e-12. The previous uniform component threshold of 1e-12 was stricter than the 1e-12 relative residual contract for a RHS of norm 2. The test now independently recomputes the true residual and checks the corresponding diagonal component error bound; the solver certification threshold is unchanged. Diagnostics distinguish a rejected trial from a component-bound failure.
+
+## Seventh increment: fixed Jacobi GCRO-DR
+
+The serial FP64 opt-in path now supports fixed Jacobi as well as identity. For GCRO-DR the harmonic pencil is constructed in the domain of A*M^-1: old physical directions are mapped back through M on device, and new Arnoldi directions use V rather than Z. Reconstruction in physical space still uses ZU and Z; the host snapshot validates finite U= M*ZU and independently certifies C=A*ZU before publishing all three bases. Native cross-solve refresh continues to own quality policy. The strict sequence test covers a nontrivial nonsymmetric tridiagonal matrix with changing diagonal, verifies U/ZU/C relations, and exercises the existing CPU fallback. The flexible physical pencil remains separate; no FGCRO-DR dispatch or device-persistent cross-solve ownership is enabled.

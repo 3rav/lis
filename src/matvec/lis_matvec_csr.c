@@ -528,10 +528,9 @@ int lis_opencl_try_bicgstab(LIS_SOLVER solver,LIS_VECTOR r)
 int lis_opencl_try_gmres(LIS_SOLVER solver,LIS_VECTOR r,int flexible)
 { return lis_opencl_try_krylov(solver,r,flexible ? 3 : 2); }
 
-/* Experimental serial GCRO-DR path, identity preconditioner only.
- * Its native domain U is then the physical ZU, so the flexible physical
- * harmonic pencil is exactly the GCRO-DR pencil. Do not silently enable
- * this for Jacobi or other right-preconditioned GCRO-DR.
+/* Experimental serial GCRO-DR: identity or fixed Jacobi.
+ * The snapshot preserves U and ZU=M^-1 U as distinct native vectors.
+ * Other preconditioners remain on the existing CPU path.
  */
 extern int lis_opencl_harmonic_select(int,int,const double *,const double *,int,double *);
 
@@ -541,7 +540,8 @@ static int lis_opencl_gcrodr_requested(LIS_SOLVER solver)
     return enabled && !strcmp(enabled,"1") && lis_opencl_requested() &&
         lis_opencl_current_scope && lis_opencl_current_scope->precision==0 &&
         !getenv("LIS_OPENCL_DEVICES") && solver &&
-        solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_NONE;
+        (solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_NONE ||
+         solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_JACOBI);
 }
 
 void lis_opencl_gcrodr_prepare(LIS_SOLVER solver)
@@ -555,13 +555,14 @@ int lis_opencl_try_gcrodr(LIS_SOLVER solver,LIS_VECTOR r,int target,double bnrm)
     lis_opencl_state *state;
     lis_opencl_recycle_export snap={0};
     const double *seed[LIS_OPENCL_GMRES_LIMIT];
-    double *zc[LIS_OPENCL_GMRES_LIMIT],*cc[LIS_OPENCL_GMRES_LIMIT];
+    double *zc[LIS_OPENCL_GMRES_LIMIT],*cc[LIS_OPENCL_GMRES_LIMIT],*uc[LIS_OPENCL_GMRES_LIMIT];
+    const double *diagonal=NULL;
     double resid;
     int i,old,iter,budget,accepted;
     if(!lis_opencl_gcrodr_requested(solver)) return 0;
     A=solver->A;
     if(!A || !r || !solver->x || !solver->b || !solver->precon ||
-       solver->precon->precon_type!=LIS_PRECON_TYPE_NONE ||
+       solver->precon->precon_type!=solver->options[LIS_OPTIONS_PRECON] ||
        solver->options[LIS_OPTIONS_ADDS] ||
        solver->options[LIS_OPTIONS_SCALE]!=LIS_SCALE_NONE ||
        solver->options[LIS_OPTIONS_OUTPUT]!=LIS_PRINT_NONE ||
@@ -576,13 +577,19 @@ int lis_opencl_try_gcrodr(LIS_SOLVER solver,LIS_VECTOR r,int target,double bnrm)
        solver->options[LIS_OPTIONS_RESTART]>LIS_OPENCL_GMRES_LIMIT ||
        solver->recycle_alloc!=target || !solver->recycle_u ||
        !solver->recycle_zu || !solver->recycle_c) return 0;
+    if(solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_JACOBI) {
+        if(!solver->precon->D || solver->precon->D->n!=A->n || !solver->precon->D->value) return 0;
+        diagonal=solver->precon->D->value;
+    }
     old=solver->recycle_valid?solver->recycle_dim:0;
     if(old<0 || old>target) return 0;
     for(i=0;i<target;++i) {
         if(!solver->recycle_u[i] || !solver->recycle_zu[i] || !solver->recycle_c[i] ||
            !solver->recycle_u[i]->value || !solver->recycle_zu[i]->value ||
            !solver->recycle_c[i]->value) return 0;
-        seed[i]=solver->recycle_u[i]->value;
+        /* Native quality/refresh has already remapped U under the current preconditioner. */
+        seed[i]=solver->recycle_zu[i]->value;
+        uc[i]=solver->recycle_u[i]->value;
         zc[i]=solver->recycle_zu[i]->value;cc[i]=solver->recycle_c[i]->value;
     }
     budget=lis_opencl_trial_budget(solver->options[LIS_OPTIONS_MAXITER],getenv("LIS_OPENCL_TRIAL_MAXITER"));
@@ -590,9 +597,9 @@ int lis_opencl_try_gcrodr(LIS_SOLVER solver,LIS_VECTOR r,int target,double bnrm)
     state=&lis_opencl_current_scope->state;
     if(state->disabled) return 0;
     state->cache_allowed=1;
-    snap.capacity=target;snap.zu=zc;snap.c=cc;
+    snap.capacity=target;snap.zu=zc;snap.c=cc;snap.u=uc;
     accepted=lis_opencl_gmres_trial_recycle_export(state,A->n,A->nnz,A->ptr,A->index,A->value,
-        solver->b->value,r->value,NULL,solver->x->value,bnrm,solver->tol,budget,
+        solver->b->value,r->value,diagonal,solver->x->value,bnrm,solver->tol,budget,
         solver->options[LIS_OPTIONS_RESTART],&iter,&resid,old,seed,
         target,lis_opencl_harmonic_select,NULL,&snap);
     if(!accepted) {
@@ -600,9 +607,7 @@ int lis_opencl_try_gcrodr(LIS_SOLVER solver,LIS_VECTOR r,int target,double bnrm)
         if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: GCRO-DR trial rejected; retrying on CPU\n");
         return 0;
     }
-    /* No operation capable of failing follows the committed snapshot. */
-    for(i=0;i<snap.count;++i)
-        memcpy(solver->recycle_u[i]->value,zc[i],(size_t)A->n*sizeof(double));
+    /* No operation capable of failing follows the committed U/ZU/C snapshot. */
     solver->recycle_dim=snap.count;solver->recycle_valid=snap.count>0?LIS_TRUE:LIS_FALSE;
     if(snap.updates>0) {
         if(!old) {

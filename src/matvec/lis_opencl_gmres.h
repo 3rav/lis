@@ -413,12 +413,12 @@ static inline int lis_opencl_recycle_build(lis_opencl_state *s,int n,int oldk,in
  */
 typedef struct {
     int capacity,count,updates,rejects;
-    double **zu,**c;
+    double **zu,**c,**u; /* optional fixed-preconditioner domain */
 } lis_opencl_recycle_export;
 
 static inline int lis_opencl_recycle_snapshot(lis_opencl_state *s,int n,int count,
     const int *ptr,const int *idx,const double *val,const cl_mem *rc,const cl_mem *rzu,
-    lis_opencl_recycle_export *out)
+    const double *diagonal,lis_opencl_recycle_export *out)
 {
     size_t bytes,total;
     double *tmp=NULL,*z,*c,ax,err,norm,dot;
@@ -433,10 +433,13 @@ static inline int lis_opencl_recycle_snapshot(lis_opencl_state *s,int n,int coun
     if(bytes>SIZE_MAX/(2*(size_t)count)) return 0;
     total=bytes*count;
     for(i=0;i<count;++i) {
-        if(!out->zu[i] || !out->c[i] || out->zu[i]==out->c[i] || !rc[i] || !rzu[i]) return 0;
+        if(!out->zu[i] || !out->c[i] || out->zu[i]==out->c[i] || !rc[i] || !rzu[i] ||
+           (out->u && (!out->u[i] || out->u[i]==out->zu[i] || out->u[i]==out->c[i]))) return 0;
         for(j=0;j<i;++j)
             if(out->zu[i]==out->zu[j] || out->zu[i]==out->c[j] ||
-               out->c[i]==out->zu[j] || out->c[i]==out->c[j]) return 0;
+               out->c[i]==out->zu[j] || out->c[i]==out->c[j] ||
+               (out->u && (out->u[i]==out->u[j] || out->u[i]==out->zu[j] ||
+                out->u[i]==out->c[j] || out->zu[i]==out->u[j] || out->c[i]==out->u[j]))) return 0;
     }
     tmp=malloc(2*total);
     if(!tmp) return 0;
@@ -446,6 +449,11 @@ static inline int lis_opencl_recycle_snapshot(lis_opencl_state *s,int n,int coun
            s->cl.clEnqueueReadBuffer(s->queue,rc[i],CL_TRUE,0,bytes,c+(size_t)i*n,0,NULL,NULL)!=CL_SUCCESS) goto done;
         for(j=0;j<n;++j)
             if(!isfinite(z[j+(size_t)i*n]) || !isfinite(c[j+(size_t)i*n])) goto done;
+        if(out->u && diagonal) for(j=0;j<n;++j) {
+            double physical=z[j+(size_t)i*n],domain=physical/diagonal[j];
+            if(!isfinite(domain) || !isfinite(domain*diagonal[j]) ||
+               fabs(domain*diagonal[j]-physical)>64*DBL_EPSILON*fabs(physical)) goto done;
+        }
         err=norm=0;
         for(j=0;j<n;++j) {
             ax=0;
@@ -464,6 +472,8 @@ static inline int lis_opencl_recycle_snapshot(lis_opencl_state *s,int n,int coun
     for(i=0;i<count;++i) {
         memcpy(out->zu[i],z+(size_t)i*n,bytes);
         memcpy(out->c[i],c+(size_t)i*n,bytes);
+        if(out->u) for(j=0;j<n;++j)
+            out->u[i][j]=diagonal?z[j+(size_t)i*n]/diagonal[j]:z[j+(size_t)i*n];
     }
     out->count=count;ok=1;
 done:
@@ -487,6 +497,8 @@ static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int 
     enum { LIMIT=LIS_OPENCL_GMRES_LIMIT };
     cl_mem v[LIMIT+1]={0}, z[LIMIT]={0}, dx=NULL, db=NULL, d=NULL;
     cl_mem rc[LIMIT]={0},rzu[LIMIT]={0},newc[LIMIT]={0},newzu[LIMIT]={0};
+    cl_mem domain[LIMIT]={0},inverse_d=NULL;
+    int fixed_domain=snapshot && snapshot->u && diagonal;
     double *h=NULL,*g=NULL,*c=NULL,*sn=NULL,*candidate=NULL,*bc=NULL;
     double *hraw=NULL,*G=NULL,*F=NULL,*coef=NULL;
     int capacity,bld,updates=0,rejects=0,ritz_ready=0,p,wanted,selected,built;
@@ -568,6 +580,21 @@ static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int 
     if (err!=CL_SUCCESS || !dx) goto done;
     db=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,bytes,(void *)b,&err);
     if (err!=CL_SUCCESS || !db) goto done;
+    if(fixed_domain) {
+        /* GCRO-DR extracts Ritz directions of A*M^-1 in residual space.
+         * The existing physical basis is mapped back by M before F=Q^T W.
+         * FGCRO-DR continues to use its physical Z basis instead. */
+        for(i=0;i<n;++i) {
+            candidate[i]=1.0/diagonal[i];
+            if(!isfinite(candidate[i]) || candidate[i]==0) goto done;
+        }
+        inverse_d=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,bytes,candidate,&err);
+        if(err!=CL_SUCCESS || !inverse_d) goto done;
+        for(i=0;i<recycle_target;++i) {
+            domain[i]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
+            if(err!=CL_SUCCESS || !domain[i]) goto done;
+        }
+    }
     if (diagonal) {
         d=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,
                               bytes,(void *)diagonal,&err);
@@ -690,8 +717,12 @@ static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int 
         p=recycle_count+used;
         if(recycle_target && ritz_ready && p<n) {
             wanted=recycle_target<p?recycle_target:p;
-            if(!lis_opencl_recycle_pencil(s,n,recycle_count,used,rc,rzu,v,z,
-                hraw,(int)ld,bc,bld,G,F)) goto done;
+            if(fixed_domain) {
+                for(i=0;i<recycle_count;++i)
+                    if(!lis_opencl_apply_diag(s,n,inverse_d,rzu[i],domain[i])) goto done;
+            }
+            if(!lis_opencl_recycle_pencil(s,n,recycle_count,used,rc,
+                fixed_domain?domain:rzu,v,fixed_domain?v:z,hraw,(int)ld,bc,bld,G,F)) goto done;
             selected=select(p,p+1,G,F,wanted,coef);
             if(selected<0 || selected>wanted) goto done;
             if(selected>0) {
@@ -743,7 +774,7 @@ certify:
     }
     certified*=bnrm;
     if (!isfinite(certified) || certified>tol) goto done;
-    if(snapshot && !lis_opencl_recycle_snapshot(s,n,recycle_count,ptr,idx,val,rc,rzu,snapshot)) goto done;
+    if(snapshot && !lis_opencl_recycle_snapshot(s,n,recycle_count,ptr,idx,val,rc,rzu,diagonal,snapshot)) goto done;
     if(snapshot) {snapshot->updates=updates;snapshot->rejects=rejects;}
     memcpy(x,candidate,bytes);
     *iterations=iter; *residual=certified;
@@ -763,6 +794,7 @@ done:
     if (dx) s->cl.clReleaseMemObject(dx);
     if (db) s->cl.clReleaseMemObject(db);
     if (d) s->cl.clReleaseMemObject(d);
+    if(inverse_d) s->cl.clReleaseMemObject(inverse_d);
     for (i=0;i<=LIMIT;++i) if (v[i]) s->cl.clReleaseMemObject(v[i]);
     for (i=0;i<LIMIT;++i) if (z[i]) s->cl.clReleaseMemObject(z[i]);
     for(i=0;i<LIMIT;++i) {
@@ -770,6 +802,7 @@ done:
         if(rzu[i]) s->cl.clReleaseMemObject(rzu[i]);
         if(newc[i]) s->cl.clReleaseMemObject(newc[i]);
         if(newzu[i]) s->cl.clReleaseMemObject(newzu[i]);
+        if(domain[i]) s->cl.clReleaseMemObject(domain[i]);
     }
     free(hraw);free(G);free(F);free(coef);
     free(bc); free(candidate); free(h); free(g); free(c); free(sn);

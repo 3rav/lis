@@ -137,31 +137,40 @@ done:
 /* Two related diagonal systems, using a single native GCRO-DR solver.
  * Strict mode witnesses a resident solve rather than a CPU fallback.
  */
-static int recycle_sequence(int strict)
+static int recycle_sequence(int strict,int jacobi)
 {
     enum { N=6 };
     LIS_MATRIX A[2]={NULL,NULL};
     LIS_VECTOR b[2]={NULL,NULL},x[2]={NULL,NULL};
     LIS_SOLVER solver=NULL;
     int i,step,rc=1;
+    char options[256];
     LIS_UNSIGNED_INT cross=0;
 #ifdef LIS_TEST_RESIDENT_AVAILABLE
     unsigned long before;
 #else
     (void)strict;
 #endif
-    if(lis_solver_create(&solver) ||
-       lis_solver_set_option("-i gcrodr -p none -restart 3 -gcrodr_keep 1 -maxiter 150 "
-         "-maxiter_noimp 0 -tol 1e-12 -scale none -print none",solver)) goto done;
+    snprintf(options,sizeof(options),"-i gcrodr -p %s -restart 3 -gcrodr_keep 1 -maxiter 150 "
+        "-maxiter_noimp 0 -tol 1e-12 -scale none -print none",jacobi?"jacobi":"none");
+    if(lis_solver_create(&solver) || lis_solver_set_option(options,solver)) goto done;
     for(step=0;step<2;++step) {
         if(lis_matrix_create(LIS_COMM_WORLD,&A[step]) || lis_matrix_set_size(A[step],0,N)) goto done;
         for(i=0;i<N;++i)
             if(lis_matrix_set_value(LIS_INS_VALUE,i,i,(double)(i+1)+0.01*step,A[step])) goto done;
+        if(jacobi) for(i=0;i<N;++i) {
+            if(i>0 && lis_matrix_set_value(LIS_INS_VALUE,i,i-1,-0.25,A[step])) goto done;
+            if(i+1<N && lis_matrix_set_value(LIS_INS_VALUE,i,i+1,-0.35,A[step])) goto done;
+        }
         if(lis_matrix_set_type(A[step],LIS_MATRIX_CSR) || lis_matrix_assemble(A[step]) ||
            lis_vector_duplicate(A[step],&b[step]) || lis_vector_duplicate(A[step],&x[step]) ||
            lis_vector_set_all(0.0,x[step])) goto done;
-        for(i=0;i<N;++i)
-            if(lis_vector_set_value(LIS_INS_VALUE,i,((double)(i+1)+0.01*step)*(1.0+i+step),b[step])) goto done;
+        for(i=0;i<N;++i) {
+            double rhs=((double)(i+1)+0.01*step)*(1.0+i+step);
+            if(jacobi && i>0) rhs-=0.25*(i+step);
+            if(jacobi && i+1<N) rhs-=0.35*(2.0+i+step);
+            if(lis_vector_set_value(LIS_INS_VALUE,i,rhs,b[step])) goto done;
+        }
 #ifdef LIS_TEST_RESIDENT_AVAILABLE
         before=lis_opencl_certified_count();
 #endif
@@ -173,6 +182,15 @@ static int recycle_sequence(int strict)
 #ifdef LIS_TEST_RESIDENT_AVAILABLE
         if(strict && lis_opencl_certified_count()-before!=1ul) goto done;
 #endif
+        for(i=0;i<N;++i) {
+            double u=solver->recycle_u[0]->value[i],zu=solver->recycle_zu[0]->value[i];
+            double expected=jacobi?u/((double)(i+1)+0.01*step):u;
+            double image=((double)(i+1)+0.01*step)*zu;
+            if(jacobi && i>0) image-=0.25*solver->recycle_zu[0]->value[i-1];
+            if(jacobi && i+1<N) image-=0.35*solver->recycle_zu[0]->value[i+1];
+            if(!isfinite(zu) || fabs(zu-expected)>1e-10 ||
+               fabs(image-solver->recycle_c[0]->value[i])>1e-8) goto done;
+        }
         if(step && solver->recycle_cross_uses<=cross) goto done;
         cross=solver->recycle_cross_uses;
     }
@@ -219,7 +237,8 @@ int main(int argc,char **argv)
     }
 #endif
     if(recycle) {
-        rc=recycle_sequence(strict);lis_finalize();return rc;
+        rc=recycle_sequence(strict,0);rc|=recycle_sequence(strict,1);
+        lis_finalize();return rc;
     }
     if(structure) {
         for(method=0;method<3;++method) {
