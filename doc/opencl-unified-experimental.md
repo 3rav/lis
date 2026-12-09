@@ -24,3 +24,14 @@ Historical CI reports describe their original commits only. The new combined com
 ## Integration CI observation
 
 On the first integration commit `99e741a68129be7f7c20dba3f04850bb2cec34e0`, [distribution run 48267419238](https://github.com/3rav/lis/actions/runs/48267419238) passed regeneration but failed archive completeness in job 148176283500. Its assertion listed 25 missing experimental documents, reports, tools and the native ISAI test. Both `Makefile.am` and its checked-in `Makefile.in` now list those exact 25 paths; the strict distribution assertion is unchanged. The archive build and runtime steps on that first run were skipped, not passed. The generated list layout was checked with Automake 1.17 on a minimal local fixture; full regeneration and distribution validation must run on the follow-up commit.
+
+### Follow-up observations (commit-scoped)
+
+The initial combined source commit `99e741a68129be7f7c20dba3f04850bb2cec34e0` passed:
+
+- [OpenCL native validation](https://github.com/3rav/lis/actions/runs/48267418908): CPU-only, no-SDK, PoCL runtime and MPI jobs passed; optional offline SPIR-V job skipped. The new serial ISAI/recycling rejection (job 148176283390) and mixed-rank MPI rejection (job 148176283125) steps passed.
+- [Experimental native ISAI](https://github.com/3rav/lis/actions/runs/48267418946): native job 148176282559 passed, including vector/packed matrix and invalid policy steps.
+- [Experimental OpenCL references](https://github.com/3rav/lis/actions/runs/48267418867): reference job 148176282357 passed.
+- [OpenCL FP32 foundation](https://github.com/3rav/lis/actions/runs/48267418877): FP32, FP64 regression and MPI FP32 jobs passed.
+
+On manifest commit `74ce7e739b493193e131e2c8ab592cc5d9f11d00`, [distribution run 48267773393](https://github.com/3rav/lis/actions/runs/48267773393) passed archive creation and the complete tracked OpenCL file assertion. Regeneration job 148177475090 failed because Automake 1.18.1 propagated the new comment above the consolidated EXTRA_DIST assignment in Makefile.in. This follow-up reproduces that exact generated blob (4693bc8828c31f723e394423421565e30a73404e) from the CI diff, without altering the manifest or loosening a gate. At observation time the archive build/runtime checks and remaining workflows were not yet fully completed. No result here implies physical GPU qualification.

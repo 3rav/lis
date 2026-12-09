@@ -403,6 +403,8 @@ top_srcdir = @top_srcdir@
 @DISABLE_TEST_FALSE@MAYBE_TEST = test
 @DISABLE_TEST_TRUE@MAYBE_TEST = 
 SUBDIRS = include src $(MAYBE_TEST)
+
+# Preserve the experimental OpenCL sources and historical qualification reports.
 EXTRA_DIST = doc/ilutp.md doc/parametric-csr.md \
 	doc/split-csr-import.md doc/native-fallback.md \
 	doc/ruiz-scaling.md doc/structural-reuse.md \
