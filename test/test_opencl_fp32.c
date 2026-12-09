@@ -1,4 +1,7 @@
 /* FP32 discovery, exact cache, conversion and failure-atomic output. */
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "../src/matvec/lis_opencl_fp32_backend.h"
 #define CHECK(e) do { if(!(e)) { fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#e); rc=1; goto done; } } while(0)
 
@@ -362,15 +365,28 @@ done:
 }
 
 #ifdef LIS_FP32_CONTEXT_CACHE
+static int test_sell_env(const char *name,const char *value)
+{
+#ifdef _WIN32
+    return _putenv_s(name,value);
+#else
+    return setenv(name,value,1);
+#endif
+}
 static int test_fp32_sell_cache(void)
 {
     enum {N=64,NNZ=N*3};
     lis_opencl_fp32_state f={0};int p[N+1],j[NNZ],i,k,pass,nnz=0,rc=0;
     float a[NNZ],x[N],y[N],ref;
-    static const int builds[]={1,0,0,1,0,0,1};
-    static const int hits[]={0,1,1,0,1,1,0};
-    static const int refresh[]={0,0,1,0,0,0,0};
-    static const int uploads[]={3,0,1,1,0,0,3};
+    static const int builds[]={1,0,0,1,0,0,1,1,0,1,0,1,0,1,1,0};
+    static const int hits[]={0,1,1,0,1,1,0,0,1,0,1,0,1,0,0,1};
+    static const int refresh[]={0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0};
+    static const int uploads[]={3,0,1,1,0,0,3,0,0,0,0,0,0,0,0,0};
+    const uint64_t mb=UINT64_C(1024)*1024;
+    CHECK(lis_fp32_sell_retention_fits(64*mb,16*mb,32*mb));
+    CHECK(!lis_fp32_sell_retention_fits(64*mb+1,0,0));
+    CHECK(!lis_fp32_sell_retention_fits(64*mb,16*mb,32*mb+1));
+    CHECK(!lis_fp32_sell_retention_fits(UINT64_MAX,0,0));
     lis_fp32_cache_clear();
     for(i=0;i<N;++i){
         p[i]=nnz;x[i]=(float)(i%11-5);
@@ -379,7 +395,10 @@ static int test_fp32_sell_cache(void)
         if(i%2){j[nnz]=(i+N-1)%N;a[nnz++]=-2.f;}
     }
     p[N]=nnz;
-    for(pass=0;pass<7;++pass){
+    for(pass=0;pass<16;++pass){
+        CHECK(!test_sell_env("LIS_OPENCL_SELL_C",pass>=7 && pass<=10?"16":"32"));
+        CHECK(!test_sell_env("LIS_OPENCL_SELL_SIGMA",pass>=9 && pass<=10?"64":"256"));
+        CHECK(!test_sell_env("LIS_OPENCL_SELL_CACHE",pass==13?"0":"1"));
         if(pass==1)x[0]+=2.f;
         if(pass==2)a[0]+=1.f;
         if(pass==3)j[1]=2;
@@ -396,16 +415,123 @@ static int test_fp32_sell_cache(void)
               f.inner.matrix_uploads==(size_t)uploads[pass] &&
               !f.inner.sell_fallbacks);
         /* Simulate the certified publication boundary in a direct test.
-         * The penultimate trial is rejected even though its SpMV is valid. */
+         * Pass 5 is rejected even though its SpMV is valid. */
         f.inner.cache_accepted=pass!=5;
         lis_opencl_fp32_destroy(&f);
         if(pass==5)CHECK(!lis_fp32_idle.context && !lis_fp32_idle.sell_map);
+        else if(pass==13)CHECK(lis_fp32_idle.context && !lis_fp32_idle.sell_map);
         else CHECK(lis_fp32_idle.context && lis_fp32_idle.sell_map);
+        if(pass==0){
+            /* Synthetic foreign device key: no actual driver calls. */
+            lis_opencl_state foreign={0};
+            foreign.cache_allowed=foreign.fp32=1;
+            foreign.cl.handle=lis_fp32_idle.cl.handle;
+            foreign.api_version=lis_fp32_idle.api_version;
+            foreign.c_version=lis_fp32_idle.c_version;
+            CHECK(!lis_fp32_cache_take(&foreign) && lis_fp32_idle.sell_map);
+        }
     }
     puts("PASS: persistent FP32 SELL exact CSR key, refresh, rebuild and rejected publication");
+    puts("PASS: persistent FP32 SELL layout/cache transitions, foreign device guard and memory budget");
 done:
+    /* Test-local settings only; later baseline checks use the default layout. */
+    if(test_sell_env("LIS_OPENCL_SELL_C","32") ||
+       test_sell_env("LIS_OPENCL_SELL_SIGMA","256") ||
+       test_sell_env("LIS_OPENCL_SELL_CACHE","1"))rc=1;
     f.inner.cache_accepted=0;
     lis_opencl_fp32_destroy(&f);lis_fp32_cache_clear();return !rc;
+}
+
+static clCreateBuffer_t *fp32_sell_real_create;
+static int fp32_sell_create_count,fp32_sell_fail_at,fp32_sell_write_count;
+static cl_mem CL_API_CALL fp32_sell_fail_create(cl_context ctx,cl_mem_flags flags,
+                                           size_t bytes,void *host,cl_int *err)
+{
+    if(++fp32_sell_create_count==fp32_sell_fail_at){
+        if(err)*err=CL_MEM_OBJECT_ALLOCATION_FAILURE;
+        return NULL;
+    }
+    return fp32_sell_real_create(ctx,flags,bytes,host,err);
+}
+static cl_int CL_API_CALL fp32_sell_fail_write(cl_command_queue q,cl_mem b,cl_bool blocking,
+    size_t off,size_t bytes,const void *p,cl_uint n,const cl_event *wait,cl_event *event)
+{
+    (void)q;(void)b;(void)blocking;(void)off;(void)bytes;
+    (void)p;(void)n;(void)wait;(void)event;
+    ++fp32_sell_write_count;return CL_OUT_OF_RESOURCES;
+}
+static int fp32_sell_empty(const lis_opencl_state *s)
+{
+    return !s->sell_buffers[0] && !s->sell_buffers[1] &&
+           !s->sell_buffers[2] && !s->sell_buffers[3] && !s->sell_map &&
+           !s->sell_values && !s->sell_slots && !s->sell_dirty && !s->sell_cache_pending;
+}
+static int test_fp32_sell_faults(void)
+{
+    enum {N=32};
+    lis_opencl_fp32_state f={0};lis_opencl_state *s=&f.inner;
+    int p[N+1],j[N],i,fail,result,rc=0;
+    float a[N],x[N],y[N];
+    size_t calls,builds,falls,scalar;
+    clCreateBuffer_t *create=NULL;
+    clEnqueueWriteBuffer_t *write=NULL;
+    lis_fp32_cache_clear();
+    for(i=0;i<N;++i){p[i]=j[i]=i;a[i]=2.f;x[i]=(float)(i+1);}
+    p[N]=N;f.inner.cache_allowed=1;
+    CHECK(lis_opencl_fp32_spmv_cached(&f,N,N,p,j,a,x,y));
+    create=s->cl.clCreateBuffer;
+    for(fail=1;fail<=4;++fail){
+        lis_fp32_sell_reset(s);calls=s->sell_calls;builds=s->sell_builds;
+        falls=s->sell_fallbacks;scalar=s->spmv_scalar_calls;
+        fp32_sell_real_create=create;fp32_sell_create_count=0;fp32_sell_fail_at=fail;
+        s->cl.clCreateBuffer=fp32_sell_fail_create;
+        result=lis_opencl_spmv_device(s,N,s->buffers[3],s->buffers[4]);
+        s->cl.clCreateBuffer=create;
+        CHECK(result && fp32_sell_create_count==fail && fp32_sell_empty(s) &&
+              s->sell_builds==builds && s->sell_calls==calls &&
+              s->sell_fallbacks==falls+1 && s->spmv_scalar_calls==scalar+1);
+        CHECK(s->cl.clEnqueueReadBuffer(s->queue,s->buffers[4],CL_TRUE,0,sizeof(y),
+                  y,0,NULL,NULL)==CL_SUCCESS);
+        for(i=0;i<N;++i)CHECK(y[i]==2.f*x[i]);
+        s->cl.clCreateBuffer=fp32_sell_fail_create;
+        result=lis_opencl_spmv_device(s,N,s->buffers[3],s->buffers[4]);
+        s->cl.clCreateBuffer=create;
+        CHECK(result && fp32_sell_create_count==fail && s->sell_fallbacks==falls+2);
+    }
+    lis_fp32_sell_reset(s);
+    CHECK(lis_opencl_fp32_spmv_cached(&f,N,N,p,j,a,x,y));
+    s->cache_accepted=1;
+    lis_opencl_fp32_destroy(&f);create=NULL;
+    CHECK(lis_fp32_idle.sell_map);
+    s->cache_allowed=1;
+    CHECK(lis_opencl_fp32_init(&f) && s->sell_cache_pending);
+    CHECK(lis_opencl_reserve(s,3,sizeof(x)) && lis_opencl_reserve(s,4,sizeof(y)));
+    for(i=0;i<N;++i)a[i]=3.f;
+    CHECK(lis_opencl_upload_matrix(s,2,a) && s->sell_dirty);
+    CHECK(s->cl.clEnqueueWriteBuffer(s->queue,s->buffers[3],CL_TRUE,0,sizeof(x),
+                  x,0,NULL,NULL)==CL_SUCCESS);
+    write=s->cl.clEnqueueWriteBuffer;fp32_sell_write_count=0;
+    s->cl.clEnqueueWriteBuffer=fp32_sell_fail_write;
+    result=lis_opencl_spmv_device(s,N,s->buffers[3],s->buffers[4]);
+    s->cl.clEnqueueWriteBuffer=write;write=NULL;
+    CHECK(result && fp32_sell_write_count==1 && fp32_sell_empty(s) &&
+          s->sell_cache_hits==1 && !s->sell_calls && !s->sell_builds &&
+          !s->sell_refreshes && s->sell_fallbacks==1 && s->spmv_scalar_calls==1);
+    CHECK(s->cl.clEnqueueReadBuffer(s->queue,s->buffers[4],CL_TRUE,0,sizeof(y),
+                  y,0,NULL,NULL)==CL_SUCCESS);
+    for(i=0;i<N;++i)CHECK(y[i]==3.f*x[i]);
+    s->cache_accepted=1;
+    lis_opencl_fp32_destroy(&f);
+    CHECK(lis_fp32_idle.context && !lis_fp32_idle.sell_map);
+    s->cache_allowed=1;
+    CHECK(lis_opencl_fp32_spmv_cached(&f,N,N,p,j,a,x,y) &&
+          s->sell_builds==1 && s->sell_calls==1 && !s->sell_cache_hits);
+    for(i=0;i<N;++i)CHECK(y[i]==3.f*x[i]);
+    puts("PASS: persistent FP32 SELL four allocation failures and refresh-write rollback");
+done:
+    if(create)s->cl.clCreateBuffer=create;
+    if(write)s->cl.clEnqueueWriteBuffer=write;
+    s->cache_accepted=0;lis_opencl_fp32_destroy(&f);lis_fp32_cache_clear();return !rc;
 }
 #endif
 
@@ -469,8 +595,10 @@ int main(int argc,char **argv)
     if(getenv("LIS_OPENCL_FP32_SPMV") && !strcmp(getenv("LIS_OPENCL_FP32_SPMV"),"tune"))CHECK(f.inner.tuning_runs>0);
     if(getenv("LIS_OPENCL_FP32_SPMV") && !strcmp(getenv("LIS_OPENCL_FP32_SPMV"),"sell"))CHECK(test_fp32_sell());
 #ifdef LIS_FP32_CONTEXT_CACHE
-    if(lis_fp32_sell_cache_requested() && lis_fp32_env_on("LIS_OPENCL_CONTEXT_CACHE"))
+    if(lis_fp32_sell_cache_requested() && lis_fp32_env_on("LIS_OPENCL_CONTEXT_CACHE")){
         CHECK(test_fp32_sell_cache());
+        CHECK(test_fp32_sell_faults());
+    }
 #endif
     CHECK(test_fp32_idle_cache());
     CHECK(test_fp32_certified());

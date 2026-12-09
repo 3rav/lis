@@ -229,6 +229,11 @@ static inline int lis_fp32_cache_take(lis_opencl_state *s)
     if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: FP32 context cache hit (CSR retained=%d)\n",s->valid[0] && s->valid[1] && s->valid[2]);
     return 1;
 }
+static inline int lis_fp32_sell_retention_fits(uint64_t sell,uint64_t csr,uint64_t work)
+{
+    const uint64_t cap=UINT64_C(64)*1024*1024;
+    return sell<=cap && csr<=cap && work<=cap && sell+2*csr+work<=2*cap;
+}
 static inline void lis_fp32_cache_put(lis_opencl_state *s,int finished)
 {
     lis_fp32_idle_entry old,e={0};size_t bytes=0,workbytes=0;int i,csr,work,sell=0;
@@ -255,8 +260,7 @@ static inline void lis_fp32_cache_put(lis_opencl_state *s,int finished)
         uint64_t slices=(rows+(uint64_t)s->sell_c-1)/(uint64_t)s->sell_c;
         sellbytes=(slices+1+rows+(uint64_t)s->sell_slots+nnz)*sizeof(int)+
             2*(uint64_t)s->sell_slots*sizeof(float);
-        sell=sellbytes<=UINT64_C(64)*1024*1024 &&
-            sellbytes+2*(uint64_t)bytes+(work?workbytes:0)<=UINT64_C(128)*1024*1024;
+        sell=lis_fp32_sell_retention_fits(sellbytes,bytes,work?workbytes:0);
         for(i=0;i<4;++i)if(!s->sell_buffers[i])sell=0;
     }
     if(!sell)lis_fp32_sell_reset(s);
