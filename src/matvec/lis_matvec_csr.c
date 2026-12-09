@@ -75,6 +75,11 @@ typedef struct lis_opencl_scope {
 
 static _Thread_local lis_opencl_scope *lis_opencl_current_scope;
 #ifndef USE_MPI
+/* Explicit same-thread session, idle outside a top-level solve. */
+static _Thread_local lis_opencl_scope *lis_opencl_session;
+static _Thread_local uint64_t lis_opencl_session_totals[6];
+#endif
+#ifndef USE_MPI
 /* Private per-thread witness for the strict integration test. Increment
  * only after a resident candidate has actually passed certification. */
 static _Thread_local unsigned long lis_opencl_certifications;
@@ -94,6 +99,43 @@ static int lis_opencl_requested(void)
     return !lis_opencl_suspended && enabled && strcmp(enabled, "1") == 0;
 }
 
+#ifndef USE_MPI
+LIS_INT lis_opencl_session_begin(void)
+{
+    if(lis_opencl_current_scope || lis_opencl_suspended || lis_opencl_session ||
+       !lis_opencl_requested() || getenv("LIS_OPENCL_DEVICES"))
+        return LIS_ERR_ILL_ARG;
+    lis_opencl_session=calloc(1,sizeof(*lis_opencl_session));
+    if(!lis_opencl_session) return LIS_OUT_OF_MEMORY;
+    memset(lis_opencl_session_totals,0,sizeof(lis_opencl_session_totals));
+    return LIS_SUCCESS;
+}
+
+LIS_INT lis_opencl_session_get_stats(uint64_t *solves,uint64_t *csr_uploads,
+    uint64_t *sell_builds,uint64_t *sell_refreshes,uint64_t *sell_launches,
+    uint64_t *sell_fallbacks)
+{
+    uint64_t *out[]={solves,csr_uploads,sell_builds,sell_refreshes,sell_launches,sell_fallbacks};
+    int i;
+    if(!lis_opencl_session || lis_opencl_current_scope || lis_opencl_suspended)
+        return LIS_ERR_ILL_ARG;
+    for(i=0;i<6;++i) if(out[i]) *out[i]=lis_opencl_session_totals[i];
+    return LIS_SUCCESS;
+}
+
+LIS_INT lis_opencl_session_end(void)
+{
+    if(!lis_opencl_session || lis_opencl_current_scope || lis_opencl_suspended)
+        return LIS_ERR_ILL_ARG;
+    lis_opencl_state_destroy(&lis_opencl_session->state);
+    lis_opencl_multi_destroy(&lis_opencl_session->multi);
+    free(lis_opencl_session);
+    lis_opencl_session=NULL;
+    memset(lis_opencl_session_totals,0,sizeof(lis_opencl_session_totals));
+    return LIS_SUCCESS;
+}
+#endif
+
 void *lis_opencl_solve_begin(void)
 {
     lis_opencl_scope *scope;
@@ -105,11 +147,25 @@ void *lis_opencl_solve_begin(void)
 #ifdef LIS_OPENCL_TEST_CPU_DEVICE
     {
         const char *fail=getenv("LIS_OPENCL_TEST_SCOPE_FAIL");
-        scope=fail && !strcmp(fail,"1")?NULL:calloc(1,sizeof(*scope));
+        if(fail && !strcmp(fail,"1")) {
+            ++lis_opencl_suspended;
+            return &lis_opencl_suspended_token;
+        }
     }
-#else
-    scope=calloc(1,sizeof(*scope));
 #endif
+#ifndef USE_MPI
+    if(lis_opencl_session && !lis_opencl_current_scope && !getenv("LIS_OPENCL_DEVICES")) {
+        scope=lis_opencl_session;
+        /* A rejected trial disables only that solve. Never retain failed
+         * resources or a previous solve's CPU-only decision. */
+        if(scope->state.disabled) lis_opencl_state_destroy(&scope->state);
+        scope->cpu_only_spmv=0;
+        scope->previous=NULL;
+        lis_opencl_current_scope=scope;
+        return scope;
+    }
+#endif
+    scope=calloc(1,sizeof(*scope));
     if (!scope) {
         ++lis_opencl_suspended;
         return &lis_opencl_suspended_token;
@@ -164,6 +220,33 @@ void lis_opencl_solve_end(void *token)
     if (lis_opencl_suspended || !scope || scope != lis_opencl_current_scope) return;
     lis_opencl_current_scope = scope->previous;
     lis_opencl_report_spmv(&scope->state);
+#ifndef USE_MPI
+    if(scope==lis_opencl_session) {
+        lis_opencl_state *s=&scope->state;
+        uint64_t delta[]={1,s->matrix_uploads,s->sell_builds,s->sell_refreshes,
+                          s->sell_calls,s->sell_fallbacks};
+        int i;
+        for(i=0;i<6;++i) {
+            uint64_t old=lis_opencl_session_totals[i];
+            lis_opencl_session_totals[i]=delta[i]>UINT64_MAX-old?UINT64_MAX:old+delta[i];
+        }
+        /* No borrowed preconditioner context, pending command, or stale
+         * factors may survive a solve. Retain only owned core resources. */
+        if(s->disabled || (s->queue && s->cl.clFinish(s->queue)!=CL_SUCCESS))
+            lis_opencl_state_destroy(s);
+        else {
+            lis_opencl_ilu_destroy(s);
+            lis_opencl_amg_destroy(s);
+            s->matrix_uploads=0;
+            s->sell_calls=s->sell_builds=s->sell_refreshes=s->sell_fallbacks=0;
+            s->spmv_scalar_calls=s->spmv_group_calls=0;
+            s->dot_pair_calls=0;
+            s->subgroup_dot_calls=s->subgroup_pair_calls=s->subgroup_fallbacks=0;
+        }
+        scope->cpu_only_spmv=0;
+        return;
+    }
+#endif
     lis_opencl_state_destroy(&scope->state);
 #ifndef USE_MPI
     lis_opencl_multi_destroy(&scope->multi);
@@ -421,6 +504,18 @@ static int lis_opencl_dispatch_csr(LIS_MATRIX A, const LIS_SCALAR *x,
         lis_opencl_state_destroy(&temporary);
     }
     return ok;
+}
+#endif
+
+#if !defined(LIS_OPENCL_CSR_ENABLED) || defined(USE_MPI)
+/* Stable link interface in builds that cannot retain a serial session. */
+LIS_INT lis_opencl_session_begin(void) { return LIS_ERR_NOT_IMPLEMENTED; }
+LIS_INT lis_opencl_session_end(void) { return LIS_ERR_NOT_IMPLEMENTED; }
+LIS_INT lis_opencl_session_get_stats(uint64_t *a,uint64_t *b,uint64_t *c,
+    uint64_t *d,uint64_t *e,uint64_t *f)
+{
+    (void)a;(void)b;(void)c;(void)d;(void)e;(void)f;
+    return LIS_ERR_NOT_IMPLEMENTED;
 }
 #endif
 
