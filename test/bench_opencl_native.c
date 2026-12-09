@@ -24,7 +24,8 @@ int main(int argc,char **argv)
     double elapsed,begin,time,itime,ptime,pc,pi,tol=1e-10;
     double bnorm=0,actual=0;
     char options[256],*end;
-    int rc=1,repeat,repeats=1,maxiter=10000,restart=40;
+    int rc=1,repeat,repeats=1,maxiter=10000,restart=40,recycle_k=0,option_len;
+    const char *recycle_option=getenv("LIS_OPENCL_BENCH_RECYCLE_K");
     const char *restart_option=getenv("LIS_OPENCL_BENCH_RESTART");
     const char *limit=getenv("LIS_OPENCL_BENCH_MAXITER");
     const char *enabled=getenv("LIS_OPENCL"),*reuse=getenv("LIS_OPENCL_BENCH_REUSE_REPEATS");
@@ -49,8 +50,16 @@ int main(int argc,char **argv)
         repeats=(int)nrep;
     }
     if(argc<5 || argc>6) {
-        fprintf(stderr,"usage: %s matrix.mtx rhs.mtx|known cg|bicgstab|gmres|fgmres none|jacobi|ilu|ilut|mfamg [tol]\n",argv[0]);
+        fprintf(stderr,"usage: %s matrix.mtx rhs.mtx|known cg|bicgstab|gmres|fgmres|fgcrodr none|jacobi|ilu|ilut|mfamg [tol]\n",argv[0]);
         return 2;
+    }
+    if(recycle_option) {
+        long nk=strtol(recycle_option,&end,10);
+        /* Explicit intra-solve recycling only, with room for new directions. */
+        if(strcmp(argv[3],"fgcrodr") || end==recycle_option || *end || nk<1 || nk>=restart) {
+            fprintf(stderr,"invalid LIS_OPENCL_BENCH_RECYCLE_K\n");return 2;
+        }
+        recycle_k=(int)nk;
     }
     if(argc==6) {
         tol=strtod(argv[5],&end);
@@ -85,6 +94,9 @@ int main(int argc,char **argv)
     /* Preserve the original operator and RHS outside the timed interval.
      * Solver-side storage conversion or scaling must not alter the reference. */
     n=A->n;nnz=A->nnz;
+    if(recycle_k && recycle_k>=n) {
+        fprintf(stderr,"invalid LIS_OPENCL_BENCH_RECYCLE_K for matrix dimension\n");rc=2;goto done;
+    }
     if((uintmax_t)n>=SIZE_MAX/sizeof(*ptr) || (uintmax_t)n>SIZE_MAX/sizeof(*rhs) ||
        (uintmax_t)nnz>SIZE_MAX/sizeof(*idx) || (uintmax_t)nnz>SIZE_MAX/sizeof(*val) ||
        A->ptr[0]!=0 || A->ptr[n]!=nnz) goto done;
@@ -100,9 +112,16 @@ int main(int argc,char **argv)
     for(j=0;j<nnz;++j) val[j]=(double)A->value[j];
     for(i=0;i<n;++i) { rhs[i]=(double)b->value[i];bnorm=hypot(bnorm,rhs[i]); }
     if(!isfinite(bnorm)) goto done;
-    if(snprintf(options,sizeof(options),"-i %s -p %s -scale none -print none "
+    option_len=snprintf(options,sizeof(options),"-i %s -p %s -scale none -print none "
         "-maxiter_noimp 0 -maxiter %d -restart %d -tol %.17g",
-        argv[3],argv[4],maxiter,restart,tol)>=(int)sizeof(options)) goto done;
+        argv[3],argv[4],maxiter,restart,tol);
+    if(option_len<0 || option_len>=(int)sizeof(options)) goto done;
+    if(recycle_k) {
+        int added=snprintf(options+option_len,sizeof(options)-(size_t)option_len,
+            " -fgcrodr_k %d -fgcrodr_intra 1",recycle_k);
+        if(added<0 || added>=(int)(sizeof(options)-(size_t)option_len)) goto done;
+        fprintf(stderr,"LIS benchmark: FGCRO-DR restart=%d recycle_k=%d intra=1\n",restart,recycle_k);
+    }
     for(repeat=0;repeat<repeats;++repeat) {
     rc=1;actual=0;residual=0;iter=0;status=LIS_SUCCESS;
     if(repeat) {

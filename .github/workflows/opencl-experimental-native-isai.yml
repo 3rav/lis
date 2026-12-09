@@ -10,6 +10,7 @@ on:
       - 'src/solver/lis_solver_gmres.c'
       - 'test/testmatvecblock.c'
       - 'test/test_opencl_native_isai.c'
+      - 'test/bench_opencl_native.c'
       - 'test/test_opencl_csr.c'
       - '.github/workflows/opencl-experimental-native-isai.yml'
   workflow_dispatch:
@@ -1223,6 +1224,37 @@ jobs:
             grep -Fx 'invalid LIS_OPENCL_BENCH_RESTART' diagnostic-restart-invalid.log
           done
           echo 'PASS: local benchmark configurable restart, certified solution and invalid input rejection'
+      - name: Explicit intra-solve recycling in local benchmark
+        run: |
+          LIS_OPENCL_RECYCLE=1 LIS_OPENCL_BENCH_RESTART=4 LIS_OPENCL_BENCH_RECYCLE_K=1 LIS_OPENCL_BENCH_MAXITER=100 LIS_OPENCL_GMRES_TRACE=1 /tmp/block-local-bench /tmp/block-local.mtx known fgcrodr jacobi 1e-10 > diagnostic-recycle.csv 2> diagnostic-recycle.log || { cat diagnostic-recycle.log diagnostic-recycle.csv; exit 1; }
+          cat diagnostic-recycle.log diagnostic-recycle.csv
+          grep -Fx 'LIS benchmark: FGCRO-DR restart=4 recycle_k=1 intra=1' diagnostic-recycle.log
+          grep -F 'resident FGCRO-DR certified' diagnostic-recycle.log
+          grep -E 'GMRES trace phase=exit iter=[0-9]+ budget=100 accepted=1' diagnostic-recycle.log
+          python3 - <<'PY'
+          import csv
+          from pathlib import Path
+          lines=Path('diagnostic-recycle.csv').read_text().splitlines()
+          start=next(i for i,line in enumerate(lines) if line.startswith('requested,solver,precon,'))
+          rows=list(csv.DictReader(lines[start:]))
+          assert len(rows)==1 and rows[0]['solver']=='fgcrodr' and int(rows[0]['status'])==0 and 0<int(rows[0]['iterations'])<=100,rows
+          assert 0<=float(rows[0]['independent_relative_residual'])<=1e-10
+          PY
+          for invalid in 0 4 5 xyz; do
+            set +e
+            LIS_OPENCL_BENCH_RESTART=4 LIS_OPENCL_BENCH_RECYCLE_K="$invalid" /tmp/block-local-bench /tmp/block-local.mtx known fgcrodr jacobi > diagnostic-recycle-invalid.log 2>&1
+            rc=$?
+            set -e
+            test "$rc" = 2
+            grep -Fx 'invalid LIS_OPENCL_BENCH_RECYCLE_K' diagnostic-recycle-invalid.log
+          done
+          set +e
+          LIS_OPENCL_BENCH_RECYCLE_K=1 /tmp/block-local-bench /tmp/block-local.mtx known fgmres jacobi > diagnostic-recycle-invalid.log 2>&1
+          rc=$?
+          set -e
+          test "$rc" = 2
+          grep -Fx 'invalid LIS_OPENCL_BENCH_RECYCLE_K' diagnostic-recycle-invalid.log
+          echo 'PASS: explicit local FGCRO-DR benchmark controls and resident certification'
       - name: Controlled ISAI cache reuse benchmark (software OpenCL)
         run: |
           cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/bench_opencl_native.c src/.libs/liblis.a -ldl -lm -o /tmp/isai-benchmark
