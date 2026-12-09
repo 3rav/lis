@@ -1,0 +1,50 @@
+name: Experimental OpenCL references
+on:
+  push:
+    branches: [opencl-experimental-v9-v15]
+    paths:
+      - 'tools/opencl_experimental_v9_v15/**'
+      - '.github/workflows/opencl-experimental-reference.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+    defaults:
+      run:
+        working-directory: tools/opencl_experimental_v9_v15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install reference dependencies and CPU OpenCL runtime
+        run: |
+          python -m pip install numpy==2.3.5 scipy==1.17.0
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc clang pocl-opencl-icd ocl-icd-libopencl1
+      - name: Check kernel syntax
+        run: |
+          for f in experimental.cl device_ops.cl; do
+            for v in CL1.2 CL2.0 CL3.0; do clang -x cl -cl-std=$v -fsyntax-only "$f"; done
+          done
+      - name: Reference and emulation checks
+        run: |
+          python test_research.py --v8 . --out ci-reference.json
+          python device_check.py --out ci-emulation.json
+      - name: Explicit PoCL CPU runtime diagnostic (not a GPU pass)
+        run: |
+          python device_check.py --device 0 --allow-cpu --out ci-opencl-cpu.json
+          python -c "import json; d=json.load(open('ci-opencl-cpu.json')); assert d['device']['device_type']=='CPU' and not d['physical_gpu']"
+      - name: Archive diagnostic results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: experimental-opencl-reference-results
+          path: tools/opencl_experimental_v9_v15/ci-*.json
+          if-no-files-found: warn
