@@ -148,12 +148,14 @@ jobs:
             python - "$log" <<'PY'
           import sys,re
           s=open(sys.argv[1]).read()
-          assert len(re.findall(r'^NATIVE_ISAI ',s,re.M))==6
-          assert s.count('resident FGMRES certified')==6
-          assert s.count('exact ISAI cache hit')==2
-          assert s.count('ISAI numeric refresh accepted')==1
-          assert s.count('ISAI numeric refresh rejected; rebuilding')==1
-          assert s.count('native ISAI factor upper=')==6
+          assert len(re.findall(r'^NATIVE_ISAI ',s,re.M))==10
+          assert s.count('resident FGMRES certified')==10
+          assert s.count('exact ISAI cache hit')==3
+          assert s.count('exact ISAI cache miss')==7
+          assert s.count('ISAI numeric refresh accepted')==2
+          assert s.count('ISAI numeric refresh rejected; rebuilding')==2
+          assert s.count('ISAI cached refresh policy incompatible')==2
+          assert s.count('native ISAI factor upper=')==10
           for work in re.findall(r'visits=(\d+)',s):
               assert int(work)<=200_000_000
           PY

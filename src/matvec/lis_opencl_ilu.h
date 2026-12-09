@@ -528,7 +528,7 @@ static inline size_t lis_native_isai_key(unsigned char *key,size_t limit,int wri
     return off;
 }
 static inline int lis_native_isai_cache_take(lis_opencl_state *s,const int policy[6],
-    const int *lc,int *const *li,double *const *lv,
+    int refresh_enabled,int refresh_pct,const int *lc,int *const *li,double *const *lv,
     const int *uc,int *const *ui,double *const *uv,const double *di)
 {
     lis_opencl_isai_cache *c=&s->isai_cache;
@@ -537,6 +537,12 @@ static inline int lis_native_isai_cache_take(lis_opencl_state *s,const int polic
     if(!lis_opencl_isai_cache_requested(s) || !c->key ||
        c->bytes>LIS_OPENCL_ISAI_CACHE_BYTES ||
        lis_native_isai_key(c->key,c->bytes,0,policy,lc,li,lv,uc,ui,uv,di)!=c->bytes)goto miss;
+    /* A frozen pattern need not equal a fresh adaptive pattern. Do not
+     * reuse it after disabling refresh or tightening its defect policy. */
+    if(c->refreshed && (!refresh_enabled || refresh_pct<c->refresh_pct)) {
+        if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: ISAI cached refresh policy incompatible\n");
+        goto miss;
+    }
     for(k=0;k<2;++k) {
         for(j=0;j<3;++j)if(!c->csr[k][j])goto miss;
         if((p->isai_storage || p->isai_lanes>1) && !c->scale[k])goto miss;
@@ -638,9 +644,10 @@ static inline int lis_native_isai_prepare(lis_opencl_state *s,int n,
     int threads=lis_native_isai_option(getenv("LIS_OPENCL_ISAI_BUILD_THREADS"),1,1,LIS_NATIVE_ISAI_THREADS);
     const char *refresh=getenv("LIS_OPENCL_ISAI_REFRESH");
     int refresh_pct=lis_native_isai_option(getenv("LIS_OPENCL_ISAI_REFRESH_MAX_PCT"),50,0,100);
-    uint64_t bytes,spent[2]={0,0};cl_int err;int policy[6];
+    uint64_t bytes,spent[2]={0,0};cl_int err;int policy[6],refresh_enabled,refreshed=0;
     if(threads<1 || (refresh && strcmp(refresh,"0") && strcmp(refresh,"1")) ||
        (refresh && !strcmp(refresh,"1") && refresh_pct<0))return 0;
+    refresh_enabled=refresh && !strcmp(refresh,"1");
     if(lanes<1 || (lanes&(lanes-1)))return 0;
     if(!storage || !strcmp(storage,"fp64"))p->isai_storage=0;
     else if(!strcmp(storage,"fp32"))p->isai_storage=1;
@@ -667,14 +674,19 @@ static inline int lis_native_isai_prepare(lis_opencl_state *s,int n,
     }
     policy[0]=n;policy[1]=l;policy[2]=u;policy[3]=pct;
     policy[4]=p->isai_storage;policy[5]=lanes;
-    if(!lis_native_isai_cache_take(s,policy,lc,li,lv,uc,ui,uv,di)) {
-        if(!refresh || strcmp(refresh,"1") ||
-           !lis_native_isai_cache_refresh(s,policy,threads,refresh_pct,bytes,spent,lc,li,lv,uc,ui,uv,di)) {
+    if(!lis_native_isai_cache_take(s,policy,refresh_enabled,refresh_pct,lc,li,lv,uc,ui,uv,di)) {
+        if(refresh_enabled)
+            refreshed=lis_native_isai_cache_refresh(s,policy,threads,refresh_pct,bytes,spent,lc,li,lv,uc,ui,uv,di);
+        if(!refreshed) {
             lis_opencl_isai_cache_release(&s->cl,&s->isai_cache);
             if(!lis_native_isai_factor(s,n,0,l,pct*.01,threads,lc,li,lv,di,spent[0]) ||
                !lis_native_isai_factor(s,n,1,u,pct*.01,threads,uc,ui,uv,di,spent[1]))return 0;
         }
         lis_native_isai_cache_key(s,policy,lc,li,lv,uc,ui,uv,di);
+        if(s->isai_cache.key) {
+            s->isai_cache.refreshed=refreshed;
+            s->isai_cache.refresh_pct=refreshed?refresh_pct:0;
+        }
     }
     for(int k=0;k<2;++k){
         p->isai_tmp[k]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,(size_t)n*sizeof(double),NULL,&err);

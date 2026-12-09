@@ -87,8 +87,15 @@ static int refresh_sequence(void)
     rc|=trial(8,0,1,1,1); /* changed factors, frozen structure */
     rc|=trial(8,0,2,1,1); /* exact hit on refreshed values */
     if(setenv("LIS_OPENCL_ISAI_REFRESH_MAX_PCT","0",1))return 1;
-    rc|=trial(8,0,0,1,0); /* reject frozen pattern, rebuild */
-    rc|=trial(8,0,1,1,0); /* exact hit on rebuilt values */
+    rc|=trial(8,0,0,1,1); /* same factors, tighter policy must reject and rebuild */
+    rc|=trial(8,0,1,1,1); /* exact hit on rebuilt values */
+    if(setenv("LIS_OPENCL_ISAI_REFRESH_MAX_PCT","100",1))return 1;
+    rc|=trial(8,0,0,1,0); /* refreshed back to original factors */
+    if(setenv("LIS_OPENCL_ISAI_REFRESH","0",1))return 1;
+    rc|=trial(8,0,0,1,0); /* disabling refresh must rebuild even on numeric match */
+    rc|=trial(8,0,1,1,0); /* exact hit on adaptive values */
+    if(setenv("LIS_OPENCL_ISAI_REFRESH","1",1) || setenv("LIS_OPENCL_ISAI_REFRESH_MAX_PCT","0",1))return 1;
+    rc|=trial(8,0,0,1,1); /* changed values, strict defect rejection and rebuild */
     rc|=trial(10,0,0,1,0); /* changed dimension, rebuild */
     return rc;
 }
