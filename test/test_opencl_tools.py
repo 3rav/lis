@@ -139,6 +139,28 @@ class OfflineTools(unittest.TestCase):
         summary["cases"]["cpu"]["samples"][0]["wall_s"]=float("nan")
         with self.assertRaises(ValueError):reuse.sequence_choice(summary,10)
 
+    def test_native_factor_evidence(self):
+        gpu="LIS OpenCL: device type=GPU vendor=test name=card driver=1\n"
+        cert="LIS OpenCL: resident FGMRES certified in 3 iterations\n"
+        direct="LIS OpenCL: ILU schedule levels_L=2 levels_U=2 max_width_L=1 max_width_U=1 direct_applies=3 direct_level_launches=12\n"
+        ts="LIS OpenCL: native TNS selected degree=2\n"
+        ta="LIS OpenCL: native TNS degree=2 applications=3 launches=18\n"
+        fs="LIS OpenCL: native FSAI selected cap=3 nnz=12 work=500\n"
+        fa="LIS OpenCL: native FSAI applications=3 spmv_launches=6\n"
+        self.assertEqual(reuse.factor_evidence(gpu+(cert+direct)*2,2,"tns",2,False)["factor"],"exact-ilut")
+        self.assertEqual(reuse.factor_evidence(gpu+cert*2,2,"fsai",3,False)["factor"],"jacobi")
+        self.assertEqual(reuse.factor_evidence(gpu+(ts+cert+ta)*2,2,"tns",2,True)["factor_launches"],[18,18])
+        self.assertEqual(reuse.factor_evidence(gpu+(fs+cert+fa)*2,2,"fsai",3,True)["applications"],[3,3])
+        for bad in (gpu+(ts+ta+cert)*2,gpu+(ts+cert+ta)*2+ta,
+                    gpu+(ts+cert+ta.replace("launches=18","launches=17"))*2,
+                    gpu+(ts+cert+ta)*2+"LIS OpenCL: device type=CPU vendor=test name=other driver=1\n"):
+            with self.assertRaises(ValueError):
+                reuse.factor_evidence(bad,2,"tns",2,True)
+        with self.assertRaises(ValueError):
+            reuse.factor_evidence(gpu+(fs+cert+fa)*2,2,"fsai",4,True)
+        with self.assertRaises(ValueError):
+            reuse.factor_evidence(gpu+cert*2,2,"tns",2,False)
+
     def test_structure_cache_sequence(self):
         def case(i, hit):
             return (f"structure-cache case={i}\n" + ("LIS OpenCL: context cache hit\n" if i else "")

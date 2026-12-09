@@ -358,6 +358,14 @@ jobs:
           if grep -q 'MPI resident CG certified' /tmp/opencl-mpi-opt.log; then exit 1; fi
 
 
+      - name: Reject rank-local unqualified TNS and FSAI policies collectively
+        run: |
+          export LIS_OPENCL=1 LIS_OPENCL_MPI_CG=1 LIS_OPENCL_DEVICE=0 LIS_OPENCL_VERBOSE=1 POCL_MAX_PTHREAD_COUNT=2
+          for policy in LIS_OPENCL_ILU_TNS_DEGREE LIS_OPENCL_FSAI_CAP; do
+            timeout 90s mpirun -n 2 /tmp/opencl-mpi-rank-env "$policy" 2 invalid --cg > "/tmp/mpi-$policy.log" 2>&1 || { cat "/tmp/mpi-$policy.log"; exit 1; }
+            cat "/tmp/mpi-$policy.log"
+            ! grep -q 'MPI resident CG certified' "/tmp/mpi-$policy.log"
+          done
       - name: Require MPI nonsymmetric Krylov with blocking and overlapped halos
         run: |
           LIS_OPENCL=0 timeout 90s mpirun -n 2 /tmp/opencl-mpi --krylov

@@ -465,6 +465,27 @@ jobs:
           LIS_OPENCL_FSAI_CAP=33 /tmp/native-isai --fsai --cpu > fsai-rejected.log 2>&1 || { cat fsai-rejected.log; exit 1; }
           ! grep -q 'native FSAI selected' fsai-rejected.log
           ! grep -q 'resident .* certified' fsai-rejected.log
+      - name: Controlled native TNS and FSAI cold/warm comparisons
+        run: |
+          python3 test/test_opencl_tools.py
+          python3 - <<'PY'
+          from pathlib import Path
+          s=Path('/tmp/isai-grid.mtx').read_text()
+          Path('/tmp/fsai-grid.mtx').write_text(s.replace('-1.5','-1.0').replace('-0.5','-1.0'))
+          PY
+          python3 tools/benchmark_opencl_reuse.py /tmp/isai-benchmark /tmp/isai-grid.mtx --rhs /tmp/isai-rhs.mtx --solver fgmres --precon ilut --tol 1e-8 --repeats 5 --tns-degree 2 --compare-cpu --allow-software --out tns-reuse
+          python3 tools/benchmark_opencl_reuse.py /tmp/isai-benchmark /tmp/fsai-grid.mtx --rhs /tmp/isai-rhs.mtx --solver fgmres --precon jacobi --tol 1e-8 --repeats 5 --fsai-cap 3 --compare-cpu --allow-software --out fsai-reuse
+          python3 - <<'PY'
+          import json
+          for name,kind,value in [('tns','tns',2),('fsai','fsai',3)]:
+              s=json.load(open(name+'-reuse/summary.json'))
+              assert not s['physical_gpu'] and s['device_type']=='CPU'
+              assert s['factor_policy']==dict(kind=kind,value=value)
+              assert s['cases']['factor-baseline']['context_hits']==4
+              assert s['cases']['factor-selected']['context_hits']==4
+              assert len(s['cases']['factor-selected']['factor_launches'])==5
+              assert s['factor_warm_ratio']>0
+          PY
       - name: Archive logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -473,4 +494,6 @@ jobs:
           path: |
             *.log
             isai-reuse/
+            tns-reuse/
+            fsai-reuse/
           if-no-files-found: warn

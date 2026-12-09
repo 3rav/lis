@@ -87,6 +87,48 @@ def isai_cache_evidence(log, count, enabled, storage, lanes):
                 inverse_builds=2*(1 if enabled else count), device=devices[0])
 
 
+def factor_evidence(log, count, kind, value, selected):
+    """Check actual requested factor applications, not just solver success."""
+    if kind not in ("tns","fsai") or count<1 or "trial rejected" in log:
+        raise ValueError("invalid factor trial")
+    devices=sorted(set(re.findall(r"^LIS OpenCL: device type=([^\r\n]+)",log,re.M)))
+    if len(devices)!=1 or devices[0].split()[0] not in ("GPU","CPU"):
+        raise ValueError("missing or inconsistent runtime device identity")
+    tns=re.findall(r"^LIS OpenCL: native TNS degree=(\d+) applications=(\d+) launches=(\d+)$",log,re.M)
+    fsai=re.findall(r"^LIS OpenCL: native FSAI applications=(\d+) spmv_launches=(\d+)$",log,re.M)
+    nt=re.findall(r"^LIS OpenCL: native TNS selected degree=(\d+)$",log,re.M)
+    nf=re.findall(r"^LIS OpenCL: native FSAI selected cap=(\d+) nnz=(\d+) work=(\d+)$",log,re.M)
+    if "native ISAI" in log or "resident FGMRES certified" not in log:
+        raise ValueError("unexpected ISAI or missing resident witness")
+    if not selected:
+        if tns or fsai or nt or nf:
+            raise ValueError("approximate factor used in baseline")
+        if kind=="tns":
+            direct=re.findall(r"^LIS OpenCL: ILU schedule .* direct_applies=(\d+) direct_level_launches=(\d+)$",log,re.M)
+            if len(direct)!=count or any(int(a)<=0 or int(k)<=0 for a,k in direct):
+                raise ValueError("missing exact triangular baseline")
+        return dict(device=devices[0],factor="exact-ilut" if kind=="tns" else "jacobi")
+    if kind=="tns":
+        if fsai or nf or nt!=[str(value)]*count or len(tns)!=count or any(
+            int(d)!=value or int(a)<=0 or int(k)!=2*(value+1)*int(a) for d,a,k in tns):
+            raise ValueError("invalid TNS application evidence")
+        pairs=[(int(a),int(k)) for _,a,k in tns]
+    else:
+        if tns or nt or len(nf)!=count or any(int(c)!=value or int(n)<=0 or int(w)<=0 for c,n,w in nf) or len(fsai)!=count or any(
+            int(a)<=0 or int(k)!=2*int(a) for a,k in fsai):
+            raise ValueError("invalid FSAI application evidence")
+        pairs=[(int(a),int(k)) for a,k in fsai]
+    # Per-solve ordering prevents a repeated or trailing witness from
+    # satisfying another solve's missing evidence.
+    label="TNS" if kind=="tns" else "FSAI"
+    events=re.findall(r"^LIS OpenCL: (native "+label+r" selected .+|resident FGMRES certified in [1-9]\d* iterations|native "+label+r" (?:degree=\d+ )?applications=\d+ (?:spmv_)?launches=\d+)$",log,re.M)
+    order=["select" if " selected " in e else "cert" if " certified " in e else "apply" for e in events]
+    if order!=["select","cert","apply"]*count:
+        raise ValueError("invalid ordered factor witnesses")
+    return dict(device=devices[0],factor=kind,value=value,
+                applications=[a for a,_ in pairs],factor_launches=[k for _,k in pairs])
+
+
 def sequence_choice(summary, count):
     """Advisory cold + warm model for identical-matrix solves, not runtime dispatch."""
     if type(count) is not int or not 1 <= count <= 1000000:
@@ -137,6 +179,9 @@ def main():
     p.add_argument("--timeout", type=float, default=600)
     p.add_argument("--tune", action="store_true", help="enable measured CG SpMV selection and its cache in cache-on process")
     p.add_argument("--isai-cache", action="store_true", help="compare inverse cache off/on with context reuse enabled in both processes")
+    factor=p.add_mutually_exclusive_group()
+    factor.add_argument("--tns-degree",type=int,choices=range(17),help="compare native exact ILUT and TNS with equal context reuse")
+    factor.add_argument("--fsai-cap",type=int,choices=range(1,33),help="compare Jacobi and FSAI with equal context reuse")
     p.add_argument("--isai-storage", choices=("fp64","fp32","fp16","bf16"), default="fp64")
     p.add_argument("--isai-lanes", type=int, choices=(1,2,4,8,16,32,64), default=1)
     p.add_argument("--isai-build-threads", type=int, choices=range(1,17), default=1)
@@ -144,6 +189,11 @@ def main():
     p.add_argument("--out", type=Path, default=Path("opencl-reuse"))
     p.add_argument("--sequence-solves",type=int,help="advisory identical-matrix cost model; requires --isai-cache --compare-cpu")
     a = p.parse_args()
+    factor_kind="tns" if a.tns_degree is not None else "fsai" if a.fsai_cap is not None else None
+    factor_value=a.tns_degree if factor_kind=="tns" else a.fsai_cap
+    if factor_kind and (a.isai_cache or a.tune or a.solver!="fgmres" or a.precision!="fp64" or
+                        a.threads!=1 or a.precon!=("ilut" if factor_kind=="tns" else "jacobi")):
+        p.error("factor comparison requires FP64 FGMRES, one thread and matching ILUT/Jacobi baseline; no ISAI or tuning")
     if a.sequence_solves is not None and (not 1<=a.sequence_solves<=1000000 or not a.isai_cache or not a.compare_cpu):
         p.error("--sequence-solves requires --isai-cache --compare-cpu and 1..1000000 solves")
     if not 2 <= a.repeats <= 1000 or a.threads<1 or not math.isfinite(a.tol) or a.tol <= 0 or not math.isfinite(a.timeout) or a.timeout <= 0:
@@ -158,7 +208,7 @@ def main():
     if any(a.out.iterdir()):
         p.error("output directory must be empty")
     env = os.environ.copy()
-    if a.isai_cache:
+    if a.isai_cache or factor_kind:
         # Keep only explicit device selection from inherited OpenCL settings.
         # Neither unrelated tuning nor prior refresh/recycling flags may
         # change the controlled inverse-cache comparison.
@@ -179,16 +229,22 @@ def main():
                    LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE=a.isai_storage,
                    LIS_OPENCL_ILU_NATIVE_ISAI_LANES=str(a.isai_lanes),
                    LIS_OPENCL_ISAI_BUILD_THREADS=str(a.isai_build_threads), OMP_DYNAMIC="FALSE")
+    if factor_kind:
+        env.update(LIS_OPENCL_ADAPTIVE="0",LIS_OPENCL_COMMAND_BUFFER="0",
+                   LIS_OPENCL_ILU_NATIVE_ISAI="0",LIS_OPENCL_ILU_BATCH_LEVELS="0",OMP_DYNAMIC="FALSE")
     cmd = [str(a.binary.resolve()), str(a.matrix.resolve()), str(a.rhs.resolve()) if a.rhs is not None else "known", a.solver, a.precon, format(a.tol, ".17g")]
     summary = dict(binary_sha256=digest(a.binary), matrix_sha256=digest(a.matrix),
                    rhs_sha256=digest(a.rhs) if a.rhs is not None else None, command=cmd,
                    settings={k: v for k, v in env.items() if k.startswith(("LIS_OPENCL", "LIS_MFAMG")) or k == "OMP_NUM_THREADS"},
                    errors=[], cases={}, precision=a.precision, software_allowed=a.allow_software,
-                   comparison="inverse-cache" if a.isai_cache else "context-cache")
+                   comparison="native-factor" if factor_kind else "inverse-cache" if a.isai_cache else "context-cache")
+    if factor_kind:summary["factor_policy"]=dict(kind=factor_kind,value=factor_value)
     for enabled in (0, 1, -1) if a.compare_cpu else (0, 1):
         name = "cpu" if enabled<0 else f"cache-{enabled}"
         if a.isai_cache and enabled>=0:
             name=f"inverse-cache-{enabled}"
+        if factor_kind and enabled>=0:
+            name="factor-selected" if enabled else "factor-baseline"
         csv_path, log_path = a.out / (name+".csv"), a.out / (name+".log")
         try:
             settings=dict(env, LIS_OPENCL="0" if enabled<0 else "1", LIS_OPENCL_CONTEXT_CACHE=str(max(0,enabled)),
@@ -198,16 +254,21 @@ def main():
                 settings.update(LIS_OPENCL_CONTEXT_CACHE="1" if enabled>=0 else "0",
                                 LIS_OPENCL_TUNE_CACHE="0", LIS_OPENCL_ISAI_CACHE="1" if enabled==1 else "0",
                                 LIS_OPENCL_ILU_NATIVE_ISAI="1" if enabled>=0 else "0")
+            if factor_kind:
+                settings.update(LIS_OPENCL_CONTEXT_CACHE="1" if enabled>=0 else "0",LIS_OPENCL_TUNE_CACHE="0")
+                if enabled==1:
+                    settings["LIS_OPENCL_ILU_TNS_DEGREE" if factor_kind=="tns" else "LIS_OPENCL_FSAI_CAP"]=str(factor_value)
             with csv_path.open("wb") as out, log_path.open("wb") as log:
                 proc = subprocess.run(cmd, stdout=out, stderr=log, timeout=a.timeout, env=settings)
             log = log_path.read_text(errors="replace")
             output=csv_path.read_text(errors="replace")
             rows=cpu_samples(output,log,a.solver,a.precon,a.tol,a.repeats,proc.returncode) if enabled<0 else samples(output,log,a.solver,a.precon,a.tol,a.repeats,proc.returncode,a.precision,not a.allow_software)
             hits=log.count("LIS OpenCL: context cache hit" if a.precision=="fp64" else "LIS OpenCL: FP32 context cache hit")
-            expected_context = int(enabled>=0) if a.isai_cache else max(0,enabled)
+            expected_context = int(enabled>=0) if a.isai_cache or factor_kind else max(0,enabled)
             if hits != expected_context*(a.repeats-1):
                 raise ValueError(f"unexpected context cache hits: {hits}")
             evidence = isai_cache_evidence(log,a.repeats,enabled,a.isai_storage,a.isai_lanes) if a.isai_cache and enabled>=0 else {}
+            if factor_kind and enabled>=0:evidence=factor_evidence(log,a.repeats,factor_kind,factor_value,bool(enabled))
             times = [float(r["wall_s"]) for r in rows]
             summary["cases"][name] = dict(cold_s=times[0], warm_median_s=statistics.median(times[1:]),
                                           context_hits=hits, tune_hits=log.count("CG SpMV tune reused selected="),
@@ -216,7 +277,19 @@ def main():
                                           **evidence)
         except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as exc:
             summary["errors"].append(f"{name}: {exc}")
-    if not summary["errors"] and a.isai_cache:
+    if not summary["errors"] and factor_kind:
+        baseline,selected=(summary["cases"][name] for name in ("factor-baseline","factor-selected"))
+        shapes={(row["rows"],row["nnz"]) for case in summary["cases"].values() for row in case["samples"]}
+        if baseline["device"]!=selected["device"] or len(shapes)!=1:
+            summary["errors"].append("different devices or matrix dimensions in factor comparison")
+        else:
+            summary["device_type"]=selected["device"].split()[0]
+            summary["physical_gpu"]=summary["device_type"]=="GPU"
+            summary["factor_warm_ratio"]=baseline["warm_median_s"]/selected["warm_median_s"]
+            summary["factor_cold_ratio"]=baseline["cold_s"]/selected["cold_s"]
+            if a.compare_cpu:
+                summary["cpu_to_opencl_selected_warm_ratio"]=summary["cases"]["cpu"]["warm_median_s"]/selected["warm_median_s"]
+    elif not summary["errors"] and a.isai_cache:
         off,on=(summary["cases"][f"inverse-cache-{i}"] for i in (0,1))
         if off["device"]!=on["device"]:
             summary["errors"].append("different devices in inverse-cache comparison")
