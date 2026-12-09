@@ -581,12 +581,25 @@ done:
 /* Long exact triangular schedules, small off-diagonal entries. The
  * TNS quality gate should pass; actual timing still decides whether
  * to retain TNS. Independent full CSR certificate remains mandatory. */
+/* Same matrix/RHS and device; only the execution policy changes.
+ * Reverting an option is also a miss: a single decision is retained. */
+static int adaptive_execution_policy_step(int pass)
+{
+    if(pass==0)return setenv("LIS_OPENCL_SPMV","scalar",1) ||
+        unsetenv("LIS_OPENCL_GMRES_BATCH_UPDATE");
+    if(pass==2)return setenv("LIS_OPENCL_GMRES_BATCH_UPDATE","1",1);
+    if(pass==4)return unsetenv("LIS_OPENCL_GMRES_BATCH_UPDATE");
+    if(pass==6)return setenv("LIS_OPENCL_SPMV","vector",1);
+    return 0;
+}
 static int adaptive_quality_sequence(int cache_test,int require)
 {
     enum {N=768,SIDE=16};
     int alternative_cache=cache_test==7 || cache_test==8;
-    int grid=cache_test==3 || cache_test==4,n=grid?N:256,weak=cache_test==5 || cache_test==6 || alternative_cache;
-    int tiny=cache_test==6 || cache_test==8;
+    int execution_test=cache_test==9;
+    const char *policy=getenv("LIS_OPENCL_PRECON_AUTO");
+    int grid=cache_test==3 || cache_test==4,n=grid?N:256,weak=cache_test==5 || cache_test==6 || alternative_cache || execution_test;
+    int tiny=cache_test==6 || cache_test==8 || (execution_test && policy && !strcmp(policy,"parilut-cache"));
     char options[512];
     LIS_MATRIX A=NULL;LIS_VECTOR b=NULL,x=NULL;LIS_SOLVER solver=NULL;
     double want[N],rhs[N],res,norm,ax,started,solve_s,check_s,err,wn;int i,j,pass,rc=1;
@@ -612,9 +625,10 @@ static int adaptive_quality_sequence(int cache_test,int require)
     }
     if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
        lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x))goto done;
-    for(pass=0;pass<(grid?6:alternative_cache?12:cache_test==2?12:cache_test==1?7:3);++pass){
-        int rhs_id=alternative_cache?0:cache_test==1?(pass<2?0:1):pass;
+    for(pass=0;pass<(execution_test?8:grid?6:alternative_cache?12:cache_test==2?12:cache_test==1?7:3);++pass){
+        int rhs_id=(alternative_cache || execution_test)?0:cache_test==1?(pass<2?0:1):pass;
         int expected=grid && cache_test==4 && pass==2?0:require;
+        if(execution_test && adaptive_execution_policy_step(pass))goto done;
         if(cache_test==4 && pass==2 && setenv("LIS_OPENCL_TRIAL_MAXITER","1",1))goto done;
         if(cache_test==4 && pass==3 && setenv("LIS_OPENCL_TRIAL_MAXITER","0",1))goto done;
         if((cache_test==1 && pass==4) || (cache_test==2 && pass==10) || (grid && pass==4) || (alternative_cache && pass==10)){
@@ -727,6 +741,15 @@ static int fsai_sequence(int require)
     rc|=fsai_trial(24,0,"gmres",0,0);
     return rc;
 }
+static int fsai_execution_policy_sequence(void)
+{
+    int i,rc=0;
+    for(i=0;i<8;++i){
+        if(adaptive_execution_policy_step(i))return 1;
+        rc|=fsai_trial(24,0,"fgmres",1,0);
+    }
+    return rc;
+}
 static int fsai_adaptive_cache_sequence(void)
 {
     int rc=0,i;
@@ -776,6 +799,8 @@ static int fsai_refresh_sequence(void)
 int main(int argc,char **argv)
 {
     int require=1,rc=0,m,s,r,cache=0,refresh=0,recycle=0,ras=0,automatic=0,block=0,pencil=0,pencil_iter=0,tns=0,fsai=0,parilut=0,adaptive_quality=0;
+    if(argc>1 && !strcmp(argv[1],"--fsai-execution-key")){fsai=6;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
+    if(argc>1 && !strcmp(argv[1],"--auto-precon-execution-key")){adaptive_quality=10;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--fsai-adaptive-cache")){fsai=4;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--fsai-refresh")){fsai=3;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--fsai-cache")){fsai=2;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
@@ -803,7 +828,8 @@ int main(int argc,char **argv)
     if(argc>1 && !strcmp(argv[1],"--cache")){cache=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--cpu")){require=0;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(lis_initialize(&argc,&argv))return 1;
-    if(fsai==4)rc=fsai_adaptive_cache_sequence();
+    if(fsai==6)rc=fsai_execution_policy_sequence();
+    else if(fsai==4)rc=fsai_adaptive_cache_sequence();
     else if(fsai==3)rc=fsai_refresh_sequence();
     else if(fsai==2)rc=fsai_cache_sequence();
     else if(fsai)rc=fsai_sequence(require);

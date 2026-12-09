@@ -1,7 +1,7 @@
 name: Experimental native ISAI
 on:
   push:
-    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-adaptive-precon-runtime, feature/opencl-adaptive-fea-cost, feature/opencl-adaptive-local-benchmark, feature/opencl-adaptive-fsai]
+    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-adaptive-precon-runtime, feature/opencl-adaptive-fea-cost, feature/opencl-adaptive-local-benchmark, feature/opencl-adaptive-fsai, feature/opencl-precon-execution-key]
     paths:
       - 'src/matvec/lis_opencl_*.h'
       - 'src/matvec/lis_matvec_csr.c'
@@ -807,6 +807,35 @@ jobs:
               assert all(math.isfinite(float(b)) and 0<=float(b)<=1e-8 for a,b in rows)
               assert 'trial rejected' not in s
               print(f'PASS: adaptive {label} 12 certified solves, 9 hits, age expiry and matrix invalidation')
+          PY
+      - name: Adaptive decision execution-policy key invalidation
+        run: |
+          for policy in tns-cache tns-revalidate isai-cache parilut-cache fsai-cache; do
+            log="adaptive-execution-$policy.log"
+            fixture=--auto-precon-execution-key
+            if test "$policy" = fsai-cache; then fixture=--fsai-execution-key; fi
+            LIS_OPENCL_PRECON_AUTO="$policy" LIS_OPENCL_CONTEXT_CACHE=1 /tmp/native-isai "$fixture" > "$log" 2>&1 || { cat "$log"; exit 1; }
+            cat "$log"
+          done
+          python3 - <<'PY'
+          import math,re
+          for policy in ('tns-cache','tns-revalidate','isai-cache','parilut-cache','fsai-cache'):
+              s=open(f'adaptive-execution-{policy}.log').read()
+              fsai=policy=='fsai-cache'
+              events=re.findall(r'adaptive '+('FSAI' if fsai else 'precon')+r' cache (miss|hit)',s)
+              assert events==['miss','hit']*4,(policy,events)
+              assert s.count('context cache hit')==7 and s.count('resident FGMRES certified')==8
+              assert 'trial rejected' not in s
+              if fsai:
+                  rows=re.findall(r'^NATIVE_FSAI rows=24 .*iterations=(\d+) residual=(\S+) certification=1 PASS$',s,re.M)
+                  assert len(rows)==8 and all(int(i)>0 and math.isfinite(float(r)) and 0<=float(r)<=1e-10 for i,r in rows)
+                  assert s.count('adaptive FSAI selected=')==4
+              else:
+                  rows=re.findall(r'^ADAPTIVE_QUALITY rows=256 pass=\d+ iterations=(\d+) original_residual=(\S+) PASS$',s,re.M)
+                  assert len(rows)==8 and all(int(i)>0 and math.isfinite(float(r)) and 0<=float(r)<=1e-8 for i,r in rows)
+                  label={'isai-cache':'ISAI','parilut-cache':'ParILUT'}.get(policy,'precon')
+                  assert s.count(f'adaptive {label} selected=')==4
+              print(f'PASS: {policy} 8 certified solves, four execution-policy misses and four hits')
           PY
       - name: BF16 flexible recycling with packed refresh and storage invalidation
         env:

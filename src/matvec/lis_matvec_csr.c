@@ -569,6 +569,50 @@ static int lis_opencl_precon_key_append(unsigned char *dst,size_t *used,const vo
     *used+=bytes;return 1;
 }
 
+/* A retained timing choice is specific to the execution policy too.
+ * Serialize bounded raw option values in a fixed order, distinguishing
+ * unset from empty. An oversized value disables retention, not the
+ * ordinary certified pilot. The idle context separately owns device,
+ * loader and program identity. No promise about external device load.
+ * Keep this list in sync with adaptive FP64 dispatch and builders. */
+static int lis_opencl_precon_execution_key(unsigned char *dst,size_t *used)
+{
+    static const char *const names[]={
+        "LIS_OPENCL","LIS_OPENCL_DEVICE","LIS_OPENCL_MIN_VERSION",
+        "LIS_OPENCL_PRECISION","LIS_OPENCL_GMRES","LIS_OPENCL_ADAPTIVE",
+        "LIS_OPENCL_SPMV","LIS_OPENCL_REDUCE","LIS_OPENCL_SELL_C","LIS_OPENCL_SELL_SIGMA",
+        "LIS_OPENCL_SELL_CACHE","LIS_OPENCL_SELL_TUNE_CACHE","LIS_OPENCL_TUNE_CACHE",
+        "LIS_OPENCL_CG_SPMV_TUNE_MAX_SECONDS","LIS_OPENCL_GMRES_DEVICE_CGS2",
+        "LIS_OPENCL_GMRES_FUSED_NORM","LIS_OPENCL_GMRES_CGS2",
+        "LIS_OPENCL_GMRES_BATCH_UPDATE","LIS_OPENCL_GMRES_REUSE_NORM",
+        "LIS_OPENCL_TRIAL_MAX_SECONDS","LIS_OPENCL_ILU_TUNE_MAX_SECONDS",
+        "LIS_OPENCL_ILU_COOPERATIVE","LIS_OPENCL_ILU_BATCH_LEVELS",
+        "LIS_OPENCL_COMMAND_BUFFER","LIS_OPENCL_ILU_NATIVE_ISAI",
+        "LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE","LIS_OPENCL_ILU_NATIVE_ISAI_LANES",
+        "LIS_OPENCL_ILU_NATIVE_ISAI_L_CAP","LIS_OPENCL_ILU_NATIVE_ISAI_U_CAP",
+        "LIS_OPENCL_ILU_NATIVE_ISAI_TARGET_PCT","LIS_OPENCL_ISAI_BUILD_THREADS",
+        "LIS_OPENCL_ISAI_CACHE","LIS_OPENCL_ISAI_REFRESH","LIS_OPENCL_ISAI_REFRESH_AUTO",
+        "LIS_OPENCL_ISAI_REFRESH_DEVICE","LIS_OPENCL_ISAI_REFRESH_MAX_PCT",
+        "LIS_OPENCL_ISAI_REFRESH_DRIFT_PCT","LIS_OPENCL_ISAI_REFRESH_MAX_AGE",
+        "LIS_OPENCL_FSAI_CACHE","LIS_OPENCL_FSAI_REFRESH","LIS_OPENCL_FSAI_REFRESH_DRIFT_PCT",
+        "LIS_OPENCL_FSAI_REFRESH_MAX_AGE","LIS_OPENCL_FSAI_BUILD_THREADS",
+        "LIS_OPENCL_PROFILE","LIS_OPENCL_VERBOSE"
+    };
+    size_t i,n;
+    for(i=0;i<sizeof(names)/sizeof(names[0]);++i){
+        const char *v=getenv(names[i]);
+        int len=-1;
+        if(v){
+            for(n=0;n<=256 && v[n];++n){}
+            if(n>256)return 0;
+            len=(int)n;
+        }
+        if(!lis_opencl_precon_key_append(dst,used,&len,sizeof(len)) ||
+           (len>0 && !lis_opencl_precon_key_append(dst,used,v,(size_t)len)))return 0;
+    }
+    return 1;
+}
+
 static int lis_opencl_precon_key_fill(unsigned char *dst,size_t *used,LIS_SOLVER solver,
     const double *r,int budget,int policy_tag)
 {
@@ -584,6 +628,7 @@ static int lis_opencl_precon_key_fill(unsigned char *dst,size_t *used,LIS_SOLVER
     ni=(size_t)n*sizeof(int);nd=(size_t)n*sizeof(double);
 #define LIS_PRECON_KEY_ADD(p,b) do { if(!lis_opencl_precon_key_append(dst,used,(p),(b)))return 0; } while(0)
     LIS_PRECON_KEY_ADD(counts,sizeof(counts));
+    if(!lis_opencl_precon_execution_key(dst,used))return 0;
     LIS_PRECON_KEY_ADD(&solver->tol,sizeof(solver->tol));
     if(!revalidate){LIS_PRECON_KEY_ADD(&solver->bnrm,sizeof(solver->bnrm));}
     LIS_PRECON_KEY_ADD(A->ptr,ni+sizeof(int));
@@ -705,6 +750,7 @@ static int lis_opencl_adaptive_fsai_key(unsigned char *dst,size_t *used,LIS_SOLV
        !isfinite(solver->tol) || !isfinite(solver->bnrm))return 0;
 #define LIS_FSAI_KEY_ADD(p,b) do { if(!lis_opencl_precon_key_append(dst,used,(p),(b)))return 0; } while(0)
     LIS_FSAI_KEY_ADD(counts,sizeof(counts));
+    if(!lis_opencl_precon_execution_key(dst,used))return 0;
     LIS_FSAI_KEY_ADD(&solver->tol,sizeof(solver->tol));
     LIS_FSAI_KEY_ADD(&solver->bnrm,sizeof(solver->bnrm));
     LIS_FSAI_KEY_ADD(A->ptr,((size_t)n+1)*sizeof(int));
