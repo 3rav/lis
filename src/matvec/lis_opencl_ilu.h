@@ -229,11 +229,15 @@ static inline int lis_native_isai_charge_shared(uint64_t *work,int parallel,uint
 static inline int lis_native_isai_row(int i,int upper,int cap,double target,
     const int *counts,int *const *indices,double *const *values,const double *di,
     int *seen,int *touched,double *res,int *stamp,uint64_t *work,int parallel,
-    int *mj,double *mv)
+    int *mj,double *mv,const int *pattern,int nsel)
 {
     int sel[LIS_NATIVE_ISAI_CAP],count=1,k,j,q,c,t,used=0;
     double x[LIS_NATIVE_ISAI_CAP];
     sel[0]=i;
+    if(pattern) {
+        count=nsel;
+        for(q=0;q<count;++q)sel[q]=pattern[upper?q:count-1-q];
+    }
     for(;;){
         int nt=1,best=-1;
         double norm=0.,largest=0.;
@@ -261,6 +265,7 @@ static inline int lis_native_isai_row(int i,int upper,int cap,double target,
             if(a>largest || (a>0. && a==largest && c<best)){largest=a;best=c;}
         }
         if(!isfinite(norm))return 0;
+        if(pattern) {if(norm>target)return 0;break;}
         if(norm<=target || count==cap || best<0)break;
         /* Strict triangularity means selected residuals are zero. */
         for(q=0;q<count;++q)if(sel[q]==best)return 0;
@@ -271,7 +276,8 @@ static inline int lis_native_isai_row(int i,int upper,int cap,double target,
     /* CSR columns ascending for both factors; x follows sel order. */
     for(q=0;q<count;++q){
         k=upper?q:count-1-q;
-        mj[used]=sel[k];mv[used++]=x[k];
+        if(!pattern)mj[used]=sel[k];
+        mv[used++]=x[k];
     }
     return used;
 }
@@ -283,13 +289,15 @@ static inline int lis_native_isai_row(int i,int upper,int cap,double target,
 #ifdef _OPENMP
 #include <omp.h>
 #endif
-static inline int lis_native_isai_rows_threads(int n,int upper,int cap,double target,
+static inline int lis_native_isai_rows_impl(int n,int upper,int cap,double target,
     const int *counts,int *const *indices,double *const *values,const double *di,
-    int *mp,int *mj,double *mv,uint64_t *visits,int threads,int *actual)
+    int *mp,int *mj,double *mv,uint64_t *visits,int threads,int *actual,
+    int frozen_nnz,uint64_t initial_work)
 {
     int i,k,c,used=0,ok=0;
-    uint64_t work=0;
-    *visits=0;*actual=0;
+    uint64_t work=initial_work;
+    *visits=initial_work;*actual=0;
+    if(initial_work>LIS_NATIVE_ISAI_WORK || frozen_nnz<0)return 0;
     if(threads<1 || threads>LIS_NATIVE_ISAI_THREADS)return 0;
 #ifndef _OPENMP
     threads=1;
@@ -307,17 +315,32 @@ static inline int lis_native_isai_rows_threads(int n,int upper,int cap,double ta
             if(c<0 || c>=n || (upper?c<=i:c>=i) || !isfinite(values[i][k]))goto done;
         }
     }
-    mp[0]=0;
+    if(frozen_nnz) {
+        if(frozen_nnz<n || frozen_nnz>n*cap || mp[0]!=0 || mp[n]!=frozen_nnz)goto done;
+        for(i=0;i<n;++i) {
+            int start=mp[i],end=mp[i+1],diag=0;
+            if(start<0 || end<=start || end>frozen_nnz || end-start>cap ||
+               !lis_native_isai_charge(&work,(uint64_t)(end-start)))goto done;
+            for(k=start;k<end;++k) {
+                c=mj[k];
+                if(c<0 || c>=n || (upper?c<i:c>i) || (k>start && c<=mj[k-1]))goto done;
+                if(c==i)diag=1;
+            }
+            if(!diag)goto done;
+        }
+    }else mp[0]=0;
     if(threads==1) {
         int *seen=calloc((size_t)n,sizeof(int)),*touched=malloc((size_t)n*sizeof(int)),stamp=0;
         double *res=malloc((size_t)n*sizeof(double));
         *actual=1;
         if(seen && touched && res) {
             for(i=0;i<n;++i) {
+                int start=frozen_nnz?mp[i]:used;
                 int count=lis_native_isai_row(i,upper,cap,target,counts,indices,values,di,
-                    seen,touched,res,&stamp,&work,0,mj+used,mv+used);
+                    seen,touched,res,&stamp,&work,0,mj+start,mv+start,
+                    frozen_nnz?mj+start:NULL,frozen_nnz?mp[i+1]-start:0);
                 if(!count)break;
-                used+=count;mp[i+1]=used;
+                if(!frozen_nnz){used+=count;mp[i+1]=used;}
             }
             ok=i==n;
         }
@@ -336,18 +359,19 @@ static inline int lis_native_isai_rows_threads(int n,int upper,int cap,double ta
 #pragma omp for schedule(static)
             for(i=0;i<n;++i) {
                 if(local_ok) {
-                    size_t start=(size_t)i*cap;
+                    size_t start=frozen_nnz?(size_t)mp[i]:(size_t)i*cap;
                     int count=lis_native_isai_row(i,upper,cap,target,counts,indices,values,di,
-                        seen,touched,res,&stamp,&work,1,mj+start,mv+start);
+                        seen,touched,res,&stamp,&work,1,mj+start,mv+start,
+                        frozen_nnz?mj+start:NULL,frozen_nnz?mp[i+1]-(int)start:0);
                     if(!count)local_ok=0;
-                    else mp[i+1]=count;
+                    else if(!frozen_nnz)mp[i+1]=count;
                 }
             }
             ok&=local_ok;
             free(seen);free(touched);free(res);
         }
         if(!ok || work>LIS_NATIVE_ISAI_WORK){ok=0;goto done;}
-        for(i=0;i<n;++i) {
+        for(i=0;!frozen_nnz && i<n;++i) {
             size_t start=(size_t)i*cap;
             int count=mp[i+1];
             if((size_t)used!=start) {
@@ -361,6 +385,13 @@ static inline int lis_native_isai_rows_threads(int n,int upper,int cap,double ta
 done:
     *visits=work>LIS_NATIVE_ISAI_WORK?LIS_NATIVE_ISAI_WORK:work;
     return ok;
+}
+static inline int lis_native_isai_rows_threads(int n,int upper,int cap,double target,
+    const int *counts,int *const *indices,double *const *values,const double *di,
+    int *mp,int *mj,double *mv,uint64_t *visits,int threads,int *actual)
+{
+    return lis_native_isai_rows_impl(n,upper,cap,target,counts,indices,values,di,
+        mp,mj,mv,visits,threads,actual,0,0);
 }
 static inline int lis_native_isai_rows(int n,int upper,int cap,double target,
     const int *counts,int *const *indices,double *const *values,const double *di,
@@ -407,40 +438,54 @@ static inline int lis_native_isai_pack(int n,int mode,const int *mp,const int *m
     }
     return 1;
 }
+static inline int lis_native_isai_upload_values(lis_opencl_state *s,int n,const int *mp,
+    const int *mj,const double *mv,cl_mem *values_out,cl_mem *scale_out)
+{
+    lis_opencl_ilu *p=&s->ilu;
+    void *packed=NULL;
+    int16_t *scale=NULL,zero=0;
+    cl_mem values=NULL,scales=NULL;
+    size_t item=p->isai_storage==2?sizeof(uint16_t):p->isai_storage==1?sizeof(float):sizeof(double);
+    int ok=0;
+    if(p->isai_storage){
+        packed=malloc((size_t)mp[n]*item);scale=malloc((size_t)n*sizeof(*scale));
+        if(!packed || !scale || !lis_native_isai_pack(n,p->isai_storage,mp,mj,mv,packed,scale))goto done;
+        scales=lis_opencl_const_buffer(s,(size_t)n*sizeof(*scale),scale);
+    }else if(p->isai_lanes>1){
+        scales=lis_opencl_const_buffer(s,sizeof(zero),&zero);
+    }
+    values=lis_opencl_const_buffer(s,(size_t)mp[n]*item,packed?packed:mv);
+    if(!values || ((p->isai_storage || p->isai_lanes>1) && !scales))goto done;
+    *values_out=values;*scale_out=scales;values=scales=NULL;ok=1;
+done:
+    if(values)s->cl.clReleaseMemObject(values);
+    if(scales)s->cl.clReleaseMemObject(scales);
+    free(packed);free(scale);return ok;
+}
 static inline int lis_native_isai_factor(lis_opencl_state *s,int n,int upper,int cap,double target,int threads,
-    const int *counts,int *const *indices,double *const *values,const double *di)
+    const int *counts,int *const *indices,double *const *values,const double *di,uint64_t initial_work)
 {
     lis_opencl_ilu *p=&s->ilu;
     int *mp=NULL,*mj=NULL,ok=0;
     double *mv=NULL;
-    void *packed=NULL;
-    int16_t *scale=NULL,zero=0;
     size_t item=p->isai_storage==2?sizeof(uint16_t):p->isai_storage==1?sizeof(float):sizeof(double);
     size_t capacity=(size_t)n*cap;
-    uint64_t visits=0;int actual=0;
+    uint64_t visits=initial_work;int actual=0;
     mp=malloc(((size_t)n+1)*sizeof(int));mj=malloc(capacity*sizeof(int));mv=malloc(capacity*sizeof(double));
     if(!mp || !mj || !mv)goto done;
-    if(!lis_native_isai_rows_threads(n,upper,cap,target,counts,indices,values,di,mp,mj,mv,&visits,threads,&actual))goto done;
+    if(!lis_native_isai_rows_impl(n,upper,cap,target,counts,indices,values,di,mp,mj,mv,&visits,threads,&actual,0,initial_work))goto done;
     p->isai_csr[upper][0]=lis_opencl_const_buffer(s,((size_t)n+1)*sizeof(int),mp);
     p->isai_csr[upper][1]=lis_opencl_const_buffer(s,(size_t)mp[n]*sizeof(int),mj);
-    if(p->isai_storage){
-        packed=malloc((size_t)mp[n]*item);scale=malloc((size_t)n*sizeof(*scale));
-        if(!packed || !scale || !lis_native_isai_pack(n,p->isai_storage,mp,mj,mv,packed,scale))goto done;
-        p->isai_scale[upper]=lis_opencl_const_buffer(s,(size_t)n*sizeof(*scale),scale);
-    }else if(p->isai_lanes>1){
-        p->isai_scale[upper]=lis_opencl_const_buffer(s,sizeof(zero),&zero);
-    }
-    p->isai_csr[upper][2]=lis_opencl_const_buffer(s,(size_t)mp[n]*item,packed?packed:mv);
-    if(!p->isai_csr[upper][0] || !p->isai_csr[upper][1] || !p->isai_csr[upper][2] ||
-       ((p->isai_storage || p->isai_lanes>1) && !p->isai_scale[upper]))goto done;
+    if(!p->isai_csr[upper][0] || !p->isai_csr[upper][1] ||
+       !lis_native_isai_upload_values(s,n,mp,mj,mv,&p->isai_csr[upper][2],&p->isai_scale[upper]))goto done;
     p->isai_payload[upper]=((size_t)n+1)*sizeof(int)+(size_t)mp[n]*(sizeof(int)+item)+
-        (p->isai_storage?(size_t)n*sizeof(*scale):p->isai_lanes>1?sizeof(zero):0);
+        (p->isai_storage?(size_t)n*sizeof(int16_t):p->isai_lanes>1?sizeof(int16_t):0);
     p->isai_nnz[upper]=mp[n];ok=1;
 done:
     if(lis_opencl_verbose() && threads>1)fprintf(stderr,"LIS OpenCL: ISAI builder requested=%d actual=%d upper=%d\n",threads,actual,upper);
     if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: native ISAI factor upper=%d cap=%d nnz=%d visits=%llu status=%s\n",
         upper,cap,p->isai_nnz[upper],(unsigned long long)visits,ok?"ok":"rejected");
-    free(mp);free(mj);free(mv);free(packed);free(scale);return ok;
+    free(mp);free(mj);free(mv);return ok;
 }
 /* Exact byte stream: policy, reciprocal diagonal, then each factor row's
  * count, column indices and coefficients in native order. Maps and scales
@@ -452,8 +497,8 @@ static inline int lis_native_isai_key_part(unsigned char *key,size_t *offset,
 {
     if(*offset>limit || bytes>limit-*offset || (bytes && !src))return 0;
     if(key && bytes) {
-        if(write)memcpy(key+*offset,src,bytes);
-        else if(memcmp(key+*offset,src,bytes))return 0;
+        if(write==1)memcpy(key+*offset,src,bytes);
+        else if(write==0 && memcmp(key+*offset,src,bytes))return 0;
     }
     *offset+=bytes;return 1;
 }
@@ -465,7 +510,8 @@ static inline size_t lis_native_isai_key(unsigned char *key,size_t limit,int wri
     size_t off=0;
     if(n<=0 || (size_t)n>limit/sizeof(double) || !lc || !li || !lv ||
        !uc || !ui || !uv || !di)return 0;
-    if(!lis_native_isai_key_part(key,&off,limit,policy,6*sizeof(int),write) ||
+    /* mode 2 compares structure/policy while skipping numerical bytes. */
+    if(!lis_native_isai_key_part(key,&off,limit,policy,6*sizeof(int),write==2?0:write) ||
        !lis_native_isai_key_part(key,&off,limit,di,(size_t)n*sizeof(double),write))return 0;
     for(k=0;k<2;++k) {
         const int *counts=k?uc:lc;
@@ -474,8 +520,8 @@ static inline size_t lis_native_isai_key(unsigned char *key,size_t limit,int wri
         for(i=0;i<n;++i) {
             int m=counts[i];
             if(m<0 || m>(k?n-1-i:i) || (size_t)m>limit/sizeof(double) ||
-               !lis_native_isai_key_part(key,&off,limit,&m,sizeof(m),write) ||
-               !lis_native_isai_key_part(key,&off,limit,idx[i],(size_t)m*sizeof(int),write) ||
+               !lis_native_isai_key_part(key,&off,limit,&m,sizeof(m),write==2?0:write) ||
+               !lis_native_isai_key_part(key,&off,limit,idx[i],(size_t)m*sizeof(int),write==2?0:write) ||
                !lis_native_isai_key_part(key,&off,limit,val[i],(size_t)m*sizeof(double),write))return 0;
         }
     }
@@ -503,10 +549,60 @@ static inline int lis_native_isai_cache_take(lis_opencl_state *s,const int polic
     if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: exact ISAI cache hit\n");
     return 1;
 miss:
-    lis_opencl_isai_cache_release(&s->cl,c);
+    /* The caller can attempt a bounded frozen-pattern numeric refresh. */
     if(lis_opencl_isai_cache_requested(s) && lis_opencl_verbose())
         fprintf(stderr,"LIS OpenCL: exact ISAI cache miss\n");
     return 0;
+}
+/* Numeric refresh uses the actual cached inverse pattern, read back only
+ * after exact factor structure/policy comparison. New values/scales are
+ * private until both factors succeed. Keep existing immutable CSR ptr/idx
+ * buffers; never publish an old numerical key with refreshed coefficients.
+ * Charge failed refresh work against the subsequent full builder. */
+static inline int lis_native_isai_cache_refresh(lis_opencl_state *s,const int policy[6],
+    int threads,int max_pct,uint64_t setup_bytes,uint64_t spent[2],
+    const int *lc,int *const *li,double *const *lv,
+    const int *uc,int *const *ui,double *const *uv,const double *di)
+{
+    lis_opencl_isai_cache *c=&s->isai_cache;
+    lis_opencl_ilu *p=&s->ilu;
+    cl_mem values[2]={NULL,NULL},scales[2]={NULL,NULL};
+    int n=policy[0],k,ok=0;
+    if(!lis_opencl_isai_cache_requested(s) || !c->key || c->bytes>LIS_OPENCL_ISAI_CACHE_BYTES ||
+       setup_bytes+(uint64_t)c->bytes+c->payload[0]+c->payload[1]>LIS_NATIVE_ISAI_BYTES ||
+       lis_native_isai_key(c->key,c->bytes,2,policy,lc,li,lv,uc,ui,uv,di)!=c->bytes)return 0;
+    for(k=0;k<2;++k) {
+        int cap=policy[k+1],nnz=c->nnz[k],actual=0,accepted=0;
+        int *mp=NULL,*mj=NULL;double *mv=NULL;
+        if(nnz<n || nnz>n*cap || !c->csr[k][0] || !c->csr[k][1] || !c->csr[k][2])goto done;
+        mp=malloc(((size_t)n+1)*sizeof(int));mj=malloc((size_t)nnz*sizeof(int));
+        mv=malloc((size_t)nnz*sizeof(double));
+        if(mp && mj && mv &&
+           s->cl.clEnqueueReadBuffer(s->queue,c->csr[k][0],CL_TRUE,0,((size_t)n+1)*sizeof(int),mp,0,NULL,NULL)==CL_SUCCESS &&
+           s->cl.clEnqueueReadBuffer(s->queue,c->csr[k][1],CL_TRUE,0,(size_t)nnz*sizeof(int),mj,0,NULL,NULL)==CL_SUCCESS &&
+           lis_native_isai_rows_impl(n,k,cap,max_pct*.01,k?uc:lc,k?ui:li,k?uv:lv,di,
+               mp,mj,mv,&spent[k],threads,&actual,nnz,0) &&
+           lis_native_isai_upload_values(s,n,mp,mj,mv,&values[k],&scales[k]))accepted=1;
+        free(mp);free(mj);free(mv);
+        if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: ISAI refresh factor upper=%d visits=%llu actual=%d status=%s\n",
+            k,(unsigned long long)spent[k],actual,accepted?"ok":"rejected");
+        if(!accepted)goto done;
+    }
+    for(k=0;k<2;++k) {
+        p->isai_csr[k][0]=c->csr[k][0];c->csr[k][0]=NULL;
+        p->isai_csr[k][1]=c->csr[k][1];c->csr[k][1]=NULL;
+        p->isai_csr[k][2]=values[k];values[k]=NULL;
+        p->isai_scale[k]=scales[k];scales[k]=NULL;
+        p->isai_nnz[k]=c->nnz[k];p->isai_payload[k]=c->payload[k];
+    }
+    lis_opencl_isai_cache_release(&s->cl,c);ok=1;
+done:
+    for(k=0;k<2;++k) {
+        if(values[k])s->cl.clReleaseMemObject(values[k]);
+        if(scales[k])s->cl.clReleaseMemObject(scales[k]);
+    }
+    if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: ISAI numeric refresh %s\n",ok?"accepted":"rejected; rebuilding");
+    return ok;
 }
 static inline void lis_native_isai_cache_key(lis_opencl_state *s,const int policy[6],
     const int *lc,int *const *li,double *const *lv,
@@ -540,8 +636,11 @@ static inline int lis_native_isai_prepare(lis_opencl_state *s,int n,
     const char *storage=getenv("LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE");
     int lanes=lis_native_isai_option(getenv("LIS_OPENCL_ILU_NATIVE_ISAI_LANES"),1,1,64);
     int threads=lis_native_isai_option(getenv("LIS_OPENCL_ISAI_BUILD_THREADS"),1,1,LIS_NATIVE_ISAI_THREADS);
-    uint64_t bytes;cl_int err;int policy[6];
-    if(threads<1)return 0;
+    const char *refresh=getenv("LIS_OPENCL_ISAI_REFRESH");
+    int refresh_pct=lis_native_isai_option(getenv("LIS_OPENCL_ISAI_REFRESH_MAX_PCT"),50,0,100);
+    uint64_t bytes,spent[2]={0,0};cl_int err;int policy[6];
+    if(threads<1 || (refresh && strcmp(refresh,"0") && strcmp(refresh,"1")) ||
+       (refresh && !strcmp(refresh,"1") && refresh_pct<0))return 0;
     if(lanes<1 || (lanes&(lanes-1)))return 0;
     if(!storage || !strcmp(storage,"fp64"))p->isai_storage=0;
     else if(!strcmp(storage,"fp32"))p->isai_storage=1;
@@ -569,8 +668,12 @@ static inline int lis_native_isai_prepare(lis_opencl_state *s,int n,
     policy[0]=n;policy[1]=l;policy[2]=u;policy[3]=pct;
     policy[4]=p->isai_storage;policy[5]=lanes;
     if(!lis_native_isai_cache_take(s,policy,lc,li,lv,uc,ui,uv,di)) {
-        if(!lis_native_isai_factor(s,n,0,l,pct*.01,threads,lc,li,lv,di) ||
-           !lis_native_isai_factor(s,n,1,u,pct*.01,threads,uc,ui,uv,di))return 0;
+        if(!refresh || strcmp(refresh,"1") ||
+           !lis_native_isai_cache_refresh(s,policy,threads,refresh_pct,bytes,spent,lc,li,lv,uc,ui,uv,di)) {
+            lis_opencl_isai_cache_release(&s->cl,&s->isai_cache);
+            if(!lis_native_isai_factor(s,n,0,l,pct*.01,threads,lc,li,lv,di,spent[0]) ||
+               !lis_native_isai_factor(s,n,1,u,pct*.01,threads,uc,ui,uv,di,spent[1]))return 0;
+        }
         lis_native_isai_cache_key(s,policy,lc,li,lv,uc,ui,uv,di);
     }
     for(int k=0;k<2;++k){

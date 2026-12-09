@@ -79,13 +79,28 @@ static int cache_sequence(void)
     rc|=trial(8,0,0,1,1);
     return rc;
 }
+static int refresh_sequence(void)
+{
+    int rc=0;
+    if(setenv("LIS_OPENCL_ISAI_REFRESH_MAX_PCT","100",1))return 1;
+    rc|=trial(8,0,0,1,0); /* fresh */
+    rc|=trial(8,0,1,1,1); /* changed factors, frozen structure */
+    rc|=trial(8,0,2,1,1); /* exact hit on refreshed values */
+    if(setenv("LIS_OPENCL_ISAI_REFRESH_MAX_PCT","0",1))return 1;
+    rc|=trial(8,0,0,1,0); /* reject frozen pattern, rebuild */
+    rc|=trial(8,0,1,1,0); /* exact hit on rebuilt values */
+    rc|=trial(10,0,0,1,0); /* changed dimension, rebuild */
+    return rc;
+}
 int main(int argc,char **argv)
 {
-    int require=1,rc=0,m,s,r,cache=0;
+    int require=1,rc=0,m,s,r,cache=0,refresh=0;
+    if(argc>1 && !strcmp(argv[1],"--refresh")){refresh=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--cache")){cache=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--cpu")){require=0;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(lis_initialize(&argc,&argv))return 1;
-    if(cache)rc=cache_sequence();
+    if(refresh)rc=refresh_sequence();
+    else if(cache)rc=cache_sequence();
     else for(m=8;m<=10;m+=2)for(s=0;s<2;++s)for(r=0;r<3;++r)rc|=trial(m,s,r,require,0);
     lis_finalize();return rc;
 }

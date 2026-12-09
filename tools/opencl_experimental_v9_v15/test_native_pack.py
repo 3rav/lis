@@ -7,7 +7,7 @@ def run(root):
     ilu=(root/'src/matvec/lis_opencl_ilu.h').read_text()
     amg=(root/'src/matvec/lis_opencl_mfamg.h').read_text()
     a=ilu.index('static inline uint16_t lis_native_isai_half(')
-    b=ilu.index('static inline int lis_native_isai_factor(',a)
+    b=ilu.index('static inline int lis_native_isai_upload_values(',a) if 'static inline int lis_native_isai_upload_values(' in ilu[a:] else ilu.index('static inline int lis_native_isai_factor(',a)
     c=amg.index('static inline double lis_opencl_half_value(')
     d=amg.index('\n}',c)+2
     body=amg[c:d]+'\n'+ilu[a:b]

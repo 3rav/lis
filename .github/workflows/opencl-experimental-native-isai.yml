@@ -132,6 +132,32 @@ jobs:
           done
           LIS_OPENCL_ISAI_BUILD_THREADS=17 /tmp/native-isai --cpu > builder-invalid.log 2>&1 || { cat builder-invalid.log; exit 1; }
           ! grep -q 'resident FGMRES certified' builder-invalid.log
+      - name: Frozen-pattern refresh and transactional rebuild
+        env:
+          LIS_OPENCL_ILU_NATIVE_ISAI: '1'
+          LIS_OPENCL_ISAI_CACHE: '1'
+          LIS_OPENCL_CONTEXT_CACHE: '1'
+          LIS_OPENCL_ISAI_REFRESH: '1'
+          LIS_OPENCL_ISAI_BUILD_THREADS: '2'
+          OMP_DYNAMIC: 'FALSE'
+        run: |
+          for storage in fp64 fp32 fp16; do
+            log="refresh-$storage.log"
+            LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE=$storage LIS_OPENCL_ILU_NATIVE_ISAI_LANES=4 /tmp/native-isai --refresh > "$log" 2>&1 || { cat "$log"; exit 1; }
+            cat "$log"
+            python - "$log" <<'PY'
+          import sys,re
+          s=open(sys.argv[1]).read()
+          assert len(re.findall(r'^NATIVE_ISAI ',s,re.M))==6
+          assert s.count('resident FGMRES certified')==6
+          assert s.count('exact ISAI cache hit')==2
+          assert s.count('ISAI numeric refresh accepted')==1
+          assert s.count('ISAI numeric refresh rejected; rebuilding')==1
+          assert s.count('native ISAI factor upper=')==6
+          for work in re.findall(r'visits=(\d+)',s):
+              assert int(work)<=200_000_000
+          PY
+          done
       - name: Archive logs
         if: always()
         uses: actions/upload-artifact@v4

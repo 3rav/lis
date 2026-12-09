@@ -16,6 +16,7 @@ def run(path):
     wrapper='''int rows(int n,int upper,int cap,double target,const int *counts,int *const *indices,double *const *values,const double *di,int *mp,int *mj,double *mv,uint64_t *visits){return lis_native_isai_rows(n,upper,cap,target,counts,indices,values,di,mp,mj,mv,visits);}
 int option(const char *v,int def,int lo,int hi){return lis_native_isai_option(v,def,lo,hi);}
 int rows_threads(int n,int upper,int cap,double target,const int *counts,int *const *indices,double *const *values,const double *di,int *mp,int *mj,double *mv,uint64_t *visits,int threads,int *actual){return lis_native_isai_rows_threads(n,upper,cap,target,counts,indices,values,di,mp,mj,mv,visits,threads,actual);}
+int refresh_rows(int n,int upper,int cap,double target,const int *counts,int *const *indices,double *const *values,const double *di,int *mp,int *mj,double *mv,uint64_t *visits,int threads,int *actual,int nnz,uint64_t initial){return lis_native_isai_rows_impl(n,upper,cap,target,counts,indices,values,di,mp,mj,mv,visits,threads,actual,nnz,initial);}
 '''
     prefix='#include <stdlib.h>\n#include <stdint.h>\n#include <limits.h>\n#include <math.h>\n#include <string.h>\n'
     IP=C.POINTER(C.c_int); DP=C.POINTER(C.c_double)
@@ -24,6 +25,7 @@ int rows_threads(int n,int upper,int cap,double target,const int *counts,int *co
         subprocess.run(['gcc','-std=c99','-Wall','-Wextra','-Werror','-O2','-fPIC','-shared','-fsanitize=undefined','-fno-sanitize-recover=all','-ffp-contract=off',*(['-fopenmp'] if parallel else []),str(src),'-lm','-o',str(so)],check=True)
         lib=C.CDLL(str(so));lib.rows.argtypes=[C.c_int,C.c_int,C.c_int,C.c_double,IP,C.POINTER(IP),C.POINTER(DP),DP,IP,IP,DP,C.POINTER(C.c_uint64)];lib.rows.restype=C.c_int
         lib.rows_threads.argtypes=lib.rows.argtypes+[C.c_int,IP];lib.rows_threads.restype=C.c_int
+        lib.refresh_rows.argtypes=lib.rows_threads.argtypes+[C.c_int,C.c_uint64];lib.refresh_rows.restype=C.c_int
         lib.option.argtypes=[C.c_char_p,C.c_int,C.c_int,C.c_int];lib.option.restype=C.c_int
         return lib
     def call(lib,T,upper,cap,target,rng,mutate=None,parallel=None):
@@ -51,7 +53,7 @@ int rows_threads(int n,int upper,int cap,double target,const int *counts,int *co
                     assert ww.value<=200_000_000
                     checks['parallel_rejections']+=1
         return rc,p,j,v,work.value
-    rng=np.random.default_rng(20261210);checks={'restricted_rows':0,'full_inverse':0,'target_or_cap':0,'invalid':0,'budget':0,'option':0,'parallel_bitwise_rows':0,'parallel_rejections':0,'parallel_budget':0}
+    rng=np.random.default_rng(20261210);checks={'restricted_rows':0,'full_inverse':0,'target_or_cap':0,'invalid':0,'budget':0,'option':0,'parallel_bitwise_rows':0,'parallel_rejections':0,'parallel_budget':0,'refresh_rows':0,'refresh_bitwise':0,'refresh_reject':0,'refresh_budget':0}
     maxerr=0.
     with tempfile.TemporaryDirectory() as td:
         d=Path(td);lib=build(d,code,'rows');parallel=build(d,code,'parallel',True)
@@ -66,6 +68,47 @@ int rows_threads(int n,int upper,int cap,double target,const int *counts,int *co
                             ref=np.linalg.solve(T[np.ix_(cols,cols)].T,(cols==i).astype(float));err=float(np.max(np.abs(x-ref)));maxerr=max(maxerr,err);assert np.allclose(x,ref,rtol=2e-12,atol=2e-12);checks['restricted_rows']+=1
                             rhs=np.eye(n)[i];defect=np.linalg.norm(rhs-x@T[cols,:]);assert len(cols)==cap or defect<=target+2e-12;checks['target_or_cap']+=1
                             if cap>=n and target==0.:assert defect<=2e-12;checks['full_inverse']+=1
+        # Frozen patterns: real native arithmetic on perturbed strict factors,
+        # independently checked against dense restricted solves.
+        for upper in (False,True):
+            n=17;cap=8;raw=rng.uniform(-.12,.12,(n,n))
+            T=(np.triu(raw,1) if upper else np.tril(raw,-1))+np.diag(np.linspace(1.,1.4,n) if upper else np.ones(n))
+            ok,mp,mj,_,_=call(lib,T,upper,cap,.05,rng);assert ok
+            nnz=int(mp[-1]);mj=mj[:nnz].copy()
+            T1=T.copy()
+            for i in range(n):
+                for k in range(n):
+                    if i!=k:T1[i,k]*=1.001
+            if upper:T1[np.diag_indices(n)]*=1.0001
+            ix=[np.flatnonzero(T1[i]).astype(np.int32) for i in range(n)]
+            ix=[j[j!=i] for i,j in enumerate(ix)]
+            va=[np.ascontiguousarray(T1[i,j]) for i,j in enumerate(ix)]
+            co=np.array([len(j) for j in ix],np.int32)
+            ii=(IP*n)(*[j.ctypes.data_as(IP) for j in ix]);vv=(DP*n)(*[v.ctypes.data_as(DP) for v in va])
+            di=np.ascontiguousarray(1/np.diag(T1) if upper else np.ones(n))
+            args=[n,int(upper),cap,1.,co.ctypes.data_as(IP),ii,vv,di.ctypes.data_as(DP)]
+            def refresh(lib,threads,pp=mp,jj=mj,target=1.,initial=0):
+                out=np.full(nnz,np.nan);work=C.c_uint64();actual=C.c_int()
+                aa=args.copy();aa[3]=target
+                ok=lib.refresh_rows(*aa,pp.ctypes.data_as(IP),jj.ctypes.data_as(IP),out.ctypes.data_as(DP),C.byref(work),threads,C.byref(actual),nnz,initial)
+                return ok,out,work.value,actual.value
+            rc,v,visits,_=refresh(lib,1);assert rc
+            for i in range(n):
+                cols=mj[mp[i]:mp[i+1]];x=v[mp[i]:mp[i+1]]
+                want=np.linalg.solve(T1[np.ix_(cols,cols)].T,(cols==i).astype(float))
+                assert np.allclose(x,want,rtol=2e-12,atol=2e-12)
+                assert np.linalg.norm(np.eye(n)[i]-x@T1[cols,:])<=1.+2e-12
+                checks['refresh_rows']+=1
+            for threads in (2,4):
+                rr,y,ww,actual=refresh(parallel,threads)
+                assert rr and actual==threads and ww==visits and np.array_equal(v.view(np.uint64),y.view(np.uint64))
+                checks['refresh_bitwise']+=n
+            bad=mp.copy();bad[0]=1;assert not refresh(lib,1,pp=bad)[0];checks['refresh_reject']+=1
+            bad=mj.copy();bad[0]=-1;assert not refresh(lib,1,jj=bad)[0];checks['refresh_reject']+=1
+            assert not refresh(lib,1,target=0.)[0];checks['refresh_reject']+=1
+            for threads in (1,4):
+                rr,_,ww,_=refresh(parallel,threads,initial=199_999_999)
+                assert not rr and ww<=200_000_000;checks['refresh_budget']+=1
         T=np.eye(4)+np.tril(np.ones((4,4))*.1,-1)
         for cap,target,mutation in [(0,.2,None),(65,.2,None),(4,-.1,None),(4,float('nan'),None),(4,.2,lambda j,v,c,d:d.__setitem__(0,0.)),(4,.2,lambda j,v,c,d:c.__setitem__(0,-1)),(4,.2,lambda j,v,c,d:j[1].__setitem__(0,4)),(4,.2,lambda j,v,c,d:v[1].__setitem__(0,float('inf')))]:
             assert call(lib,T,False,cap,target,rng,mutation,parallel=parallel)[0]==0;checks['invalid']+=1
