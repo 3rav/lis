@@ -343,6 +343,17 @@ jobs:
             test "$(grep -c '^NATIVE_ISAI .*certification=1$' parilut-fgmres-$fill.log)" = 6
             test "$(grep -c '^NATIVE_ISAI .*certification=0$' parilut-fgmres-$fill.log)" = 2
             test "$(grep -c "native ParILUT selected fill=$fill " parilut-fgmres-$fill.log)" = 6
+            # Verify that the fill=2 test actually exercises added entries,
+            # and that the fill=1 case respects the original total budget.
+            awk -v fill="$fill" '/native ParILUT selected fill=/ {
+              o=0;n=0;
+              for(i=1;i<=NF;i++){
+                if($i~/^original=/){split($i,a,"=");o=a[2]+0}
+                if($i~/^nnz=/){split($i,a,"=");n=a[2]+0}
+              }
+              if(o<=0 || n<=0 || (fill==1 && n>o) || (fill==2 && n<=o))bad=1;
+              count++
+            } END {exit (bad || count!=6)}' parilut-fgmres-$fill.log
             test "$(grep -Ec 'native ParILUT applications=[1-9][0-9]* level_launches=[1-9][0-9]* ' parilut-fgmres-$fill.log)" = 6
           done
           LIS_OPENCL_PARILUT_FILL=2 LIS_OPENCL_TRIAL_MAXITER=1 /tmp/native-isai --parilut --cpu > parilut-reject.log 2>&1 || { cat parilut-reject.log; exit 1; }

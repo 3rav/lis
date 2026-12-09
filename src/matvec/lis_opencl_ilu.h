@@ -1317,7 +1317,7 @@ static inline int lis_opencl_ilu_setup(lis_opencl_state *s,int n,
 static inline int lis_opencl_parilut_setup(lis_opencl_state *s,int n,int nnz,
     const int *p,const int *j,const double *a,int fill)
 {
-    enum {CAP=16,SWEEPS=16,CYCLES=1};
+    enum {CAP=16,SWEEPS=24,CYCLES=1};
     int *fp=NULL,*fj=NULL,*perm=NULL,*lc=NULL,*uc=NULL,**li=NULL,**ui=NULL;
     double *fa=NULL,*lu=NULL,*scale=NULL,*diag=NULL,**lv=NULL,**uv=NULL;
     int i,q,k,nz=0,limit,ok=0;
@@ -1347,7 +1347,12 @@ static inline int lis_opencl_parilut_setup(lis_opencl_state *s,int n,int nnz,
         for(q=p[i];q<p[i+1];++q)fa[q]=a[q]/largest;
     }
     if(!lis_opencl_parilut_sparse(s,n,nnz,p,j,fa,CAP,fill,SWEEPS,CYCLES,
-            1e-4,1e-10,1e-7,limit,fp,fj,lu,&nz,&work,&defect))goto done;
+            1e-4,1e-10,1e-7,limit,fp,fj,lu,&nz,&work,&defect)){
+        if(lis_opencl_verbose())
+            fprintf(stderr,"LIS OpenCL: native ParILUT factor rejected fill=%d rows=%d charged=%llu defect=%.17g\n",
+                fill,n,(unsigned long long)work,defect);
+        goto done;
+    }
     for(i=0;i<n;++i){
         k=fp[i];while(k<fp[i+1] && fj[k]<i)++k;
         if(k>=fp[i+1] || fj[k]!=i || !isfinite(lu[k]) || fabs(lu[k])<1e-10)goto done;
