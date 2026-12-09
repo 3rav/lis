@@ -258,7 +258,7 @@ typedef struct {
     struct {
         cl_mem csr[2][3],tmp;
         cl_kernel kernel;
-        int n,ready,cap,nnz;
+        int n,ready,cap,nnz,single_stage;
         size_t applies,launches;
     } fsai;
     lis_opencl_amg amg;

@@ -1235,7 +1235,7 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
         }
     }
     if(block_lu && lis_opencl_verbose())
-        fprintf(stderr,"LIS OpenCL: native block LU certified dof=%d iterations=%d applications=%zu\n",block_size,iter,state->fsai.applies);
+        fprintf(stderr,"LIS OpenCL: native block LU certified dof=%d iterations=%d applications=%zu spmv_launches=%zu\n",block_size,iter,state->fsai.applies,state->fsai.launches);
     else if(block_size && lis_opencl_verbose())
         fprintf(stderr,"LIS OpenCL: native block Jacobi certified dof=%d iterations=%d applications=%zu\n",block_size,iter,state->fsai.applies);
     else if(auto_multi && lis_opencl_verbose())

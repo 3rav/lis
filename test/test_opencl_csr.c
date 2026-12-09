@@ -2984,16 +2984,22 @@ static int test_block_lu(lis_opencl_state *s)
         }
         for(i=0;i<bs;++i)for(k=0;k<bs;++k)b[i][k]=a[i*N+k];
         if(!lis_opencl_block_lu_inverse(bs,b,inv,&swaps) || swaps<1)goto done;
-        if(!lis_opencl_block_lu_setup(s,N,NNZ,p,j,a,bs) || s->fsai.nnz!=N*bs)goto done;
+        if(!lis_opencl_block_lu_setup(s,N,NNZ,p,j,a,bs) || s->fsai.nnz!=N*bs ||
+           !s->fsai.single_stage || s->fsai.csr[1][0] || s->fsai.csr[1][1] || s->fsai.csr[1][2])goto done;
         for(alias=0;alias<2;++alias){
             cl_mem dst=alias?in:out;
             if(s->cl.clEnqueueWriteBuffer(s->queue,in,CL_TRUE,0,sizeof(rhs),rhs,0,NULL,NULL)!=CL_SUCCESS ||
                !lis_opencl_fsai_apply(s,N,in,dst) ||
                s->cl.clEnqueueReadBuffer(s->queue,dst,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
-               !matches(got,want,N))goto done;
+               !matches(got,want,N) || s->fsai.applies!=(size_t)(alias+1) ||
+               s->fsai.launches!=(size_t)(alias+1))goto done;
+            if(!alias && (s->cl.clEnqueueReadBuffer(s->queue,in,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+                          memcmp(got,rhs,sizeof(rhs))))goto done;
         }
-        if(s->fsai.applies!=2 || s->fsai.launches!=4)goto done;
+        if(s->fsai.applies!=2 || s->fsai.launches!=2)goto done;
         lis_opencl_fsai_destroy(s);
+        if(s->fsai.single_stage || s->fsai.ready)goto done;
+        printf("BLOCK_LU_SINGLE_SPMV dof=%d disjoint=1 alias=1 PASS\n",bs);
         for(k=0;k<bs;++k)a[N+k]=a[k];
         if(lis_opencl_block_lu_setup(s,N,NNZ,p,j,a,bs) || s->fsai.ready)goto done;
         memset(b,0,sizeof(b));for(i=0;i<bs;++i)b[i][i]=1.;

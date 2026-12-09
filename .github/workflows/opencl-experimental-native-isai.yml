@@ -1,7 +1,7 @@
 name: Experimental native ISAI
 on:
   push:
-    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-adaptive-precon-runtime, feature/opencl-adaptive-fea-cost, feature/opencl-adaptive-local-benchmark, feature/opencl-adaptive-fsai, feature/opencl-adaptive-multi-full-solve, feature/opencl-precon-execution-key, feature/opencl-adaptive-multi-cache, feature/opencl-block-jacobi-3-6, feature/opencl-block-jacobi-local-spd, feature/opencl-block-lu-3-6]
+    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-adaptive-precon-runtime, feature/opencl-adaptive-fea-cost, feature/opencl-adaptive-local-benchmark, feature/opencl-adaptive-fsai, feature/opencl-adaptive-multi-full-solve, feature/opencl-precon-execution-key, feature/opencl-adaptive-multi-cache, feature/opencl-block-jacobi-3-6, feature/opencl-block-jacobi-local-spd, feature/opencl-block-lu-3-6, feature/opencl-block-lu-single-spmv]
     paths:
       - 'src/matvec/lis_opencl_*.h'
       - 'src/matvec/lis_matvec_csr.c'
@@ -1003,6 +1003,7 @@ jobs:
           cat block-lu-action.log
           for bs in 3 6; do
             grep -Fx "BLOCK_LU dof=$bs pivot action alias singular and ill-conditioned rejection PASS" block-lu-action.log
+            grep -Fx "BLOCK_LU_SINGLE_SPMV dof=$bs disjoint=1 alias=1 PASS" block-lu-action.log
             log="block-lu-$bs.log"
             LIS_OPENCL_PRECON_AUTO="block$bs-lu" LIS_OPENCL_CONTEXT_CACHE=1 /tmp/native-isai --block-lu > "$log" 2>&1 || { cat "$log"; exit 1; }
             cat "$log"
@@ -1020,6 +1021,8 @@ jobs:
               assert len(cert)==4 and all(int(b)==bs and int(i)==int(a)>0 for b,i,a in cert)
               assert [i for b,i,a in cert]==[r[5] for r in rows if r[9]=='1']
               assert cert[0][1]=='1' and all(int(i)>1 for b,i,a in cert[1:])
+              launch=re.findall(r'native block LU certified dof=(\d+) iterations=(\d+) applications=(\d+) spmv_launches=(\d+)',s)
+              assert len(launch)==4 and all(int(b)==bs and int(i)==int(a)==int(k)>0 for b,i,a,k in launch),launch
               selections=re.findall(r'native block LU selected dof=(\d+) blocks=(\d+) inverse_nnz=(\d+) pivot_swaps=(\d+)',s)
               assert len(selections)==5 and all(tuple(map(int,x[:3]))==(bs,24//bs,24*bs) and int(x[3])>0 for x in selections)
               assert s.count('FGMRES trial rejected')==1 and s.count('resident FGMRES certified')==4

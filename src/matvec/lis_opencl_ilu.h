@@ -2087,8 +2087,8 @@ static inline int lis_opencl_block_lu_inverse(int bs,const double b[6][6],
 }
 
 /* Explicit inverse block Jacobi via partial-pivot LU, NOT block ILU.
- * Reuse the two-stage CSR action with identity as the second stage
- * to preserve alias safety and existing device application accounting.
+ * Store only the inverse CSR. Disjoint vectors use one SpMV;
+ * aliasing uses private workspace and a vector copy.
  * No factor key or cache publication. */
 static inline int lis_opencl_block_lu_setup(lis_opencl_state *s,int n,int nnz,
     const int *p,const int *j,const double *a,int bs)
@@ -2125,17 +2125,12 @@ static inline int lis_opencl_block_lu_setup(lis_opencl_state *s,int n,int nnz,
     s->fsai.csr[0][0]=lis_opencl_const_buffer(s,rows,ip);
     s->fsai.csr[0][1]=lis_opencl_const_buffer(s,capacity*sizeof(int),ij);
     s->fsai.csr[0][2]=lis_opencl_const_buffer(s,capacity*sizeof(double),iv);
-    for(i=0;i<n;++i){ip[i]=ij[i]=i;iv[i]=1.;}
-    ip[n]=n;
-    s->fsai.csr[1][0]=lis_opencl_const_buffer(s,rows,ip);
-    s->fsai.csr[1][1]=lis_opencl_const_buffer(s,(size_t)n*sizeof(int),ij);
-    s->fsai.csr[1][2]=lis_opencl_const_buffer(s,bytes,iv);
-    for(i=0;i<2;++i)for(k=0;k<3;++k)if(!s->fsai.csr[i][k])goto done;
+    for(k=0;k<3;++k)if(!s->fsai.csr[0][k])goto done;
     s->fsai.kernel=s->cl.clCreateKernel(s->program,"csr_spmv",&err);
     if(!s->fsai.kernel || err!=CL_SUCCESS)goto done;
     s->fsai.tmp=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
     if(!s->fsai.tmp || err!=CL_SUCCESS)goto done;
-    s->fsai.n=n;s->fsai.cap=bs;s->fsai.nnz=nz;s->fsai.ready=1;ok=1;
+    s->fsai.n=n;s->fsai.cap=bs;s->fsai.nnz=nz;s->fsai.single_stage=1;s->fsai.ready=1;ok=1;
     if(lis_opencl_verbose())fprintf(stderr,
         "LIS OpenCL: native block LU selected dof=%d blocks=%d inverse_nnz=%d pivot_swaps=%d\n",bs,n/bs,nz,swaps);
 done:
@@ -2148,6 +2143,14 @@ static inline int lis_opencl_fsai_apply(lis_opencl_state *s,int n,cl_mem r,cl_me
 {
     int k;size_t global=(size_t)n;
     if(!s->fsai.ready || s->fsai.n!=n || !r || !z || r==s->fsai.tmp || z==s->fsai.tmp)return 0;
+    if(s->fsai.single_stage){
+        cl_mem dst=r==z?s->fsai.tmp:z;
+        if(!lis_opencl_factor_spmv_args(s,s->fsai.kernel,n,s->fsai.csr[0],r,dst) ||
+           s->cl.clEnqueueNDRangeKernel(s->queue,s->fsai.kernel,1,NULL,&global,NULL,0,NULL,NULL)!=CL_SUCCESS)return 0;
+        ++s->fsai.launches;
+        if(r==z && !lis_opencl_vec_copy(s,n,dst,z))return 0;
+        ++s->fsai.applies;return 1;
+    }
     for(k=0;k<2;++k){
         if(!lis_opencl_factor_spmv_args(s,s->fsai.kernel,n,s->fsai.csr[k],k?s->fsai.tmp:r,k?z:s->fsai.tmp) ||
            s->cl.clEnqueueNDRangeKernel(s->queue,s->fsai.kernel,1,NULL,&global,NULL,0,NULL,NULL)!=CL_SUCCESS)return 0;
