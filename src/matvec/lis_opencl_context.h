@@ -115,7 +115,7 @@ static inline void lis_opencl_cache_put_impl(lis_opencl_state *s,int enabled,int
         retained+=(uint64_t)s->recycle.bytes+(uint64_t)s->recycle.n*s->recycle.count*
             (s->recycle.companion?3u:2u)*sizeof(double);
         if(!policy || (strcmp(policy,"tns-cache") && strcmp(policy,"tns-revalidate") && strcmp(policy,"fsai-cache") &&
-                       strcmp(policy,"isai-cache") && strcmp(policy,"parilut-cache")) || !s->precon_choice.certified ||
+                       strcmp(policy,"isai-cache") && strcmp(policy,"parilut-cache") && strcmp(policy,"multi-cache")) || !s->precon_choice.certified ||
            s->disabled || s->precon_choice.bytes>LIS_OPENCL_PRECON_KEY_MAX ||
            retained>UINT64_C(128)*1024*1024)
             lis_opencl_precon_snapshot_free(&s->precon_choice);
