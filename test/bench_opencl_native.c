@@ -24,8 +24,16 @@ int main(int argc,char **argv)
     double elapsed,begin,time,itime,ptime,pc,pi,tol=1e-10;
     double bnorm=0,actual=0;
     char options[256],*end;
-    int rc=1,repeat,repeats=1;
+    int rc=1,repeat,repeats=1,maxiter=10000;
+    const char *limit=getenv("LIS_OPENCL_BENCH_MAXITER");
     const char *enabled=getenv("LIS_OPENCL"),*reuse=getenv("LIS_OPENCL_BENCH_REUSE_REPEATS");
+    if(limit) {
+        long niter=strtol(limit,&end,10);
+        if(end==limit || *end || niter<1 || niter>1000000) {
+            fprintf(stderr,"invalid LIS_OPENCL_BENCH_MAXITER\n");return 2;
+        }
+        maxiter=(int)niter;
+    }
     if(reuse) {
         long nrep=strtol(reuse,&end,10);
         if(end==reuse || *end || nrep<1 || nrep>1000) return 2;
@@ -84,8 +92,8 @@ int main(int argc,char **argv)
     for(i=0;i<n;++i) { rhs[i]=(double)b->value[i];bnorm=hypot(bnorm,rhs[i]); }
     if(!isfinite(bnorm)) goto done;
     if(snprintf(options,sizeof(options),"-i %s -p %s -scale none -print none "
-        "-maxiter_noimp 0 -maxiter 10000 -restart 40 -tol %.17g",
-        argv[3],argv[4],tol)>=(int)sizeof(options)) goto done;
+        "-maxiter_noimp 0 -maxiter %d -restart 40 -tol %.17g",
+        argv[3],argv[4],maxiter,tol)>=(int)sizeof(options)) goto done;
     for(repeat=0;repeat<repeats;++repeat) {
     rc=1;actual=0;residual=0;iter=0;status=LIS_SUCCESS;
     if(repeat) {

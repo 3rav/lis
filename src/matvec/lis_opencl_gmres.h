@@ -660,6 +660,8 @@ static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int 
     double gamma[LIMIT];
     size_t sizes[3],bytes,ld;
     int i,j,k,m,iter=0,used,ok=0;
+    const char *trace_option=getenv("LIS_OPENCL_GMRES_TRACE");
+    int trace=trace_option && !strcmp(trace_option,"1");
     const char *fusion=getenv("LIS_OPENCL_GMRES_FUSED_NORM");
     const char *orthog=getenv("LIS_OPENCL_GMRES_CGS2");
     const char *update=getenv("LIS_OPENCL_GMRES_BATCH_UPDATE");
@@ -801,6 +803,7 @@ static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int 
         else if(!lis_opencl_vec_nrm2(s,n,v[0],&norm)) goto done;
         have_norm=0;
         if(!isfinite(norm) || !isfinite(norm*bnrm)) goto done;
+        if(trace && iter==0) fprintf(stderr,"LIS OpenCL: GMRES trace phase=initial iter=0 relative_residual=%.17g tol=%.17g\n",norm*bnrm,tol);
         if (norm*bnrm<=tol) goto certify;
         if (norm<=0 || !isfinite(1.0/norm) ||
             !lis_opencl_vec_scale(s,n,1.0/norm,v[0])) goto done;
@@ -928,6 +931,7 @@ static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int 
             !lis_opencl_vec_xpay(s,n,-1,db,v[0]) ||
             !lis_opencl_vec_nrm2(s,n,v[0],&norm) ||
             !isfinite(norm) || !isfinite(norm*bnrm)) goto done;
+        if(trace) fprintf(stderr,"LIS OpenCL: GMRES trace phase=restart iter=%d relative_residual=%.17g tol=%.17g\n",iter,norm*bnrm,tol);
         if (norm*bnrm<=tol) goto certify;
         have_norm=reuse_norm;
     }
@@ -982,6 +986,7 @@ certify:
     if((fused || fused_calls) && lis_opencl_verbose())
         fprintf(stderr,"LIS OpenCL: GMRES/FGMRES fused AXPY/NRM2 reads=%zu\n",fused_calls);
 done:
+    if(trace) fprintf(stderr,"LIS OpenCL: GMRES trace phase=exit iter=%d budget=%d accepted=%d\n",iter,maxiter,ok);
     lis_opencl_profile_switch(&s->profile,&profile_phase,&profile_start,LIS_CL_PROF_TRIAL_CLEANUP);
     if (s->queue) s->cl.clFinish(s->queue);
     if (dx) s->cl.clReleaseMemObject(dx);

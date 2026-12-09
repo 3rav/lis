@@ -1,7 +1,7 @@
 name: Experimental native ISAI
 on:
   push:
-    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-adaptive-precon-runtime, feature/opencl-adaptive-fea-cost, feature/opencl-adaptive-local-benchmark, feature/opencl-adaptive-fsai, feature/opencl-adaptive-multi-full-solve, feature/opencl-precon-execution-key, feature/opencl-adaptive-multi-cache, feature/opencl-block-jacobi-3-6, feature/opencl-block-jacobi-local-spd, feature/opencl-block-lu-3-6, feature/opencl-block-lu-single-spmv, feature/opencl-block-ilu0-host, feature/opencl-block-ilu0-device, feature/opencl-block-ilu0-fgmres, feature/opencl-block-local-benchmark]
+    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-adaptive-precon-runtime, feature/opencl-adaptive-fea-cost, feature/opencl-adaptive-local-benchmark, feature/opencl-adaptive-fsai, feature/opencl-adaptive-multi-full-solve, feature/opencl-precon-execution-key, feature/opencl-adaptive-multi-cache, feature/opencl-block-jacobi-3-6, feature/opencl-block-jacobi-local-spd, feature/opencl-block-lu-3-6, feature/opencl-block-lu-single-spmv, feature/opencl-block-ilu0-host, feature/opencl-block-ilu0-device, feature/opencl-block-ilu0-fgmres, feature/opencl-block-local-benchmark, feature/opencl-ccx-diagnostics]
     paths:
       - 'src/matvec/lis_opencl_*.h'
       - 'src/matvec/lis_matvec_csr.c'
@@ -1164,6 +1164,34 @@ jobs:
           assert s['selected']['case']=='cpu'
           print('PASS: 36 local Matrix Market block cost observations, CPU-only advisory on software runtime')
           PY
+      - name: Bounded diagnostic GMRES trace and CPU recovery
+        run: |
+          set +e
+          LIS_OPENCL_BENCH_MAXITER=1 LIS_OPENCL_GMRES_TRACE=1 LIS_OPENCL_TRIAL_MAXITER=1 /tmp/block-local-bench /tmp/block-local.mtx known fgmres jacobi 1e-14 > diagnostic-bounded.csv 2> diagnostic-bounded.log
+          rc=$?
+          set -e
+          test "$rc" = 1
+          cat diagnostic-bounded.log diagnostic-bounded.csv
+          grep -F 'GMRES trace phase=initial iter=0 relative_residual=' diagnostic-bounded.log
+          grep -F 'GMRES trace phase=restart iter=1 relative_residual=' diagnostic-bounded.log
+          grep -F 'GMRES trace phase=exit iter=1 budget=1 accepted=0' diagnostic-bounded.log
+          grep -F 'FGMRES trial rejected; retrying on CPU' diagnostic-bounded.log
+          python3 - <<'PY'
+          import csv
+          rows=list(csv.DictReader(open('diagnostic-bounded.csv')))
+          assert len(rows)==1 and int(rows[0]['status'])!=0 and int(rows[0]['iterations'])==1,rows
+          assert float(rows[0]['independent_relative_residual'])>1e-14
+          PY
+          LIS_OPENCL_BENCH_MAXITER=100 LIS_OPENCL_GMRES_TRACE=1 /tmp/block-local-bench /tmp/block-local.mtx known fgmres jacobi 1e-10 > diagnostic-accepted.csv 2> diagnostic-accepted.log
+          grep -E 'GMRES trace phase=exit iter=[0-9]+ budget=100 accepted=1' diagnostic-accepted.log
+          grep -F 'resident FGMRES certified' diagnostic-accepted.log
+          set +e
+          LIS_OPENCL_BENCH_MAXITER=0 /tmp/block-local-bench /tmp/block-local.mtx known fgmres jacobi > diagnostic-invalid.log 2>&1
+          rc=$?
+          set -e
+          test "$rc" = 2
+          grep -Fx 'invalid LIS_OPENCL_BENCH_MAXITER' diagnostic-invalid.log
+          echo 'PASS: bounded benchmark and opt-in restart residual trace, rejected and accepted paths'
       - name: Controlled ISAI cache reuse benchmark (software OpenCL)
         run: |
           cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/bench_opencl_native.c src/.libs/liblis.a -ldl -lm -o /tmp/isai-benchmark
