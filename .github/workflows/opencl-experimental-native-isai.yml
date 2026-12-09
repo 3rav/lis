@@ -438,6 +438,33 @@ jobs:
           LIS_OPENCL_ILU_TNS_DEGREE=17 /tmp/native-isai --tns --cpu > tns-rejected.log 2>&1 || { cat tns-rejected.log; exit 1; }
           ! grep -q 'native TNS selected' tns-rejected.log
           ! grep -q 'resident .* certified' tns-rejected.log
+      - name: Native factorized sparse approximate inverse and certified FGMRES
+        env:
+          LIS_OPENCL_ILU_NATIVE_ISAI: '0'
+          LIS_OPENCL_COMMAND_BUFFER: '0'
+        run: |
+          /tmp/isai-refresh-device --fsai-only > fsai-factor.log 2>&1 || { cat fsai-factor.log; exit 1; }
+          cat fsai-factor.log
+          test "$(grep -c '^FSAI cap=.* PASS' fsai-factor.log)" = 3
+          grep -q '^FSAI asymmetric and local non-SPD rejection PASS' fsai-factor.log
+          for cap in 1 3 8; do
+            log="fsai-$cap.log"
+            LIS_OPENCL_FSAI_CAP=$cap /tmp/native-isai --fsai > "$log" 2>&1 || { cat "$log"; exit 1; }
+            cat "$log"
+            python3 - "$log" "$cap" <<'PY'
+          import sys,re
+          s=open(sys.argv[1]).read();cap=int(sys.argv[2])
+          assert s.count('resident FGMRES certified')==2
+          assert s.count(f'native FSAI selected cap={cap} ')==2
+          counters=re.findall(r'native FSAI applications=(\d+) spmv_launches=(\d+)',s)
+          assert len(counters)==2 and all(int(a)>0 and int(b)==2*int(a) for a,b in counters)
+          assert len(re.findall(r'^NATIVE_FSAI .* certification=0 PASS',s,re.M))==2
+          assert 'resident GMRES certified' not in s
+          PY
+          done
+          LIS_OPENCL_FSAI_CAP=33 /tmp/native-isai --fsai --cpu > fsai-rejected.log 2>&1 || { cat fsai-rejected.log; exit 1; }
+          ! grep -q 'native FSAI selected' fsai-rejected.log
+          ! grep -q 'resident .* certified' fsai-rejected.log
       - name: Archive logs
         if: always()
         uses: actions/upload-artifact@v4

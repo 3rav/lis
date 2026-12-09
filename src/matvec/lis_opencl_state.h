@@ -221,6 +221,12 @@ typedef struct {
     size_t recycle_cache_hits;
     lis_opencl_isai_cache isai_cache;
     lis_opencl_ilu ilu;
+    struct {
+        cl_mem csr[2][3],tmp;
+        cl_kernel kernel;
+        int n,ready,cap,nnz;
+        size_t applies,launches;
+    } fsai;
     lis_opencl_amg amg;
     cl_device_id device;
     cl_context context;

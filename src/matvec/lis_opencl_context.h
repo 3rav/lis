@@ -180,6 +180,19 @@ static void lis_opencl_ilu_destroy(lis_opencl_state *s)
     memset(p,0,sizeof(*p));
 }
 
+static void lis_opencl_fsai_destroy(lis_opencl_state *s)
+{
+    int i,j;
+    for(i=0;i<2;++i)for(j=0;j<3;++j)if(s->fsai.csr[i][j])
+        s->cl.clReleaseMemObject(s->fsai.csr[i][j]);
+    if(s->fsai.tmp)s->cl.clReleaseMemObject(s->fsai.tmp);
+    if(s->fsai.kernel)s->cl.clReleaseKernel(s->fsai.kernel);
+    if(s->fsai.ready && lis_opencl_verbose())
+        fprintf(stderr,"LIS OpenCL: native FSAI applications=%zu spmv_launches=%zu\n",
+            s->fsai.applies,s->fsai.launches);
+    memset(&s->fsai,0,sizeof(s->fsai));
+}
+
 /* The command buffer holds references to its recorded kernels and memory.
  * Release it before releasing any hierarchy buffer. */
 static void lis_opencl_amg_cmd_release(lis_opencl_state *s)
@@ -286,6 +299,7 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
     if (s->queue) finished=s->cl.clFinish(s->queue)==CL_SUCCESS;
     lis_opencl_isai_cache_publish(s,finished);
     lis_opencl_ilu_destroy(s);
+    lis_opencl_fsai_destroy(s);
     lis_opencl_amg_destroy(s);
     for (i = 0; i < 5; ++i)
         if (s->buffers[i]) s->cl.clReleaseMemObject(s->buffers[i]);

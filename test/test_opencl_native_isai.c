@@ -372,9 +372,59 @@ static int tns_sequence(int require)
     rc|=trial_mode(8,0,1,0,0,"fgcrodr",NULL);
     return rc;
 }
+static int fsai_trial(int n,int asymmetric,const char *method,int require)
+{
+    LIS_MATRIX A=NULL;LIS_VECTOR b=NULL,x=NULL;LIS_SOLVER solver=NULL;
+    double a[64][64]={{0}},want[64],rhs[64]={0},rn=0.,bn=0.;
+    char opt[256];int i,j,rc=1;
+    unsigned long before=lis_opencl_certified_count(),delta;
+    if(n>64 || n<3)goto done;
+    for(i=0;i<n;++i){
+        a[i][i]=4.+.01*i;
+        for(j=0;j<n;++j)if(i!=j && abs(i-j)<=2)a[i][j]=-.65/(abs(i-j));
+        want[i]=sin(.23*(i+1));
+    }
+    if(asymmetric)a[0][1]-=.1;
+    if(lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,n))goto done;
+    for(i=0;i<n;++i)for(j=0;j<n;++j)if(a[i][j]){
+        if(lis_matrix_set_value(LIS_INS_VALUE,i,j,a[i][j],A))goto done;
+        rhs[i]+=a[i][j]*want[j];
+    }
+    if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
+       lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x) || lis_solver_create(&solver))goto done;
+    for(i=0;i<n;++i)if(lis_vector_set_value(LIS_INS_VALUE,i,rhs[i],b))goto done;
+    snprintf(opt,sizeof(opt),"-i %s -p jacobi -scale none -print none -initx_zeros true -restart 30 -maxiter 300 -maxiter_noimp 0 -tol 1e-10",method);
+    if(lis_vector_set_all(0.,x) || lis_solver_set_option(opt,solver) || lis_solve(A,b,x,solver) ||
+       solver->retcode!=LIS_SUCCESS || !isfinite(solver->resid) || solver->resid>1e-10)goto done;
+    for(i=0;i<n;++i){
+        double v=0.;
+        if(!isfinite(x->value[i]))goto done;
+        for(j=0;j<n;++j)v+=a[i][j]*x->value[j];
+        rn=hypot(rn,rhs[i]-v);bn=hypot(bn,rhs[i]);
+    }
+    delta=lis_opencl_certified_count()-before;
+    if(!(bn>0.) || !isfinite(rn) || rn/bn>1e-10 || delta!=(unsigned long)require)goto done;
+    printf("NATIVE_FSAI rows=%d asymmetric=%d method=%s iterations=%d residual=%.17g certification=%lu PASS\n",
+        n,asymmetric,method,(int)solver->iter,rn/bn,delta);
+    rc=0;
+done:
+    if(solver)lis_solver_destroy(solver);
+    if(x)lis_vector_destroy(x);if(b)lis_vector_destroy(b);if(A)lis_matrix_destroy(A);
+    return rc;
+}
+static int fsai_sequence(int require)
+{
+    int rc=0;
+    rc|=fsai_trial(24,0,"fgmres",require);
+    rc|=fsai_trial(64,0,"fgmres",require);
+    rc|=fsai_trial(24,1,"fgmres",0);
+    rc|=fsai_trial(24,0,"gmres",0);
+    return rc;
+}
 int main(int argc,char **argv)
 {
-    int require=1,rc=0,m,s,r,cache=0,refresh=0,recycle=0,ras=0,automatic=0,block=0,pencil=0,tns=0;
+    int require=1,rc=0,m,s,r,cache=0,refresh=0,recycle=0,ras=0,automatic=0,block=0,pencil=0,tns=0,fsai=0;
+    if(argc>1 && !strcmp(argv[1],"--fsai")){fsai=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--tns")){tns=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--pencil")){pencil=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--block-spmm")){block=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
@@ -385,7 +435,8 @@ int main(int argc,char **argv)
     if(argc>1 && !strcmp(argv[1],"--cache")){cache=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--cpu")){require=0;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(lis_initialize(&argc,&argv))return 1;
-    if(tns)rc=tns_sequence(require);
+    if(fsai)rc=fsai_sequence(require);
+    else if(tns)rc=tns_sequence(require);
     else if(pencil)rc=pencil_sequence();
     else if(block)rc=block_spmm_sequence();
     else if(automatic)rc=auto_refresh_sequence();
