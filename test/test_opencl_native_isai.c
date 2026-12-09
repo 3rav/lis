@@ -880,16 +880,23 @@ static int block_jacobi_cost(int bs,int require)
     if(lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,n))goto done;
     for(i=0;i<n;++i){
         node=i/bs;dof=i%bs;
-        if(lis_matrix_set_value(LIS_INS_VALUE,i,i,1.8+.65*(bs-1)+.025*(node%7)+.02*dof,A))goto done;
-        for(k=0;k<bs;++k)if(k!=dof &&
-            lis_matrix_set_value(LIS_INS_VALUE,i,node*bs+k,-.65+.02*abs(k-dof),A))goto done;
-        if(node%SIDE && lis_matrix_set_value(LIS_INS_VALUE,i,i-bs,-.25,A))goto done;
-        if(node%SIDE!=SIDE-1 && lis_matrix_set_value(LIS_INS_VALUE,i,i+bs,-.25,A))goto done;
+        /* Insert in ascending column order: the restricted-row
+         * builders require canonical CSR, unlike scalar Jacobi. */
         if(node>=SIDE && lis_matrix_set_value(LIS_INS_VALUE,i,i-SIDE*bs,-.25,A))goto done;
+        if(node%SIDE && lis_matrix_set_value(LIS_INS_VALUE,i,i-bs,-.25,A))goto done;
+        for(k=0;k<bs;++k){
+            double v=k==dof?1.8+.65*(bs-1)+.025*(node%7)+.02*dof:-.65+.02*abs(k-dof);
+            if(lis_matrix_set_value(LIS_INS_VALUE,i,node*bs+k,v,A))goto done;
+        }
+        if(node%SIDE!=SIDE-1 && lis_matrix_set_value(LIS_INS_VALUE,i,i+bs,-.25,A))goto done;
         if(node<NODES-SIDE && lis_matrix_set_value(LIS_INS_VALUE,i,i+SIDE*bs,-.25,A))goto done;
     }
     if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
        lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x))goto done;
+    for(i=0;i<n;++i)for(j=A->ptr[i]+1;j<A->ptr[i+1];++j)
+        if(A->index[j]<=A->index[j-1]){
+            fprintf(stderr,"BLOCK_COST noncanonical fixture row=%d\n",i);goto done;
+        }
     for(pass=0;pass<6;++pass){
         if(pass==3)for(i=0;i<n;++i)for(j=A->ptr[i];j<A->ptr[i+1];++j)
             if(A->index[j]==i)A->value[j]+=.125;
@@ -922,6 +929,7 @@ static int block_jacobi_cost(int bs,int require)
     rc=0;
 done:
     if(solver)lis_solver_destroy(solver);if(b)lis_vector_destroy(b);if(x)lis_vector_destroy(x);
+    if(rc)fprintf(stderr,"BLOCK_COST fixture failed dof=%d expected_certification=%d\n",bs,require);
     if(A)lis_matrix_destroy(A);return rc;
 }
 int main(int argc,char **argv)
