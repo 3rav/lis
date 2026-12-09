@@ -1395,6 +1395,39 @@ jobs:
           test "$rc" = 2
           grep -F 'ILUTP benchmark profile requires LIS_OPENCL=0' ilutp-isai-bad.log
           echo 'PASS: standalone transformed native ILUTP factors with explicit resident ISAI and independent certificate'
+      - name: Bounded residual-minimizing ISAI correction in resident FGMRES
+        run: |
+          export OMP_NUM_THREADS=1 LIS_OPENCL=1 LIS_OPENCL_GMRES=1 LIS_OPENCL_PRECISION=fp64 LIS_OPENCL_ADAPTIVE=0 LIS_OPENCL_COMMAND_BUFFER=0 LIS_OPENCL_RECYCLE=0
+          export LIS_OPENCL_ILU_NATIVE_ISAI=1 LIS_OPENCL_ILU_NATIVE_ISAI_L_CAP=4 LIS_OPENCL_ILU_NATIVE_ISAI_U_CAP=6 LIS_OPENCL_ILU_NATIVE_ISAI_TARGET_PCT=20
+          export LIS_OPENCL_ISAI_RESIDUAL_CORRECTION=1 LIS_OPENCL_BENCH_ILUTP_PROFILE=1 LIS_OPENCL_BENCH_MAXITER=200 LIS_OPENCL_GMRES_TRACE=1
+          for budget in 200 1; do
+            LIS_OPENCL_TRIAL_MAXITER="$budget" /tmp/block-local-bench /tmp/mfamg-file-A.mtx known fgmres ilut 1e-10 > "isai-correction-$budget.csv" 2> "isai-correction-$budget.log" || { cat "isai-correction-$budget.log" "isai-correction-$budget.csv"; exit 1; }
+            cat "isai-correction-$budget.log" "isai-correction-$budget.csv"
+          done
+          python3 - <<'PY'
+          import csv,math,re
+          from pathlib import Path
+          for budget in (200,1):
+              s=Path(f'isai-correction-{budget}.log').read_text()
+              m=re.search(r'native ISAI residual correction attempts=(\d+) updates=(\d+) clipped=(\d+) alpha_min=(\S+) alpha_max=(\S+) accepted=(\d+)',s)
+              assert m,s
+              attempts,updates,clipped=map(int,m.groups()[:3])
+              lo,hi=map(float,m.groups()[3:5])
+              assert attempts>0 and 0<updates<=attempts and 0<=clipped<=updates and -2<=lo<=hi<=2,(m.groups(),s)
+              assert int(m[6])==(budget==200),s
+              assert ('resident FGMRES certified' in s)==(budget==200),s
+              assert ('trial rejected; retrying on CPU' in s)==(budget==1),s
+              factors=re.search(r'native ISAI applications=(\d+) spmv_launches=(\d+)',s)
+              assert factors and int(factors[1])==2*attempts and int(factors[2])==4*attempts,s
+              lines=Path(f'isai-correction-{budget}.csv').read_text().splitlines()
+              start=next(i for i,line in enumerate(lines) if line.startswith('requested,solver,precon,'))
+              rows=list(csv.DictReader(lines[start:]))
+              assert len(rows)==1 and rows[0]['status']=='0' and float(rows[0]['independent_relative_residual'])<=1e-10,rows
+          PY
+          LIS_OPENCL_ISAI_RESIDUAL_CORRECTION=invalid LIS_OPENCL_TRIAL_MAXITER=200 /tmp/block-local-bench /tmp/mfamg-file-A.mtx known fgmres ilut 1e-10 > isai-correction-invalid.csv 2> isai-correction-invalid.log
+          grep -F 'ISAI residual correction unsupported configuration; using CPU' isai-correction-invalid.log
+          ! grep -F 'resident FGMRES certified' isai-correction-invalid.log
+          echo 'PASS: bounded ISAI correction, independent certificate, budget rejection and invalid-policy fallback'
       - name: Opt-in resident MFAMG and pivoted-factor ISAI residual composition
         run: |
           python3 - <<'PY'

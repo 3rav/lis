@@ -648,7 +648,10 @@ static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int 
     enum { LIMIT=LIS_OPENCL_GMRES_LIMIT };
     cl_mem v[LIMIT+1]={0}, z[LIMIT]={0}, dx=NULL, db=NULL, d=NULL;
     cl_mem composite_rhs=NULL,composite_z=NULL;
-    size_t composite_applies=0;
+    size_t composite_applies=0,correction_attempts=0,correction_updates=0,correction_clipped=0;
+    double correction_min=0.,correction_max=0.;
+    const char *correction_option=getenv("LIS_OPENCL_ISAI_RESIDUAL_CORRECTION");
+    int correction=correction_option && strcmp(correction_option,"0");
     cl_mem rc[LIMIT]={0},rzu[LIMIT]={0},newc[LIMIT]={0},newzu[LIMIT]={0};
     cl_mem domain[LIMIT]={0},inverse_d=NULL,rw[LIMIT]={0},neww[LIMIT]={0};
     const lis_opencl_recycle_operator *op=snapshot && snapshot->op.multiply?&snapshot->op:NULL;
@@ -696,6 +699,10 @@ static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int 
         (size_t)nnz > (size_t)-1 / sizeof(cl_double)) return 0;
     /* Internal backstop: an ISAI snapshot is legal only for the flexible
      * physical basis, never the fixed domain relation or a custom operator. */
+    if(correction && (strcmp(correction_option,"1") || !s->ilu.ready ||
+       !s->ilu.isai_enabled || s->ilu.isai_storage || s->amg.ready ||
+       s->composite_isai || snapshot || op || recycle_count || recycle_target ||
+       diagonal || (uint64_t)n*2*sizeof(cl_double)>UINT64_C(128)*1024*1024))return 0;
     if(s->composite_isai && (!s->amg.ready || !s->ilu.ready || !s->ilu.isai_enabled ||
        snapshot || op || recycle_count || recycle_target || diagonal))return 0;
     if(s->block_ilu0.kernel && (snapshot || op || recycle_count || recycle_target))return 0;
@@ -780,7 +787,7 @@ static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int 
             if (err!=CL_SUCCESS || !z[i]) goto done;
         }
     }
-    if(s->composite_isai) {
+    if(s->composite_isai || correction) {
         composite_rhs=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
         if(err!=CL_SUCCESS || !composite_rhs) goto done;
         composite_z=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
@@ -835,6 +842,36 @@ static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int 
                    !lis_opencl_ilu_apply(s,n,composite_rhs,composite_z) ||
                    !lis_opencl_vec_axpy(s,n,1.0,composite_z,z[j])) goto done;
                 ++composite_applies;
+            } else if(correction) {
+                /* Right-preconditioned FGMRES, original physical coordinates.
+                 * z0=M r; e=r-A z0; d=M e; w=A d.
+                 * Minimize ||e-alpha w|| over alpha in [-2,2].
+                 * No exact factors, additional host vectors or changed CSR.
+                 * Recompute A*z below, not a separately rounded recurrence. */
+                double cross,ww,alpha=0.;
+                if(!lis_opencl_ilu_apply(s,n,v[j],z[j]) ||
+                   !lis_opencl_spmv_device(s,n,z[j],composite_rhs) ||
+                   !lis_opencl_vec_xpay(s,n,-1.,v[j],composite_rhs) ||
+                   !lis_opencl_ilu_apply(s,n,composite_rhs,composite_z) ||
+                   !lis_opencl_spmv_device(s,n,composite_z,v[j+1]) ||
+                   !lis_opencl_vec_dot(s,n,composite_rhs,v[j+1],&cross) ||
+                   !lis_opencl_vec_dot(s,n,v[j+1],v[j+1],&ww) ||
+                   !isfinite(cross) || !isfinite(ww) || ww<0.)goto done;
+                if(ww>0.) {
+                    /* Avoid overflowing the quotient before clipping. */
+                    if(fabs(cross)*.5>ww) {
+                        alpha=cross>0.?2.:-2.;
+                        ++correction_clipped;
+                    } else alpha=cross/ww;
+                    if(!isfinite(alpha))goto done;
+                }
+                if(alpha!=0.) {
+                    if(!lis_opencl_vec_axpy(s,n,alpha,composite_z,z[j]))goto done;
+                    ++correction_updates;
+                }
+                if(!correction_attempts || alpha<correction_min)correction_min=alpha;
+                if(!correction_attempts || alpha>correction_max)correction_max=alpha;
+                ++correction_attempts;
             } else if(!lis_opencl_apply_diag(s,n,d,v[j],z[j])) goto done;
             if(!lis_opencl_recycle_multiply(s,op,n,z[j],v[j+1])) goto done;
             if(recycle_count && !lis_opencl_recycle_arnoldi(s,n,recycle_count,rc,v[j+1],
@@ -1005,6 +1042,9 @@ certify:
     if((fused || fused_calls) && lis_opencl_verbose())
         fprintf(stderr,"LIS OpenCL: GMRES/FGMRES fused AXPY/NRM2 reads=%zu\n",fused_calls);
 done:
+    if(correction && lis_opencl_verbose())
+        fprintf(stderr,"LIS OpenCL: native ISAI residual correction attempts=%zu updates=%zu clipped=%zu alpha_min=%.17g alpha_max=%.17g accepted=%d\n",
+            correction_attempts,correction_updates,correction_clipped,correction_min,correction_max,ok);
     if(s->composite_isai && lis_opencl_verbose())
         fprintf(stderr,"LIS OpenCL: native MFAMG+ISAI applications=%zu accepted=%d\n",composite_applies,ok);
     if(trace) fprintf(stderr,"LIS OpenCL: GMRES trace phase=exit iter=%d budget=%d accepted=%d\n",iter,maxiter,ok);

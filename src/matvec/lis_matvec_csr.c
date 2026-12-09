@@ -1059,6 +1059,22 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
             return 0;
         }
     }
+    {
+        const char *correction=getenv("LIS_OPENCL_ISAI_RESIDUAL_CORRECTION");
+        if(correction && strcmp(correction,"0")) {
+            const char *isai=getenv("LIS_OPENCL_ILU_NATIVE_ISAI");
+            const char *cmd=getenv("LIS_OPENCL_COMMAND_BUFFER");
+            const char *recycle=getenv("LIS_OPENCL_RECYCLE");
+            if(strcmp(correction,"1") || method!=3 || precon!=LIS_PRECON_TYPE_ILUT ||
+               !isai || strcmp(isai,"1") || lis_opencl_current_scope->precision!=0 ||
+               lis_opencl_policy_on("LIS_OPENCL_ADAPTIVE",1) ||
+               lis_opencl_performance_auto() || auto_precon || parilut || fsai || tns ||
+               (cmd && strcmp(cmd,"0")) || (recycle && strcmp(recycle,"0"))) {
+                if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: ISAI residual correction unsupported configuration; using CPU\n");
+                return 0;
+            }
+        }
+    }
     auto_fsai=auto_precon && (!strcmp(auto_precon,"fsai") || !strcmp(auto_precon,"fsai-cache"));
     auto_multi=auto_precon && (!strcmp(auto_precon,"multi") || !strcmp(auto_precon,"multi-cache"));
     if(auto_precon){
