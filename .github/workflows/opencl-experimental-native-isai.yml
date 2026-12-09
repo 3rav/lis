@@ -652,6 +652,35 @@ jobs:
           assert 'trial rejected' not in s
           print('PASS: quality-eligible adaptive ParILUT measured choices='+','.join(a for a,b in actual))
           PY
+      - name: Adaptive ISAI and ParILUT decision retention
+        run: |
+          for policy in isai parilut; do
+            LIS_OPENCL_PRECON_AUTO="$policy-cache" LIS_OPENCL_CONTEXT_CACHE=1 /tmp/native-isai "--auto-precon-$policy-cache" > "adaptive-$policy-cache.log" 2>&1 || { cat "adaptive-$policy-cache.log"; exit 1; }
+            cat "adaptive-$policy-cache.log"
+          done
+          python3 - <<'PY'
+          import math,re
+          for policy,label in [('isai','ISAI'),('parilut','ParILUT')]:
+              s=open(f'adaptive-{policy}-cache.log').read()
+              events=re.findall(r'adaptive precon cache (miss|hit)|adaptive '+label+r' certified selected=(\w+)',s)
+              tags=[a if a else 'cert' for a,b in events]
+              assert tags==['miss','cert']+['hit','cert']*8+['miss','cert','miss','cert','hit','cert'],tags
+              hits=re.findall(r'adaptive precon cache hit selected=(\w+) prior_iterations=(\d+)',s)
+              assert len(hits)==9 and all(a in (policy,'exact') and int(b)>0 for a,b in hits)
+              checks=re.findall(r'adaptive alternative recheck operator=(\w+) selected=(\w+) exact_q0=(\S+) alternative_q0=(\S+)',s)
+              assert len(checks)==sum(a==policy for a,b in hits),checks
+              for op,choice,e,q in checks:
+                  e,q=float(e),float(q)
+                  assert op==policy and choice=='alternative' and math.isfinite(e) and math.isfinite(q)
+                  assert e>=0 and 0<=q<=.9 and q<=1.1*e+.001
+              assert s.count(f'adaptive {label} selected=')==3
+              cert=re.findall(r'adaptive '+label+r' certified selected=(\w+) applications=(\d+)',s)
+              rows=re.findall(r'^ADAPTIVE_QUALITY rows=256 pass=\d+ iterations=(\d+) original_residual=(\S+) PASS$',s,re.M)
+              assert len(rows)==len(cert)==12 and [a for a,b in rows]==[b for a,b in cert]
+              assert all(math.isfinite(float(b)) and 0<=float(b)<=1e-8 for a,b in rows)
+              assert 'trial rejected' not in s
+              print(f'PASS: adaptive {label} 12 certified solves, 9 hits, age expiry and matrix invalidation')
+          PY
       - name: BF16 flexible recycling with packed refresh and storage invalidation
         env:
           LIS_OPENCL_RECYCLE: '1'

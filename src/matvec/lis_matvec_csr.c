@@ -497,9 +497,14 @@ static int lis_opencl_precon_auto_tns(lis_opencl_state *s,LIS_MATRIX A,
     if(revalidate){
         chosen=lis_opencl_adaptive_tns_quality(quality[0][0],quality[1][0]);
         *measured=chosen;
-        if(lis_opencl_verbose())
-            fprintf(stderr,"LIS OpenCL: adaptive precon fresh RHS selected=%s exact_q0=%.9g tns_q0=%.9g\n",
-                chosen?"tns":"exact",quality[0][0],quality[1][0]);
+        if(lis_opencl_verbose()){
+            if(isai_pc || parilut)
+                fprintf(stderr,"LIS OpenCL: adaptive alternative recheck operator=%s selected=%s exact_q0=%.9g alternative_q0=%.9g\n",
+                    parilut?"parilut":"isai",chosen?"alternative":"exact",quality[0][0],quality[1][0]);
+            else
+                fprintf(stderr,"LIS OpenCL: adaptive precon fresh RHS selected=%s exact_q0=%.9g tns_q0=%.9g\n",
+                    chosen?"tns":"exact",quality[0][0],quality[1][0]);
+        }
         goto done;
     }
     chosen=lis_opencl_adaptive_tns_choice(time[0],time[1],setup,expected,quality[0],quality[1]);
@@ -565,11 +570,12 @@ static int lis_opencl_precon_key_append(unsigned char *dst,size_t *used,const vo
 }
 
 static int lis_opencl_precon_key_fill(unsigned char *dst,size_t *used,LIS_SOLVER solver,
-    const double *r,int budget,int revalidate)
+    const double *r,int budget,int policy_tag)
 {
     LIS_MATRIX A=solver->A;LIS_PRECON pc=solver->precon;
     int n=A->n,k,i,counts[6]={A->n,A->nnz,budget,
-        solver->options[LIS_OPTIONS_RESTART],solver->options[LIS_OPTIONS_CONV_COND],revalidate};
+        solver->options[LIS_OPTIONS_RESTART],solver->options[LIS_OPTIONS_CONV_COND],policy_tag};
+    int revalidate=policy_tag==1;
     size_t ni,nd;
     *used=0;
     if(n<=0 || n>8192 || A->nnz<=0 || A->nnz>262144 ||
@@ -609,13 +615,18 @@ static int lis_opencl_precon_auto_cached(lis_opencl_state *s,LIS_SOLVER solver,
     lis_opencl_precon_snapshot *p=&s->precon_choice;
     unsigned char *key=NULL;size_t bytes=0,actual=0;
     int measured=0,ok,revalidate=!strcmp(policy,"tns-revalidate");
-    int cache=revalidate || !strcmp(policy,"tns-cache");
+    int isai=!strcmp(policy,"isai") || !strcmp(policy,"isai-cache");
+    int parilut=!strcmp(policy,"parilut") || !strcmp(policy,"parilut-cache");
+    int alt_cache=!strcmp(policy,"isai-cache") || !strcmp(policy,"parilut-cache");
+    int tag=alt_cache?(isai?2:3):revalidate;
+    int cache=revalidate || !strcmp(policy,"tns-cache") || alt_cache;
+    const char *selected_name=isai?"isai":parilut?"parilut":"tns";
     /* First narrow policy excludes cooperative dispatch and only caches
      * complete full-pilot choices with exactly matching inputs. */
     if(cache && lis_opencl_cache_enabled(s) && !s->ilu.cooperative_enabled &&
-       budget>=8 && lis_opencl_precon_key_fill(NULL,&bytes,solver,r,budget,revalidate)){
+       budget>=8 && lis_opencl_precon_key_fill(NULL,&bytes,solver,r,budget,tag)){
         key=malloc(bytes);
-        if(key && (!lis_opencl_precon_key_fill(key,&actual,solver,r,budget,revalidate) || actual!=bytes)){
+        if(key && (!lis_opencl_precon_key_fill(key,&actual,solver,r,budget,tag) || actual!=bytes)){
             free(key);key=NULL;
         }
     }
@@ -627,19 +638,20 @@ static int lis_opencl_precon_auto_cached(lis_opencl_state *s,LIS_SOLVER solver,
         /* A retained TNS decision for a changed RHS must pass the same
          * fresh action-quality gate. The sign probe was already passed
          * for this exact matrix/factors/device; no timings are reused. */
-        if(selected && revalidate){
-            ok=lis_opencl_precon_auto_tns(s,solver->A,r,budget,0,solver->tol,1,NULL,0,&measured);
-            if(!ok || !measured || !s->ilu.tns_enabled){
+        if(selected && (revalidate || alt_cache)){
+            ok=lis_opencl_precon_auto_tns(s,solver->A,r,budget,0,solver->tol,1,
+                isai?solver->precon:NULL,parilut,&measured);
+            if(!ok || !measured || !(isai?s->ilu.isai_enabled:parilut?s->ilu.parilut_enabled:s->ilu.tns_enabled)){
                 lis_opencl_precon_snapshot_free(p);
                 return ok;
             }
             ++p->age;
-            if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: adaptive precon cache hit selected=tns prior_iterations=%d\n",p->iterations);
+            if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: adaptive precon cache hit selected=%s prior_iterations=%d\n",selected_name,p->iterations);
             return 1;
         }
         if(!selected || lis_opencl_tns_prepare_impl(s,4,0)){
             ++p->age;
-            if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: adaptive precon cache hit selected=%s prior_iterations=%d\n",selected?"tns":"exact",p->iterations);
+            if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: adaptive precon cache hit selected=%s prior_iterations=%d\n",selected?selected_name:"exact",p->iterations);
             return 1;
         }
         lis_opencl_precon_snapshot_free(p);
@@ -647,9 +659,9 @@ static int lis_opencl_precon_auto_cached(lis_opencl_state *s,LIS_SOLVER solver,
     }
     lis_opencl_precon_snapshot_free(p);
     if(key && lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: adaptive precon cache miss\n");
-    ok=lis_opencl_precon_auto_tns(s,solver->A,r,budget,!strcmp(policy,"tns-guarded"),solver->tol,0,!strcmp(policy,"isai")?solver->precon:NULL,!strcmp(policy,"parilut"),&measured);
+    ok=lis_opencl_precon_auto_tns(s,solver->A,r,budget,!strcmp(policy,"tns-guarded"),solver->tol,0,isai?solver->precon:NULL,parilut,&measured);
     if(ok && key && measured){
-        p->key=key;p->bytes=bytes;p->selected=s->ilu.tns_enabled;p->ready=1;
+        p->key=key;p->bytes=bytes;p->selected=isai?s->ilu.isai_enabled:parilut?s->ilu.parilut_enabled:s->ilu.tns_enabled;p->ready=1;
     }else free(key);
     return ok;
 }
@@ -733,11 +745,12 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
         const char *isai=getenv("LIS_OPENCL_ILU_NATIVE_ISAI"),*cmd=getenv("LIS_OPENCL_COMMAND_BUFFER");
         const char *batch=getenv("LIS_OPENCL_ILU_BATCH_LEVELS");
         if((strcmp(auto_precon,"tns") && strcmp(auto_precon,"tns-guarded") && strcmp(auto_precon,"tns-cache") &&
-            strcmp(auto_precon,"tns-revalidate") && strcmp(auto_precon,"isai") && strcmp(auto_precon,"parilut")) || parilut || fsai || tns || method!=3 ||
+            strcmp(auto_precon,"tns-revalidate") && strcmp(auto_precon,"isai") && strcmp(auto_precon,"parilut") &&
+            strcmp(auto_precon,"isai-cache") && strcmp(auto_precon,"parilut-cache")) || parilut || fsai || tns || method!=3 ||
            precon!=LIS_PRECON_TYPE_ILUT || A->is_scaled || lis_opencl_current_scope->precision!=0 ||
            getenv("LIS_OPENCL_DEVICES") || lis_opencl_policy_on("LIS_OPENCL_ADAPTIVE",1) ||
            (isai && strcmp(isai,"0")) || (cmd && strcmp(cmd,"0")) || (batch && strcmp(batch,"0")))return 0;
-        if(!strcmp(auto_precon,"isai")){
+        if(!strcmp(auto_precon,"isai") || !strcmp(auto_precon,"isai-cache")){
             /* Initial ISAI pilot uses only the existing default FP64
              * builder; no refresh/cache or packed policy interaction. */
             const char *names[]={"LIS_OPENCL_ISAI_CACHE","LIS_OPENCL_ISAI_REFRESH","LIS_OPENCL_ISAI_REFRESH_AUTO",
@@ -874,15 +887,20 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     solver->iter = iter;
     solver->resid = resid;
     solver->ptime = 0.0;
-    if(auto_precon && (!strcmp(auto_precon,"tns-cache") || !strcmp(auto_precon,"tns-revalidate")) && state->precon_choice.ready && iter>0 &&
-       state->precon_choice.selected==state->ilu.tns_enabled &&
-       (state->ilu.tns_enabled?state->ilu.tns_applies:state->ilu.direct_applies)>0){
-        state->precon_choice.certified=1;state->precon_choice.iterations=iter;
+    if(auto_precon && state->precon_choice.ready && iter>0 &&
+       (!strcmp(auto_precon,"tns-cache") || !strcmp(auto_precon,"tns-revalidate") ||
+        !strcmp(auto_precon,"isai-cache") || !strcmp(auto_precon,"parilut-cache"))){
+        int selected=state->ilu.tns_enabled || state->ilu.isai_enabled || state->ilu.parilut_enabled;
+        size_t applications=state->ilu.isai_enabled?state->ilu.isai_applies:
+            state->ilu.tns_enabled?state->ilu.tns_applies:state->ilu.direct_applies;
+        if(state->precon_choice.selected==selected && applications>0){
+            state->precon_choice.certified=1;state->precon_choice.iterations=iter;
+        }
     }
-    if(auto_precon && !strcmp(auto_precon,"parilut") && lis_opencl_verbose())
+    if(auto_precon && (!strcmp(auto_precon,"parilut") || !strcmp(auto_precon,"parilut-cache")) && lis_opencl_verbose())
         fprintf(stderr,"LIS OpenCL: adaptive ParILUT certified selected=%s applications=%zu\n",
             state->ilu.parilut_enabled?"parilut":"exact",state->ilu.direct_applies);
-    else if(auto_precon && !strcmp(auto_precon,"isai") && lis_opencl_verbose())
+    else if(auto_precon && (!strcmp(auto_precon,"isai") || !strcmp(auto_precon,"isai-cache")) && lis_opencl_verbose())
         fprintf(stderr,"LIS OpenCL: adaptive ISAI certified selected=%s applications=%zu\n",
             state->ilu.isai_enabled?"isai":"exact",state->ilu.isai_enabled?state->ilu.isai_applies:state->ilu.direct_applies);
     else if(auto_precon && lis_opencl_verbose())
