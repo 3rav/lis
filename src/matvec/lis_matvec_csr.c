@@ -575,7 +575,21 @@ static int lis_opencl_gcrodr_requested(LIS_SOLVER solver)
 {
     const char *enabled=getenv("LIS_OPENCL_RECYCLE");
     const char *isai=getenv("LIS_OPENCL_ILU_NATIVE_ISAI");
-    if(getenv("LIS_OPENCL_ILU_TNS_DEGREE") || getenv("LIS_OPENCL_FSAI_CAP"))return 0;
+    const char *tns=getenv("LIS_OPENCL_ILU_TNS_DEGREE");
+    if(getenv("LIS_OPENCL_FSAI_CAP"))return 0;
+    if(tns) {
+        const char *combine=getenv("LIS_OPENCL_RECYCLE_TNS");
+        const char *cmd=getenv("LIS_OPENCL_COMMAND_BUFFER"),*batch=getenv("LIS_OPENCL_ILU_BATCH_LEVELS");
+        if(!combine || strcmp(combine,"1") || lis_native_isai_option(tns,-1,0,16)<0 ||
+           (isai && strcmp(isai,"0")) || (cmd && strcmp(cmd,"0")) || (batch && strcmp(batch,"0")) ||
+           !solver || solver->options[LIS_OPTIONS_SOLVER]!=LIS_SOLVER_FGCRODR ||
+           solver->options[LIS_OPTIONS_PRECON]!=LIS_PRECON_TYPE_ILUT ||
+           !lis_opencl_current_scope || lis_opencl_current_scope->precision!=0 ||
+           getenv("LIS_OPENCL_DEVICES") || lis_opencl_policy_on("LIS_OPENCL_ADAPTIVE",1)) {
+            if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: native TNS with recycling unsupported; using CPU\n");
+            return 0;
+        }
+    }
     /* A flexible physical Z basis can carry historically applied ISAI
      * directions. Fixed GCRO-DR must never substitute an approximate
      * operator for the native CPU preconditioner. Explicit combined
@@ -625,10 +639,20 @@ static int lis_opencl_recycle_setup_ilu(lis_opencl_state *state,LIS_SOLVER solve
        pc->ilut_perm || pc->ilutp_colperm || pc->ilut_row_scale || pc->ilut_col_scale ||
        pc->ilutp_fp32_l || pc->ilutp_fp32_u || pc->ilut_apply_active ||
        solver->ilut_schur || pc->ilutp_symbolic_factor) return 0;
-    return lis_opencl_ilu_setup_packed(state,n,
+    if(!lis_opencl_ilu_setup_packed(state,n,
         pc->L->nnz,pc->L->index,pc->L->value,
         pc->U->nnz,pc->U->index,pc->U->value,pc->D->value,
-        NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL);
+        NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL))return 0;
+    {
+        const char *tns=getenv("LIS_OPENCL_ILU_TNS_DEGREE");
+        if(tns) {
+            /* The dispatch guard permits only flexible physical recycling.
+             * Keep a backstop here to avoid substituting M for fixed GCRO. */
+            if(solver->options[LIS_OPTIONS_SOLVER]!=LIS_SOLVER_FGCRODR ||
+               !lis_opencl_tns_prepare(state,lis_native_isai_option(tns,-1,0,16)))return 0;
+        }
+    }
+    return 1;
 }
 
 /* Use the established exporter; grouped/unsupported hierarchies stay

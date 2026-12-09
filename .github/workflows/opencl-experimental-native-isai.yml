@@ -546,6 +546,54 @@ jobs:
           assert s.count('FSAI refresh rebuild reason=structure-or-policy')==1
           assert s.count('FSAI cache candidate')==7
           PY
+      - name: Flexible recycling with native TNS and changing polynomial degree
+        env:
+          LIS_OPENCL_RECYCLE: '1'
+          LIS_OPENCL_RECYCLE_TNS: '1'
+          LIS_OPENCL_ILU_TNS_DEGREE: '2'
+          LIS_OPENCL_ILU_NATIVE_ISAI: '0'
+          LIS_OPENCL_COMMAND_BUFFER: '0'
+          LIS_OPENCL_ILU_BATCH_LEVELS: '0'
+          LIS_OPENCL_RECYCLE_CACHE: '1'
+          LIS_OPENCL_CONTEXT_CACHE: '1'
+        run: |
+          /tmp/native-isai --recycle-tns > recycle-tns.log 2>&1 || { cat recycle-tns.log; exit 1; }
+          cat recycle-tns.log
+          python3 - <<'PY'
+          import re,math
+          s=open('recycle-tns.log').read()
+          rows=re.findall(r'^RECYCLE_TNS step=(\d+) certification=(\d+) recycle_hits=(\d+) residual=(\S+) orth=(\S+) relation=(\S+)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: experimental-native-isai-logs
+          path: |
+            *.log
+            isai-reuse/
+            tns-reuse/
+            fsai-reuse/
+          if-no-files-found: warn
+,s,re.M)
+          assert len(rows)==9
+          assert s.count('resident FGCRO-DR certified')==8
+          assert s.count('FGCRO-DR trial rejected')==1
+          assert s.count('exact recycle cache hit count=')==6
+          for i,(step,cert,hit,res,orth,rel) in enumerate(rows):
+              assert int(step)==i and int(cert)==int(i!=7)
+              assert int(hit)==[0,1,0,1,1,1,1,0,0][i]
+              assert all(math.isfinite(float(x)) and 0<=float(x)<=lim for x,lim in [(res,1e-10),(orth,1e-8),(rel,1e-8)])
+          counters=re.findall(r'native TNS degree=(\d+) applications=(\d+) launches=(\d+)',s)
+          assert [int(d) for d,a,k in counters]==[2,2,2,2,4,2,2,2]
+          assert all(int(a)>0 and int(k)==2*(int(d)+1)*int(a) for d,a,k in counters)
+          assert 'resident GCRO-DR certified' not in s
+          PY
+          /tmp/opencl-cg --recycle-factors > recycle-tns-fixed.log 2>&1 || { cat recycle-tns-fixed.log; exit 1; }
+          grep -q 'native TNS with recycling unsupported' recycle-tns-fixed.log
+          ! grep -q 'resident GCRO-DR certified' recycle-tns-fixed.log
+          LIS_OPENCL_RECYCLE_TNS=0 /tmp/opencl-cg --recycle-factors > recycle-tns-disabled.log 2>&1 || { cat recycle-tns-disabled.log; exit 1; }
+          ! grep -Eq 'resident (F?GCRO-DR) certified|native TNS selected' recycle-tns-disabled.log
+          LIS_OPENCL_ILU_NATIVE_ISAI=1 /tmp/opencl-cg --recycle-factors > recycle-tns-conflict.log 2>&1 || { cat recycle-tns-conflict.log; exit 1; }
+          ! grep -Eq 'resident (F?GCRO-DR) certified|native TNS selected|native ISAI applications=' recycle-tns-conflict.log
       - name: Archive logs
         if: always()
         uses: actions/upload-artifact@v4
