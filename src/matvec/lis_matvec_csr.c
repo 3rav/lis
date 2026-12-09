@@ -370,6 +370,88 @@ done:
     return ok;
 }
 
+/* First v40 runtime policy: choose once, before the FGMRES recurrence.
+ * Two immutable inputs (initial residual and deterministic signs)
+ * are measured with three completed warm samples each. Check r-Az on
+ * original CSR independently on CPU. No probe output becomes a solve
+ * iterate and no timings/choices are persisted. */
+static int lis_opencl_precon_auto_tns(lis_opencl_state *s,LIS_MATRIX A,
+    const double *r,int budget)
+{
+    enum {DEGREE=4};
+    lis_opencl_ilu *p=&s->ilu;int n=A->n,i,j,k,mode,round,chosen=0,ok=1,expected=budget<64?budget:64;
+    double *rhs=NULL,*z=NULL,quality[2][2]={{HUGE_VAL,HUGE_VAL},{HUGE_VAL,HUGE_VAL}},
+        time[2]={0.,0.},samples[3],started,setup=-1.,end,norm,defect,ax,med;
+    cl_mem in=NULL,out=NULL;cl_int err;
+    size_t bytes,applies=p->direct_applies,levels=p->direct_level_launches,
+        batches=p->direct_batch_launches,batched=p->direct_batched_levels,coop=p->cooperative_launches;
+    if(n<=0 || n>8192 || A->nnz<=0 || A->nnz>262144 || expected<8 ||
+       !p->ready || p->n!=n || p->isai_enabled || p->tns_enabled || p->work ||
+       p->cmd_policy || p->batch || p->tri[0].mode || p->tri[1].mode ||
+       p->tri[0].levels>512 || p->tri[1].levels>512 || !r ||
+       !A->ptr || !A->index || !A->value || A->ptr[0]!=0 || A->ptr[n]!=A->nnz){
+        if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: adaptive precon skipped bounds; selected=exact\n");
+        return 1;
+    }
+    for(i=0;i<n;++i)if(A->ptr[i]<0 || A->ptr[i]>A->ptr[i+1] ||
+       A->ptr[i+1]>A->nnz || !isfinite(r[i]))return 0;
+    for(j=0;j<A->nnz;++j)if(A->index[j]<0 || A->index[j]>=n || !isfinite(A->value[j]))return 0;
+    bytes=(size_t)n*sizeof(double);
+    rhs=malloc(bytes);z=malloc(bytes);
+    if(!rhs || !z)goto done;
+    in=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY,bytes,NULL,&err);
+    if(!in || err!=CL_SUCCESS)goto done;
+    out=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
+    if(!out || err!=CL_SUCCESS)goto done;
+    started=lis_opencl_spmv_tune_now();
+    if(!lis_opencl_tns_prepare_impl(s,DEGREE,0))goto done;
+    end=lis_opencl_spmv_tune_now();setup=started>=0. && end>=started?end-started:-1.;
+    if(setup<0. || !isfinite(setup))goto done;
+    for(k=0;k<2;++k){
+        norm=0.;
+        for(i=0;i<n;++i){rhs[i]=k?((i%7)<3?-1.:1.):r[i];norm=hypot(norm,rhs[i]);}
+        if(!(norm>0.) || !isfinite(norm))goto done;
+        if(s->cl.clEnqueueWriteBuffer(s->queue,in,CL_TRUE,0,bytes,rhs,0,NULL,NULL)!=CL_SUCCESS){ok=0;goto done;}
+        for(mode=0;mode<2;++mode){
+            p->tns_enabled=mode;
+            for(round=-1;round<3;++round){
+                started=lis_opencl_spmv_tune_now();
+                if(!(mode?lis_opencl_tns_apply(s,n,in,out):lis_opencl_ilu_apply_direct(s,n,in,out)) ||
+                   s->cl.clFinish(s->queue)!=CL_SUCCESS){ok=0;goto done;}
+                end=lis_opencl_spmv_tune_now();
+                if(round>=0)samples[round]=started>=0. && end>started?end-started:-1.;
+            }
+            med=lis_opencl_spmv_tune_median(samples[0],samples[1],samples[2]);
+            if(!isfinite(med) || med<=0.)goto done;
+            time[mode]+=.5*med;
+            if(s->cl.clEnqueueReadBuffer(s->queue,out,CL_TRUE,0,bytes,z,0,NULL,NULL)!=CL_SUCCESS){ok=0;goto done;}
+            defect=0.;
+            for(i=0;i<n;++i){
+                ax=0.;for(j=A->ptr[i];j<A->ptr[i+1];++j)ax+=A->value[j]*z[A->index[j]];
+                defect=hypot(defect,rhs[i]-ax);
+            }
+            quality[mode][k]=defect/norm;
+            if(!isfinite(quality[mode][k]) && !mode){ok=0;goto done;}
+        }
+    }
+    chosen=lis_opencl_adaptive_tns_choice(time[0],time[1],setup,expected,quality[0],quality[1]);
+    if(lis_opencl_verbose())
+        fprintf(stderr,"LIS OpenCL: adaptive precon selected=%s degree=%d direct_s=%.9g tns_s=%.9g setup_s=%.9g exact_q0=%.9g exact_q1=%.9g tns_q0=%.9g tns_q1=%.9g expected=%d\n",
+            chosen?"tns":"exact",DEGREE,time[0],time[1],setup,quality[0][0],quality[0][1],quality[1][0],quality[1][1],expected);
+done:
+    /* Pilot calls never enter actual solve statistics. Any driver failure
+     * after an enqueue rejects the whole trial. Pre-enqueue preparation
+     * rejection may keep the ordinary exact schedule. */
+    p->direct_applies=applies;p->direct_level_launches=levels;p->direct_batch_launches=batches;
+    p->direct_batched_levels=batched;p->cooperative_launches=coop;
+    p->tns_applies=p->tns_launches=0;
+    if(in && s->cl.clReleaseMemObject(in)!=CL_SUCCESS)ok=0;
+    if(out && s->cl.clReleaseMemObject(out)!=CL_SUCCESS)ok=0;
+    if(!chosen || !ok){if(!lis_opencl_tns_drop_candidate(s))ok=0;}
+    else p->tns_enabled=1;
+    free(rhs);free(z);return ok;
+}
+
 /* Called only after the native initial-residual helper succeeded. */
 static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
 {
@@ -380,6 +462,7 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
         method == 2 ? "GMRES" : "FGMRES";
     int iter, precon, accepted, ilu, amg, budget,tns_degree=-1,fsai_cap=0,parilut_fill=0;
     const char *parilut=getenv("LIS_OPENCL_PARILUT_FILL");
+    const char *auto_precon=getenv("LIS_OPENCL_PRECON_AUTO");
     const char *fsai=getenv("LIS_OPENCL_FSAI_CAP");
     const char *tns=getenv("LIS_OPENCL_ILU_TNS_DEGREE");
     double resid,profile_started;
@@ -443,6 +526,14 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
             if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: native ISAI unsupported configuration; using CPU\n");
             return 0;
         }
+    }
+    if(auto_precon){
+        const char *isai=getenv("LIS_OPENCL_ILU_NATIVE_ISAI"),*cmd=getenv("LIS_OPENCL_COMMAND_BUFFER");
+        const char *batch=getenv("LIS_OPENCL_ILU_BATCH_LEVELS");
+        if(strcmp(auto_precon,"tns") || parilut || fsai || tns || method!=3 ||
+           precon!=LIS_PRECON_TYPE_ILUT || A->is_scaled || lis_opencl_current_scope->precision!=0 ||
+           getenv("LIS_OPENCL_DEVICES") || lis_opencl_policy_on("LIS_OPENCL_ADAPTIVE",1) ||
+           (isai && strcmp(isai,"0")) || (cmd && strcmp(cmd,"0")) || (batch && strcmp(batch,"0")))return 0;
     }
     if(parilut){
         const char *isai=getenv("LIS_OPENCL_ILU_NATIVE_ISAI"),*cmd=getenv("LIS_OPENCL_COMMAND_BUFFER");
@@ -512,7 +603,7 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
             pc->ilut_apply_active || solver->ilut_schur ||
             (pc->ilutp_symbolic_factor && !pc->ilutp_symbolic_valid))
             return 0;
-        if((tns_degree>=0 || parilut_fill) && (pc->half || fp32 || pc->ilut_perm || pc->ilutp_colperm ||
+        if((tns_degree>=0 || parilut_fill || auto_precon) && (pc->half || fp32 || pc->ilut_perm || pc->ilutp_colperm ||
            pc->ilut_row_scale || pc->ilut_col_scale || pc->ilutp_symbolic_factor))return 0;
         if (pc->half && !lis_opencl_half_ilu_export(pc,&hl,&hu,&sl,&su)) return 0;
         lis_opencl_profile_begin(&state->profile);
@@ -524,6 +615,7 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
             pc->ilut_perm,pc->ilutp_colperm,pc->ilut_row_scale,pc->ilut_col_scale,
             pc->ilutp_fp32_l,pc->ilutp_fp32_u,hl,hu,sl,su);
         if(accepted && tns_degree>=0)accepted=lis_opencl_tns_prepare(state,tns_degree);
+        if(accepted && auto_precon)accepted=lis_opencl_precon_auto_tns(state,A,r->value,budget);
         if(accepted && lis_opencl_ilu_cpu_preferred(state,A,pc,r->value)!=0) accepted=0;
         lis_opencl_profile_stop(&state->profile,LIS_CL_PROF_PRECON,profile_started);
         if (!accepted) {
@@ -569,6 +661,9 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     solver->iter = iter;
     solver->resid = resid;
     solver->ptime = 0.0;
+    if(auto_precon && lis_opencl_verbose())
+        fprintf(stderr,"LIS OpenCL: adaptive precon certified selected=%s applications=%zu\n",
+            state->ilu.tns_enabled?"tns":"exact",state->ilu.tns_enabled?state->ilu.tns_applies:state->ilu.direct_applies);
     ++lis_opencl_certifications;
     if (lis_opencl_verbose())
         fprintf(stderr,"LIS OpenCL: resident %s certified in %d iterations\n",name,iter);
@@ -595,7 +690,7 @@ static int lis_opencl_gcrodr_requested(LIS_SOLVER solver)
     const char *isai=getenv("LIS_OPENCL_ILU_NATIVE_ISAI");
     const char *tns=getenv("LIS_OPENCL_ILU_TNS_DEGREE");
     const char *fsai=getenv("LIS_OPENCL_FSAI_CAP");
-    if(getenv("LIS_OPENCL_PARILUT_FILL"))return 0;
+    if(getenv("LIS_OPENCL_PARILUT_FILL") || getenv("LIS_OPENCL_PRECON_AUTO"))return 0;
     if(fsai) {
         const char *combine=getenv("LIS_OPENCL_RECYCLE_FSAI"),*cmd=getenv("LIS_OPENCL_COMMAND_BUFFER");
         if(!combine || strcmp(combine,"1") || lis_native_isai_option(fsai,-1,1,LIS_NATIVE_FSAI_CAP)<0 ||
@@ -912,7 +1007,7 @@ static int lis_opencl_try_mpi_krylov(LIS_SOLVER solver,LIS_VECTOR r,int method)
     /* All ranks enter the eligibility vote even when their environment
      * differs or a local scope allocation failed. */
     ok=lis_opencl_mpi_requested(method) && !getenv("LIS_OPENCL_ILU_TNS_DEGREE") &&
-        !getenv("LIS_OPENCL_FSAI_CAP") && !getenv("LIS_OPENCL_PARILUT_FILL") && state && !state->disabled && mode>=0 &&
+        !getenv("LIS_OPENCL_FSAI_CAP") && !getenv("LIS_OPENCL_PARILUT_FILL") && !getenv("LIS_OPENCL_PRECON_AUTO") && state && !state->disabled && mode>=0 &&
         r && solver->x && solver->b && solver->precon &&
         solver->options[LIS_OPTIONS_SCALE]==LIS_SCALE_NONE &&
         solver->options[LIS_OPTIONS_OUTPUT]==LIS_PRINT_NONE &&
@@ -967,7 +1062,7 @@ static int lis_opencl_mpi_recycle_requested(void)
 {
     const char *recycle=getenv("LIS_OPENCL_RECYCLE"),*mpi=getenv("LIS_OPENCL_MPI_RECYCLE");
     const char *isai=getenv("LIS_OPENCL_ILU_NATIVE_ISAI");
-    if(getenv("LIS_OPENCL_ILU_TNS_DEGREE") || getenv("LIS_OPENCL_FSAI_CAP") || getenv("LIS_OPENCL_PARILUT_FILL"))return 0;
+    if(getenv("LIS_OPENCL_ILU_TNS_DEGREE") || getenv("LIS_OPENCL_FSAI_CAP") || getenv("LIS_OPENCL_PARILUT_FILL") || getenv("LIS_OPENCL_PRECON_AUTO"))return 0;
     /* The existing collective eligibility vote rejects any incompatible rank. */
     if(isai && strcmp(isai,"0"))return 0;
     return lis_opencl_requested() && recycle && !strcmp(recycle,"1") &&

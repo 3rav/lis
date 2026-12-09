@@ -2754,6 +2754,16 @@ static int test_tns_polynomial(lis_opencl_state *s)
     int lc[N],uc[N],li0[N][N],ui0[N][N],*li[N],*ui[N],i,j,k,degree,upper,step,ok=0;
     double lv0[N][N],uv0[N][N],*lv[N],*uv[N],d[N],rhs[N],ref[N],old[N],next[N],got[N];
     cl_mem db=NULL,dx=NULL;cl_int err;
+    {double exact[2]={.1,.2},approx[2]={.1,.2};
+     if(!lis_opencl_adaptive_tns_choice(10.,4.,8.,64,exact,approx) ||
+        lis_opencl_adaptive_tns_choice(10.,9.,0.,64,exact,approx) ||
+        lis_opencl_adaptive_tns_choice(10.,4.,500.,64,exact,approx) ||
+        lis_opencl_adaptive_tns_choice(10.,4.,0.,7,exact,approx))goto done;
+     approx[1]=.5;
+     if(lis_opencl_adaptive_tns_choice(10.,4.,0.,64,exact,approx))goto done;
+     approx[1]=NAN;
+     if(lis_opencl_adaptive_tns_choice(10.,4.,0.,64,exact,approx))goto done;}
+    puts("PASS: adaptive TNS decision timing, setup cost, quality and nonfinite guards");
     for(i=0;i<N;++i){
         lc[i]=i;uc[i]=N-i-1;li[i]=li0[i];ui[i]=ui0[i];lv[i]=lv0[i];uv[i]=uv0[i];
         d[i]=.25+.04*i;rhs[i]=1.+.2*i;
