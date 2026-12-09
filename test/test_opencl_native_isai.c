@@ -599,9 +599,13 @@ static int adaptive_quality_sequence(int cache_test,int require)
     int execution_test=cache_test==9,cross_policy=cache_test==10,recovery_test=cache_test==11;
     static const char *const cross_policies[]={"tns-cache","isai-cache","parilut-cache","tns-revalidate","tns-cache"};
     const char *policy=getenv("LIS_OPENCL_PRECON_AUTO");
-    int grid=cache_test==3 || cache_test==4 || recovery_test,n=grid?N:256;
-    int weak=cache_test==5 || cache_test==6 || alternative_cache || execution_test || cross_policy;
-    int tiny=cache_test==6 || cache_test==8 || cross_policy || (execution_test && policy && !strcmp(policy,"parilut-cache"));
+    /* ParILUT's strict sparse builder rejects the stronger grid.
+     * Use the qualified weak stencil, with native ILUT dropping the
+     * small off-diagonals, so one direction cannot solve the system. */
+    int parilut_recovery=recovery_test && policy && !strcmp(policy,"parilut-cache");
+    int grid=cache_test==3 || cache_test==4 || (recovery_test && !parilut_recovery),n=grid?N:256;
+    int weak=cache_test==5 || cache_test==6 || alternative_cache || execution_test || cross_policy || parilut_recovery;
+    int tiny=cache_test==6 || cache_test==8 || cross_policy || parilut_recovery || (execution_test && policy && !strcmp(policy,"parilut-cache"));
     char options[512];
     LIS_MATRIX A=NULL;LIS_VECTOR b=NULL,x=NULL;LIS_SOLVER solver=NULL;
     double want[N],rhs[N],res,norm,ax,started,solve_s,check_s,err,wn;int i,j,pass,rc=1;
@@ -646,7 +650,7 @@ static int adaptive_quality_sequence(int cache_test,int require)
             rhs[i]=0.;for(j=A->ptr[i];j<A->ptr[i+1];++j)rhs[i]+=A->value[j]*want[A->index[j]];
             if(lis_vector_set_value(LIS_INS_VALUE,i,rhs[i],b))goto done;
         }
-        if(snprintf(options,sizeof(options),"-i fgmres -p ilut -scale none -print none -initx_zeros true -restart 30 -maxiter 300 -maxiter_noimp 0 -tol 1e-8 -ilut_drop %s -ilut_rate 8 -ilut_rcm 0 -ilut_row_scale 0 -ilut_equil 0 -ilutp 0",weak?"1e-8":"0.005")>=(int)sizeof(options))goto done;
+        if(snprintf(options,sizeof(options),"-i fgmres -p ilut -scale none -print none -initx_zeros true -restart 30 -maxiter 300 -maxiter_noimp 0 -tol 1e-8 -ilut_drop %s -ilut_rate 8 -ilut_rcm 0 -ilut_row_scale 0 -ilut_equil 0 -ilutp 0",weak && !parilut_recovery?"1e-8":"0.005")>=(int)sizeof(options))goto done;
         if(lis_solver_create(&solver) || lis_vector_set_all(0.,x) ||
            lis_solver_set_option(options,solver))goto done;
         before=lis_opencl_certified_count();
@@ -667,7 +671,7 @@ static int adaptive_quality_sequence(int cache_test,int require)
            !isfinite(solve_s) || solve_s<=0. || !isfinite(check_s) || check_s<0.)goto done;
         printf("ADAPTIVE_COST pass=%d solve_s=%.17g independent_check_s=%.17g forward_error=%.17g iterations=%d\n",
             pass,solve_s,check_s,err/wn,(int)solver->iter);
-        if(grid)printf("ADAPTIVE_GRID rows=%d pass=%d iterations=%d original_residual=%.17g certification=%d PASS\n",n,pass,(int)solver->iter,res/norm,expected);
+        if(grid || recovery_test)printf("ADAPTIVE_GRID rows=%d pass=%d iterations=%d original_residual=%.17g certification=%d PASS\n",n,pass,(int)solver->iter,res/norm,expected);
         else printf("ADAPTIVE_QUALITY rows=%d pass=%d iterations=%d original_residual=%.17g PASS\n",n,pass,(int)solver->iter,res/norm);
         lis_solver_destroy(solver);solver=NULL;
     }

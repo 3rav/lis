@@ -864,9 +864,11 @@ jobs:
           print('PASS: cross-policy decision isolation, 10 certified solves, five misses and five hits')
           for policy,label in [('isai-cache','ISAI'),('parilut-cache','ParILUT')]:
               s=open(f'adaptive-recovery-{policy}.log').read()
-              rows=re.findall(r'^ADAPTIVE_GRID rows=768 pass=(\d+) iterations=(\d+) original_residual=(\S+) certification=([01]) PASS$',s,re.M)
+              n=768 if label=='ISAI' else 256
+              rows=re.findall(r'^ADAPTIVE_GRID rows='+str(n)+r' pass=(\d+) iterations=(\d+) original_residual=(\S+) certification=([01]) PASS$',s,re.M)
               assert len(rows)==5 and [int(r[0]) for r in rows]==list(range(5))
               assert [int(r[3]) for r in rows]==[1,1,0,1,1]
+              assert all(int(r[1])>1 for r in rows),rows
               assert all(int(r[1])>0 and math.isfinite(float(r[2])) and 0<=float(r[2])<=1e-8 for r in rows)
               events=re.findall(r'adaptive precon cache (miss|hit)|adaptive '+label+r' certified selected=(\w+)|FGMRES trial (rejected)',s)
               tags=[a if a else 'cert' if b else 'reject' for a,b,c in events]
