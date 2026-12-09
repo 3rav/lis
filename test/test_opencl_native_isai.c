@@ -596,10 +596,12 @@ static int adaptive_quality_sequence(int cache_test,int require)
 {
     enum {N=768,SIDE=16};
     int alternative_cache=cache_test==7 || cache_test==8;
-    int execution_test=cache_test==9;
+    int execution_test=cache_test==9,cross_policy=cache_test==10,recovery_test=cache_test==11;
+    static const char *const cross_policies[]={"tns-cache","isai-cache","parilut-cache","tns-revalidate","tns-cache"};
     const char *policy=getenv("LIS_OPENCL_PRECON_AUTO");
-    int grid=cache_test==3 || cache_test==4,n=grid?N:256,weak=cache_test==5 || cache_test==6 || alternative_cache || execution_test;
-    int tiny=cache_test==6 || cache_test==8 || (execution_test && policy && !strcmp(policy,"parilut-cache"));
+    int grid=cache_test==3 || cache_test==4 || recovery_test,n=grid?N:256;
+    int weak=cache_test==5 || cache_test==6 || alternative_cache || execution_test || cross_policy;
+    int tiny=cache_test==6 || cache_test==8 || cross_policy || (execution_test && policy && !strcmp(policy,"parilut-cache"));
     char options[512];
     LIS_MATRIX A=NULL;LIS_VECTOR b=NULL,x=NULL;LIS_SOLVER solver=NULL;
     double want[N],rhs[N],res,norm,ax,started,solve_s,check_s,err,wn;int i,j,pass,rc=1;
@@ -625,13 +627,16 @@ static int adaptive_quality_sequence(int cache_test,int require)
     }
     if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
        lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x))goto done;
-    for(pass=0;pass<(execution_test?8:grid?6:alternative_cache?12:cache_test==2?12:cache_test==1?7:3);++pass){
-        int rhs_id=(alternative_cache || execution_test)?0:cache_test==1?(pass<2?0:1):pass;
-        int expected=grid && cache_test==4 && pass==2?0:require;
+    for(pass=0;pass<(cross_policy?10:recovery_test?5:execution_test?8:grid?6:alternative_cache?12:cache_test==2?12:cache_test==1?7:3);++pass){
+        int rhs_id=(alternative_cache || execution_test || cross_policy || recovery_test)?0:cache_test==1?(pass<2?0:1):pass;
+        int expected=(cache_test==4 || recovery_test) && pass==2?0:require;
         if(execution_test && adaptive_execution_policy_step(pass))goto done;
+        if(cross_policy && setenv("LIS_OPENCL_PRECON_AUTO",cross_policies[pass/2],1))goto done;
+        if(recovery_test && pass==2 && setenv("LIS_OPENCL_TRIAL_MAXITER","1",1))goto done;
+        if(recovery_test && pass==3 && setenv("LIS_OPENCL_TRIAL_MAXITER","0",1))goto done;
         if(cache_test==4 && pass==2 && setenv("LIS_OPENCL_TRIAL_MAXITER","1",1))goto done;
         if(cache_test==4 && pass==3 && setenv("LIS_OPENCL_TRIAL_MAXITER","0",1))goto done;
-        if((cache_test==1 && pass==4) || (cache_test==2 && pass==10) || (grid && pass==4) || (alternative_cache && pass==10)){
+        if((cache_test==1 && pass==4) || (cache_test==2 && pass==10) || (grid && !recovery_test && pass==4) || (alternative_cache && pass==10)){
             for(j=A->ptr[0];j<A->ptr[1];++j)if(A->index[j]==0)A->value[j]+=.125;
         }
         if(cache_test==1 && pass==5 && setenv("LIS_OPENCL_PRECON_AUTO","tns",1))goto done;
@@ -800,6 +805,8 @@ int main(int argc,char **argv)
 {
     int require=1,rc=0,m,s,r,cache=0,refresh=0,recycle=0,ras=0,automatic=0,block=0,pencil=0,pencil_iter=0,tns=0,fsai=0,parilut=0,adaptive_quality=0;
     if(argc>1 && !strcmp(argv[1],"--fsai-execution-key")){fsai=6;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
+    if(argc>1 && !strcmp(argv[1],"--auto-precon-cross-policy")){adaptive_quality=11;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
+    if(argc>1 && !strcmp(argv[1],"--auto-precon-policy-recovery")){adaptive_quality=12;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--auto-precon-execution-key")){adaptive_quality=10;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--fsai-adaptive-cache")){fsai=4;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--fsai-refresh")){fsai=3;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
