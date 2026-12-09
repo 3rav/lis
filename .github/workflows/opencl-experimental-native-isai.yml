@@ -480,6 +480,27 @@ jobs:
               print(f'ADAPTIVE_GUARD_SUMMARY cache={cache} first_s={walls[0]:.9g} subsequent_s={sum(walls[1:])/2:.9g} total_s={sum(walls):.9g} pilot_s={sum(map(float,pilots)):.9g}')
           print('PASS: guarded short and full pilot paths, independent certification')
           PY
+      - name: Exact-input adaptive decision retention
+        run: |
+          LIS_OPENCL_PRECON_AUTO=tns-cache LIS_OPENCL_CONTEXT_CACHE=1 /tmp/native-isai --auto-precon-cache > adaptive-cache.log 2>&1 || { cat adaptive-cache.log; exit 1; }
+          cat adaptive-cache.log
+          test "$(grep -c '^ADAPTIVE_QUALITY rows=256 .* PASS' adaptive-cache.log)" = 7
+          test "$(grep -c 'adaptive precon certified selected=' adaptive-cache.log)" = 7
+          test "$(grep -c 'adaptive precon cache hit selected=' adaptive-cache.log)" = 2
+          test "$(grep -c 'adaptive precon cache miss' adaptive-cache.log)" = 4
+          test "$(grep -c 'adaptive precon selected=' adaptive-cache.log)" = 5
+          python3 - <<'PY'
+          import re
+          s=open('adaptive-cache.log').read()
+          events=re.findall(r'adaptive precon cache (hit|miss)|adaptive precon certified selected=(tns|exact)',s)
+          actual=[a if a else 'cert' for a,b in events]
+          assert actual==['miss','cert','hit','cert','miss','cert','hit','cert','miss','cert','cert','miss','cert'],actual
+          print('PASS: exact-input adaptive decision retention and RHS/value/policy invalidation')
+          PY
+          LIS_OPENCL_PRECON_AUTO=tns-cache LIS_OPENCL_CONTEXT_CACHE=0 /tmp/native-isai --auto-precon-quality > adaptive-cache-off.log 2>&1 || { cat adaptive-cache-off.log; exit 1; }
+          test "$(grep -c '^ADAPTIVE_QUALITY rows=256 .* PASS' adaptive-cache-off.log)" = 3
+          test "$(grep -c 'adaptive precon selected=' adaptive-cache-off.log)" = 3
+          ! grep -q 'adaptive precon cache hit' adaptive-cache-off.log
       - name: BF16 flexible recycling with packed refresh and storage invalidation
         env:
           LIS_OPENCL_RECYCLE: '1'
