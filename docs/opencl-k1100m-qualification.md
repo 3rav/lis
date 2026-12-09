@@ -2,9 +2,11 @@
 
 ## Resume here (read this first)
 
+**Physical GPU qualification CLOSED for the current scope.** The final explicit FP32 tune-cache mutation regression passed on Quadro K1100M with all cache flags enabled. No further workstation tests required in this phase; matched untuned multi-threaded benchmarks and real FEA performance studies are optional future work. See the final section.
+
 This is the consolidated checkpoint of the PR306–313 review, integration and physical Windows GPU qualification. Continue on **opencl-upstream-pr306-313-integration** in fork **3rav/lis**. Do not merge to master/develop or change default solver/backend policy without explicit approval. The latest code revision with a successful physical mixed-precision tune-cache benchmark is **b35ff258ab4ec55cbc206ca96f0f7266137db654** (new binary SHA256 below); the preceding full qualification used 4353555f590e70fecf956a3e34fa02415dc7ccf5. This report is documentation only.
 
-**Next action:** collect the matched untuned (scalar FP32 SpMV) mixed-precision benchmark with 1/2/4 CPU threads, explicitly verify the tune-cache mutation regression (missing PASS marker in physical unit log), and investigate the FEA mass-dominated AMG CI failures. Tuned results are now recorded below: 42/42 GPU runs certified, but the tuned bundle was slower than the previous untuned one-thread experiment. Do not equate PoCL success with physical GPU success or assume FP32 tolerance equals FP64.
+**Next action:** investigate the FEA mass-dominated AMG CI failures. Tuned results are now recorded below: 42/42 GPU runs certified, but the tuned bundle was slower than the previous untuned one-thread experiment. Do not equate PoCL success with physical GPU success or assume FP32 tolerance equals FP64.
 
 ## Provenance and environment
 
@@ -304,3 +306,7 @@ LIS_OPENCL_FP32_SPMV=tune LIS_OPENCL_VERBOSE=1 \
 grep -F 'PASS: FP32 tuning cache exact CSR reuse and value/index/row invalidation' gpu-tune-cache-regression.log
 ```
 If marker absent, inspect env and compile configuration before claiming mutation coverage. The matched untuned 1/2/4-thread baseline remains outstanding (see preceding commands). FEA/AMG CI failure is independent and remains priority. Documentation only in this checkpoint.
+
+## Final physical regression — PASS (2026-12-09)
+
+The user reran `test_opencl_fp32.exe --require-device` with LIS_OPENCL_CONTEXT_CACHE=1, LIS_OPENCL_FP32_CSR_CACHE=1, LIS_OPENCL_FP32_WORK_CACHE=1, LIS_OPENCL_TUNE_CACHE=1, LIS_OPENCL_FP32_SPMV=tune and verbose diagnostics. All 11 final PASS markers were present, including `PASS: FP32 tuning cache exact CSR reuse and value/index/row invalidation` and `PASS: exclusive FP32 idle context and exact cross-solve CSR cache`. Actual group choice was reused and retuning occurred after mutations; mixed certification, transactional rejection and actual NVIDIA+Intel FP32 partition passed. This closes the missing hardware regression from the preceding section. No FAIL marker in submitted log. Physical qualification for the present scope is complete; no further user-side tests required. Latest physically qualified code b35ff258ab4ec55cbc206ca96f0f7266137db654 (as previously reported; this final log does not independently print git SHA). Next development task: investigate FEA/AMG CI failure without requiring workstation benchmarks. Optional performance experiments and unavailable FP64 multi-device paths remain outside the completed qualification scope. Documentation-only update.
