@@ -1343,7 +1343,7 @@ done:
     free(host);free(d);return ok;
 }
 
-/* v38c initial identity-preconditioned resident Block FGMRES trial.
+/* v38c identity or named fixed-diagonal resident Block FGMRES trial.
  * Full rank fixed-width blocks only. CPU handles arbitrary callbacks,
  * deflation and rejected restart sequences.
  * Reuse the native projected pivoted Givens QR; all large basis vectors
@@ -1416,11 +1416,13 @@ static int lis_cl_bfg_qr(lis_opencl_state *s,int n,int k,cl_mem *w,cl_mem *q,
     return 1;
 }
 int lis_opencl_block_fgmres_trial(void *token,LIS_MATRIX a,int k,LIS_VECTOR b[],
-    LIS_VECTOR x[],LIS_VECTOR r[],const double *bn,int budget,int restart,double tol,
+    LIS_VECTOR x[],LIS_VECTOR r[],LIS_VECTOR invdiag,const double *bn,int budget,int restart,double tol,
     LIS_INT *directions,LIS_INT *batches,double *relative,lis_cl_bfg_ls least)
 {
     lis_opencl_state *s=token;
-    cl_mem v[CL_BFG_M/2+1]={0},w=NULL,zero=NULL,dx=NULL,dc=NULL;
+    cl_mem v[CL_BFG_M/2+1]={0},z[CL_BFG_M/2]={0},w=NULL,zero=NULL,dx=NULL,dc=NULL,dd=NULL;
+    cl_kernel diag_kernel=NULL;
+    size_t diag_applies=0;
     cl_event event=NULL;cl_int err;
     double h[CL_BFG_N][CL_BFG_M]={{0}},f[CL_BFG_N][CL_BFG_K]={{0}};
     double hc[CL_BFG_N][CL_BFG_M],fc[CL_BFG_N][CL_BFG_K],y[CL_BFG_M][CL_BFG_K];
@@ -1442,6 +1444,7 @@ int lis_opencl_block_fgmres_trial(void *token,LIS_MATRIX a,int k,LIS_VECTOR b[],
     bytes=(size_t)n*k*sizeof(double);cbytes=(size_t)k*k*sizeof(double);
     estimate=2*((uint64_t)(n+1)*sizeof(int)+(uint64_t)a->nnz*(sizeof(int)+sizeof(double)))+
        (uint64_t)(nb+6)*bytes+3*(uint64_t)cbytes;
+    if(invdiag)estimate+=(uint64_t)nb*bytes+(uint64_t)n*sizeof(double);
     for(i=0;i<5;++i)estimate+=2*(uint64_t)s->sizes[i];
     estimate+=2*(uint64_t)s->reduction_bytes;
     if(estimate>UINT64_C(256)*1024*1024 || !a->ptr || !a->index || !a->value ||
@@ -1480,6 +1483,17 @@ int lis_opencl_block_fgmres_trial(void *token,LIS_MATRIX a,int k,LIS_VECTOR b[],
         v[t]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
         if(!v[t] || err!=CL_SUCCESS)goto done;
     }
+    if(invdiag){
+        dd=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,
+            (size_t)n*sizeof(double),invdiag->value,&err);
+        if(!dd || err!=CL_SUCCESS)goto done;
+        diag_kernel=lis_opencl_optional_kernel(s,"lis_block_diag",&err);
+        if(!diag_kernel || err!=CL_SUCCESS)goto done;
+        for(t=0;t<nb;++t){
+            z[t]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
+            if(!z[t] || err!=CL_SUCCESS)goto done;
+        }
+    }
     for(i=0;i<n;++i)for(j=0;j<k;++j)host[(size_t)i*k+j]=x[j]->value[i];
     if(s->cl.clEnqueueWriteBuffer(s->queue,dx,CL_TRUE,0,bytes,host,0,NULL,NULL)!=CL_SUCCESS)goto done;
     for(i=0;i<n;++i)for(j=0;j<k;++j)res[(size_t)i*k+j]=r[j]->value[i];
@@ -1494,7 +1508,12 @@ int lis_opencl_block_fgmres_trial(void *token,LIS_MATRIX a,int k,LIS_VECTOR b[],
        !lis_cl_bfg_qr(s,n,k,&w,&v[0],zero,dc,gram))goto done;
     for(i=0;i<k;++i)for(j=0;j<k;++j)f[i][j]=gram[i*k+j];
     for(t=0;t<cap;++t){
-        if(!lis_opencl_spmm4_device(s,n,k,v[t],w,&event) ||
+        if(invdiag){
+            if(!lis_opencl_block_diag_apply(s,diag_kernel,n,k,dd,v[t],z[t],&event) ||
+               s->cl.clFinish(s->queue)!=CL_SUCCESS || !lis_opencl_block_event_done(s,&event))goto done;
+            ++diag_applies;
+        }
+        if(!lis_opencl_spmm4_device(s,n,k,invdiag?z[t]:v[t],w,&event) ||
            s->cl.clFinish(s->queue)!=CL_SUCCESS || !lis_opencl_block_event_done(s,&event))goto done;
         for(pass=0;pass<2;++pass)for(l=0;l<=t;++l){
             if(!lis_opencl_block_gram(s,n,k,v[l],w,gram))goto done;
@@ -1523,12 +1542,12 @@ int lis_opencl_block_fgmres_trial(void *token,LIS_MATRIX a,int k,LIS_VECTOR b[],
         }
         if(!converged && t+1<cap)continue;
         /* Undo projected column pivoting into block coefficients.
-         * Identity preconditioner means Z=V without duplicate storage. */
+         * Use physical Z for the fixed diagonal; identity aliases V. */
         for(l=0;l<=t;++l){
             memset(coef,0,cbytes);
             for(p=0;p<rank;++p)if(perm[p]/k==l)
                 for(j=0;j<k;++j)coef[(perm[p]%k)*k+j]=y[p][j];
-            if(!lis_cl_bfg_update(s,n,k,1.,dx,v[l],dc,coef,dx))goto done;
+            if(!lis_cl_bfg_update(s,n,k,1.,dx,invdiag?z[l]:v[l],dc,coef,dx))goto done;
         }
         if(s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,bytes,host,0,NULL,NULL)!=CL_SUCCESS)goto done;
         converged=1;
@@ -1561,6 +1580,9 @@ done:
     if(started && s->cl.clFinish(s->queue)!=CL_SUCCESS)ok=0;
     if(event && s->cl.clReleaseEvent(event)!=CL_SUCCESS)ok=0;
     for(t=0;t<=nb;++t)if(v[t] && s->cl.clReleaseMemObject(v[t])!=CL_SUCCESS)ok=0;
+    for(t=0;t<nb;++t)if(z[t] && s->cl.clReleaseMemObject(z[t])!=CL_SUCCESS)ok=0;
+    if(dd && s->cl.clReleaseMemObject(dd)!=CL_SUCCESS)ok=0;
+    if(diag_kernel && s->cl.clReleaseKernel(diag_kernel)!=CL_SUCCESS)ok=0;
     if(w && s->cl.clReleaseMemObject(w)!=CL_SUCCESS)ok=0;
     if(zero && s->cl.clReleaseMemObject(zero)!=CL_SUCCESS)ok=0;
     if(dx && s->cl.clReleaseMemObject(dx)!=CL_SUCCESS)ok=0;
@@ -1570,6 +1592,7 @@ done:
         memcpy(relative,rel,(size_t)k*sizeof(double));
         *directions=total;*batches=total/k;s->block_spmm_calls+=(size_t)(total/k);
         ++lis_cl_bfg_certifications;
+        if(invdiag && lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: resident block FGMRES diagonal applications=%zu batches=%d\n",diag_applies,total/k);
         if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: resident block FGMRES certified rows=%d rhs=%d directions=%d batches=%d cycles=%d\n",n,k,total,total/k,cycles);
     }else{
         s->disabled=1;

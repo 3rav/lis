@@ -1,7 +1,7 @@
 name: OpenCL native validation
 on:
   push:
-    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, feature/opencl-recycling-stage6, feature/opencl-unified-experimental, feature/opencl-resident-block-primitives, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration]
+    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, feature/opencl-recycling-stage6, feature/opencl-unified-experimental, feature/opencl-resident-block-primitives, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-block-fgmres-diag]
   workflow_dispatch:
     inputs:
       build_spirv:
@@ -125,6 +125,9 @@ jobs:
           cat /tmp/resident-bfg.log
           grep -q '^Resident Block FGMRES certifications: 1$' /tmp/resident-bfg.log
           grep -q '^Restarted Block FGMRES certifications: 1$' /tmp/resident-bfg.log
+          grep -q '^Diagonal Block FGMRES certifications: 1$' /tmp/resident-bfg.log
+          grep -Eq 'resident block FGMRES diagonal applications=[1-9][0-9]* batches=[1-9][0-9]*$' /tmp/resident-bfg.log
+          grep -q '^PASS: Block FGMRES diagonal and invalid diagonal/alias guards' /tmp/resident-bfg.log
           grep -Eq 'resident block FGMRES certified rows=96 rhs=2 .*cycles=[2-9][0-9]*$' /tmp/resident-bfg.log
           grep -q 'resident block FGMRES certified rows=96 rhs=2' /tmp/resident-bfg.log
           grep -q 'resident block FGMRES rejected; unchanged CPU recovery' /tmp/resident-bfg.log
@@ -132,6 +135,7 @@ jobs:
           LIS_OPENCL=0 /tmp/block-pcg >/tmp/cpu-bfg.log 2>&1 || { cat /tmp/cpu-bfg.log; exit 1; }
           grep -q '^Resident Block FGMRES certifications: 0$' /tmp/cpu-bfg.log
           grep -q '^Restarted Block FGMRES certifications: 0$' /tmp/cpu-bfg.log
+          grep -q '^Diagonal Block FGMRES certifications: 0$' /tmp/cpu-bfg.log
           if LIS_OPENCL=0 /tmp/opencl-cg --require-resident; then echo 'FAIL: disabled backend passed strict test'; exit 1; fi
           /tmp/opencl-cg --require-resident > /tmp/opencl-cg.log 2>&1 || { cat /tmp/opencl-cg.log; exit 1; }
           cat /tmp/opencl-cg.log

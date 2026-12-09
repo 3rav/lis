@@ -137,6 +137,7 @@ done:
 #if defined(LIS_ENABLE_OPENCL) && !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
 extern unsigned long lis_opencl_block_fgmres_certified_count(void);
 #endif
+extern LIS_INT lis_bfg_diag_precon(LIS_INT,LIS_VECTOR,LIS_VECTOR,void *);
 static LIS_INT bfg_identity(LIS_INT direction,LIS_VECTOR v,LIS_VECTOR z,void *data)
 {
     int *calls=data;(void)direction;++*calls;
@@ -146,7 +147,7 @@ static int run_bfg(void)
 {
     enum {ROWS=96,WIDTH=2};
     LIS_MATRIX a=NULL;
-    LIS_VECTOR b[WIDTH]={0},x[WIDTH]={0},truth[WIDTH]={0};
+    LIS_VECTOR b[WIDTH]={0},x[WIDTH]={0},truth[WIDTH]={0},d=NULL;
     LIS_INT i,j,p,steps,batches,rc;
     LIS_REAL rel[WIDTH];
     double bn,norm,ax;
@@ -167,12 +168,15 @@ static int run_bfg(void)
         for(i=0;i<ROWS;++i)truth[j]->value[i]=j?cos(.31*i)+.1*sin(.91*i):sin(.17*i)+.2*cos(.73*i);
         OK(lis_matvec(a,truth[j],b[j]));
     }
-    for(pass=0;pass<5;++pass){
-        if(pass==3)OK(lis_vector_copy(b[0],b[1]));
+    OK(lis_vector_duplicate(a,&d));
+    for(i=0;i<ROWS;++i)d->value[i]=1./(5.+(i%19)*.0625);
+    for(pass=0;pass<6;++pass){
+        if(pass==4)OK(lis_vector_copy(b[0],b[1]));
         for(j=0;j<WIDTH;++j)OK(lis_vector_set_all(0.,x[j]));
-        rc=lis_solve_block_fgmres(a,WIDTH,b,x,pass==4?0:96,pass==1?8:40,1e-10,
-            pass==2?bfg_identity:NULL,pass==2?&calls:NULL,&steps,&batches,rel);
-        if(pass==4){
+        rc=lis_solve_block_fgmres(a,WIDTH,b,x,pass==5?0:96,pass==1?8:40,1e-10,
+            pass==2?lis_bfg_diag_precon:pass==3?bfg_identity:NULL,
+            pass==2?(void *)d:pass==3?(void *)&calls:NULL,&steps,&batches,rel);
+        if(pass==5){
             CHECK(rc==LIS_MAXITER && steps==0 && batches==0);
             for(j=0;j<WIDTH;++j)for(i=0;i<ROWS;++i)CHECK(x[j]->value[i]==0.);
             continue;
@@ -188,14 +192,19 @@ static int run_bfg(void)
             printf("Block FGMRES case=%d rhs=%d original residual=%.17g\n",pass,(int)j,norm/bn);
         }
 #if defined(LIS_ENABLE_OPENCL) && !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
-        if(pass<=1){
-            if(pass==1)printf("Restarted Block FGMRES certifications: %lu\n",lis_opencl_block_fgmres_certified_count()-before);
+        if(pass<=2){
+            if(pass==2)printf("Diagonal Block FGMRES certifications: %lu\n",lis_opencl_block_fgmres_certified_count()-before);
+            else if(pass==1)printf("Restarted Block FGMRES certifications: %lu\n",lis_opencl_block_fgmres_certified_count()-before);
             else printf("Resident Block FGMRES certifications: %lu\n",lis_opencl_block_fgmres_certified_count()-before);
             before=lis_opencl_block_fgmres_certified_count();
         }else CHECK(lis_opencl_block_fgmres_certified_count()==before);
 #endif
     }
     CHECK(calls>0);
+    d->value[0]=0.;
+    CHECK(lis_solve_block_fgmres(a,WIDTH,b,x,96,40,1e-10,lis_bfg_diag_precon,d,&steps,&batches,rel)==LIS_ERR_ILL_ARG);
+    CHECK(lis_solve_block_fgmres(a,WIDTH,b,x,96,40,1e-10,lis_bfg_diag_precon,x[0],&steps,&batches,rel)==LIS_ERR_ILL_ARG);
+    puts("PASS: Block FGMRES diagonal and invalid diagonal/alias guards");
     puts("PASS: Block FGMRES full rank, callback, dependent RHS and zero budget");
     failed=0;
 done:
@@ -203,6 +212,7 @@ done:
         if(b[j])lis_vector_destroy(b[j]);if(x[j])lis_vector_destroy(x[j]);
         if(truth[j])lis_vector_destroy(truth[j]);
     }
+    if(d)lis_vector_destroy(d);
     if(a)lis_matrix_destroy(a);
     return failed;
 }
