@@ -53,7 +53,8 @@ typedef struct {
     lis_fp32_reduce_plan plans[2];
     size_t command_records,command_replays;
     size_t subgroup_width,subgroup_calls;
-    int spmv_choice, group_checked;
+    int spmv_choice, group_checked, tuned_choice;
+    size_t tuned_width, tuning_hits;
     size_t group_width, group_calls, fused_calls, tuning_runs;
     cl_kernel vec_update, vec_reduce, jacobi;
     cl_mem reduction[2];
@@ -122,6 +123,8 @@ typedef struct {
     cl_mem buffers[3];
     size_t sizes[3];
     unsigned char *shadow[3];
+    int tuned_choice;
+    size_t tuned_width;
     lis_fp32_work_pool work;
 } lis_fp32_idle_entry;
 static lis_fp32_idle_entry lis_fp32_idle;
@@ -178,6 +181,12 @@ static inline int lis_fp32_cache_take(lis_opencl_state *s)
             free(e.shadow[i]);
         }
     }
+    /* Only carry a measured choice with all three exact CSR shadows.
+     * Each subsequent upload invalidates it on any byte/size change. */
+    if(s->valid[0] && s->valid[1] && s->valid[2] &&
+       lis_fp32_env_on("LIS_OPENCL_TUNE_CACHE")) {
+        s->tuned_choice=e.tuned_choice;s->tuned_width=e.tuned_width;
+    }
     if(lis_fp32_env_on("LIS_OPENCL_FP32_WORK_CACHE"))s->work=e.work;
     else lis_fp32_work_release(&s->cl,&e.work);
     if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: FP32 context cache hit (CSR retained=%d)\n",s->valid[0] && s->valid[1] && s->valid[2]);
@@ -208,6 +217,9 @@ static inline void lis_fp32_cache_put(lis_opencl_state *s,int finished)
     if(csr)for(i=0;i<3;++i){
         e.buffers[i]=s->buffers[i];e.sizes[i]=s->sizes[i];e.shadow[i]=s->shadow[i];
         s->buffers[i]=NULL;s->shadow[i]=NULL;
+    }
+    if(csr && lis_fp32_env_on("LIS_OPENCL_TUNE_CACHE")) {
+        e.tuned_choice=s->tuned_choice;e.tuned_width=s->tuned_width;
     }
     if(work){e.work=s->work;memset(&s->work,0,sizeof(s->work));}
     old=lis_fp32_idle;lis_fp32_idle=e;
@@ -413,7 +425,7 @@ static int lis_opencl_reserve(lis_opencl_state *s, int slot, size_t bytes)
         free(s->shadow[slot]);
         s->shadow[slot] = host;
         s->valid[slot] = 0;
-        s->spmv_choice=0;
+        s->spmv_choice=0;s->tuned_choice=0;s->tuned_width=0;
     } else if (slot == 4) {
         free(s->result);
         s->result = host;
@@ -433,7 +445,7 @@ static int lis_opencl_upload_matrix(lis_opencl_state *s, int slot,
     memcpy(s->shadow[slot], host, bytes);
     s->valid[slot] = 1;
     ++s->matrix_uploads;
-    s->spmv_choice=0;
+    s->spmv_choice=0;s->tuned_choice=0;s->tuned_width=0;
     return 1;
 }
 
@@ -520,6 +532,19 @@ static inline int lis_opencl_spmv_device(lis_opencl_state *s,int n,cl_mem x,cl_m
     for(i=0;i<3;++i)if(!s->buffers[i] || !s->valid[i])return 0;
     if(!s->spmv_choice) {
         s->spmv_choice=1;
+        /* Restore only an actual measurement, only under the tune policy.
+         * Group kernels are per-context-use objects: recreate and validate
+         * their workgroup width before dispatching a cached group choice. */
+        if(policy && !strcmp(policy,"tune") &&
+           lis_opencl_policy_on("LIS_OPENCL_TUNE_CACHE",1) &&
+           (s->tuned_choice==1 || (s->tuned_choice==2 &&
+             lis_fp32_group_ready(s) && s->group_width==s->tuned_width))) {
+            s->spmv_choice=s->tuned_choice;++s->tuning_hits;
+            if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: FP32 SpMV tune reused selected=%s\n",
+                s->spmv_choice==2?"group":"scalar");
+            return s->spmv_choice==2?lis_fp32_group_spmv(s,n,x,y):lis_fp32_scalar_spmv(s,n,x,y);
+        }
+        s->tuned_choice=0;s->tuned_width=0;
         if(policy && !strcmp(policy,"scalar"))return lis_fp32_scalar_spmv(s,n,x,y);
         if(policy && strcmp(policy,"group") && strcmp(policy,"tune"))return lis_fp32_scalar_spmv(s,n,x,y);
         if((policy || s->sizes[1]/sizeof(cl_int)/(size_t)n>=32) && lis_fp32_group_ready(s)){
@@ -537,7 +562,10 @@ static inline int lis_opencl_spmv_device(lis_opencl_state *s,int n,cl_mem x,cl_m
                 for(i=0;i<3;++i)if(!lis_fp32_group_spmv(s,n,x,y))return 0;
                 if(s->cl.clFinish(s->queue)!=CL_SUCCESS)return 0;
                 b=lis_fp32_clock();group=b-a;++s->tuning_runs;
-                if(a>=0 && b>=0 && scalar>0 && group>0 && group<0.9*scalar)s->spmv_choice=2;
+                if(isfinite(scalar) && isfinite(group) && a>=0 && b>=0 && scalar>0 && group>0) {
+                    if(group<0.9*scalar)s->spmv_choice=2;
+                    s->tuned_choice=s->spmv_choice;s->tuned_width=s->group_width;
+                }
                 if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: FP32 autotune scalar=%g group=%g choice=%s\n",scalar,group,s->spmv_choice==2?"group":"scalar");
             } else s->spmv_choice=2;
         }

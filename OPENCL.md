@@ -941,3 +941,7 @@ This integration reuses the historical advanced FP64 snapshot (`947ecb8c`) and t
 ## Reviewed FP32/mixed integration
 
 The full FP32/mixed modules, adaptive precision selection, bounded CSR/work caches, weighted multi-device partition and qualification tools are reused from the performance reference 1e779c68. See [doc/opencl-fp32.md](doc/opencl-fp32.md) and [doc/opencl-upstream-review.md](doc/opencl-upstream-review.md). The reviewed FP64 host-staged event checks remain in place. No new hardware performance result is implied by integration.
+
+### FP32/mixed measured SpMV reuse
+
+With explicit `LIS_OPENCL_FP32_SPMV=tune`, a successfully measured scalar/group choice may be retained by the existing exclusive idle context/CSR cache when `LIS_OPENCL_TUNE_CACHE` is enabled (default on). It is reused only for the same cached device/program and exact CSR bytes, and invalidated by any matrix upload or CSR buffer replacement. The group kernel is recreated and its workgroup width checked before a cached group choice is used. Disabling context, FP32 CSR or tuning cache prevents cross-solve reuse; no new default tuning is enabled. Verbose `FP32 SpMV tune reused selected=` distinguishes reuse from fresh `FP32 autotune` measurements. Independent FP64 residual certification is unchanged.

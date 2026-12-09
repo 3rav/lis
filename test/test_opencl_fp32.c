@@ -258,12 +258,21 @@ static int test_fp32_idle_cache(void)
     CHECK(lis_opencl_fp32_spmv_cached(&a,2,4,p,j,val,x,y));
     CHECK(a.inner.matrix_uploads==3 && y[0]==2 && y[1]==5);
     first=a.inner.context;a.inner.cache_accepted=1;
+    { const char *policy=getenv("LIS_OPENCL_FP32_SPMV");
+      if(policy && !strcmp(policy,"tune"))CHECK(a.inner.tuning_runs==1 && a.inner.tuned_choice>0); }
+
     CHECK(lis_fp32_work_get(&a.inner,2*sizeof(float),x));
     lis_fp32_work_end(&a.inner,1);
     lis_opencl_fp32_destroy(&a);
     b.inner.cache_allowed=1;
     CHECK(lis_opencl_fp32_spmv_cached(&b,2,4,p,j,val,x,y));
     CHECK(b.inner.context==first && b.inner.matrix_uploads==0);
+    { const char *policy=getenv("LIS_OPENCL_FP32_SPMV");
+      if(policy && !strcmp(policy,"tune")){
+          if(lis_fp32_env_on("LIS_OPENCL_TUNE_CACHE"))
+              CHECK(b.inner.tuning_runs==0 && b.inner.tuning_hits==1);
+          else CHECK(b.inner.tuning_runs==1 && b.inner.tuning_hits==0);
+      } }
     if(lis_fp32_env_on("LIS_OPENCL_FP32_WORK_CACHE")){
         CHECK(lis_fp32_work_get(&b.inner,2*sizeof(float),x) && b.inner.work_reuses==1);
         lis_fp32_work_end(&b.inner,1);
@@ -274,6 +283,9 @@ static int test_fp32_idle_cache(void)
     lis_opencl_fp32_destroy(&busy);
     val[0]=5;CHECK(lis_opencl_fp32_spmv_cached(&b,2,4,p,j,val,x,y));
     CHECK(b.inner.matrix_uploads==1 && y[0]==3 && y[1]==5);
+    { const char *policy=getenv("LIS_OPENCL_FP32_SPMV");
+      if(policy && !strcmp(policy,"tune"))
+          CHECK(b.inner.tuning_runs==(lis_fp32_env_on("LIS_OPENCL_TUNE_CACHE")?1:2)); }
     b.inner.cache_accepted=1;lis_opencl_fp32_destroy(&b);
     c.inner.cache_allowed=1;
     CHECK(lis_opencl_fp32_spmv_cached(&c,2,4,p,j,val,x,y));
@@ -282,6 +294,11 @@ static int test_fp32_idle_cache(void)
     CHECK(c.inner.matrix_uploads==1 && y[0]==4);
     p[1]=1;CHECK(lis_opencl_fp32_spmv_cached(&c,2,4,p,j,val,x,y));
     CHECK(c.inner.matrix_uploads==2 && y[0]==5 && y[1]==4);
+    { const char *policy=getenv("LIS_OPENCL_FP32_SPMV");
+      if(policy && !strcmp(policy,"tune")){
+          CHECK(c.inner.tuning_runs==(lis_fp32_env_on("LIS_OPENCL_TUNE_CACHE")?2:3));
+          puts("PASS: FP32 tuning cache exact CSR reuse and value/index/row invalidation");
+      } }
     /* Rejected trial cannot repopulate idle cache. */
     lis_opencl_fp32_destroy(&c);
     CHECK(!lis_fp32_idle.context);

@@ -105,7 +105,7 @@ def main():
                 raise ValueError(f"unexpected context cache hits: {hits}")
             times = [float(r["wall_s"]) for r in rows]
             summary["cases"][name] = dict(cold_s=times[0], warm_median_s=statistics.median(times[1:]),
-                                          context_hits=hits, tune_hits=log.count("CG SpMV tune reused selected="),
+                                          context_hits=hits, tune_hits=log.count("CG SpMV tune reused selected=" if a.precision=="fp64" else "FP32 SpMV tune reused selected="),
                                           zero_csr_upload_solves=log.count("FP32 CSR uploads=0"),
                                           zero_work_allocation_solves=len(re.findall(r"FP32 work allocations=0 reuses=[1-9]",log)), samples=rows)
         except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as exc:

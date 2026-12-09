@@ -4,7 +4,7 @@
 
 This is the consolidated checkpoint of the PR306–313 review, integration and physical Windows GPU qualification. Continue on **opencl-upstream-pr306-313-integration** in fork **3rav/lis**. Do not merge to master/develop or change default solver/backend policy without explicit approval. The last code revision actually compiled and tested on the physical machine is **4353555f590e70fecf956a3e34fa02415dc7ccf5**. This report is documentation only.
 
-**Next action:** collect the matched untuned (scalar FP32 SpMV) mixed-precision benchmark with 1/2/4 CPU threads, inspect the raw tuned FP32 SpMV diagnostics, and investigate the FEA mass-dominated AMG CI failures. Tuned results are now recorded below: 42/42 GPU runs certified, but the tuned bundle was slower than the previous untuned one-thread experiment. Do not equate PoCL success with physical GPU success or assume FP32 tolerance equals FP64.
+**Next action:** collect the matched untuned (scalar FP32 SpMV) mixed-precision benchmark with 1/2/4 CPU threads, verify the new FP32 tune-cache fix on physical GPU, and investigate the FEA mass-dominated AMG CI failures. Tuned results are now recorded below: 42/42 GPU runs certified, but the tuned bundle was slower than the previous untuned one-thread experiment. Do not equate PoCL success with physical GPU success or assume FP32 tolerance equals FP64.
 
 ## Provenance and environment
 
@@ -275,3 +275,7 @@ done > tuning-diagnostics.txt
 ```
 
 Upload untuned-summary.txt and tuning-diagnostics.txt. Then use paired/interleaved repeat measurements and controlled env flags to isolate the tuning and fused settings; verify actual runtime mode before changing code. No new solver code change in this checkpoint.
+
+## Raw tuning diagnostics and follow-up fix
+
+Source: tuning-diagnostics.txt. 42 fresh FP32 autotunes, all 42 selected scalar, 42 resident mixed CG certifications (83 iterations); 18/18 warm context hits nevertheless retuned. Median of the logged three-launch timing batches: scalar 0.01657045 s, group 0.298934 s (18.04x). Code confirms each solve creates a fresh spmv_choice and the idle FP32 cache did not retain the measured choice. The three timed launches plus warmups explain a substantial part of the observed overhead; no claim that they explain every millisecond. New follow-up implementation stores only a measured choice with the exact retained CSR and existing device/program cache, invalidates on any upload/resize, checks group width on restore, respects LIS_OPENCL_TUNE_CACHE, updates benchmark diagnostic counting and extends idle-cache regression tests. No default policy change. This follow-up code is NOT yet physically qualified; 4353555 remains the last physically tested revision. Run `LIS_OPENCL_FP32_SPMV=tune ./test/test_opencl_fp32.exe --require-device` after rebuild, then repeat --tune benchmark. Expect one fresh tuning measurement and six reuse messages per cache-on seven-solve process, seven fresh measurements with cache disabled, independent residual certification. Also collect the outstanding untuned 1/2/4-thread baseline. CI pending on new code.
