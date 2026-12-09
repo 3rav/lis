@@ -78,6 +78,9 @@ jobs:
         run: |
           /tmp/opencl-csr
           /tmp/opencl-csr --resident-block-primitives
+          POCL_DEVICES='pthread pthread' LIS_OPENCL_SPMV=sell LIS_OPENCL_SELL_C=16 LIS_OPENCL_SELL_SIGMA=64 LIS_OPENCL_FP64_MULTI_WEIGHTS=3,1 /tmp/opencl-csr --distributed-sell >/tmp/multi-sell.log 2>&1 || { cat /tmp/multi-sell.log; exit 1; }
+          cat /tmp/multi-sell.log
+          grep -E '^PASS: actual two-device FP64 SELL weighted slices|^SKIP: second compatible FP64 device absent for SELL' /tmp/multi-sell.log
           LIS_OPENCL_SPMV=sell LIS_OPENCL_BLOCK_SELL=1 /tmp/opencl-csr --block-sell-only
           /tmp/opencl-csr --sell-only
           LIS_OPENCL_SPMV=sell-tune /tmp/opencl-csr --sell-tune-only >/tmp/fp64-sell-tune.log 2>&1 || { cat /tmp/fp64-sell-tune.log; exit 1; }
@@ -397,6 +400,18 @@ jobs:
           cat /tmp/opencl-mpi-cg.log
           test "$(grep -c 'MPI resident CG certified' /tmp/opencl-mpi-cg.log)" = 4
           test "$(grep -Ec 'MPI resident CG certified.*halo=[1-9][0-9]* exports=2 imports=2' /tmp/opencl-mpi-cg.log)" = 4
+      - name: Require actual SELL in collective FP64 resident solves
+        run: |
+          export OMP_NUM_THREADS=1 LIS_OPENCL=1 LIS_OPENCL_MPI_CG=1 LIS_OPENCL_MPI_BICGSTAB=1 LIS_OPENCL_MPI_GMRES=1 LIS_OPENCL_MPI_OVERLAP=0 LIS_OPENCL_DEVICE=0 LIS_OPENCL_VERBOSE=1 POCL_MAX_PTHREAD_COUNT=2 LIS_OPENCL_SPMV=sell LIS_OPENCL_SELL_C=16 LIS_OPENCL_SELL_SIGMA=64
+          for mode in cg krylov; do
+            timeout 90s mpirun -n 2 /tmp/opencl-mpi --sell-$mode >/tmp/mpi-sell-$mode.log 2>&1 || { cat /tmp/mpi-sell-$mode.log; exit 1; }
+            cat /tmp/mpi-sell-$mode.log
+            expected=4; if test "$mode" = krylov; then expected=12; fi
+            test "$(grep -Ec 'MPI FP64 SELL certified rank=[01] launches=[1-9][0-9]* builds=1 fallback=0 overlap=0$' /tmp/mpi-sell-$mode.log)" = "$expected"
+          done
+          timeout 90s mpirun -n 2 /tmp/opencl-mpi-rank-env LIS_OPENCL_DEVICE 0 999999 --sell-cg >/tmp/mpi-sell-fail.log 2>&1 || { cat /tmp/mpi-sell-fail.log; exit 1; }
+          test "$(grep -c 'collective CPU fallback' /tmp/mpi-sell-fail.log)" = 4
+          ! grep -q 'MPI FP64 SELL certified' /tmp/mpi-sell-fail.log
       - name: Reject rank-local device failure collectively, without deadlock
         run: |
           export LIS_OPENCL=1 LIS_OPENCL_MPI_CG=1 LIS_OPENCL_VERBOSE=1 POCL_MAX_PTHREAD_COUNT=2

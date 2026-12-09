@@ -589,7 +589,7 @@ static inline int lis_fp32_group_spmv(lis_opencl_state *s,int n,cl_mem x,cl_mem 
        s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&global,&local,0,NULL,NULL)!=CL_SUCCESS)return 0;
     ++s->group_calls;return 1;
 }
-/* Explicit opt-in; MPI/multi-device SELL is a later qualification stage.
+/* Explicit opt-in, including local CSR slices after halo exchange.
  * Invalid layout settings retain the existing scalar CSR fallback. */
 static inline int lis_fp32_sell_layout(int *c,int *sigma)
 {
@@ -798,12 +798,12 @@ static inline int lis_opencl_spmv_device(lis_opencl_state *s,int n,cl_mem x,cl_m
         if(s->sell_tune_choice==1)return lis_fp32_group_spmv(s,n,x,y);
         return lis_fp32_scalar_spmv(s,n,x,y);
     }
-    if(s->fp32 && policy && !strcmp(policy,"sell") && !getenv("LIS_OPENCL_DEVICES")){
+#endif
+    if(s->fp32 && policy && !strcmp(policy,"sell")){
         int result=lis_fp32_sell_spmv(s,n,x,y);
         if(result)return result>0;
         ++s->sell_fallbacks;return lis_fp32_scalar_spmv(s,n,x,y);
     }
-#endif
     if(!s->spmv_choice) {
         s->spmv_choice=1;
         if(policy && !strcmp(policy,"scalar"))return lis_fp32_scalar_spmv(s,n,x,y);

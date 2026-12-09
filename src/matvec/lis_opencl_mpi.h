@@ -346,6 +346,9 @@ static int lis_opencl_mpi_krylov_trial(lis_opencl_state *s,LIS_SOLVER solver,LIS
     if(!lis_opencl_mpi_norm(h.comm,ok,local,&norm) || !isfinite(norm*bnrm) || norm*bnrm>tol) goto done;
     memcpy(solver->x->value,candidate,bytes);
     *iterations=iter;*residual=norm*bnrm;accepted=1;
+    if(lis_opencl_verbose() && s->spmv_policy==4)
+        fprintf(stderr,"LIS OpenCL: MPI FP64 SELL certified rank=%d launches=%zu builds=%zu fallback=%zu overlap=%zu\n",
+            (int)A->my_rank,s->sell_calls,s->sell_builds,s->sell_fallbacks,h.overlapped);
     if(lis_opencl_verbose())
         fprintf(stderr,"LIS OpenCL: MPI resident %s certified rank=%d iterations=%d halo=%zu exports=%d imports=%d overlap=%zu\n",
             method?"BiCGSTAB":"CG",(int)A->my_rank,iter,h.exchanges,h.ns,h.nr,h.overlapped);
@@ -771,6 +774,9 @@ certify:
     }
     memcpy(solver->x->value,candidate,bytes);
     *iterations=iter;*residual=norm*bnrm;accepted=1;
+    if(lis_opencl_verbose() && s->spmv_policy==4)
+        fprintf(stderr,"LIS OpenCL: MPI FP64 SELL certified rank=%d launches=%zu builds=%zu fallback=%zu overlap=%zu\n",
+            (int)A->my_rank,s->sell_calls,s->sell_builds,s->sell_fallbacks,h.overlapped);
     if(lis_opencl_verbose())
         fprintf(stderr,"LIS OpenCL: MPI resident %s certified rank=%d iterations=%d halo=%zu exports=%d imports=%d overlap=%zu\n",
             recycle?(recycle->fixed?"GCRO-DR":"FGCRO-DR"):(method==3?"FGMRES":"GMRES"),(int)A->my_rank,iter,h.exchanges,h.ns,h.nr,h.overlapped);
