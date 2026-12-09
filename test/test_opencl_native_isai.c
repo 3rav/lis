@@ -3,7 +3,7 @@
 #ifdef HAVE_CONFIG_H
 #include "lis_config.h"
 #endif
-#include "lis.h"
+#include "lislib.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -14,13 +14,13 @@ extern unsigned long lis_opencl_recycle_cache_hit_count(void);
 extern LIS_INT lis_fgcrodr_get_stats(LIS_SOLVER,LIS_UNSIGNED_INT *,LIS_UNSIGNED_INT *,LIS_UNSIGNED_INT *,LIS_UNSIGNED_INT *);
 extern LIS_INT lis_fgcrodr_get_policy_stats(LIS_SOLVER,LIS_UNSIGNED_INT *,LIS_UNSIGNED_INT *,LIS_UNSIGNED_INT *,LIS_UNSIGNED_INT *);
 extern LIS_INT lis_fgcrodr_validate_recycle(LIS_SOLVER,LIS_REAL *,LIS_REAL *);
-static int trial(int m,int scaled,int rhs,int require,int changed)
+static int trial_mode(int m,int scaled,int rhs,int require,int changed,const char *method,const char *ras)
 {
     int n=m*m,i,j,rc=1;
-    LIS_MATRIX A=NULL;LIS_VECTOR b=NULL,x=NULL;LIS_SOLVER solver=NULL;
+    LIS_MATRIX A=NULL;LIS_VECTOR b=NULL,x=NULL;LIS_SOLVER solver=NULL;LIS_PRECON pc=NULL;
     double a[100][100]={{0}},want[100],bv[100]={0},res=0.,norm=0.;
     unsigned long before=lis_opencl_certified_count(),delta;
-    char opt[256];
+    char opt[512];
     if(n>100)return 1;
     for(i=0;i<n;++i){
         a[i][i]=4.2+(changed && i==0?.125:0.);
@@ -39,9 +39,15 @@ static int trial(int m,int scaled,int rhs,int require,int changed)
     if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
        lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x) || lis_solver_create(&solver))goto done;
     for(i=0;i<n;++i)if(lis_vector_set_value(LIS_INS_VALUE,i,bv[i],b))goto done;
-    snprintf(opt,sizeof(opt),"-i fgmres -p ilut -scale none -print none -initx_zeros true -restart 30 -maxiter 300 -maxiter_noimp 0 -tol 1e-8 -ilut_drop 0.005 -ilut_rate 8 -ilut_rcm %d -ilut_row_scale %d -ilut_equil %d -ilutp 0",scaled,scaled,scaled);
-    if(lis_vector_set_all(0.,x) || lis_solver_set_option(opt,solver) || lis_solve(A,b,x,solver) ||
-       solver->retcode!=LIS_SUCCESS || !isfinite(solver->resid) || solver->resid>1e-8)goto done;
+    snprintf(opt,sizeof(opt),"-i %s -p ilut -scale none -print none -initx_zeros true -restart 30 -maxiter 300 -maxiter_noimp 0 -tol 1e-8 -ilut_drop 0.005 -ilut_rate 8 -ilut_rcm %d -ilut_row_scale %d -ilut_equil %d %s",method,scaled,scaled,scaled,ras?ras:"-ilutp 0");
+    if(lis_vector_set_all(0.,x) || lis_solver_set_option(opt,solver))goto done;
+    if(ras) {
+        /* Prove that the tested object really contains native RAS,
+         * rather than an accidental ordinary ILUT fallback. */
+        if(lis_solver_set_matrix(A,solver) || lis_precon_create(solver,&pc) ||
+           !pc || !pc->ilut_ras || lis_solve_kernel(A,b,x,solver,pc))goto done;
+    }else if(lis_solve(A,b,x,solver))goto done;
+    if(solver->retcode!=LIS_SUCCESS || !isfinite(solver->resid) || solver->resid>1e-8)goto done;
     for(i=0;i<n;++i){
         double ax=0.;
         if(!isfinite(x->value[i]))goto done;
@@ -50,14 +56,38 @@ static int trial(int m,int scaled,int rhs,int require,int changed)
     }
     delta=lis_opencl_certified_count()-before;
     if(!(norm>0. && res/norm<=1e-8) || delta!=(unsigned long)require)goto done;
-    printf("NATIVE_ISAI rows=%d scaled=%d rhs=%d iterations=%d residual=%.17g certification=%lu\n",n,scaled,rhs,(int)solver->iter,res/norm,delta);
+    if(ras)printf("RAS_GUARD method=%s options=%s residual=%.17g certification=%lu\n",method,ras,res/norm,delta);
+    else printf("NATIVE_ISAI rows=%d scaled=%d rhs=%d iterations=%d residual=%.17g certification=%lu\n",n,scaled,rhs,(int)solver->iter,res/norm,delta);
     rc=0;
 done:
+    if(pc) {
+        if(solver && solver->precon==pc)solver->precon=NULL;
+        lis_precon_destroy(pc);
+    }
     if(solver)lis_solver_destroy(solver);
     if(x)lis_vector_destroy(x);
     if(b)lis_vector_destroy(b);
     if(A)lis_matrix_destroy(A);
     if(rc)fprintf(stderr,"FAIL native ISAI m=%d scaled=%d rhs=%d require=%d\n",m,scaled,rhs,require);
+    return rc;
+}
+static int trial(int m,int scaled,int rhs,int require,int changed)
+{
+    return trial_mode(m,scaled,rhs,require,changed,"fgmres",NULL);
+}
+static int ras_guard_sequence(void)
+{
+    int rc=0,k;
+    const char *methods[]={"fgmres","fgcrodr"};
+    for(k=0;k<2;++k) {
+        const char *method=methods[k];
+        rc|=trial_mode(8,0,0,0,0,method,
+            "-ilutp 0 -ilut_ras_domains 3 -ilut_ras_overlap 0 -ilut_schur 0 -fgcrodr_k 1 -fgcrodr_intra 1");
+        rc|=trial_mode(8,0,1,0,0,method,
+            "-ilutp 0 -ilut_ras_domains 3 -ilut_ras_overlap 1 -ilut_schur 1 -fgcrodr_k 1 -fgcrodr_intra 1");
+        rc|=trial_mode(8,0,2,0,0,method,
+            "-ilutp 1 -ilutp_threshold 0.5 -ilut_ras_domains 3 -ilut_ras_overlap 2 -ilut_schur 0 -fgcrodr_k 1 -fgcrodr_intra 1");
+    }
     return rc;
 }
 static int cache_sequence(void)
@@ -182,13 +212,15 @@ done:
 }
 int main(int argc,char **argv)
 {
-    int require=1,rc=0,m,s,r,cache=0,refresh=0,recycle=0;
+    int require=1,rc=0,m,s,r,cache=0,refresh=0,recycle=0,ras=0;
+    if(argc>1 && !strcmp(argv[1],"--ras-guard")){ras=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--recycle-isai")){recycle=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--refresh")){refresh=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--cache")){cache=1;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--cpu")){require=0;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(lis_initialize(&argc,&argv))return 1;
-    if(recycle)rc=recycle_isai_sequence();
+    if(ras)rc=ras_guard_sequence();
+    else if(recycle)rc=recycle_isai_sequence();
     else if(refresh)rc=refresh_sequence();
     else if(cache)rc=cache_sequence();
     else for(m=8;m<=10;m+=2)for(s=0;s<2;++s)for(r=0;r<3;++r)rc|=trial(m,s,r,require,0);

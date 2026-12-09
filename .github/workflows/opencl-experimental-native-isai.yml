@@ -240,6 +240,16 @@ jobs:
           grep -q 'native ISAI with recycling unsupported' recycle-guard.log
           LIS_OPENCL_PRECISION=mixed /tmp/opencl-cg --recycle-factors > recycle-mixed-guard.log 2>&1 || { cat recycle-mixed-guard.log; exit 1; }
           ! grep -Eq 'resident (F?GCRO-DR) certified|native ISAI applications=' recycle-mixed-guard.log
+      - name: Preserve native ILUT-RAS and ILUTP-RAS fallback
+        env:
+          LIS_OPENCL_RECYCLE: '1'
+          LIS_OPENCL_RECYCLE_ISAI: '1'
+          LIS_OPENCL_ILU_NATIVE_ISAI: '1'
+        run: |
+          /tmp/native-isai --ras-guard > ras-guard.log 2>&1 || { cat ras-guard.log; exit 1; }
+          cat ras-guard.log
+          test "$(grep -c '^RAS_GUARD ' ras-guard.log)" = 6
+          ! grep -Eq 'resident (F?GCRO-DR|FGMRES) certified|native ISAI applications=' ras-guard.log
       - name: Archive logs
         if: always()
         uses: actions/upload-artifact@v4
