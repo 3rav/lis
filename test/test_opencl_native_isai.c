@@ -596,10 +596,16 @@ static int adaptive_quality_sequence(int cache_test,int require)
 {
     enum {N=768,SIDE=16};
     int alternative_cache=cache_test==7 || cache_test==8;
-    int execution_test=cache_test==9;
+    int execution_test=cache_test==9,cross_policy=cache_test==10,recovery_test=cache_test==11,multi_cache_test=cache_test==12,multi_cost_test=cache_test==13;
+    static const char *const cross_policies[]={"tns-cache","isai-cache","parilut-cache","tns-revalidate","tns-cache"};
     const char *policy=getenv("LIS_OPENCL_PRECON_AUTO");
-    int grid=cache_test==3 || cache_test==4,n=grid?N:256,weak=cache_test==5 || cache_test==6 || alternative_cache || execution_test;
-    int tiny=cache_test==6 || cache_test==8 || (execution_test && policy && !strcmp(policy,"parilut-cache"));
+    /* ParILUT's strict sparse builder rejects the stronger grid.
+     * Use the qualified weak stencil and bound the native ILUT fill
+     * rate (not the drop tolerance, which only drops new fill). */
+    int parilut_recovery=recovery_test && policy && !strcmp(policy,"parilut-cache");
+    int grid=cache_test==3 || cache_test==4 || (recovery_test && !parilut_recovery),n=grid?N:256;
+    int weak=cache_test==5 || cache_test==6 || alternative_cache || execution_test || cross_policy || parilut_recovery || multi_cache_test || multi_cost_test;
+    int tiny=cache_test==6 || cache_test==8 || cross_policy || parilut_recovery || multi_cache_test || multi_cost_test || (execution_test && policy && !strcmp(policy,"parilut-cache"));
     char options[512];
     LIS_MATRIX A=NULL;LIS_VECTOR b=NULL,x=NULL;LIS_SOLVER solver=NULL;
     double want[N],rhs[N],res,norm,ax,started,solve_s,check_s,err,wn;int i,j,pass,rc=1;
@@ -625,13 +631,18 @@ static int adaptive_quality_sequence(int cache_test,int require)
     }
     if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
        lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x))goto done;
-    for(pass=0;pass<(execution_test?8:grid?6:alternative_cache?12:cache_test==2?12:cache_test==1?7:3);++pass){
-        int rhs_id=(alternative_cache || execution_test)?0:cache_test==1?(pass<2?0:1):pass;
-        int expected=grid && cache_test==4 && pass==2?0:require;
+    for(pass=0;pass<(multi_cache_test?15:multi_cost_test?6:cross_policy?10:recovery_test?5:execution_test?8:grid?6:alternative_cache?12:cache_test==2?12:cache_test==1?7:3);++pass){
+        int rhs_id=multi_cache_test?(pass<10?0:1):multi_cost_test?(pass<3?0:1):(alternative_cache || execution_test || cross_policy || recovery_test)?0:cache_test==1?(pass<2?0:1):pass;
+        int expected=((cache_test==4 || recovery_test) && pass==2) || (multi_cache_test && pass==12)?0:require;
+        if(multi_cache_test && pass==12 && setenv("LIS_OPENCL_TRIAL_MAXITER","1",1))goto done;
+        if(multi_cache_test && pass==13 && setenv("LIS_OPENCL_TRIAL_MAXITER","0",1))goto done;
         if(execution_test && adaptive_execution_policy_step(pass))goto done;
+        if(cross_policy && setenv("LIS_OPENCL_PRECON_AUTO",cross_policies[pass/2],1))goto done;
+        if(recovery_test && pass==2 && setenv("LIS_OPENCL_TRIAL_MAXITER","1",1))goto done;
+        if(recovery_test && pass==3 && setenv("LIS_OPENCL_TRIAL_MAXITER","0",1))goto done;
         if(cache_test==4 && pass==2 && setenv("LIS_OPENCL_TRIAL_MAXITER","1",1))goto done;
         if(cache_test==4 && pass==3 && setenv("LIS_OPENCL_TRIAL_MAXITER","0",1))goto done;
-        if((cache_test==1 && pass==4) || (cache_test==2 && pass==10) || (grid && pass==4) || (alternative_cache && pass==10)){
+        if((cache_test==1 && pass==4) || (cache_test==2 && pass==10) || (grid && !recovery_test && pass==4) || (alternative_cache && pass==10) || (multi_cache_test && pass==10) || (multi_cost_test && pass==3)){
             for(j=A->ptr[0];j<A->ptr[1];++j)if(A->index[j]==0)A->value[j]+=.125;
         }
         if(cache_test==1 && pass==5 && setenv("LIS_OPENCL_PRECON_AUTO","tns",1))goto done;
@@ -641,7 +652,7 @@ static int adaptive_quality_sequence(int cache_test,int require)
             rhs[i]=0.;for(j=A->ptr[i];j<A->ptr[i+1];++j)rhs[i]+=A->value[j]*want[A->index[j]];
             if(lis_vector_set_value(LIS_INS_VALUE,i,rhs[i],b))goto done;
         }
-        if(snprintf(options,sizeof(options),"-i fgmres -p ilut -scale none -print none -initx_zeros true -restart 30 -maxiter 300 -maxiter_noimp 0 -tol 1e-8 -ilut_drop %s -ilut_rate 8 -ilut_rcm 0 -ilut_row_scale 0 -ilut_equil 0 -ilutp 0",weak?"1e-8":"0.005")>=(int)sizeof(options))goto done;
+        if(snprintf(options,sizeof(options),"-i fgmres -p ilut -scale none -print none -initx_zeros true -restart 30 -maxiter 300 -maxiter_noimp 0 -tol 1e-8 -ilut_drop %s -ilut_rate %s -ilut_rcm 0 -ilut_row_scale 0 -ilut_equil 0 -ilutp 0",weak?"1e-8":"0.005",parilut_recovery?"0.5":"8")>=(int)sizeof(options))goto done;
         if(lis_solver_create(&solver) || lis_vector_set_all(0.,x) ||
            lis_solver_set_option(options,solver))goto done;
         before=lis_opencl_certified_count();
@@ -662,7 +673,7 @@ static int adaptive_quality_sequence(int cache_test,int require)
            !isfinite(solve_s) || solve_s<=0. || !isfinite(check_s) || check_s<0.)goto done;
         printf("ADAPTIVE_COST pass=%d solve_s=%.17g independent_check_s=%.17g forward_error=%.17g iterations=%d\n",
             pass,solve_s,check_s,err/wn,(int)solver->iter);
-        if(grid)printf("ADAPTIVE_GRID rows=%d pass=%d iterations=%d original_residual=%.17g certification=%d PASS\n",n,pass,(int)solver->iter,res/norm,expected);
+        if(grid || recovery_test)printf("ADAPTIVE_GRID rows=%d pass=%d iterations=%d original_residual=%.17g certification=%d PASS\n",n,pass,(int)solver->iter,res/norm,expected);
         else printf("ADAPTIVE_QUALITY rows=%d pass=%d iterations=%d original_residual=%.17g PASS\n",n,pass,(int)solver->iter,res/norm);
         lis_solver_destroy(solver);solver=NULL;
     }
@@ -813,6 +824,10 @@ int main(int argc,char **argv)
 {
     int require=1,rc=0,m,s,r,cache=0,refresh=0,recycle=0,ras=0,automatic=0,block=0,pencil=0,pencil_iter=0,tns=0,fsai=0,parilut=0,adaptive_quality=0;
     if(argc>1 && !strcmp(argv[1],"--fsai-execution-key")){fsai=6;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
+    if(argc>1 && !strcmp(argv[1],"--auto-precon-cross-policy")){adaptive_quality=11;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
+    if(argc>1 && !strcmp(argv[1],"--auto-precon-policy-recovery")){adaptive_quality=12;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
+    if(argc>1 && !strcmp(argv[1],"--auto-precon-multi-cache")){adaptive_quality=13;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
+    if(argc>1 && !strcmp(argv[1],"--auto-precon-multi-cost")){adaptive_quality=14;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--auto-precon-execution-key")){adaptive_quality=10;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--fsai-adaptive-cache")){fsai=4;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
     if(argc>1 && !strcmp(argv[1],"--fsai-cost")){fsai=5;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}
