@@ -359,6 +359,23 @@ jobs:
         run: |
           python3 test/test_opencl_tools.py
           python3 tools/qualify_opencl_recycling.py --self-test
+          python3 - <<'PY'
+          import sys
+          from pathlib import Path
+          sys.path.insert(0,'tools')
+          from qualify_opencl_recycling import audit_native
+          cases=[('packed-bf16-4.log','packed','bf16',4),
+                 ('device-refresh.log','refresh','fp64',4),
+                 ('refresh-bf16.log','refresh','bf16',4),
+                 ('recycle-isai.log','recycle','fp64',1),
+                 ('recycle-bf16.log','recycle','bf16',1),
+                 ('block-spmm.log','block','fp64',1),
+                 ('pencil.log','pencil','fp64',1)]
+          for path,kind,storage,lanes in cases:
+              errors=audit_native(Path(path).read_text(),0,kind,storage,lanes)
+              assert errors==['physical GPU evidence missing'],(path,errors)
+          print('PASS: actual software logs satisfy numeric witnesses but cannot qualify physical GPU')
+          PY
       - name: Controlled ISAI cache reuse benchmark (software OpenCL)
         run: |
           cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/bench_opencl_native.c src/.libs/liblis.a -ldl -lm -o /tmp/isai-benchmark
@@ -376,12 +393,17 @@ jobs:
               f.write('%%MatrixMarket matrix coordinate real general\n')
               f.write(f'{m*m} {m*m} {len(rows)}\n')
               for i,j,v in rows: f.write(f'{i} {j} {v}\n')
+          with open('/tmp/isai-rhs.mtx','w') as f:
+              f.write('%%MatrixMarket vector coordinate real general\n')
+              f.write(f'{m*m}\n')
+              for i in range(m*m): f.write(f'{i+1} {1.+(i%7)*.1}\n')
           PY
-          python3 tools/benchmark_opencl_reuse.py /tmp/isai-benchmark /tmp/isai-grid.mtx --solver fgmres --precon ilut --tol 1e-8 --repeats 5 --isai-cache --compare-cpu --allow-software --sequence-solves 10 --out isai-reuse
+          python3 tools/benchmark_opencl_reuse.py /tmp/isai-benchmark /tmp/isai-grid.mtx --solver fgmres --precon ilut --tol 1e-8 --repeats 5 --isai-cache --compare-cpu --allow-software --sequence-solves 10 --rhs /tmp/isai-rhs.mtx --out isai-reuse
           python3 - <<'PY'
           import json
           s=json.load(open('isai-reuse/summary.json'))
           assert s['device_type']=='CPU' and not s['physical_gpu']
+          assert len(s['rhs_sha256'])==64
           assert s['sequence_choice']['recommended_candidate']=='cpu'
           assert s['sequence_choice']['solves']==10
           assert all(t>0 for t in s['sequence_choice']['estimated_seconds'].values())

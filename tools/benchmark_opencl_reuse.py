@@ -140,6 +140,7 @@ def main():
     p.add_argument("--isai-storage", choices=("fp64","fp32","fp16","bf16"), default="fp64")
     p.add_argument("--isai-lanes", type=int, choices=(1,2,4,8,16,32,64), default=1)
     p.add_argument("--isai-build-threads", type=int, choices=range(1,17), default=1)
+    p.add_argument("--rhs",type=Path,help="local LIS-readable RHS vector; default generated known solution")
     p.add_argument("--out", type=Path, default=Path("opencl-reuse"))
     p.add_argument("--sequence-solves",type=int,help="advisory identical-matrix cost model; requires --isai-cache --compare-cpu")
     a = p.parse_args()
@@ -147,8 +148,8 @@ def main():
         p.error("--sequence-solves requires --isai-cache --compare-cpu and 1..1000000 solves")
     if not 2 <= a.repeats <= 1000 or a.threads<1 or not math.isfinite(a.tol) or a.tol <= 0 or not math.isfinite(a.timeout) or a.timeout <= 0:
         p.error("invalid repeats, tolerance or timeout")
-    if not a.binary.is_file() or not a.matrix.is_file():
-        p.error("missing executable or matrix")
+    if not a.binary.is_file() or not a.matrix.is_file() or (a.rhs is not None and not a.rhs.is_file()):
+        p.error("missing executable, matrix or RHS")
     if a.tune and a.solver != "cg":
         p.error("--tune requires CG")
     if a.isai_cache and (a.solver!="fgmres" or a.precon!="ilut" or a.precision!="fp64" or a.threads!=1 or a.tune):
@@ -178,8 +179,9 @@ def main():
                    LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE=a.isai_storage,
                    LIS_OPENCL_ILU_NATIVE_ISAI_LANES=str(a.isai_lanes),
                    LIS_OPENCL_ISAI_BUILD_THREADS=str(a.isai_build_threads), OMP_DYNAMIC="FALSE")
-    cmd = [str(a.binary.resolve()), str(a.matrix.resolve()), "known", a.solver, a.precon, format(a.tol, ".17g")]
-    summary = dict(binary_sha256=digest(a.binary), matrix_sha256=digest(a.matrix), command=cmd,
+    cmd = [str(a.binary.resolve()), str(a.matrix.resolve()), str(a.rhs.resolve()) if a.rhs is not None else "known", a.solver, a.precon, format(a.tol, ".17g")]
+    summary = dict(binary_sha256=digest(a.binary), matrix_sha256=digest(a.matrix),
+                   rhs_sha256=digest(a.rhs) if a.rhs is not None else None, command=cmd,
                    settings={k: v for k, v in env.items() if k.startswith(("LIS_OPENCL", "LIS_MFAMG")) or k == "OMP_NUM_THREADS"},
                    errors=[], cases={}, precision=a.precision, software_allowed=a.allow_software,
                    comparison="inverse-cache" if a.isai_cache else "context-cache")

@@ -139,3 +139,14 @@ Integrates the independently tested inverse-cache benchmark (345b1002) with the 
 ## v30a — hardware qualification extension (not hardware results)
 
 The existing strict GPU qualification runner accepts `--native-isai /path/to/test_opencl_native_isai` to add packed FP64/FP32/FP16/BF16 tests across 1/4/16 lanes, frozen refresh, combined flexible recycling, block products and frequency/buckling projections. Each case requires physical GPU diagnostics, actual kernel/application witnesses, expected certification counts and correct rejection behavior; process success alone is insufficient. Offline parser self-tests are added to experimental CI. The runner does not install software, upload data or build executables. Use a normal GPU build (never LIS_OPENCL_TEST_CPU_DEVICE), compile the existing native test as in CI without the CPU device-selection macro, and provide an empty local output directory. Optional physical multi-device and MPI cases retain their existing flags. Missing optional suites are explicitly listed as untested. Real CalculiX stiffness matrices, changing-value sequences, physical GPU timings, end-to-end memory accounting and large distributed runs remain required before production qualification. Keep private MES matrices/logs local; share only approved summaries. No upstream change or automatic dispatch is made.
+
+### v30b — numerical audit and local exported RHS
+
+The physical GPU qualification parser checks the actual independently evaluated residual, native certification flag, exact recycling step/hit pattern, metric orthogonality and C=AZ relation, as well as requested storage and actual inverse application counts. Block and projected pencil witnesses must match the expected widths/modes and finite tolerances. The intentional step-7 CPU recovery is not a resident certificate. CI checks the parser on real PoCL output: numerical evidence must pass but physical GPU evidence must fail. The integrated reuse benchmark accepts `--rhs /local/load.mtx` (LIS-readable vector) and records its SHA-256; it repeats the identical matrix and RHS, not a changing-load sequence. CI uses an explicitly generated vector fixture. Example local execution after a normal GPU build:
+
+```sh
+python3 tools/qualify_opencl_recycling.py --test-dir test --native-isai /path/to/test_opencl_native_isai --device 0 --out qualification-local
+python3 tools/benchmark_opencl_reuse.py test/bench_opencl_native /local/K.mtx --rhs /local/load.mtx --solver fgmres --precon ilut --tol 1e-8 --repeats 5 --isai-cache --compare-cpu --sequence-solves 20 --out benchmark-local
+```
+
+Never use `--allow-software` for physical qualification. Do not copy private matrices into the repository or CI artifacts. Physical GPU, realistic CalculiX sequences, end-to-end memory, production eigensolver integration and large MPI tests are still open.
