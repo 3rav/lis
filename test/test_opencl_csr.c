@@ -3006,13 +3006,34 @@ static int test_fsai_factor(lis_opencl_state *s)
         printf("FSAI cap=%d normalization product and alias PASS\n",cap);
         lis_opencl_fsai_destroy(s);
     }
-    /* Canonical CSR is required; reject repeated or unsorted columns. */
+    /* Reversed CSR rows must yield the same factor application without
+     * modifying the source arrays; duplicates still fail after sorting. */
+    {
+        int uj[NNZ],before_j[NNZ];
+        double ua[NNZ],before_a[NNZ],sorted_result[N];
+        for(i=0;i<N;++i)for(k=0;k<N;++k) {
+            uj[i*N+k]=j[i*N+N-1-k];ua[i*N+k]=a[i*N+N-1-k];
+        }
+        memcpy(before_j,uj,sizeof(uj));memcpy(before_a,ua,sizeof(ua));
+        if(!lis_opencl_fsai_setup(s,N,NNZ,p,j,a,3) ||
+           s->cl.clEnqueueWriteBuffer(s->queue,db,CL_TRUE,0,sizeof(rhs),rhs,0,NULL,NULL)!=CL_SUCCESS ||
+           !lis_opencl_fsai_apply(s,N,db,dx) ||
+           s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,sizeof(sorted_result),sorted_result,0,NULL,NULL)!=CL_SUCCESS)goto done;
+        lis_opencl_fsai_destroy(s);
+        if(!lis_opencl_fsai_setup(s,N,NNZ,p,uj,ua,3) ||
+           s->cl.clEnqueueWriteBuffer(s->queue,db,CL_TRUE,0,sizeof(rhs),rhs,0,NULL,NULL)!=CL_SUCCESS ||
+           !lis_opencl_fsai_apply(s,N,db,dx) ||
+           s->cl.clEnqueueReadBuffer(s->queue,dx,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||
+           !matches(got,sorted_result,N) || memcmp(uj,before_j,sizeof(uj)) ||
+           memcmp(ua,before_a,sizeof(ua)))goto done;
+        lis_opencl_fsai_destroy(s);
+        uj[0]=uj[2];
+        if(lis_opencl_fsai_setup(s,N,NNZ,p,uj,ua,3) || s->fsai.ready)goto done;
+        puts("PASS: FSAI private CSR sorting, unchanged input and duplicate rejection");
+    }
     j[1]=j[0];
     if(lis_opencl_fsai_setup(s,N,NNZ,p,j,a,3) || s->fsai.ready)goto done;
     j[1]=1;
-    j[0]=1;j[1]=0;
-    if(lis_opencl_fsai_setup(s,N,NNZ,p,j,a,3) || s->fsai.ready)goto done;
-    j[0]=0;j[1]=1;
     a[1]+=.125;
     if(lis_opencl_fsai_setup(s,N,NNZ,p,j,a,3) || s->fsai.ready)goto done;
     a[N]=a[1]=10.;
