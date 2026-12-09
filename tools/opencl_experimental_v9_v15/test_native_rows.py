@@ -10,7 +10,8 @@ import numpy as np
 
 
 def run(path):
-    s=path.read_text(); start=s.index('#define LIS_NATIVE_ISAI_CAP'); end=s.find('static inline int lis_native_isai_factor(',start)
+    s=path.read_text(); start=s.index('#define LIS_NATIVE_ISAI_CAP'); end=s.find('/* Encode a finite normalized magnitude',start)
+    if end<0: end=s.find('static inline int lis_native_isai_factor(',start)
     code=s[start:end if end>=0 else len(s)].rstrip()+'\n'
     wrapper='''int rows(int n,int upper,int cap,double target,const int *counts,int *const *indices,double *const *values,const double *di,int *mp,int *mj,double *mv,uint64_t *visits){return lis_native_isai_rows(n,upper,cap,target,counts,indices,values,di,mp,mj,mv,visits);}
 int option(const char *v,int def,int lo,int hi){return lis_native_isai_option(v,def,lo,hi);}

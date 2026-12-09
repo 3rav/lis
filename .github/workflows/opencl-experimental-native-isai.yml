@@ -57,12 +57,41 @@ jobs:
           assert len(counters)==12 and all(int(a)>0 and int(b)==2*int(a) for a,b in counters)
           assert 'trial rejected' not in s
           PY
+      - name: Native vector and packed ISAI matrix
+        run: |
+          for storage in fp64 fp32 fp16; do
+            for lanes in 1 4 16; do
+              log="packed-$storage-$lanes.log"
+              LIS_OPENCL_ILU_NATIVE_ISAI=1 LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE="$storage" LIS_OPENCL_ILU_NATIVE_ISAI_LANES="$lanes" /tmp/native-isai > "$log" 2>&1 || { cat "$log"; exit 1; }
+              cat "$log"
+              test "$(grep -c '^NATIVE_ISAI ' "$log")" = 12
+              test "$(grep -c 'resident FGMRES certified' "$log")" = 12
+              test "$(grep -c "native ISAI storage=$storage lanes=$lanes " "$log")" = 12
+              python - "$log" <<'PY'
+          import sys,re
+          s=open(sys.argv[1]).read()
+          counters=re.findall(r'native ISAI applications=(\d+) spmv_launches=(\d+)',s)
+          assert len(counters)==12 and all(int(a)>0 and int(b)==2*int(a) for a,b in counters)
+          assert 'trial rejected' not in s
+          PY
+            done
+          done
       - name: Rejected policy must return native CPU solutions
         run: |
           LIS_OPENCL_ILU_NATIVE_ISAI=1 LIS_OPENCL_ILU_NATIVE_ISAI_L_CAP=65 /tmp/native-isai --cpu > rejected.log 2>&1 || { cat rejected.log; exit 1; }
           cat rejected.log
           test "$(grep -c '^NATIVE_ISAI ' rejected.log)" = 12
           ! grep -q 'resident FGMRES certified' rejected.log
+      - name: Invalid packed policies
+        run: |
+          for pair in 'fp16 3' 'bad 4'; do
+            read -r storage lanes <<< "$pair"
+            log="rejected-$storage-$lanes.log"
+            LIS_OPENCL_ILU_NATIVE_ISAI=1 LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE="$storage" LIS_OPENCL_ILU_NATIVE_ISAI_LANES="$lanes" /tmp/native-isai --cpu > "$log" 2>&1 || { cat "$log"; exit 1; }
+            cat "$log"
+            test "$(grep -c '^NATIVE_ISAI ' "$log")" = 12
+            ! grep -q 'resident FGMRES certified' "$log"
+          done
       - name: Archive logs
         if: always()
         uses: actions/upload-artifact@v4

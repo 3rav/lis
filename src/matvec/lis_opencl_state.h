@@ -15,8 +15,9 @@ typedef struct {
     cl_mem diag, in_map, out_map, in_scale, out_scale, work;
     cl_kernel level, map, batch, cooperative;
     cl_kernel isai_kernel;
-    cl_mem isai_csr[2][3],isai_tmp[2];
-    int isai_enabled,isai_nnz[2];
+    cl_mem isai_csr[2][3],isai_tmp[2],isai_scale[2];
+    int isai_enabled,isai_nnz[2],isai_storage,isai_lanes;
+    size_t isai_local,isai_payload[2];
     size_t isai_applies,isai_launches;
     int n, ready, batch_hybrid, batch_auto, batch_decided, cooperative_enabled;
     size_t full_local[2],hybrid_local[2],cooperative_local,cooperative_launches;
