@@ -1,7 +1,7 @@
 name: OpenCL native validation
 on:
   push:
-    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, feature/opencl-recycling-stage6, feature/opencl-unified-experimental, feature/opencl-resident-block-primitives, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-adaptive-precon-runtime, feature/native-cpu-policy-validation, feature/opencl-v40-multi-staging, feature/opencl-v40-block-multi-staging]
+    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, feature/opencl-recycling-stage6, feature/opencl-unified-experimental, feature/opencl-resident-block-primitives, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-adaptive-precon-runtime, feature/native-cpu-policy-validation, feature/opencl-v40-multi-staging, feature/opencl-v40-block-multi-staging, feature/opencl-v40-lu-staging]
   workflow_dispatch:
     inputs:
       build_spirv:

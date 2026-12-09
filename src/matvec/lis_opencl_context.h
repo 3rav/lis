@@ -361,7 +361,7 @@ static inline void lis_opencl_fsai_cache_publish(lis_opencl_state *s,int finishe
     lis_opencl_isai_cache *c=&s->fsai_cache;
     int k,j;
     if(!finished || s->disabled || !s->profile.accepted || !s->fsai.ready ||
-       !s->fsai.applies || !c->key || !lis_opencl_fsai_cache_requested(s) ||
+       s->fsai.single_stage || !s->fsai.applies || !c->key || !lis_opencl_fsai_cache_requested(s) ||
        c->bytes>LIS_OPENCL_ISAI_CACHE_BYTES ||
        c->payload[0]>LIS_OPENCL_ISAI_CACHE_BYTES-c->bytes ||
        c->payload[1]>LIS_OPENCL_ISAI_CACHE_BYTES-c->bytes-c->payload[0]) {

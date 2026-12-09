@@ -2017,10 +2017,140 @@ done:
     free(bp);free(bj);free(bv);return ok;
 }
 
+/* Tiny dense partial-pivot LU, normalized by max |B_ij|.
+ * Reject poorly conditioned blocks, and independently check both
+ * products of the computed inverse before uploading any factor. */
+static inline int lis_opencl_block_lu_inverse(int bs,const double b[6][6],
+    double inv[6][6],int *swaps)
+{
+    double lu[6][6],v[6],norm=0.,scale=0.,ainorm=0.;
+    int perm[6],i,j,k,p;
+    if((bs!=3 && bs!=6) || !swaps)return 0;
+    for(i=0;i<bs;++i)for(j=0;j<bs;++j){
+        if(!isfinite(b[i][j]))return 0;
+        scale=fmax(scale,fabs(b[i][j]));
+    }
+    if(!(scale>0.))return 0;
+    for(i=0;i<bs;++i){
+        double row=0.;
+        perm[i]=i;
+        for(j=0;j<bs;++j){lu[i][j]=b[i][j]/scale;row+=fabs(lu[i][j]);}
+        norm=fmax(norm,row);
+    }
+    for(k=0;k<bs;++k){
+        p=k;
+        for(i=k+1;i<bs;++i)if(fabs(lu[i][k])>fabs(lu[p][k]))p=i;
+        if(!isfinite(lu[p][k]) || fabs(lu[p][k])<=64*DBL_EPSILON)return 0;
+        if(p!=k){
+            int ip=perm[k];perm[k]=perm[p];perm[p]=ip;
+            for(j=0;j<bs;++j){double tmp=lu[k][j];lu[k][j]=lu[p][j];lu[p][j]=tmp;}
+            ++*swaps;
+        }
+        for(i=k+1;i<bs;++i){
+            lu[i][k]/=lu[k][k];
+            for(j=k+1;j<bs;++j)lu[i][j]-=lu[i][k]*lu[k][j];
+        }
+    }
+    for(j=0;j<bs;++j){
+        for(i=0;i<bs;++i){
+            double x=perm[i]==j?1.:0.;
+            for(k=0;k<i;++k)x-=lu[i][k]*v[k];
+            v[i]=x;
+        }
+        for(i=bs-1;i>=0;--i){
+            double x=v[i];
+            for(k=i+1;k<bs;++k)x-=lu[i][k]*v[k];
+            v[i]=x/lu[i][i];
+            if(!isfinite(v[i]))return 0;
+        }
+        for(i=0;i<bs;++i)inv[i][j]=v[i];
+    }
+    for(i=0;i<bs;++i){
+        double row=0.;
+        for(j=0;j<bs;++j)row+=fabs(inv[i][j]);
+        ainorm=fmax(ainorm,row);
+    }
+    if(!isfinite(norm*ainorm) || norm*ainorm>1e8)return 0;
+    for(i=0;i<bs;++i)for(j=0;j<bs;++j){
+        inv[i][j]/=scale;
+        if(!isfinite(inv[i][j]))return 0;
+    }
+    for(i=0;i<bs;++i)for(j=0;j<bs;++j){
+        double left=0.,right=0.,target=i==j?1.:0.;
+        for(k=0;k<bs;++k){
+            left+=b[i][k]*inv[k][j];right+=inv[i][k]*b[k][j];
+        }
+        if(!isfinite(left) || !isfinite(right) ||
+           fabs(left-target)>1e-10 || fabs(right-target)>1e-10)return 0;
+    }
+    return 1;
+}
+
+/* Explicit inverse block Jacobi via partial-pivot LU, NOT block ILU.
+ * Store only the inverse CSR. Disjoint vectors use one SpMV;
+ * aliasing uses private workspace and a vector copy.
+ * No factor key or cache publication. */
+static inline int lis_opencl_block_lu_setup(lis_opencl_state *s,int n,int nnz,
+    const int *p,const int *j,const double *a,int bs)
+{
+    int *ip=NULL,*ij=NULL,i,k,q,base,nz=0,swaps=0,ok=0;
+    double *iv=NULL,b[6][6],inv[6][6];
+    size_t rows,bytes,capacity;
+    cl_int err;
+    if(!s || s->disabled || s->fsai.ready || s->ilu.ready || s->amg.ready ||
+       (bs!=3 && bs!=6) || n<=0 || n>8192 || n%bs || nnz<n || nnz>262144 ||
+       !p || !j || !a || p[0]!=0 || p[n]!=nnz)return 0;
+    for(i=0;i<n;++i){
+        if(p[i]<0 || p[i+1]<=p[i] || p[i+1]>nnz)return 0;
+        for(k=p[i];k<p[i+1];++k)
+            if(j[k]<0 || j[k]>=n || (k>p[i] && j[k]<=j[k-1]) || !isfinite(a[k]))return 0;
+    }
+    rows=((size_t)n+1)*sizeof(int);bytes=(size_t)n*sizeof(double);capacity=(size_t)n*bs;
+    ip=malloc(rows);ij=malloc(capacity*sizeof(int));iv=malloc(capacity*sizeof(double));
+    if(!ip || !ij || !iv)goto done;
+    ip[0]=0;
+    for(base=0;base<n;base+=bs){
+        memset(b,0,sizeof(b));
+        for(i=0;i<bs;++i)for(k=p[base+i];k<p[base+i+1];++k){
+            q=j[k]-base;if(q>=0 && q<bs)b[i][q]=a[k];
+        }
+        if(!lis_opencl_block_lu_inverse(bs,b,inv,&swaps))goto done;
+        for(i=0;i<bs;++i){
+            for(k=0;k<bs;++k){ij[nz]=base+k;iv[nz++]=inv[i][k];}
+            ip[base+i+1]=nz;
+        }
+    }
+    if(!lis_opencl_state_init(s))goto done;
+    lis_opencl_isai_cache_release(&s->cl,&s->fsai_cache);
+    s->fsai.csr[0][0]=lis_opencl_const_buffer(s,rows,ip);
+    s->fsai.csr[0][1]=lis_opencl_const_buffer(s,capacity*sizeof(int),ij);
+    s->fsai.csr[0][2]=lis_opencl_const_buffer(s,capacity*sizeof(double),iv);
+    for(k=0;k<3;++k)if(!s->fsai.csr[0][k])goto done;
+    s->fsai.kernel=s->cl.clCreateKernel(s->program,"csr_spmv",&err);
+    if(!s->fsai.kernel || err!=CL_SUCCESS)goto done;
+    s->fsai.tmp=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,bytes,NULL,&err);
+    if(!s->fsai.tmp || err!=CL_SUCCESS)goto done;
+    s->fsai.n=n;s->fsai.cap=bs;s->fsai.nnz=nz;s->fsai.single_stage=1;s->fsai.ready=1;ok=1;
+    if(lis_opencl_verbose())fprintf(stderr,
+        "LIS OpenCL: native block LU selected dof=%d blocks=%d inverse_nnz=%d pivot_swaps=%d\n",bs,n/bs,nz,swaps);
+done:
+    free(ip);free(ij);free(iv);
+    if(!ok){lis_opencl_fsai_destroy(s);lis_opencl_isai_cache_release(&s->cl,&s->fsai_cache);}
+    return ok;
+}
+
 static inline int lis_opencl_fsai_apply(lis_opencl_state *s,int n,cl_mem r,cl_mem z)
 {
     int k;size_t global=(size_t)n;
     if(!s->fsai.ready || s->fsai.n!=n || !r || !z || r==s->fsai.tmp || z==s->fsai.tmp)return 0;
+    if(s->fsai.single_stage){
+        cl_mem dst=r==z?s->fsai.tmp:z;
+        if(!lis_opencl_factor_spmv_args(s,s->fsai.kernel,n,s->fsai.csr[0],r,dst) ||
+           s->cl.clEnqueueNDRangeKernel(s->queue,s->fsai.kernel,1,NULL,&global,NULL,0,NULL,NULL)!=CL_SUCCESS)return 0;
+        ++s->fsai.launches;
+        if(r==z && !lis_opencl_vec_copy(s,n,dst,z))return 0;
+        ++s->fsai.applies;return 1;
+    }
     for(k=0;k<2;++k){
         if(!lis_opencl_factor_spmv_args(s,s->fsai.kernel,n,s->fsai.csr[k],k?s->fsai.tmp:r,k?z:s->fsai.tmp) ||
            s->cl.clEnqueueNDRangeKernel(s->queue,s->fsai.kernel,1,NULL,&global,NULL,0,NULL,NULL)!=CL_SUCCESS)return 0;
