@@ -539,7 +539,8 @@ static int lis_opencl_gcrodr_requested(LIS_SOLVER solver)
     const char *enabled=getenv("LIS_OPENCL_RECYCLE");
     return enabled && !strcmp(enabled,"1") && lis_opencl_requested() &&
         lis_opencl_current_scope && lis_opencl_current_scope->precision>=0 &&
-        lis_opencl_current_scope->precision<=2 && !getenv("LIS_OPENCL_DEVICES") && solver &&
+        lis_opencl_current_scope->precision<=2 && solver &&
+        (!getenv("LIS_OPENCL_DEVICES") || lis_opencl_current_scope->precision>0) &&
         (lis_opencl_current_scope->precision==0 ||
          solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_NONE ||
          solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_JACOBI) &&

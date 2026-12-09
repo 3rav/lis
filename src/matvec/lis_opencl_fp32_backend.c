@@ -72,7 +72,6 @@ int lis_opencl_fp32_serial_recycle_dispatch(LIS_SOLVER solver,int mode,int fixed
 {
     LIS_MATRIX A=solver->A;
     extern int lis_opencl_harmonic_select(int,int,const double *,const double *,int,double *);
-    if(getenv("LIS_OPENCL_DEVICES"))return 0;
     return lis_opencl_fp32_recycle_certified(mode,fixed,A->n,A->nnz,A->ptr,A->index,A->value,
         solver->b->value,diagonal,solver->x->value,solver->bnrm,solver->tol,budget,
         solver->options[LIS_OPTIONS_RESTART],target,old,seed,seedw,w,z,c,count,updates,rejects,

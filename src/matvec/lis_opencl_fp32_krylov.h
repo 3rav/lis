@@ -749,6 +749,8 @@ static inline int lis_opencl_fp32_recycle_certified(int mode,int fixed,int n,int
     int *outcount,int *outupdates,int *outrejects,int *iterations,double *residual,lis_fp32_ritz_fn select)
 {
     lis_opencl_fp32_state owner={0};lis_fp32_recycle recycle={0};
+    lis_opencl_fp32_multi_adapter multi={0};
+    const char *devices=getenv("LIS_OPENCL_DEVICES");
     float *af=NULL,*df=NULL,*rhs=NULL,*dx=NULL,*basis=NULL;
     double *candidate=NULL,*r=NULL,*hostbasis=NULL,*hw,*hz,*hc;
     size_t fb,db,ab,slots;
@@ -782,6 +784,12 @@ static inline int lis_opencl_fp32_recycle_certified(int mode,int fixed,int n,int
     if(!lis_opencl_fp32_convert(val,af,nnz) ||
        (diagonal && !lis_opencl_fp32_convert(diagonal,df,n)))goto done;
     owner.inner.cache_allowed=1;
+    if(devices) {
+        long ord[LIS_OPENCL_MULTI_LIMIT];
+        if(!lis_opencl_fp32_multi_parse(devices,ord))goto done;
+        multi.n=n;multi.nnz=nnz;multi.ptr=ptr;multi.idx=idx;multi.val=af;multi.selection=devices;
+        owner.multiply_ctx=&multi;owner.multiply=lis_opencl_fp32_multi_multiply;
+    }
     memcpy(candidate,x,db);
     if(!lis_opencl_fp32_host_residual(n,ptr,idx,val,b,candidate,r,&norm))goto done;
     for(step=0;step<(mode==1?1:8) && used<budget;++step) {
@@ -819,6 +827,7 @@ static inline int lis_opencl_fp32_recycle_certified(int mode,int fixed,int n,int
         if(norm>=0.9*previous)goto done;
     }
 done:
+    lis_opencl_fp32_multi_adapter_drop(&multi);
     owner.inner.cache_accepted=ok;
     lis_opencl_fp32_destroy(&owner);
     free(af);free(df);free(rhs);free(dx);free(candidate);free(r);free(basis);free(hostbasis);

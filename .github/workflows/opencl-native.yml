@@ -138,6 +138,21 @@ jobs:
           LIS_OPENCL_PRECISION=mixed /tmp/opencl-cg --recycle-mixed --require-resident
           LIS_OPENCL=0 /tmp/opencl-cg --recycle-fp32
           LIS_OPENCL_PRECISION=mixed LIS_OPENCL_TRIAL_MAXITER=1 /tmp/opencl-cg --recycle-mixed
+      - name: Reject invalid multi-device recycling and retain CPU fallback
+        env:
+          LIS_OPENCL: "1"
+          LIS_OPENCL_RECYCLE: "1"
+          LIS_OPENCL_VERBOSE: "1"
+          OMP_NUM_THREADS: "1"
+        run: |
+          for devices in '0,0' '0,999999'; do
+            for mode in fp32 mixed; do
+              LIS_OPENCL_PRECISION=$mode LIS_OPENCL_DEVICES=$devices /tmp/opencl-cg --recycle-$mode
+              if LIS_OPENCL_PRECISION=$mode LIS_OPENCL_DEVICES=$devices /tmp/opencl-cg --recycle-$mode --require-resident; then
+                echo 'Unexpected certified solve with invalid device selection'; exit 1
+              fi
+            done
+          done
       - name: Device-resident CGS2 coefficient updates
         env:
           LIS_OPENCL: "1"
