@@ -6,6 +6,9 @@ on:
       - 'src/matvec/lis_opencl_*.h'
       - 'src/matvec/lis_matvec_csr.c'
       - 'src/matvec/lis_matvec.c'
+      - 'src/solver/lis_solver_cg.c'
+      - 'src/solver/lis_solver_gmres.c'
+      - 'test/testmatvecblock.c'
       - 'test/test_opencl_native_isai.c'
       - 'test/test_opencl_csr.c'
       - '.github/workflows/opencl-experimental-native-isai.yml'
@@ -284,6 +287,25 @@ jobs:
           test "$(grep -c '^BLOCK_SPMM .* PASS' block-spmm.log)" = 8
           LIS_OPENCL_BLOCK_SPMM=0 /tmp/native-isai --block-spmm > block-spmm-disabled.log 2>&1 || { cat block-spmm-disabled.log; exit 1; }
           ! grep -q 'block SpMM completed' block-spmm-disabled.log
+      - name: Existing block Krylov solvers with persistent staged SpMM
+        env:
+          LIS_OPENCL_BLOCK_SPMM: '1'
+          LIS_OPENCL_GENERIC_SPMV: '0'
+        run: |
+          cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/testmatvecblock.c src/.libs/liblis.a -ldl -lm -o /tmp/block-krylov
+          /tmp/block-krylov > block-krylov.log 2>&1 || { cat block-krylov.log; exit 1; }
+          cat block-krylov.log
+          python3 - <<'PY'
+          import re
+          s=open('block-krylov.log').read()
+          assert len(re.findall(r'^NATIVE_BLOCK_CG case=\d+.* PASS',s,re.M))==5
+          assert len(re.findall(r'^NATIVE_BLOCK_FGMRES case=\d+.* PASS',s,re.M))==5
+          work=[(int(a),int(b)) for a,b in re.findall(r'block workspace launches=(\d+) CSR uploads=(\d+)',s)]
+          assert sum(a>1 and b==3 for a,b in work)>=2,work
+          assert all(b==3 for a,b in work if a>0),work
+          PY
+          LIS_OPENCL_SPMV=invalid /tmp/block-krylov > block-krylov-fallback.log 2>&1 || { cat block-krylov-fallback.log; exit 1; }
+          ! grep -q 'block SpMM completed' block-krylov-fallback.log
       - name: Archive logs
         if: always()
         uses: actions/upload-artifact@v4

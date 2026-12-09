@@ -50,6 +50,23 @@
 #endif
 #include "lislib.h"
 
+/* Internal block workspace adapter; all other builds keep the exact
+ * original block API and allocate no accelerator workspace. */
+#if defined(LIS_ENABLE_OPENCL) && !defined(USE_MPI) && \
+    !defined(_COMPLEX) && !defined(USE_COMPLEX) && \
+    !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
+extern void *lis_opencl_block_solve_begin(void);
+extern void lis_opencl_block_solve_end(void *);
+extern LIS_INT lis_opencl_block_solve_product(void *,LIS_MATRIX,LIS_INT,LIS_VECTOR [],LIS_VECTOR [],int);
+#define LIS_BLOCK_WORK_BEGIN() lis_opencl_block_solve_begin()
+#define LIS_BLOCK_WORK_END(t) lis_opencl_block_solve_end(t)
+#define LIS_BLOCK_WORK_PRODUCT(t,a,k,x,y,p) lis_opencl_block_solve_product(t,a,k,x,y,p)
+#else
+#define LIS_BLOCK_WORK_BEGIN() NULL
+#define LIS_BLOCK_WORK_END(t) ((void)(t))
+#define LIS_BLOCK_WORK_PRODUCT(t,a,k,x,y,p) ((void)(t),lis_matvec_block(a,k,x,y))
+#endif
+
 #if defined(LIS_ENABLE_OPENCL) && \
     !defined(_COMPLEX) && !defined(USE_COMPLEX) && \
     !defined(_LONG__DOUBLE) && !defined(_LONG__LONG)
@@ -2347,12 +2364,12 @@ static LIS_INT lis_bfg_least_squares(LIS_INT rows,LIS_INT cols,LIS_INT k,
     return LIS_SUCCESS;
 }
 
-static LIS_INT lis_bfg_residual(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
+static LIS_INT lis_bfg_residual(void *block_workspace,LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
     LIS_VECTOR x[],LIS_VECTOR r[],const LIS_REAL *bn,LIS_REAL *rel)
 {
     LIS_INT i,err;
     LIS_REAL norm;
-    err=lis_matvec_block(a,k,x,r);if(err)return err;
+    err=LIS_BLOCK_WORK_PRODUCT(block_workspace,a,k,x,r,1);if(err)return err;
     for(i=0;i<k;i++)
     {
         err=lis_vector_scale(-1.0,r[i]);if(err)return err;
@@ -2397,6 +2414,7 @@ LIS_INT lis_solve_block_fgmres(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
     LIS_VECTOR v[BFG_N]={0},z[BFG_M]={0},r[BFG_K]={0},w[BFG_K]={0};
     LIS_SCALAR h[BFG_N][BFG_M],f[BFG_N][BFG_K],y[BFG_M][BFG_K];
     LIS_REAL bn[BFG_K],norm;
+    void *block_workspace=NULL;
     LIS_SCALAR projection[BFG_N];
     LIS_INT perm[BFG_M],i,j,q,nv,used,width,cap,rank,active,err;
     size_t bytes;
@@ -2420,6 +2438,7 @@ LIS_INT lis_solve_block_fgmres(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
             if(lis_bfg_overlap(x[j],b[i],bytes) ||
                (i!=j && lis_bfg_overlap(x[j],x[i],bytes)))
                 return LIS_ERR_ILL_ARG;
+    block_workspace=LIS_BLOCK_WORK_BEGIN();
     *directions=*block_matvecs=0;
     for(j=0;j<k;j++)relative_residual[j]=HUGE_VAL;
     for(j=0;j<k;j++)
@@ -2428,7 +2447,7 @@ LIS_INT lis_solve_block_fgmres(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
         if(!isfinite((double)bn[j])){err=LIS_BREAKDOWN;goto done;}
         err=lis_vector_duplicate(a,&r[j]);if(err)goto done;
     }
-    err=lis_bfg_residual(a,k,b,x,r,bn,relative_residual);if(err)goto done;
+    err=lis_bfg_residual(block_workspace,a,k,b,x,r,bn,relative_residual);if(err)goto done;
     active=0;
     for(j=0;j<k;j++)if(relative_residual[j]>tol)active++;
     if(!active){err=LIS_SUCCESS;goto done;}
@@ -2475,7 +2494,7 @@ LIS_INT lis_solve_block_fgmres(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
                 err=lis_bfg_norm2(z[used+q],&norm);if(err)goto done;
                 if(!isfinite((double)norm)){err=LIS_BREAKDOWN;goto done;}
             }
-            err=lis_matvec_block(a,width,z+used,w);if(err)goto done;
+            err=LIS_BLOCK_WORK_PRODUCT(block_workspace,a,width,z+used,w,0);if(err)goto done;
             (*block_matvecs)++;
             for(q=0;q<width;q++)
             {
@@ -2493,13 +2512,14 @@ LIS_INT lis_solve_block_fgmres(LIS_MATRIX a,LIS_INT k,LIS_VECTOR b[],
             for(i=0;i<rank;i++)
             {err=lis_vector_axpy(y[i][j],z[perm[i]],x[j]);if(err)goto done;}
         }
-        err=lis_bfg_residual(a,k,b,x,r,bn,relative_residual);if(err)goto done;
+        err=lis_bfg_residual(block_workspace,a,k,b,x,r,bn,relative_residual);if(err)goto done;
         active=0;
         for(j=0;j<k;j++)if(relative_residual[j]>tol)active++;
         if(!active){err=LIS_SUCCESS;goto done;}
     }
     err=LIS_MAXITER;
 done:
+    LIS_BLOCK_WORK_END(block_workspace);
     for(i=0;i<BFG_M;i++)if(z[i])lis_vector_destroy(z[i]);
     for(i=0;i<BFG_N;i++)if(v[i])lis_vector_destroy(v[i]);
     for(j=0;j<BFG_K;j++)
