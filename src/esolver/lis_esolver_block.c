@@ -2865,7 +2865,7 @@ lis_eigen_general_complex_solve(
 #endif
 }
 
-/* Private v39 bounded block inverse subspace iteration. Positive K
+/* Bounded block inverse subspace iteration. Positive K
  * metric, symmetric B (mass or signed geometric stiffness).
  * A caller-supplied shift can target the largest algebraic reciprocal
  * modes when K^-1 B + shift I is positive semidefinite. No global
@@ -2900,10 +2900,18 @@ static int lis_pencil_vector_ok(LIS_MATRIX a,LIS_VECTOR v)
         v->gn==a->gn && v->is==a->is && v->ie==a->ie &&
         v->nprocs==1 && v->comm==a->comm;
 }
-static int lis_pencil_overlap(LIS_VECTOR a,LIS_VECTOR b,size_t bytes)
+static int lis_pencil_range_overlap(const void *a,size_t na,const void *b,size_t nb)
 {
-    uintptr_t x=(uintptr_t)a->value,y=(uintptr_t)b->value;
-    return (x>=y?x-y:y-x)<bytes;
+    uintptr_t x=(uintptr_t)a,y=(uintptr_t)b;
+    if(!na || !nb)return 0;
+    return x>=y?x-y<nb:y-x<na;
+}
+static int lis_pencil_overlaps_matrix(const void *out,size_t bytes,LIS_MATRIX a)
+{
+    return lis_pencil_range_overlap(out,bytes,a,sizeof(*a)) ||
+           lis_pencil_range_overlap(out,bytes,a->ptr,((size_t)a->n+1)*sizeof(*a->ptr)) ||
+           lis_pencil_range_overlap(out,bytes,a->index,(size_t)a->nnz*sizeof(*a->index)) ||
+           lis_pencil_range_overlap(out,bytes,a->value,(size_t)a->nnz*sizeof(*a->value));
 }
 static double lis_pencil_row(LIS_MATRIX a,LIS_VECTOR x,LIS_INT i)
 {
@@ -2925,12 +2933,12 @@ LIS_INT lis_eigen_block_inverse_pencil(LIS_MATRIX K,LIS_MATRIX B,
     (void)inner_budget;(void)inner_restart;(void)inner_tol;(void)outer_steps;
     return LIS_ERR_NOT_IMPLEMENTED;
 #else
-    enum {MAX=8};
+    enum {MAX=LIS_BLOCK_INVERSE_MAX_WIDTH};
     LIS_VECTOR W[MAX]={0},KW[MAX]={0},Q[MAX]={0},KQ[MAX]={0},rhs[MAX]={0},R[MAX]={0};
     double g[MAX*MAX],eval[MAX],evec[MAX*MAX],transform[MAX*MAX],coeff[MAX*MAX];
     double lam[MAX],rel[MAX],inner_rel[MAX],errmax,kv,bv,rn,kn,bn,dot;
     LIS_INT i,j,k,p,t,rank,sweeps,dirs,batches,err=LIS_ERR_ILL_ARG,selected[MAX],best;
-    size_t bytes;int converged;
+    size_t bytes,outbytes[3];const void *out[3];int converged;
     if(!outer_steps || !initial || !ritz || !lambda || !residual ||
        width<2 || width>MAX || wanted<1 || wanted>width ||
        outer_max<1 || outer_max>256 || inner_budget<width || inner_budget>4096 ||
@@ -2940,11 +2948,41 @@ LIS_INT lis_eigen_block_inverse_pencil(LIS_MATRIX K,LIS_MATRIX B,
        K->n!=B->n || K->comm!=B->comm || width>=K->n ||
        (uint64_t)K->n*6*width*sizeof(double)>UINT64_C(128)*1024*1024)return LIS_ERR_ILL_ARG;
     bytes=(size_t)K->n*sizeof(double);
-    for(j=0;j<width;++j)if(!lis_pencil_vector_ok(K,initial[j]))return LIS_ERR_ILL_ARG;
+    out[0]=lambda;out[1]=residual;out[2]=outer_steps;
+    outbytes[0]=outbytes[1]=(size_t)wanted*sizeof(LIS_REAL);outbytes[2]=sizeof(*outer_steps);
+    for(j=0;j<width;++j){
+        if(!lis_pencil_vector_ok(K,initial[j]))return LIS_ERR_ILL_ARG;
+        for(i=0;i<K->n;++i)if(!isfinite(initial[j]->value[i]))return LIS_ERR_ILL_ARG;
+    }
     for(j=0;j<wanted;++j){
+        const void *dst;
         if(!lis_pencil_vector_ok(K,ritz[j]))return LIS_ERR_ILL_ARG;
-        for(k=0;k<width;++k)if(lis_pencil_overlap(ritz[j],initial[k],bytes))return LIS_ERR_ILL_ARG;
-        for(k=0;k<j;++k)if(lis_pencil_overlap(ritz[j],ritz[k],bytes))return LIS_ERR_ILL_ARG;
+        dst=ritz[j]->value;
+        if(lis_pencil_overlaps_matrix(dst,bytes,K) || lis_pencil_overlaps_matrix(dst,bytes,B) ||
+           lis_pencil_range_overlap(dst,bytes,initial,(size_t)width*sizeof(*initial)) ||
+           lis_pencil_range_overlap(dst,bytes,ritz,(size_t)wanted*sizeof(*ritz)))return LIS_ERR_ILL_ARG;
+        for(k=0;k<width;++k)
+            if(lis_pencil_range_overlap(dst,bytes,initial[k]->value,bytes) ||
+               lis_pencil_range_overlap(dst,bytes,initial[k],sizeof(*initial[k])))return LIS_ERR_ILL_ARG;
+        for(k=0;k<wanted;++k){
+            if(!lis_pencil_vector_ok(K,ritz[k]) ||
+               lis_pencil_range_overlap(dst,bytes,ritz[k],sizeof(*ritz[k])) ||
+               (k!=j && lis_pencil_range_overlap(dst,bytes,ritz[k]->value,bytes)))return LIS_ERR_ILL_ARG;
+        }
+    }
+    for(j=0;j<3;++j){
+        if(lis_pencil_overlaps_matrix(out[j],outbytes[j],K) ||
+           lis_pencil_overlaps_matrix(out[j],outbytes[j],B) ||
+           lis_pencil_range_overlap(out[j],outbytes[j],initial,(size_t)width*sizeof(*initial)) ||
+           lis_pencil_range_overlap(out[j],outbytes[j],ritz,(size_t)wanted*sizeof(*ritz)))return LIS_ERR_ILL_ARG;
+        for(k=0;k<j;++k)
+            if(lis_pencil_range_overlap(out[j],outbytes[j],out[k],outbytes[k]))return LIS_ERR_ILL_ARG;
+        for(k=0;k<width;++k)
+            if(lis_pencil_range_overlap(out[j],outbytes[j],initial[k]->value,bytes) ||
+               lis_pencil_range_overlap(out[j],outbytes[j],initial[k],sizeof(*initial[k])))return LIS_ERR_ILL_ARG;
+        for(k=0;k<wanted;++k)
+            if(lis_pencil_range_overlap(out[j],outbytes[j],ritz[k]->value,bytes) ||
+               lis_pencil_range_overlap(out[j],outbytes[j],ritz[k],sizeof(*ritz[k])))return LIS_ERR_ILL_ARG;
     }
     for(j=0;j<width;++j){
         if((err=lis_vector_duplicate(K,&W[j])) || (err=lis_vector_duplicate(K,&KW[j])) ||
