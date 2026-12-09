@@ -513,7 +513,7 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
         if (!pc->L || !pc->U || !pc->D || pc->L->n!=A->n ||
             pc->U->n!=A->n || pc->D->n!=A->n ||
             pc->L->bs!=1 || pc->U->bs!=1 ||
-            pc->ilut_ras ||
+            pc->ilut_ras || pc->bptr ||
             (fp32 && (!pc->ilutp_fp32_l || !pc->ilutp_fp32_u || !pc->ilut_perm || pc->half)) ||
             (pc->half && pc->ilutp_colperm && pc->ilutp_symbolic_factor) ||
             pc->ilut_apply_active || solver->ilut_schur ||

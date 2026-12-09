@@ -1,0 +1,33 @@
+name: Experimental PR314 ILUT block and RAS
+on:
+  push:
+    branches: ['experimental/pr314-ilutras-integration']
+    paths: ['src/**','include/**','test/**','.github/workflows/pr314-ilutras.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [serial, openmp, sanitizer, complex, mpi]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - run: |
+          case "${{ matrix.mode }}" in
+            serial) opts="--disable-mpi"; flags="-O2 -g";;
+            openmp) opts="--enable-omp --disable-mpi"; flags="-O2 -g";;
+            sanitizer) opts="--disable-mpi"; flags="-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer";;
+            complex) opts="--enable-complex --disable-mpi"; flags="-O2 -g";;
+            mpi) sudo apt-get update && sudo apt-get install -y libopenmpi-dev openmpi-bin; opts="--enable-mpi"; flags="-O2 -g";;
+          esac
+          ./configure --enable-test --disable-fortran --disable-f90 --disable-saamg $opts CFLAGS="$flags" LDFLAGS="$flags"
+          make -C src -j2
+          make -C test -j2 testilutras
+          case "${{ matrix.mode }}" in
+            complex|mpi) rc=0; test/testilutras || rc=$?; test "$rc" = 77;;
+            openmp) for t in 1 2 4 8; do OMP_NUM_THREADS=$t OMP_DYNAMIC=FALSE test/testilutras; done;;
+            *) OMP_NUM_THREADS=1 test/testilutras;;
+          esac
