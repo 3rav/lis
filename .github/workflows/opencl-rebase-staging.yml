@@ -17,7 +17,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: opencl-rebase-evidence
-          run-id: 48559730318
+          run-id: 48565901379
           github-token: ${{ github.token }}
           path: /tmp/previous-rebase
       - name: Restore pinned rebased history and apply reviewed build repairs
@@ -27,44 +27,30 @@ jobs:
           mkdir -p /tmp/rebase-evidence
           cd /tmp/previous-rebase
           sha256sum -c <(sed 's@/tmp/rebase-evidence/candidate.bundle@candidate.bundle@' candidate-bundle.sha256)
-          test "$(cat candidate-sha.txt)" = 6cc40e609a3b3ac441e3f0b3c3b8bfd672ee380f
-          git clone --branch rebase/opencl-ccx-upstream-20261210 candidate.bundle /tmp/repaired-candidate
+          test "$(cat candidate-sha.txt)" = 1e6dc97be0696c5a07c489ec1f83dccd3ba615ba
+          git clone --branch review/opencl-ccx-cleanup-20261210 candidate.bundle /tmp/repaired-candidate
           cd /tmp/repaired-candidate
-          test "$(git rev-parse HEAD)" = 6cc40e609a3b3ac441e3f0b3c3b8bfd672ee380f
+          test "$(git rev-parse HEAD)" = 1e6dc97be0696c5a07c489ec1f83dccd3ba615ba
           git config user.name "OpenCL rebase staging"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git switch -c review/opencl-ccx-cleanup-20261210
-          python3 "$GITHUB_WORKSPACE/tools/rebase-review/post-cleanup-001.py"
-          cp "$GITHUB_WORKSPACE/tools/rebase-review/install_opencl_autotools.sh" tools/
-          cp "$GITHUB_WORKSPACE/tools/rebase-review/regenerate_opencl_autotools.sh" tools/
-          chmod +x tools/install_opencl_autotools.sh tools/regenerate_opencl_autotools.sh
-          git add src/matvec test/test_opencl_csr.c .github/workflows/opencl-{native,fp32-smoke,distribution,experimental-native-isai}.yml doc/opencl-unified-experimental.md Makefile.am tools/install_opencl_autotools.sh tools/regenerate_opencl_autotools.sh
+          base64 -d "$GITHUB_WORKSPACE/tools/rebase-review/post-cleanup-002.diff.gz.b64" | gzip -d > /tmp/rebase-evidence/review-hardening.patch
+          echo '0f29d807a2dcacd41fccadf1669171f1e7c288a2b4409fab59cc39750daba71a  /tmp/rebase-evidence/review-hardening.patch' | sha256sum -c -
+          git apply --check /tmp/rebase-evidence/review-hardening.patch
+          git apply --index /tmp/rebase-evidence/review-hardening.patch
           git diff --cached --check
-          git diff --cached --stat
-          git commit -m "Isolate adaptive policy, clarify detached ILU ownership, and pin upstream PR qualification"
-          # Restore the complete upstream generator/vendor baseline; generate only project files.
-          git diff-tree --no-commit-id --name-only -r cfefc0f9 | xargs -r git restore --source=9191db1ce9bc0775963acfd06074dc3950c524ac --
-          sh tools/install_opencl_autotools.sh /tmp/lis-autotools
-          PATH="/tmp/lis-autotools/bin:$PATH" sh tools/regenerate_opencl_autotools.sh
-          python3 - <<'PY'
-          import subprocess
-          paths = subprocess.check_output(['git','diff-tree','--no-commit-id','--name-only','-r','cfefc0f9'],text=True).splitlines()
-          changed = subprocess.check_output(['git','diff','--name-only','9191db1ce9bc0775963acfd06074dc3950c524ac','--',*paths],text=True).splitlines()
-          assert set(changed)=={'Makefile.in','src/matvec/Makefile.in','src/precon/Makefile.in'},changed
-          print("PASS: upstream generator baseline preserved; only three distribution templates differ")
-          PY
-          git add -u
-          git diff --cached --stat
-          git commit -m "Restore upstream Autotools outputs and regenerate only project distribution templates"
+          test "$(git write-tree)" = 9439e707feff1fc488c7681148bb0e42bba7ea2c
+          git commit -m "Validate SELL tuning evidence at arbitrary scale and reject partial ParILU publication"
           cc -std=c11 -O1 -g -fsanitize=undefined -fno-sanitize-recover=all -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/cleanup-policy
           /tmp/cleanup-policy --policy-only
+          cc -std=c11 -O1 -g -fsanitize=undefined -fno-sanitize-recover=all -Isrc/matvec/opencl_headers test/test_opencl_fp32.c -ldl -lm -o /tmp/cleanup-policy32
+          LIS_OPENCL_DEVICE=invalid /tmp/cleanup-policy32 --require-unavailable
           python3 test/test_opencl_tools.py
           git merge-base --is-ancestor 9191db1ce9bc0775963acfd06074dc3950c524ac HEAD
-          git merge-base --is-ancestor 6cc40e609a3b3ac441e3f0b3c3b8bfd672ee380f HEAD
+          git merge-base --is-ancestor 1e6dc97be0696c5a07c489ec1f83dccd3ba615ba HEAD
           git diff --check 9191db1ce9bc0775963acfd06074dc3950c524ac..HEAD -- . ':(exclude)configure'
           git -c core.whitespace=-space-before-tab diff --check 9191db1ce9bc0775963acfd06074dc3950c524ac..HEAD -- configure
           git rev-parse HEAD | tee /tmp/rebase-evidence/candidate-sha.txt
-          git diff --binary 6cc40e609a3b3ac441e3f0b3c3b8bfd672ee380f..HEAD > /tmp/rebase-evidence/post-rebase.patch
+          git diff --binary 1e6dc97be0696c5a07c489ec1f83dccd3ba615ba..HEAD > /tmp/rebase-evidence/post-rebase.patch
           git bundle create /tmp/rebase-evidence/candidate.bundle refs/heads/review/opencl-ccx-cleanup-20261210
           git bundle verify /tmp/rebase-evidence/candidate.bundle
           git bundle list-heads /tmp/rebase-evidence/candidate.bundle
