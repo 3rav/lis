@@ -1,0 +1,36 @@
+[
+  {
+    "path": "src/matvec/lis_opencl_ilu.h",
+    "ours": "9e7214f14bacc22cbdd37cef194c2b4dab6547c3",
+    "theirs": "bf27f710c8c70e62c9650b27a18a78daf0e6d019",
+    "hunks": [
+      {
+        "left": [
+          "    if(p->ready || p->isai_enabled || p->isai_kernel || lanes<1 || (lanes&(lanes-1)))return 0;"
+        ],
+        "right": [
+          "    if(threads<1)return 0;",
+          "    if(lanes<1 || (lanes&(lanes-1)))return 0;"
+        ],
+        "resolved": [
+          "    if(threads<1)return 0;",
+          "    if(p->ready || p->isai_enabled || p->isai_kernel || lanes<1 || (lanes&(lanes-1)))return 0;"
+        ]
+      },
+      {
+        "left": [
+          "        if(!lis_native_isai_factor(s,n,0,l,pct*.01,lc,li,lv,di) ||",
+          "           !lis_native_isai_factor(s,n,1,u,pct*.01,uc,ui,uv,di))goto fail;"
+        ],
+        "right": [
+          "        if(!lis_native_isai_factor(s,n,0,l,pct*.01,threads,lc,li,lv,di) ||",
+          "           !lis_native_isai_factor(s,n,1,u,pct*.01,threads,uc,ui,uv,di))return 0;"
+        ],
+        "resolved": [
+          "        if(!lis_native_isai_factor(s,n,0,l,pct*.01,threads,lc,li,lv,di) ||",
+          "           !lis_native_isai_factor(s,n,1,u,pct*.01,threads,uc,ui,uv,di))goto fail;"
+        ]
+      }
+    ]
+  }
+]
