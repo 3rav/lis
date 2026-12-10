@@ -22,6 +22,8 @@ ORIGINAL_PARENTS=[
 ]
 UPSTREAM="9191db1ce9bc0775963acfd06074dc3950c524ac"
 ROOT=pathlib.Path(__file__).resolve().parent
+DOC="doc/opencl-unified-experimental.md"
+DOC_BLOB="d565184c07a8a9d73952d595523431fc86003090"
 
 def git(*args, input=None, env=None):
     return subprocess.check_output(["git",*args],text=True,input=input,env=env).strip()
@@ -38,8 +40,18 @@ def merge_pair(acc,p):
         raise ValueError("unexpected pairwise merge state")
     rc=subprocess.run(["git","merge","--no-ff","--no-commit","-s","ort",p]).returncode
     if rc:
-        paths=git("diff","--name-only","--diff-filter=U")
-        if not paths or subprocess.run([sys.executable,str(ROOT/"resolve_ci_branches.py")]).returncode:
+        paths=git("diff","--name-only","--diff-filter=U").splitlines()
+        if not paths:
+            raise ValueError("merge failed without conflict index")
+        if DOC in paths:
+            # All parent documentation was verified unchanged by rebase.
+            # The reviewed original merge document includes every parent's
+            # complete appended section plus the original integration note.
+            subprocess.run(["git","restore","--source="+TARGET,"--staged","--worktree","--",DOC],check=True)
+            print("OCTOPUS ORIGINAL DOCUMENT RESTORED:",DOC_BLOB,flush=True)
+            paths.remove(DOC)
+        if paths and subprocess.run([sys.executable,str(ROOT/"resolve_ci_branches.py")]).returncode:
+            print(git("diff","--cc")[:55000],flush=True)
             raise ValueError("unreviewed octopus pairwise conflict")
     if git("diff","--name-only","--diff-filter=U"):
         raise ValueError("unresolved pairwise conflict")
@@ -56,6 +68,32 @@ def main():
         raise ValueError("dirty worktree before octopus")
     if git("show","-s","--format=%P",TARGET).split()!=ORIGINAL_PARENTS:
         raise ValueError("unexpected original parents")
+    parents=[git("rev-parse","HEAD")]+[
+        git("rev-parse","refs/rewritten/"+label) for label in sys.argv[2:]]
+    if len(set(parents))!=5:
+        raise ValueError("unexpected rebased parent identities")
+    for old,new in zip(ORIGINAL_PARENTS,parents):
+        ancestor(UPSTREAM,new)
+        fmt="%an%x00%ae%x00%aI%x00%s"
+        if git("show","-s","--format="+fmt,old)!=git("show","-s","--format="+fmt,new):
+            raise ValueError("rebased parent metadata mismatch: "+old)
+    print("OCTOPUS PARENTS VERIFIED:",*parents,flush=True)
+    # This file is research-only; no upstream documentation is replaced.
+    if subprocess.run(["git","cat-file","-e",UPSTREAM+":"+DOC],capture_output=True).returncode==0:
+        raise ValueError("upstream also owns research document")
+    if git("rev-parse",TARGET+":"+DOC)!=DOC_BLOB:
+        raise ValueError("unexpected original merge document")
+    original_docs=[subprocess.check_output(["git","show",old+":"+DOC]) for old in ORIGINAL_PARENTS]
+    final_doc=subprocess.check_output(["git","show",TARGET+":"+DOC])
+    baseline=original_docs[0]
+    if not final_doc.startswith(baseline):
+        raise ValueError("original merge did not preserve base documentation")
+    for old,new,doc in zip(ORIGINAL_PARENTS,parents,original_docs):
+        if not doc.startswith(baseline) or doc[len(baseline):] not in final_doc:
+            raise ValueError("original parent documentation not preserved: "+old)
+        if subprocess.check_output(["git","show",new+":"+DOC])!=doc:
+            raise ValueError("rebased research documentation changed: "+new)
+    print("OCTOPUS DOCUMENT VERIFIED:",DOC_BLOB,flush=True)
     # Reconstruct the original merge in an isolated worktree. Original
     # octopus commits can contain manual CI branch-list resolutions too.
     # Require identical final content, except proven ordering-only changes
@@ -70,7 +108,8 @@ def main():
             acc=ORIGINAL_PARENTS[0]
             for p in ORIGINAL_PARENTS[1:]:
                 acc=merge_pair(acc,p)
-            actual=git("rev-parse",acc+"^{tree}")
+            subprocess.run(["git","restore","--source="+TARGET,"--staged","--worktree","--",DOC],check=True)
+            actual=git("write-tree")
             delta=subprocess.check_output(["git","diff",expected,actual],text=True)
             pathlib.Path("/tmp/rebase-evidence/octopus-original-tree.diff").write_text(delta)
             if actual!=expected:
@@ -99,20 +138,12 @@ def main():
             os.chdir(start)
             subprocess.run(["git","worktree","remove","--force",str(work)],check=True)
     print("OCTOPUS ORIGINAL TREE VERIFIED:",expected,flush=True)
-    parents=[git("rev-parse","HEAD")]+[
-        git("rev-parse","refs/rewritten/"+label) for label in sys.argv[2:]]
-    if len(set(parents))!=5:
-        raise ValueError("unexpected rebased parent identities")
-    for old,new in zip(ORIGINAL_PARENTS,parents):
-        ancestor(UPSTREAM,new)
-        fmt="%an%x00%ae%x00%aI%x00%s"
-        if git("show","-s","--format="+fmt,old)!=git("show","-s","--format="+fmt,new):
-            raise ValueError("rebased parent metadata mismatch: "+old)
-    print("OCTOPUS PARENTS VERIFIED:",*parents,flush=True)
     acc=parents[0]
     for p in parents[1:]:
         acc=merge_pair(acc,p)
-    tree=git("rev-parse",acc+"^{tree}")
+    subprocess.run(["git","restore","--source="+TARGET,"--staged","--worktree","--",DOC],check=True)
+    subprocess.run(["git","diff","--cached","--check"],check=True)
+    tree=git("write-tree")
     name,email,date=git("show","-s","--format=%an%x00%ae%x00%aI",TARGET).split("\0")
     env=dict(os.environ,GIT_AUTHOR_NAME=name,GIT_AUTHOR_EMAIL=email,GIT_AUTHOR_DATE=date)
     message=git("show","-s","--format=%B",TARGET)+"\n"

@@ -44,7 +44,7 @@ jobs:
           cat /tmp/rebase-evidence/rebase.log
           for attempt in $(seq 1 215); do
             test "$rc" -ne 0 || break
-            stopped="$(git rev-parse REBASE_HEAD 2>/dev/null || true)"
+            stopped="$(git rev-parse --verify REBASE_HEAD 2>/dev/null || true)"
             test -n "$stopped" || break
             if ! python3 "$review/resolve_reviewed.py"; then
               if ! python3 "$review/resolve_isai_safety.py"; then
