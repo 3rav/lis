@@ -24,7 +24,7 @@ def branches(lines):
         raise ValueError("duplicate branch")
     return names
 
-def main():
+def main(allowed_removals=frozenset()):
     paths = git("diff", "--name-only", "--diff-filter=U").splitlines()
     if not paths or any(p not in ALLOWED for p in paths):
         return 2
@@ -49,8 +49,11 @@ def main():
                 end = next(t for t in range(k+1, len(lines)) if lines[t].startswith(">>>>>>> "))
                 left, base, right = (branches([v.rstrip("\n") for v in group]) for group in
                                      (lines[i+1:j], lines[j+1:k], lines[k+1:end]))
-                if not set(base) <= set(left) or not set(base) <= set(right):
+                removed=(set(base)-set(left)) | (set(base)-set(right))
+                if not removed <= allowed_removals:
                     raise ValueError("branch removal or rename requires review")
+                if removed:
+                    print("Reviewed temporary branch reintroduction:", sorted(removed))
                 # Require the list to follow the push mapping, not another YAML mapping.
                 if not output or output[-1].strip() != "push:":
                     raise ValueError("not the push mapping")

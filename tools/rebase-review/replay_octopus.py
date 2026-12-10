@@ -53,9 +53,18 @@ def merge_pair(acc,p):
             subprocess.run(["git","restore","--source="+TARGET,"--staged","--worktree","--",DOC],check=True)
             print("OCTOPUS ORIGINAL DOCUMENT RESTORED:",DOC_BLOB,flush=True)
             paths.remove(DOC)
-        if paths and subprocess.run([sys.executable,str(ROOT/"resolve_ci_branches.py")]).returncode:
-            print(git("diff","--cc")[:55000],flush=True)
-            raise ValueError("unreviewed octopus pairwise conflict")
+        if paths:
+            if TARGET==THIRD_TARGET:
+                # The first parent consolidated distributed SELL already.
+                # Reintroduce only that reviewed branch temporarily for the
+                # pairwise union; the verified final merge removes it again.
+                from resolve_ci_branches import main as resolve_ci
+                result=resolve_ci({"feature/opencl-distributed-sell"})
+            else:
+                result=subprocess.run([sys.executable,str(ROOT/"resolve_ci_branches.py")]).returncode
+            if result:
+                print(git("diff","--cc")[:55000],flush=True)
+                raise ValueError("unreviewed octopus pairwise conflict")
     if git("diff","--name-only","--diff-filter=U"):
         raise ValueError("unresolved pairwise conflict")
     subprocess.run(["git","diff","--cached","--check"],check=True)
