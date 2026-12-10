@@ -1,0 +1,20 @@
+{
+  "commit": "540cea1a3a977d6e8993af6aba573f2e118046a7",
+  "rules": [
+    {
+      "path": "src/matvec/lis_opencl_context.h",
+      "marker": "static void lis_opencl_fsai_destroy(",
+      "block": "static void lis_opencl_fsai_destroy(lis_opencl_state *s)\n{\n    int i,j;\n    for(i=0;i<2;++i)for(j=0;j<3;++j)if(s->fsai.csr[i][j])\n        s->cl.clReleaseMemObject(s->fsai.csr[i][j]);\n    if(s->fsai.tmp)s->cl.clReleaseMemObject(s->fsai.tmp);\n    if(s->fsai.kernel)s->cl.clReleaseKernel(s->fsai.kernel);\n    if(s->fsai.ready && lis_opencl_verbose())\n        fprintf(stderr,\"LIS OpenCL: native FSAI applications=%zu spmv_launches=%zu\\n\",\n            s->fsai.applies,s->fsai.launches);\n    memset(&s->fsai,0,sizeof(s->fsai));\n}\n\n"
+    },
+    {
+      "path": "src/matvec/lis_opencl_context.h",
+      "marker": "    lis_opencl_fsai_destroy(s);\n",
+      "block": "    lis_opencl_fsai_destroy(s);\n"
+    },
+    {
+      "path": "src/matvec/lis_opencl_state.h",
+      "marker": "    } fsai;\n",
+      "block": "    struct {\n        cl_mem csr[2][3],tmp;\n        cl_kernel kernel;\n        int n,ready,cap,nnz;\n        size_t applies,launches;\n    } fsai;\n"
+    }
+  ]
+}
