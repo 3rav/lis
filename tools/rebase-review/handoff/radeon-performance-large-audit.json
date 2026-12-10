@@ -1,0 +1,199 @@
+{
+  "date": "2026-12-10",
+  "archive": "radeon-performance-large.zip",
+  "archive_sha256": "277218b85b41bc7734547575fc86ae2147c3198220847a8980a263658311eba0",
+  "summary_sha256": "08c17188b86edc5c1a606c09b58bdc9510f16674a8a90884b67ff7df41078b9b",
+  "samples_sha256": "ed34291215c62d87a12b717bb2a7bd46aad920f5f98162054ae65b647165b945",
+  "candidate": "e9d8665409d26b76ed78383144444caf1692089a",
+  "bundle_sha256": "65b1f48b5553088b06059dcbc4ef2ea7a90f12c4ebd115a414601edc48bfd79f",
+  "binary_sha256": "7002baaf18ce34c86b064f6afaa269867ab404ab6737c6abd808cedf78cac56f",
+  "platform": "Windows 11 UCRT64, RX 9060 XT gfx1200, AMD 3686.0 (PAL,LC)",
+  "threads": 8,
+  "repeats": 3,
+  "tolerance": 1e-8,
+  "verification": "ZIP CRC, 48 stdout/stderr SHA256 hashes, candidate metadata, unique 24-sample grid; all raw CSV/log rows independently re-parsed by pinned v2 parser and recomputed summary comparisons exactly equal recorded summary",
+  "numerical_pass": 24,
+  "requested_profile_pass": 21,
+  "cpu_valid": 6,
+  "gpu_requested_profile_pass": 15,
+  "gpu_resident_total": 18,
+  "gpu_sell_to_csr_fallback": 3,
+  "max_independent_residual": 9.988265216854879e-9,
+  "matrices": [
+    {
+      "side": 80,
+      "n": 512000,
+      "nnz": 3545600,
+      "matrix_sha256": "cf5a85d03774af735aeddcaffecaea0161f84d38246620d7dba485b39346069a",
+      "rhs_sha256": "6e07876a2fc6d1acaee9b5ec3e98e14d1823b009115fdd4258981297b7b51b89"
+    },
+    {
+      "side": 96,
+      "n": 884736,
+      "nnz": 6137856,
+      "matrix_sha256": "f64b8ac5eed4586661b598bfe20fd3ea218ba6abc32546f2e70ecee3abddc065",
+      "rhs_sha256": "335b8627ef4d36ddc856e1eb8b8133ac12f123f61dd347a36241e67920c725b0"
+    }
+  ],
+  "rows_schema": [
+    "cube_side",
+    "requested_profile",
+    "wall_ms_repeat_order_rounded",
+    "median_process_ms_rounded",
+    "iterations_each",
+    "max_independent_residual",
+    "qualified_repeats"
+  ],
+  "rows": [
+    [
+      80,
+      "cpu",
+      [
+        258,
+        262,
+        269
+      ],
+      1422.336,
+      163,
+      9.867951382414961e-9,
+      3
+    ],
+    [
+      80,
+      "csr",
+      [
+        446,
+        429,
+        429
+      ],
+      1598.074,
+      163,
+      9.86795138105815e-9,
+      3
+    ],
+    [
+      80,
+      "sell",
+      [
+        536,
+        533,
+        533
+      ],
+      1697.414,
+      163,
+      9.86795138105815e-9,
+      3
+    ],
+    [
+      80,
+      "sell-tune",
+      [
+        745,
+        744,
+        741
+      ],
+      1900.142,
+      163,
+      9.867951382532932e-9,
+      3
+    ],
+    [
+      96,
+      "cpu",
+      [
+        638,
+        659,
+        618
+      ],
+      2598.274,
+      197,
+      9.988265215199103e-9,
+      3
+    ],
+    [
+      96,
+      "csr",
+      [
+        596,
+        588,
+        599
+      ],
+      2589.886,
+      197,
+      9.988265213657644e-9,
+      3
+    ],
+    [
+      96,
+      "sell",
+      [
+        620,
+        614,
+        626
+      ],
+      2620.495,
+      197,
+      9.988265213657644e-9,
+      0
+    ],
+    [
+      96,
+      "sell-tune",
+      [
+        825,
+        824,
+        827
+      ],
+      2832.839,
+      197,
+      9.988265216854879e-9,
+      3
+    ]
+  ],
+  "comparisons": [
+    {
+      "side": 80,
+      "profile": "csr",
+      "speedup": 0.610722608646987
+    },
+    {
+      "side": 80,
+      "profile": "sell",
+      "speedup": 0.4915573882410115
+    },
+    {
+      "side": 80,
+      "profile": "sell-tune",
+      "speedup": 0.3521506704171078
+    },
+    {
+      "side": 96,
+      "profile": "csr",
+      "speedup": 1.0704698961420729
+    },
+    {
+      "side": 96,
+      "profile": "sell",
+      "speedup": null
+    },
+    {
+      "side": 96,
+      "profile": "sell-tune",
+      "speedup": 0.7733333016727291
+    }
+  ],
+  "sell_guard": {
+    "source": "src/matvec/lis_opencl_sell.h:lis_sell_pack_layout",
+    "cap_mib": 128,
+    "lower_bound_formula_bytes": "28*nnz + 16*n + 8*(ceil(n/32)+1) assuming slots>=nnz, 4-byte int and 8-byte double",
+    "lower_bound_mib_80": 102.61231231689453,
+    "lower_bound_mib_96": 177.60938262939453,
+    "observed_96": "SELL launches=0 builds=0 refreshes=0 fallback=197 C=32 sigma=256 slots=0 cache_hits=0; SpMV launches scalar=197; resident CG certified in 197 iterations (all three)"
+  },
+  "notes": [
+    "All 6 new autotune runs chose vector CSR choice=3 C=0 sigma=0; all 15 across five tested sizes chose it. Explicit scalar CSR faster overall in these cold measurements.",
+    "At 884736 rows every scalar GPU solve (588-599 ms) is faster than every CPU solve (618-659 ms); median 1.07047x, but entire process including input etc is essentially tied (2598.274 vs 2589.886 ms). First observed crossover in this synthetic configuration, not a general performance guarantee.",
+    "SELL cap is conservative extra host/device packing bound, not physical VRAM exhaustion. Do not remove cap; a future opt-in bounded memory policy would require tests and measurements.",
+    "Same matrix/RHS and cold process per sample; no warm/reuse or real CalculiX results yet. Raw archive retained by owner. No change to source or CI candidate."
+  ]
+}
