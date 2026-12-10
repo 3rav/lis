@@ -22,6 +22,12 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git fetch --no-tags https://github.com/anishida/lis.git 9191db1ce9bc0775963acfd06074dc3950c524ac
           test "$(git rev-parse FETCH_HEAD)" = "9191db1ce9bc0775963acfd06074dc3950c524ac"
+          # Materialize only the reviewed, pinned conflict inputs from this workflow commit.
+          mkdir -p /tmp/rebase-review
+          git show HEAD:tools/rebase-review/99e741a/manifest.json >/tmp/rebase-review/manifest.json
+          for i in 0 1 2 3 4; do
+            git show HEAD:tools/rebase-review/99e741a/$i.resolved >/tmp/rebase-review/$i.resolved
+          done
           git checkout --detach 9a7ed407371df3204287774d7f928bf514aea07f
           test "$(git merge-base HEAD 9191db1ce9bc0775963acfd06074dc3950c524ac)" = "a5faf659ea30ad5da3a297ba0a7e01c10ee15333"
           git log --graph --oneline a5faf659ea30ad5da3a297ba0a7e01c10ee15333..HEAD > /tmp/rebase-evidence/original-history.txt
@@ -47,6 +53,26 @@ jobs:
           rc=$?
           set -e
           cat /tmp/rebase-evidence/rebase.log
+          if [ "$rc" -ne 0 ] && [ "$(git rev-parse REBASE_HEAD 2>/dev/null || true)" = "99e741a68129be7f7c20dba3f04850bb2cec34e0" ]; then
+            python3 - <<'PY'
+          import json,pathlib,subprocess
+          root=pathlib.Path("/tmp/rebase-review")
+          manifest=json.loads((root/"manifest.json").read_text())
+          def stage(n,path):
+              return subprocess.check_output(["git","rev-parse",f":{n}:{path}"],text=True).strip()
+          for entry in manifest:
+              path=entry["path"]
+              if stage(2,path)!=entry["ours"] or stage(3,path)!=entry["theirs"]:
+                  raise SystemExit("Unexpected conflict stage: "+path)
+          for i,entry in enumerate(manifest):
+              path=pathlib.Path(entry["path"])
+              path.write_bytes((root/f"{i}.resolved").read_bytes())
+              subprocess.run(["git","add",str(path)],check=True)
+              print("REVIEWED RESOLUTION:",path)
+          PY
+            git diff --cached --stat > /tmp/rebase-evidence/reviewed-resolution-stat.txt
+            git diff --cached > /tmp/rebase-evidence/reviewed-resolution.patch
+          fi
           if [ "$rc" -ne 0 ]; then
             git status --short > /tmp/rebase-evidence/conflicts.txt
             git diff --name-only --diff-filter=U >> /tmp/rebase-evidence/conflicts.txt
@@ -55,7 +81,11 @@ jobs:
             git diff --cc > /tmp/rebase-evidence/combined-conflict.diff
             git diff --stat > /tmp/rebase-evidence/conflict-stat.txt
             git rev-parse REBASE_HEAD > /tmp/rebase-evidence/stopped-commit.txt 2>/dev/null || true
-            git diff --cc | head -c 24000 || true
+            # Keep full evidence and print focused remaining conflicts for review.
+            for path in $(git diff --name-only --diff-filter=U); do
+              echo "REMAINING CONFLICT: $path"
+              git diff --cc -- "$path" | head -c 35000 || true
+            done
             cat /tmp/rebase-evidence/conflicts.txt
             git rebase --abort || true
             exit "$rc"

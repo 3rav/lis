@@ -1,0 +1,32 @@
+[
+  {
+    "path": ".github/workflows/opencl-distribution.yml",
+    "ours": "adfc67ac8c57f20f2a4b80e859814cdef3ffeab5",
+    "theirs": "8ad2f7de76b04c17737d13fd2158cd967fda54a7",
+    "source": "tools/rebase-review/99e741a/0.resolved"
+  },
+  {
+    "path": ".github/workflows/opencl-fp32-smoke.yml",
+    "ours": "869444721d92c4ff973d32b5f1ed9ceb0b401bbd",
+    "theirs": "764c1d39277e099fffd3076b68b80775b8a42e10",
+    "source": "tools/rebase-review/99e741a/1.resolved"
+  },
+  {
+    "path": "src/matvec/lis_opencl_context.h",
+    "ours": "26bde4a66f0b6289d7bee1328059b7e671ff8d56",
+    "theirs": "aa24b8f2269715007917015df71e4b271a0bf35a",
+    "source": "tools/rebase-review/99e741a/2.resolved"
+  },
+  {
+    "path": "src/matvec/lis_opencl_state.h",
+    "ours": "393be106cd9462cd4adef9219849d5abf63c84ec",
+    "theirs": "1b057584570db76937590c82eaee706335556d50",
+    "source": "tools/rebase-review/99e741a/3.resolved"
+  },
+  {
+    "path": "src/solver/lis_solver_gcrodr.c",
+    "ours": "249176479fc1db41b4cda3b7c51ed71c3e336a2d",
+    "theirs": "ae240dc7a953ba9159fa8c38b8f1f83dc031af4d",
+    "source": "tools/rebase-review/99e741a/4.resolved"
+  }
+]
