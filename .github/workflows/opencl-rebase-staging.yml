@@ -1,0 +1,57 @@
+name: OpenCL upstream rebase staging
+on:
+  push:
+    branches: [automation/opencl-ccx-rebase-20261210]
+    paths: ['.github/workflows/opencl-rebase-staging.yml']
+permissions:
+  contents: write
+jobs:
+  rebase:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Rebase pinned research history onto pinned upstream without touching working branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/rebase-evidence
+          git config user.name "OpenCL rebase staging"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git fetch --no-tags https://github.com/anishida/lis.git 9191db1ce9bc0775963acfd06074dc3950c524ac
+          test "$(git rev-parse FETCH_HEAD)" = "9191db1ce9bc0775963acfd06074dc3950c524ac"
+          git checkout --detach 9a7ed407371df3204287774d7f928bf514aea07f
+          test "$(git merge-base HEAD 9191db1ce9bc0775963acfd06074dc3950c524ac)" = "a5faf659ea30ad5da3a297ba0a7e01c10ee15333"
+          git log --graph --oneline a5faf659ea30ad5da3a297ba0a7e01c10ee15333..HEAD > /tmp/rebase-evidence/original-history.txt
+          git diff --stat a5faf659ea30ad5da3a297ba0a7e01c10ee15333..9191db1ce9bc0775963acfd06074dc3950c524ac > /tmp/rebase-evidence/upstream-stat.txt
+          # Independent endpoint merge diagnostic, not used as a replacement for rebase.
+          git merge-tree --write-tree 9191db1ce9bc0775963acfd06074dc3950c524ac HEAD > /tmp/rebase-evidence/merge-tree.txt 2>&1 || true
+          set +e
+          GIT_SEQUENCE_EDITOR=: GIT_EDITOR=: git rebase --rebase-merges --onto 9191db1ce9bc0775963acfd06074dc3950c524ac a5faf659ea30ad5da3a297ba0a7e01c10ee15333 > /tmp/rebase-evidence/rebase.log 2>&1
+          rc=$?
+          set -e
+          cat /tmp/rebase-evidence/rebase.log
+          if [ "$rc" -ne 0 ]; then
+            git status --short > /tmp/rebase-evidence/conflicts.txt
+            git diff --name-only --diff-filter=U >> /tmp/rebase-evidence/conflicts.txt
+            git ls-files -u > /tmp/rebase-evidence/conflict-stages.txt
+            git rebase --show-current-patch > /tmp/rebase-evidence/current.patch 2>&1 || true
+            cat /tmp/rebase-evidence/conflicts.txt
+            git rebase --abort || true
+            exit "$rc"
+          fi
+          git merge-base --is-ancestor 9191db1ce9bc0775963acfd06074dc3950c524ac HEAD
+          git rev-parse HEAD | tee /tmp/rebase-evidence/candidate-sha.txt
+          git range-diff a5faf659ea30ad5da3a297ba0a7e01c10ee15333..9a7ed407371df3204287774d7f928bf514aea07f 9191db1ce9bc0775963acfd06074dc3950c524ac..HEAD > /tmp/rebase-evidence/range-diff.txt || true
+          git diff --check 9191db1ce9bc0775963acfd06074dc3950c524ac..HEAD
+          # Publish only a new staging ref, never force-push any existing branch.
+          test -z "$(git ls-remote --heads origin refs/heads/rebase/opencl-ccx-upstream-20261210)"
+          git push origin HEAD:refs/heads/rebase/opencl-ccx-upstream-20261210
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: opencl-rebase-evidence
+          path: /tmp/rebase-evidence/
+          if-no-files-found: warn
