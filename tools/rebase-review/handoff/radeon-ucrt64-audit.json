@@ -1,0 +1,423 @@
+{
+  "source_archive": "radeon-ucrt64.zip",
+  "source_archive_sha256": "2908b9ca0e9a4e2b5f883000fdaa1f0e0a7b80f5725299df40c087556ab70ae3",
+  "candidate_commit": "e9d8665409d26b76ed78383144444caf1692089a",
+  "candidate_bundle_sha256": "65b1f48b5553088b06059dcbc4ef2ea7a90f12c4ebd115a414601edc48bfd79f",
+  "original_runner_gpu_pass": false,
+  "audit_result": "PASS for executed qualification scope",
+  "top_level_cases_passed": 43,
+  "mandatory_cases_passed": 38,
+  "optional_cases_passed": 5,
+  "nested_suite_cases_passed": 51,
+  "top_level_log_hashes_verified": 43,
+  "nested_recycling_log_hashes_verified": 27,
+  "cases": [
+    {
+      "name": "clone",
+      "mandatory": true,
+      "passed": true
+    },
+    {
+      "name": "git-integrity",
+      "mandatory": true,
+      "passed": true
+    },
+    {
+      "name": "clinfo",
+      "mandatory": false,
+      "passed": true
+    },
+    {
+      "name": "compiler",
+      "mandatory": false,
+      "passed": true
+    },
+    {
+      "name": "make-version",
+      "mandatory": false,
+      "passed": true
+    },
+    {
+      "name": "git-version",
+      "mandatory": false,
+      "passed": true
+    },
+    {
+      "name": "compiler-target",
+      "mandatory": true,
+      "passed": true
+    },
+    {
+      "name": "compile-probe",
+      "mandatory": true,
+      "passed": true
+    },
+    {
+      "name": "radeon-probe",
+      "mandatory": true,
+      "passed": true
+    },
+    {
+      "name": "configure",
+      "mandatory": true,
+      "passed": true
+    },
+    {
+      "name": "build-library",
+      "mandatory": true,
+      "passed": true
+    },
+    {
+      "name": "compile-test_opencl_fp32",
+      "mandatory": true,
+      "passed": true
+    },
+    {
+      "name": "compile-test_opencl_isai_ls",
+      "mandatory": true,
+      "passed": true
+    },
+    {
+      "name": "compile-test_opencl_cg",
+      "mandatory": true,
+      "passed": true
+    },
+    {
+      "name": "compile-test_opencl_fp32_krylov_native",
+      "mandatory": true,
+      "passed": true
+    },
+    {
+      "name": "compile-test_opencl_fp32_precon_native",
+      "mandatory": true,
+      "passed": true
+    },
+    {
+      "name": "compile-test_opencl_native_isai",
+      "mandatory": true,
+      "passed": true
+    },
+    {
+      "name": "compile-bench_opencl_native",
+      "mandatory": true,
+      "passed": true
+    },
+    {
+      "name": "compile-test_opencl_partition",
+      "mandatory": true,
+      "passed": true
+    },
+    {
+      "name": "compile-block",
+      "mandatory": true,
+      "passed": true
+    },
+    {
+      "name": "isai-ls-host",
+      "mandatory": true,
+      "passed": true
+    },
+    {
+      "name": "partition-host",
+      "mandatory": true,
+      "passed": true
+    },
+    {
+      "name": "fp64",
+      "mandatory": true,
+      "passed": true,
+      "original_passed": false,
+      "original_errors": [
+        "suite RX 9060 XT identity not established or unexpected device"
+      ],
+      "nested_cases": 5,
+      "devices": [
+        [
+          "GPU",
+          "Advanced Micro Devices, Inc.",
+          "gfx1036",
+          "3652.0 (PAL,LC)"
+        ],
+        [
+          "GPU",
+          "Advanced Micro Devices, Inc.",
+          "gfx1200",
+          "3686.0 (PAL,LC)"
+        ]
+      ],
+      "intentional_multi_device_fixtures": [
+        {
+          "case": "device-primitives",
+          "precision": "fp64",
+          "witnesses": [
+            "PASS: actual two-device CSR row partition and matrix reuse",
+            "PASS: actual multi-device FP64 augmented recycle trial"
+          ],
+          "two_device_operations": 60
+        }
+      ]
+    },
+    {
+      "name": "fp64-optimized",
+      "mandatory": false,
+      "passed": true,
+      "original_passed": false,
+      "original_errors": [
+        "suite RX 9060 XT identity not established or unexpected device"
+      ],
+      "nested_cases": 11,
+      "devices": [
+        [
+          "GPU",
+          "Advanced Micro Devices, Inc.",
+          "gfx1036",
+          "3652.0 (PAL,LC)"
+        ],
+        [
+          "GPU",
+          "Advanced Micro Devices, Inc.",
+          "gfx1200",
+          "3686.0 (PAL,LC)"
+        ]
+      ],
+      "intentional_multi_device_fixtures": [
+        {
+          "case": "device-primitives",
+          "precision": "fp64",
+          "witnesses": [
+            "PASS: actual two-device CSR row partition and matrix reuse",
+            "PASS: actual multi-device FP64 augmented recycle trial"
+          ],
+          "two_device_operations": 60
+        },
+        {
+          "case": "device-primitives-optimized",
+          "precision": "fp64",
+          "witnesses": [
+            "PASS: actual two-device CSR row partition and matrix reuse",
+            "PASS: actual multi-device FP64 augmented recycle trial"
+          ],
+          "two_device_operations": 60
+        }
+      ]
+    },
+    {
+      "name": "fp32-mixed",
+      "mandatory": true,
+      "passed": true,
+      "original_passed": false,
+      "original_errors": [
+        "suite RX 9060 XT identity not established or unexpected device"
+      ],
+      "nested_cases": 8,
+      "devices": [
+        [
+          "GPU",
+          "Advanced Micro Devices, Inc.",
+          "gfx1036",
+          "3652.0 (PAL,LC)"
+        ],
+        [
+          "GPU",
+          "Advanced Micro Devices, Inc.",
+          "gfx1200",
+          "3686.0 (PAL,LC)"
+        ]
+      ],
+      "intentional_multi_device_fixtures": [
+        {
+          "case": "primitive-scalar",
+          "precision": "fp32",
+          "witnesses": [
+            "PASS: actual two-device FP32 CSR partition and exact cache"
+          ],
+          "two_device_operations": 3
+        },
+        {
+          "case": "primitive-group",
+          "precision": "fp32",
+          "witnesses": [
+            "PASS: actual two-device FP32 CSR partition and exact cache"
+          ],
+          "two_device_operations": 3
+        },
+        {
+          "case": "primitive-tune",
+          "precision": "fp32",
+          "witnesses": [
+            "PASS: actual two-device FP32 CSR partition and exact cache"
+          ],
+          "two_device_operations": 3
+        }
+      ]
+    },
+    {
+      "name": "recycling-isai",
+      "mandatory": true,
+      "passed": true,
+      "original_passed": true,
+      "original_errors": [],
+      "nested_cases": 27,
+      "devices": [
+        [
+          "GPU",
+          "Advanced Micro Devices, Inc.",
+          "gfx1200",
+          "3686.0 (PAL,LC)"
+        ]
+      ],
+      "intentional_multi_device_fixtures": []
+    },
+    {
+      "name": "sell-fp64",
+      "mandatory": true,
+      "passed": true
+    },
+    {
+      "name": "sell-tune-fp64",
+      "mandatory": true,
+      "passed": true
+    },
+    {
+      "name": "sell-fp32",
+      "mandatory": true,
+      "passed": true
+    },
+    {
+      "name": "sell-tune-fp32",
+      "mandatory": true,
+      "passed": true
+    },
+    {
+      "name": "sell-mixed",
+      "mandatory": true,
+      "passed": true
+    },
+    {
+      "name": "sell-tune-mixed",
+      "mandatory": true,
+      "passed": true
+    },
+    {
+      "name": "block-cg-pcg",
+      "mandatory": true,
+      "passed": true
+    },
+    {
+      "name": "block-fgmres",
+      "mandatory": true,
+      "passed": true
+    },
+    {
+      "name": "tns-0",
+      "mandatory": true,
+      "passed": true
+    },
+    {
+      "name": "tns-2",
+      "mandatory": true,
+      "passed": true
+    },
+    {
+      "name": "tns-4",
+      "mandatory": true,
+      "passed": true
+    },
+    {
+      "name": "fsai-1",
+      "mandatory": true,
+      "passed": true
+    },
+    {
+      "name": "fsai-3",
+      "mandatory": true,
+      "passed": true
+    },
+    {
+      "name": "fsai-8",
+      "mandatory": true,
+      "passed": true
+    },
+    {
+      "name": "recycle-tns",
+      "mandatory": true,
+      "passed": true
+    },
+    {
+      "name": "recycle-fsai",
+      "mandatory": true,
+      "passed": true
+    },
+    {
+      "name": "adaptive-parilut",
+      "mandatory": true,
+      "passed": true
+    }
+  ],
+  "intentional_multi_device_fixtures": [
+    {
+      "suite": "fp64",
+      "case": "device-primitives",
+      "precision": "fp64",
+      "witnesses": [
+        "PASS: actual two-device CSR row partition and matrix reuse",
+        "PASS: actual multi-device FP64 augmented recycle trial"
+      ],
+      "two_device_operations": 60
+    },
+    {
+      "suite": "fp64-optimized",
+      "case": "device-primitives",
+      "precision": "fp64",
+      "witnesses": [
+        "PASS: actual two-device CSR row partition and matrix reuse",
+        "PASS: actual multi-device FP64 augmented recycle trial"
+      ],
+      "two_device_operations": 60
+    },
+    {
+      "suite": "fp64-optimized",
+      "case": "device-primitives-optimized",
+      "precision": "fp64",
+      "witnesses": [
+        "PASS: actual two-device CSR row partition and matrix reuse",
+        "PASS: actual multi-device FP64 augmented recycle trial"
+      ],
+      "two_device_operations": 60
+    },
+    {
+      "suite": "fp32-mixed",
+      "case": "primitive-scalar",
+      "precision": "fp32",
+      "witnesses": [
+        "PASS: actual two-device FP32 CSR partition and exact cache"
+      ],
+      "two_device_operations": 3
+    },
+    {
+      "suite": "fp32-mixed",
+      "case": "primitive-group",
+      "precision": "fp32",
+      "witnesses": [
+        "PASS: actual two-device FP32 CSR partition and exact cache"
+      ],
+      "two_device_operations": 3
+    },
+    {
+      "suite": "fp32-mixed",
+      "case": "primitive-tune",
+      "precision": "fp32",
+      "witnesses": [
+        "PASS: actual two-device FP32 CSR partition and exact cache"
+      ],
+      "two_device_operations": 3
+    }
+  ],
+  "limits": [
+    "Original archive not modified. Reclassification only; no new hardware execution.",
+    "No MPI or general multi-GPU solver qualification. Two-device primitive tests explicitly passed.",
+    "Command-buffer 1.0 and optional subgroup compiler unavailable; portable alternatives verified.",
+    "No real CalculiX matrix performance benchmark requested.",
+    "The adaptive ParILUT fixture certified the exact ILUT schedule in all six eligible trials, not a winning ParILUT solve."
+  ]
+}
