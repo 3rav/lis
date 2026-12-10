@@ -4,7 +4,7 @@ on:
     branches: [automation/opencl-ccx-rebase-20261210]
     paths: ['.github/workflows/opencl-rebase-staging.yml', 'tools/rebase-review/**']
 permissions:
-  contents: write
+  contents: read
 jobs:
   rebase:
     runs-on: ubuntu-24.04
@@ -80,12 +80,118 @@ jobs:
           git rev-parse HEAD | tee /tmp/rebase-evidence/candidate-sha.txt
           git range-diff "$fp32_old".."$original" "$upstream"..HEAD > /tmp/rebase-evidence/range-diff.txt || true
           git diff --check "$upstream"..HEAD
-          # Never force-push any existing branch.
-          test -z "$(git ls-remote --heads origin refs/heads/rebase/opencl-ccx-upstream-20261210)"
-          git push origin HEAD:refs/heads/rebase/opencl-ccx-upstream-20261210
+          # The Actions token cannot publish changed workflow files.
+          # Preserve the complete candidate locally as a self-contained bundle.
+          git branch rebase/opencl-ccx-upstream-20261210 HEAD
+          git bundle create /tmp/rebase-evidence/candidate.bundle refs/heads/rebase/opencl-ccx-upstream-20261210
+          git bundle verify /tmp/rebase-evidence/candidate.bundle
+          git bundle list-heads /tmp/rebase-evidence/candidate.bundle
+          sha256sum /tmp/rebase-evidence/candidate.bundle | tee /tmp/rebase-evidence/candidate-bundle.sha256
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: opencl-rebase-evidence
           path: /tmp/rebase-evidence/
+          if-no-files-found: warn
+
+  qualify:
+    needs: rebase
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        include:
+          - workflow: opencl-native
+            job: no-sdk
+          - workflow: opencl-native
+            job: kernel-runtime
+          - workflow: opencl-native
+            job: cpu-only
+          - workflow: opencl-native
+            job: mpi-kernel
+          - workflow: opencl-experimental-native-isai
+            job: native
+          - workflow: opencl-fp32-smoke
+            job: fp32
+          - workflow: opencl-fp32-smoke
+            job: fp64-regression
+          - workflow: opencl-fp32-smoke
+            job: mpi-fp32
+          - workflow: opencl-distribution
+            job: regeneration
+          - workflow: opencl-distribution
+            job: archive
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: opencl-rebase-evidence
+          path: /tmp/rebase-evidence
+      - name: Restore exact rebased candidate
+        run: |
+          set -euo pipefail
+          sha256sum -c /tmp/rebase-evidence/candidate-bundle.sha256
+          git clone --branch rebase/opencl-ccx-upstream-20261210 /tmp/rebase-evidence/candidate.bundle candidate
+          test "$(git -C candidate rev-parse HEAD)" = "$(cat /tmp/rebase-evidence/candidate-sha.txt)"
+          git -C candidate merge-base --is-ancestor 9191db1ce9bc0775963acfd06074dc3950c524ac HEAD
+          python3 -c 'import yaml' || python3 -m pip install --user PyYAML
+      - name: Execute candidate qualification job shell steps
+        env:
+          QUAL_WORKFLOW: ${{ matrix.workflow }}
+          QUAL_JOB: ${{ matrix.job }}
+        run: |
+          set -euo pipefail
+          cd candidate
+          mkdir -p /tmp/qualification
+          python3 - <<'PY'
+          import json, os, pathlib, subprocess, sys, yaml
+          wf=os.environ['QUAL_WORKFLOW']
+          job_name=os.environ['QUAL_JOB']
+          job=yaml.safe_load(pathlib.Path(f'.github/workflows/{wf}.yml').read_text())['jobs'][job_name]
+          env=dict(os.environ)
+          env.update({str(k):str(v) for k,v in job.get('env',{}).items()})
+          failed=False
+          records=[]
+          for i,step in enumerate(job['steps']):
+              name=step.get('name',step.get('uses','unnamed'))
+              if 'uses' in step:
+                  if not step['uses'].startswith(('actions/checkout@','actions/upload-artifact@')):
+                      raise RuntimeError(f'Unsupported action: {step["uses"]}')
+                  records.append({'name':name,'status':'replaced by bundle restore or evidence upload'})
+                  continue
+              if 'run' not in step or step.get('if','always()') not in ('always()',):
+                  raise RuntimeError(f'Unsupported step: {name}')
+              if failed and step.get('if')!='always()':
+                  records.append({'name':name,'status':'not run after failure'})
+                  continue
+              code=step['run']
+              if not isinstance(code,str) or '${{' in code:
+                  raise RuntimeError(f'Unsupported shell expression: {name}')
+              step_env=dict(env)
+              step_env.update({str(k):str(v) for k,v in step.get('env',{}).items()})
+              print(f'QUALIFY {wf}/{job_name}: {name}',flush=True)
+              log=pathlib.Path(f'/tmp/qualification/{i:02d}.log')
+              with log.open('w') as stream:
+                  proc=subprocess.Popen(['bash','--noprofile','--norc','-e','-o','pipefail','-c',code],
+                      env=step_env, cwd=step.get('working-directory','.'),stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,errors='replace')
+                  for line in proc.stdout:
+                      stream.write(line); print(line,end='',flush=True)
+                  rc=proc.wait()
+              records.append({'name':name,'exit_code':rc})
+              failed|=rc!=0
+              pathlib.Path('/tmp/qualification/results.json').write_text(json.dumps(records,indent=2))
+          pathlib.Path('/tmp/qualification/results.json').write_text(json.dumps(records,indent=2))
+          sys.exit(int(failed))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qualification-${{ matrix.workflow }}-${{ matrix.job }}
+          path: |
+            /tmp/qualification/
+            candidate/*.log
+            candidate/*-reuse/
+            /tmp/opencl-autotools.patch
+            /tmp/opencl-configure-only.patch
           if-no-files-found: warn
