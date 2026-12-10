@@ -140,6 +140,12 @@ without measured, certified CPU/GPU timings.
 
 `LIS_OPENCL_SPMV=sell` selects an explicit additional FP64 SpMV representation. The default CSR policy and existing auto tuner are unchanged. `LIS_OPENCL_SELL_C=16|32|64` (default 32) and `LIS_OPENCL_SELL_SIGMA` (default 256, multiple of C in C..4096) control deterministic local row-length sorting. Rows are written in original order; CSR remains authoritative and individual row accumulation order is preserved. The additional packing/mirror estimate is limited to 128 MiB and padding to 50% of nnz. Identical CSR bytes reuse the mirror; changed values scatter through an owned map and update only the SELL value buffer, structural changes repack. Preparation failure uses scalar CSR; failed enqueue rejects the trial. Fused scalar SpMV is disabled for this policy. No cross-solve mirror retention, API/ABI change, automatic SELL selection, FP32 SELL, or physical GPU speedup claim. The first qualification targets serial real FP64/int32; special halo and preconditioner kernels remain CSR. The strict test runs device SpMV/refresh/fallback and certified CG/FGMRES with original-CSR residuals. Use PoCL only for correctness, physical GPUs for timings.
 
+## Experimental serial FP64 resident recycling
+
+Set `LIS_OPENCL=1` and `LIS_OPENCL_RECYCLE=1` to opt in to native GCRO-DR or FGCRO-DR with identity or fixed Jacobi, serial real FP64/int32 CSR, native relative residual convergence and supported solver options. For FGCRO-DR enable intra-solve updates (`-fgcrodr_intra 1`). The existing CPU quality/transport policy remains authoritative. Device augmented Arnoldi, physical-space correction and harmonic Ritz basis updates reuse existing vector and reduction kernels. GCRO-DR keeps U, ZU and C distinct; FGCRO-DR transports historical W and physical Z separately. The device trial publishes x and the recycle snapshot only after independent original CSR residual and image/orthogonality certification. Failed or unsupported trials retain the native CPU path. No default, public API/ABI, persistent device basis allocation, ILU/ILUT, MFAMG, MPI, multi-device, or FP32/mixed recycling change. Host-owned native basis persists through existing solver APIs. PoCL validation is correctness only, not hardware GPU speed.
+
+The initial source is the stage-6 serial identity/Jacobi implementation through bcc359206cbaa38c0d48baaeb7527e859d8bf6cb; subsequent stage-6 increments are deliberately excluded.
+
 ## SpMV and fused vector tuning
 
 `LIS_OPENCL_SPMV=scalar` (default) assigns one work-item to each CSR row.
