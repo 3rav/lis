@@ -1,0 +1,20 @@
+[
+  {
+    "path": "src/matvec/lis_matvec_csr.c",
+    "ours": "296759af9648143e347c4abe58f412f5c89a7266",
+    "theirs": "8680bef5dfcf23085885484e4b731573db420d39",
+    "hunks": [
+      {
+        "left": [
+          "           (strcmp(isai,\"1\") || tns || method!=3 || precon!=LIS_PRECON_TYPE_ILUT ||"
+        ],
+        "right": [
+          "           (strcmp(isai,\"1\") || method!=3 || (precon!=LIS_PRECON_TYPE_ILUT && !composite) ||"
+        ],
+        "resolved": [
+          "           (strcmp(isai,\"1\") || tns || method!=3 || (precon!=LIS_PRECON_TYPE_ILUT && !composite) ||"
+        ]
+      }
+    ]
+  }
+]
