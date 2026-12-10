@@ -41,6 +41,11 @@ jobs:
           git diff --cached --check
           test "$(git write-tree)" = 9ae97275d8ecb8df12487db4b86e2bfbb08d6316
           git commit -m "Document pencil limits and add opt-in inner preconditioning and standard regressions"
+          python3 "$GITHUB_WORKSPACE/tools/rebase-review/post-cleanup-004.py"
+          git add .github/workflows test/Makefile.am test/test_opencl_partition.c test/test_opencl_partition_host.sh
+          git diff --cached --check
+          test "$(git write-tree)" = 1933bdbfd3bee7820091b42f2edc6de78568586f
+          git commit -m "Exercise owned partition export in make check and scope CCX research triggers"
           sh tools/install_opencl_autotools.sh /tmp/lis-autotools
           PATH="/tmp/lis-autotools/bin:$PATH" sh tools/regenerate_opencl_autotools.sh
           test "$(git diff --name-only | sort | tr '\n' ' ')" = "Makefile.in test/Makefile.in "
@@ -102,6 +107,10 @@ jobs:
             job: compare
           - workflow: opencl-partition-action
             job: action
+          - workflow: ccx-replay-report
+            job: parser
+          - workflow: h8-native-partition-study
+            job: compare
     steps:
       - uses: actions/download-artifact@v4
         with:
