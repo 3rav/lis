@@ -2,253 +2,56 @@ name: OpenCL upstream rebase staging
 on:
   push:
     branches: [automation/opencl-ccx-rebase-20261210]
-    paths: ['.github/workflows/opencl-rebase-staging.yml']
+    paths: ['.github/workflows/opencl-rebase-staging.yml', 'tools/rebase-review/**']
 permissions:
   contents: write
 jobs:
   rebase:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Rebase pinned research history onto pinned upstream without touching working branch
+      - name: Replay pinned research history with reviewed conflict resolutions
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p /tmp/rebase-evidence
+          mkdir -p /tmp/rebase-evidence /tmp/rebase-review-root
           git config user.name "OpenCL rebase staging"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git fetch --no-tags https://github.com/anishida/lis.git 9191db1ce9bc0775963acfd06074dc3950c524ac
-          test "$(git rev-parse FETCH_HEAD)" = "9191db1ce9bc0775963acfd06074dc3950c524ac"
-          # Materialize only the reviewed, pinned conflict inputs from this workflow commit.
-          mkdir -p /tmp/rebase-review
-          git show HEAD:tools/rebase-review/99e741a/manifest.json >/tmp/rebase-review/manifest.json
-          git show HEAD:tools/rebase-review/99e741a/hunks.json >/tmp/rebase-review/hunks.json
-          git show HEAD:tools/rebase-review/f698619.json >/tmp/rebase-review/f698619.json
-          git show HEAD:tools/rebase-review/7272b48.json >/tmp/rebase-review/7272b48.json
-          git show HEAD:tools/rebase-review/20321ce.json >/tmp/rebase-review/20321ce.json
-          git show HEAD:tools/rebase-review/resolve_isai_safety.py >/tmp/rebase-review/resolve_isai_safety.py
-          for i in 0 1 2 3 4; do
-            git show HEAD:tools/rebase-review/99e741a/$i.resolved >/tmp/rebase-review/$i.resolved
-          done
-          git checkout --detach 9a7ed407371df3204287774d7f928bf514aea07f
-          test "$(git merge-base HEAD 9191db1ce9bc0775963acfd06074dc3950c524ac)" = "a5faf659ea30ad5da3a297ba0a7e01c10ee15333"
-          git log --graph --oneline a5faf659ea30ad5da3a297ba0a7e01c10ee15333..HEAD > /tmp/rebase-evidence/original-history.txt
-          git diff --stat a5faf659ea30ad5da3a297ba0a7e01c10ee15333..9191db1ce9bc0775963acfd06074dc3950c524ac > /tmp/rebase-evidence/upstream-stat.txt
-          # Independent endpoint merge diagnostic, not used as a replacement for rebase.
-          git merge-tree --write-tree 9191db1ce9bc0775963acfd06074dc3950c524ac HEAD > /tmp/rebase-evidence/merge-tree.txt 2>&1 || true
-          # Only omit the exact FP32 duplicate after verifying whole-tree identity.
+          git config core.abbrev 40
+          git archive HEAD tools/rebase-review | tar -x -C /tmp/rebase-review-root
+          review=/tmp/rebase-review-root/tools/rebase-review
+          upstream=9191db1ce9bc0775963acfd06074dc3950c524ac
+          original=9a7ed407371df3204287774d7f928bf514aea07f
           fp32_old=42b30fb1a8d374557e303523e85b0a0880c8805c
           fp32_up=604d0afaebc1d457b8ab3ef4d8fc2561c97ab839
-          git merge-base --is-ancestor "$fp32_up" 9191db1ce9bc0775963acfd06074dc3950c524ac
+          git fetch --no-tags https://github.com/anishida/lis.git "$upstream"
+          test "$(git rev-parse FETCH_HEAD)" = "$upstream"
+          git checkout --detach "$original"
+          test "$(git merge-base HEAD "$upstream")" = a5faf659ea30ad5da3a297ba0a7e01c10ee15333
+          git merge-base --is-ancestor "$fp32_up" "$upstream"
           test "$(git rev-parse "$fp32_old^{tree}")" = "$(git rev-parse "$fp32_up^{tree}")"
-          # All remaining commits descend from the exact original FP32 tree.
-          # Rebase the suffix by changing the exclusive lower bound, not the todo.
           git merge-base --is-ancestor "$fp32_old" HEAD
           test "$(git rev-list --count "$fp32_old"..HEAD)" = 151
-          while read -r sha; do
-            git merge-base --is-ancestor "$fp32_old" "$sha"
-          done < <(git rev-list "$fp32_old"..HEAD)
-          git log --graph --oneline "$fp32_old"..HEAD > /tmp/rebase-evidence/suffix-history.txt
-          git config core.abbrev 40
+          while read -r sha; do git merge-base --is-ancestor "$fp32_old" "$sha"; done < <(git rev-list "$fp32_old"..HEAD)
+          git log --graph --oneline "$fp32_old"..HEAD > /tmp/rebase-evidence/original-history.txt
           set +e
-          GIT_SEQUENCE_EDITOR=: GIT_EDITOR=: git rebase --rebase-merges --onto 9191db1ce9bc0775963acfd06074dc3950c524ac "$fp32_old" > /tmp/rebase-evidence/rebase.log 2>&1
+          GIT_SEQUENCE_EDITOR=: GIT_EDITOR=: git rebase --rebase-merges --onto "$upstream" "$fp32_old" > /tmp/rebase-evidence/rebase.log 2>&1
           rc=$?
           set -e
           cat /tmp/rebase-evidence/rebase.log
-          if [ "$rc" -ne 0 ] && [ "$(git rev-parse REBASE_HEAD 2>/dev/null || true)" = "99e741a68129be7f7c20dba3f04850bb2cec34e0" ]; then
-            python3 - <<'PY'
-          import json,pathlib,subprocess
-          root=pathlib.Path("/tmp/rebase-review")
-          manifest=json.loads((root/"manifest.json").read_text())
-          def stage(n,path):
-              return subprocess.check_output(["git","rev-parse",f":{n}:{path}"],text=True).strip()
-          for entry in manifest:
-              path=entry["path"]
-              if stage(2,path)!=entry["ours"] or stage(3,path)!=entry["theirs"]:
-                  raise SystemExit("Unexpected conflict stage: "+path)
-          for i,entry in enumerate(manifest):
-              path=pathlib.Path(entry["path"])
-              path.write_bytes((root/f"{i}.resolved").read_bytes())
-              subprocess.run(["git","add",str(path)],check=True)
-              print("REVIEWED RESOLUTION:",path)
-          PY
-            python3 - <<'PY'
-          import json,pathlib,subprocess
-          manifest=json.loads(pathlib.Path("/tmp/rebase-review/hunks.json").read_text())
-          def stage(n,path):
-              return subprocess.check_output(["git","rev-parse",f":{n}:{path}"],text=True).strip()
-          for entry in manifest:
-              path=entry["path"]
-              if stage(2,path)!=entry["ours"] or stage(3,path)!=entry["theirs"]:
-                  raise SystemExit("Unexpected conflict stage: "+path)
-          for entry in manifest:
-              path=pathlib.Path(entry["path"])
-              src=path.read_text().splitlines()
-              out=[];i=0;k=0
-              while i<len(src):
-                  if not src[i].startswith("<<<<<<< "):
-                      out.append(src[i]);i+=1;continue
-                  j=i+1
-                  while j<len(src) and src[j]!="=======":j+=1
-                  m=j+1
-                  while m<len(src) and not src[m].startswith(">>>>>>> "):m+=1
-                  if j>=len(src) or m>=len(src) or k>=len(entry["hunks"]):
-                      raise SystemExit("Unexpected conflict hunk: "+str(path))
-                  h=entry["hunks"][k]
-                  if src[i+1:j]!=h["left"] or src[j+1:m]!=h["right"]:
-                      raise SystemExit("Hunk text changed: "+str(path)+":"+str(k+1))
-                  out.extend(h["resolved"]);i=m+1;k+=1
-              if k!=len(entry["hunks"]):raise SystemExit("Hunk count mismatch: "+str(path))
-              path.write_text("\n".join(out)+"\n")
-              subprocess.run(["git","add",str(path)],check=True)
-              print("REVIEWED RESOLUTION:",path)
-          PY
-            git diff --cached --stat > /tmp/rebase-evidence/reviewed-resolution-stat.txt
-            git diff --cached > /tmp/rebase-evidence/reviewed-resolution.patch
-            test -z "$(git diff --name-only --diff-filter=U)"
-            git diff --cached --check
-            set +e
-            GIT_EDITOR=: git rebase --continue > /tmp/rebase-evidence/rebase-continue.log 2>&1
-            rc=$?
-            set -e
-            cat /tmp/rebase-evidence/rebase-continue.log
-          fi
-          if [ "$rc" -ne 0 ] && [ "$(git rev-parse REBASE_HEAD 2>/dev/null || true)" = "f69861948753468ee0329b5a3ceb125a276b0ef1" ]; then
-            python3 - <<'PY'
-          import json,pathlib,subprocess
-          manifest=json.loads(pathlib.Path("/tmp/rebase-review/f698619.json").read_text())
-          def stage(n,path):
-              return subprocess.check_output(["git","rev-parse",f":{n}:{path}"],text=True).strip()
-          for entry in manifest:
-              path=entry["path"]
-              if stage(2,path)!=entry["ours"] or stage(3,path)!=entry["theirs"]:
-                  raise SystemExit("Unexpected conflict stage: "+path)
-          for entry in manifest:
-              path=pathlib.Path(entry["path"])
-              src=path.read_text().splitlines()
-              out=[];i=0;k=0
-              while i<len(src):
-                  if not src[i].startswith("<<<<<<< "):
-                      out.append(src[i]);i+=1;continue
-                  j=i+1
-                  while j<len(src) and src[j]!="=======":j+=1
-                  m=j+1
-                  while m<len(src) and not src[m].startswith(">>>>>>> "):m+=1
-                  if j>=len(src) or m>=len(src) or k>=len(entry["hunks"]):
-                      raise SystemExit("Unexpected conflict hunk: "+str(path))
-                  h=entry["hunks"][k]
-                  if src[i+1:j]!=h["left"] or src[j+1:m]!=h["right"]:
-                      raise SystemExit("Hunk text changed: "+str(path)+":"+str(k+1))
-                  out.extend(h["resolved"]);i=m+1;k+=1
-              if k!=len(entry["hunks"]):raise SystemExit("Hunk count mismatch: "+str(path))
-              path.write_text("\n".join(out)+"\n")
-              subprocess.run(["git","add",str(path)],check=True)
-              print("REVIEWED RESOLUTION:",path)
-          PY
-            test -z "$(git diff --name-only --diff-filter=U)"
-            git diff --cached --check
-            git diff --cached > /tmp/rebase-evidence/reviewed-cache.patch
-            set +e
-            GIT_EDITOR=: git rebase --continue > /tmp/rebase-evidence/rebase-cache-continue.log 2>&1
-            rc=$?
-            set -e
-            cat /tmp/rebase-evidence/rebase-cache-continue.log
-          fi
-          if [ "$rc" -ne 0 ] && [ "$(git rev-parse REBASE_HEAD 2>/dev/null || true)" = "7272b48b2536a31acb6d12d4223ba690e2580410" ]; then
-            python3 - <<'PY'
-          import json,pathlib,subprocess
-          manifest=json.loads(pathlib.Path("/tmp/rebase-review/7272b48.json").read_text())
-          def stage(n,path):
-              return subprocess.check_output(["git","rev-parse",f":{n}:{path}"],text=True).strip()
-          for entry in manifest:
-              path=entry["path"]
-              if stage(2,path)!=entry["ours"] or stage(3,path)!=entry["theirs"]:
-                  raise SystemExit("Unexpected conflict stage: "+path)
-          for entry in manifest:
-              path=pathlib.Path(entry["path"])
-              src=path.read_text().splitlines()
-              out=[];i=0;k=0
-              while i<len(src):
-                  if not src[i].startswith("<<<<<<< "):
-                      out.append(src[i]);i+=1;continue
-                  j=i+1
-                  while j<len(src) and src[j]!="=======":j+=1
-                  m=j+1
-                  while m<len(src) and not src[m].startswith(">>>>>>> "):m+=1
-                  if j>=len(src) or m>=len(src) or k>=len(entry["hunks"]):
-                      raise SystemExit("Unexpected conflict hunk: "+str(path))
-                  h=entry["hunks"][k]
-                  if src[i+1:j]!=h["left"] or src[j+1:m]!=h["right"]:
-                      raise SystemExit("Hunk text changed: "+str(path)+":"+str(k+1))
-                  out.extend(h["resolved"]);i=m+1;k+=1
-              if k!=len(entry["hunks"]):raise SystemExit("Hunk count mismatch: "+str(path))
-              path.write_text("\n".join(out)+"\n")
-              subprocess.run(["git","add",str(path)],check=True)
-              print("REVIEWED RESOLUTION:",path)
-          PY
-            test -z "$(git diff --name-only --diff-filter=U)"
-            git diff --cached --check
-            git diff --cached > /tmp/rebase-evidence/reviewed-threads.patch
-            set +e
-            GIT_EDITOR=: git rebase --continue > /tmp/rebase-evidence/rebase-threads-continue.log 2>&1
-            rc=$?
-            set -e
-            cat /tmp/rebase-evidence/rebase-threads-continue.log
-          fi
-          if [ "$rc" -ne 0 ] && [ "$(git rev-parse REBASE_HEAD 2>/dev/null || true)" = "20321cecc337655f6cbdc36f6489ad4bf5a5cf25" ]; then
-            python3 - <<'PY'
-          import json,pathlib,subprocess
-          manifest=json.loads(pathlib.Path("/tmp/rebase-review/20321ce.json").read_text())
-          def stage(n,path):
-              return subprocess.check_output(["git","rev-parse",f":{n}:{path}"],text=True).strip()
-          for entry in manifest:
-              path=entry["path"]
-              if stage(2,path)!=entry["ours"] or stage(3,path)!=entry["theirs"]:
-                  raise SystemExit("Unexpected conflict stage: "+path)
-          for entry in manifest:
-              path=pathlib.Path(entry["path"])
-              src=path.read_text().splitlines()
-              out=[];i=0;k=0
-              while i<len(src):
-                  if not src[i].startswith("<<<<<<< "):
-                      out.append(src[i]);i+=1;continue
-                  j=i+1
-                  while j<len(src) and src[j]!="=======":j+=1
-                  m=j+1
-                  while m<len(src) and not src[m].startswith(">>>>>>> "):m+=1
-                  if j>=len(src) or m>=len(src) or k>=len(entry["hunks"]):
-                      raise SystemExit("Unexpected conflict hunk: "+str(path))
-                  h=entry["hunks"][k]
-                  if src[i+1:j]!=h["left"] or src[j+1:m]!=h["right"]:
-                      raise SystemExit("Hunk text changed: "+str(path)+":"+str(k+1))
-                  out.extend(h["resolved"]);i=m+1;k+=1
-              if k!=len(entry["hunks"]):raise SystemExit("Hunk count mismatch: "+str(path))
-              path.write_text("\n".join(out)+"\n")
-              subprocess.run(["git","add",str(path)],check=True)
-              print("REVIEWED RESOLUTION:",path)
-          PY
-            test -z "$(git diff --name-only --diff-filter=U)"
-            git diff --cached --check
-            git diff --cached > /tmp/rebase-evidence/reviewed-refresh.patch
-            set +e
-            GIT_EDITOR=: git rebase --continue > /tmp/rebase-evidence/rebase-refresh-continue.log 2>&1
-            rc=$?
-            set -e
-            cat /tmp/rebase-evidence/rebase-refresh-continue.log
-          fi
-          # For later ISAI prepare commits, accept only the two exact
-          # already-reviewed upstream safety deltas against stage 1.
-          for attempt in $(seq 1 32); do
+          for attempt in $(seq 1 215); do
             test "$rc" -ne 0 || break
             stopped="$(git rev-parse REBASE_HEAD 2>/dev/null || true)"
             test -n "$stopped" || break
-            if ! python3 /tmp/rebase-review/resolve_isai_safety.py; then break; fi
+            if ! python3 "$review/resolve_reviewed.py"; then
+              if ! python3 "$review/resolve_isai_safety.py"; then break; fi
+            fi
             test -z "$(git diff --name-only --diff-filter=U)"
             git diff --cached --check
-            git diff --cached > "/tmp/rebase-evidence/audited-$stopped.patch"
+            git diff --cached > "/tmp/rebase-evidence/reviewed-$stopped.patch"
             set +e
             GIT_EDITOR=: git rebase --continue > "/tmp/rebase-evidence/rebase-$stopped.log" 2>&1
             rc=$?
@@ -262,22 +65,20 @@ jobs:
             git ls-files -u > /tmp/rebase-evidence/conflict-stages.txt
             git rebase --show-current-patch > /tmp/rebase-evidence/current.patch 2>&1 || true
             git diff --cc > /tmp/rebase-evidence/combined-conflict.diff
-            git diff --stat > /tmp/rebase-evidence/conflict-stat.txt
             git rev-parse REBASE_HEAD > /tmp/rebase-evidence/stopped-commit.txt 2>/dev/null || true
-            # Keep full evidence and print focused remaining conflicts for review.
             for path in $(git diff --name-only --diff-filter=U); do
               echo "REMAINING CONFLICT: $path"
-              git diff --cc -- "$path" | head -c 35000 || true
+              git diff --cc -- "$path" | head -c 55000 || true
             done
             cat /tmp/rebase-evidence/conflicts.txt
             git rebase --abort || true
             exit "$rc"
           fi
-          git merge-base --is-ancestor 9191db1ce9bc0775963acfd06074dc3950c524ac HEAD
+          git merge-base --is-ancestor "$upstream" HEAD
           git rev-parse HEAD | tee /tmp/rebase-evidence/candidate-sha.txt
-          git range-diff "$fp32_old"..9a7ed407371df3204287774d7f928bf514aea07f 9191db1ce9bc0775963acfd06074dc3950c524ac..HEAD > /tmp/rebase-evidence/range-diff.txt || true
-          git diff --check 9191db1ce9bc0775963acfd06074dc3950c524ac..HEAD
-          # Publish only a new staging ref, never force-push any existing branch.
+          git range-diff "$fp32_old".."$original" "$upstream"..HEAD > /tmp/rebase-evidence/range-diff.txt || true
+          git diff --check "$upstream"..HEAD
+          # Never force-push any existing branch.
           test -z "$(git ls-remote --heads origin refs/heads/rebase/opencl-ccx-upstream-20261210)"
           git push origin HEAD:refs/heads/rebase/opencl-ccx-upstream-20261210
       - uses: actions/upload-artifact@v4

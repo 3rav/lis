@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""Replay reviewed exact conflict resolutions. Unknown states are left untouched."""
+import json
+import pathlib
+import subprocess
+import sys
+import difflib
+
+ROOT=pathlib.Path(__file__).resolve().parent
+def run(*args):
+    return subprocess.check_output(["git",*args],text=True).strip()
+def stage(n,path):
+    return run("rev-parse",f":{n}:{path}")
+def resolve_hunks(path,hunks):
+    src=path.read_text().splitlines();out=[];i=0;k=0
+    while i<len(src):
+        if not src[i].startswith("<<<<<<< "):
+            out.append(src[i]);i+=1;continue
+        j=i+1
+        while j<len(src) and src[j]!="=======":j+=1
+        m=j+1
+        while m<len(src) and not src[m].startswith(">>>>>>> "):m+=1
+        if j>=len(src) or m>=len(src) or k>=len(hunks):
+            raise ValueError("Unexpected conflict hunk: "+str(path))
+        h=hunks[k]
+        if src[i+1:j]!=h["left"] or src[j+1:m]!=h["right"]:
+            raise ValueError("Hunk text changed: "+str(path)+":"+str(k+1))
+        out.extend(h["resolved"]);i=m+1;k+=1
+    if k!=len(hunks):raise ValueError("Hunk count mismatch: "+str(path))
+    return ("\n".join(out)+"\n").encode()
+def main():
+    sha=run("rev-parse","REBASE_HEAD")
+    if sha=="99e741a68129be7f7c20dba3f04850bb2cec34e0":
+        entries=json.loads((ROOT/"99e741a/manifest.json").read_text())+json.loads((ROOT/"99e741a/hunks.json").read_text())
+    else:
+        mf=ROOT/(sha[:7]+".json")
+        if not mf.exists():return 2
+        entries=json.loads(mf.read_text())
+    unresolved=run("diff","--name-only","--diff-filter=U").splitlines()
+    if sorted(unresolved)!=sorted(e["path"] for e in entries):
+        raise ValueError("Unexpected conflict path set")
+    output=[]
+    for e in entries:
+        path=pathlib.Path(e["path"])
+        if stage(2,e["path"])!=e["ours"] or stage(3,e["path"])!=e["theirs"]:
+            raise ValueError("Unexpected conflict stage: "+e["path"])
+        if "source" in e:
+            content=(ROOT/e["source"].removeprefix("tools/rebase-review/")).read_bytes()
+        else:content=resolve_hunks(path,e["hunks"])
+        output.append((path,content))
+    for path,content in output:
+        path.write_bytes(content)
+        subprocess.run(["git","add",str(path)],check=True)
+        print("REVIEWED RESOLUTION:",path)
+    return 0
+if __name__=="__main__":
+    try:sys.exit(main())
+    except (ValueError,subprocess.CalledProcessError) as e:
+        print("Unresolved (manual review required):",e);sys.exit(2)
