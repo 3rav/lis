@@ -1,0 +1,20 @@
+[
+  {
+    "path": ".github/workflows/opencl-experimental-native-isai.yml",
+    "ours": "a00470428d41eb8b756c740a49a9690bed743772",
+    "theirs": "61150cbd36e58df8fb2d11cbc18c37b2faacfa28",
+    "hunks": [
+      {
+        "left": [
+          "    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-block-fgmres-diag, feature/opencl-adaptive-precon-runtime]"
+        ],
+        "right": [
+          "    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-block-fgmres-diag, feature/opencl-distributed-sell, feature/opencl-adaptive-precon-runtime, feature/opencl-adaptive-fea-cost]"
+        ],
+        "resolved": [
+          "    branches: [opencl-experimental-v9-v15, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-block-fgmres-diag, feature/opencl-adaptive-precon-runtime, feature/opencl-adaptive-fea-cost]"
+        ]
+      }
+    ]
+  }
+]
