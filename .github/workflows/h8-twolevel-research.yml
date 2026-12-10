@@ -1,0 +1,35 @@
+name: H8 independent two-level ILU research
+on:
+  push:
+    branches: [feature/opencl-ccx-diagnostics]
+    paths:
+      - 'tools/research_h8_twolevel_probe.py'
+      - '.github/workflows/h8-twolevel-research.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install research-only numerical dependencies
+        run: python -m pip install numpy==2.3.5 scipy==1.17.0
+      - name: Certify two sizes independently
+        run: |
+          for side in 6 8; do
+            python tools/research_h8_twolevel_probe.py --side "$side" --output "h8-twolevel-$side.csv"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: h8-twolevel-reference
+          path: h8-twolevel-*.csv
+          if-no-files-found: warn
