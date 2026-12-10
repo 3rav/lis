@@ -28,8 +28,31 @@ jobs:
           git diff --stat a5faf659ea30ad5da3a297ba0a7e01c10ee15333..9191db1ce9bc0775963acfd06074dc3950c524ac > /tmp/rebase-evidence/upstream-stat.txt
           # Independent endpoint merge diagnostic, not used as a replacement for rebase.
           git merge-tree --write-tree 9191db1ce9bc0775963acfd06074dc3950c524ac HEAD > /tmp/rebase-evidence/merge-tree.txt 2>&1 || true
+          # Only omit the exact FP32 duplicate after verifying whole-tree identity.
+          fp32_old=42b30fb1a8d374557e303523e85b0a0880c8805c
+          fp32_up=604d0afaebc1d457b8ab3ef4d8fc2561c97ab839
+          git merge-base --is-ancestor "$fp32_up" 9191db1ce9bc0775963acfd06074dc3950c524ac
+          test "$(git rev-parse "$fp32_old^{tree}")" = "$(git rev-parse "$fp32_up^{tree}")"
+          git config rebase.abbreviateCommands false
+          git config core.abbrev 40
+          cat >/tmp/rebase-sequence.py <<'PY'
+          #!/usr/bin/env python3
+          import pathlib,sys
+          p=pathlib.Path(sys.argv[1])
+          lines=p.read_text().splitlines(keepends=True)
+          pathlib.Path("/tmp/rebase-evidence/original-todo.txt").write_text("".join(lines))
+          sha="42b30fb1a8d374557e303523e85b0a0880c8805c"
+          matches=[i for i,l in enumerate(lines) if l.startswith("pick ") and len(l.split())>=2 and sha.startswith(l.split()[1])]
+          if len(matches)!=1:
+              raise SystemExit("Expected exactly one verified FP32 duplicate in todo")
+          i=matches[0]
+          lines[i]="drop "+lines[i][5:]
+          p.write_text("".join(lines))
+          pathlib.Path("/tmp/rebase-evidence/reviewed-todo.txt").write_text("".join(lines))
+          PY
+          chmod +x /tmp/rebase-sequence.py
           set +e
-          GIT_SEQUENCE_EDITOR=: GIT_EDITOR=: git rebase --rebase-merges --onto 9191db1ce9bc0775963acfd06074dc3950c524ac a5faf659ea30ad5da3a297ba0a7e01c10ee15333 > /tmp/rebase-evidence/rebase.log 2>&1
+          GIT_SEQUENCE_EDITOR=/tmp/rebase-sequence.py GIT_EDITOR=: git rebase --rebase-merges --onto 9191db1ce9bc0775963acfd06074dc3950c524ac a5faf659ea30ad5da3a297ba0a7e01c10ee15333 > /tmp/rebase-evidence/rebase.log 2>&1
           rc=$?
           set -e
           cat /tmp/rebase-evidence/rebase.log
@@ -38,6 +61,10 @@ jobs:
             git diff --name-only --diff-filter=U >> /tmp/rebase-evidence/conflicts.txt
             git ls-files -u > /tmp/rebase-evidence/conflict-stages.txt
             git rebase --show-current-patch > /tmp/rebase-evidence/current.patch 2>&1 || true
+            git diff --cc > /tmp/rebase-evidence/combined-conflict.diff
+            git diff --stat > /tmp/rebase-evidence/conflict-stat.txt
+            git rev-parse REBASE_HEAD > /tmp/rebase-evidence/stopped-commit.txt 2>/dev/null || true
+            git diff --cc | head -c 24000 || true
             cat /tmp/rebase-evidence/conflicts.txt
             git rebase --abort || true
             exit "$rc"
