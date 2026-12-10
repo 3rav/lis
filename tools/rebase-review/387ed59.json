@@ -1,0 +1,114 @@
+[
+  {
+    "path": "src/matvec/lis_opencl_context.h",
+    "ours": "d02d11ddebc93e819bc21aa9342b0fb5c5374ecc",
+    "theirs": "78880a807a8fd43b05815df894eb84ba93a397ce",
+    "hunks": [
+      {
+        "left": [
+          "                if(errno || end==c || *end || (v!=16 && v!=32 && v!=64)) {",
+          "                    if(lis_opencl_verbose()) fprintf(stderr,\"LIS OpenCL: invalid SELL_C (expected 16, 32 or 64)\\n\");",
+          "                    return 0;",
+          "                }",
+          "                s->sell_c=(int)v;}",
+          "            if(sigma){errno=0;v=strtol(sigma,&end,10);",
+          "                if(errno || end==sigma || *end || v<s->sell_c || v>4096 || v%s->sell_c) {",
+          "                    if(lis_opencl_verbose()) fprintf(stderr,\"LIS OpenCL: invalid SELL_SIGMA (expected a multiple of C in [C,4096])\\n\");",
+          "                    return 0;",
+          "                }"
+        ],
+        "right": [
+          "                if(errno || end==c || *end || (v!=16 && v!=32 && v!=64))return 0;",
+          "                s->sell_c=(int)v;}",
+          "            if(sigma){errno=0;v=strtol(sigma,&end,10);",
+          "                if(errno || end==sigma || *end || v<s->sell_c || v>4096 || v%s->sell_c)return 0;"
+        ],
+        "resolved": [
+          "                if(errno || end==c || *end || (v!=16 && v!=32 && v!=64)) {",
+          "                    if(lis_opencl_verbose()) fprintf(stderr,\"LIS OpenCL: invalid SELL_C (expected 16, 32 or 64)\\n\");",
+          "                    return 0;",
+          "                }",
+          "                s->sell_c=(int)v;}",
+          "            if(sigma){errno=0;v=strtol(sigma,&end,10);",
+          "                if(errno || end==sigma || *end || v<s->sell_c || v>4096 || v%s->sell_c) {",
+          "                    if(lis_opencl_verbose()) fprintf(stderr,\"LIS OpenCL: invalid SELL_SIGMA (expected a multiple of C in [C,4096])\\n\");",
+          "                    return 0;",
+          "                }"
+        ]
+      },
+      {
+        "left": [
+          "    }else if(slot==2 && s->sell_buffers[3])s->sell_values_dirty=1;"
+        ],
+        "right": [
+          "    }else if(s->sell_buffers[3])s->sell_values_dirty=1;"
+        ],
+        "resolved": [
+          "    }else if(slot==2 && s->sell_buffers[3])s->sell_values_dirty=1;"
+        ]
+      }
+    ]
+  },
+  {
+    "path": "src/matvec/lis_opencl_kernels.h",
+    "ours": "387ae3fa0cc1eb88a2269142e8a87887fd108458",
+    "theirs": "4acf5c93b0e08c68d3fde421afe5517088f0193b",
+    "hunks": [
+      {
+        "left": [
+          "    \"/* Four RHS per work item, sharing CSR coefficient/index loads.\\n\"",
+          "    \" * Row-major block vectors, non-aliasing. Tail lanes are guarded. */\\n\"",
+          "    \"__kernel void lis_csr_spmm4(const int n,const int nrhs,\\n\"",
+          "    \"    __global const int *ptr,__global const int *idx,__global const double *val,\\n\"",
+          "    \"    __global const double *x,__global double *y) {\\n\"",
+          "    \"    size_t groups=((size_t)nrhs+3)/4,gid=get_global_id(0);\\n\"",
+          "    \"    size_t row=gid/groups,col=4*(gid%groups);\\n\"",
+          "    \"    if(row>=(size_t)n)return;\\n\"",
+          "    \"    double sum[4]={0.,0.,0.,0.};\\n\"",
+          "    \"    for(int p=ptr[row];p<ptr[row+1];++p){\\n\"",
+          "    \"        size_t start=(size_t)idx[p]*nrhs+col;\\n\"",
+          "    \"        double a=val[p];\\n\"",
+          "    \"        for(int k=0;k<4;++k)if(col+k<(size_t)nrhs)sum[k]+=a*x[start+k];\\n\"",
+          "    \"    }\\n\"",
+          "    \"    for(int k=0;k<4;++k)if(col+k<(size_t)nrhs)y[row*(size_t)nrhs+col+k]=sum[k];\\n\"",
+          "    \"}\\n\""
+        ],
+        "right": [],
+        "resolved": [
+          "    \"/* Four RHS per work item, sharing CSR coefficient/index loads.\\n\"",
+          "    \" * Row-major block vectors, non-aliasing. Tail lanes are guarded. */\\n\"",
+          "    \"__kernel void lis_csr_spmm4(const int n,const int nrhs,\\n\"",
+          "    \"    __global const int *ptr,__global const int *idx,__global const double *val,\\n\"",
+          "    \"    __global const double *x,__global double *y) {\\n\"",
+          "    \"    size_t groups=((size_t)nrhs+3)/4,gid=get_global_id(0);\\n\"",
+          "    \"    size_t row=gid/groups,col=4*(gid%groups);\\n\"",
+          "    \"    if(row>=(size_t)n)return;\\n\"",
+          "    \"    double sum[4]={0.,0.,0.,0.};\\n\"",
+          "    \"    for(int p=ptr[row];p<ptr[row+1];++p){\\n\"",
+          "    \"        size_t start=(size_t)idx[p]*nrhs+col;\\n\"",
+          "    \"        double a=val[p];\\n\"",
+          "    \"        for(int k=0;k<4;++k)if(col+k<(size_t)nrhs)sum[k]+=a*x[start+k];\\n\"",
+          "    \"    }\\n\"",
+          "    \"    for(int k=0;k<4;++k)if(col+k<(size_t)nrhs)y[row*(size_t)nrhs+col+k]=sum[k];\\n\"",
+          "    \"}\\n\""
+        ]
+      }
+    ]
+  },
+  {
+    "path": "test/test_opencl_csr.c",
+    "ours": "beb2111a9a3a4981873fa4179c0bf27d9e83faaa",
+    "theirs": "103b95d954767b1fd169163b119009241590186b",
+    "hunks": [
+      {
+        "left": [
+          "    CHECK(test_isai_rows());"
+        ],
+        "right": [],
+        "resolved": [
+          "    CHECK(test_isai_rows());"
+        ]
+      }
+    ]
+  }
+]
