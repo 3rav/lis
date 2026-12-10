@@ -53,11 +53,75 @@ def fixture(path,kind,side=16):
             f.write(f"{i} {j} {v:.17g}\n")
     return n,len(entries)
 
+def elastic_fixture(path,rhs_path,contrast,penalty,side=12):
+    """Plane-stress Q4, 2x2 Gauss quadrature, left edge clamped.
+
+    Artificial bilateral penalty ties are not unilateral contact.
+    The manufactured displacement is sinusoidal, not a physical load case.
+    """
+    nu=0.3
+    D=[[1,nu,0],[nu,1,0],[0,0,(1-nu)/2]]
+    D=[[v/(1-nu*nu) for v in row] for row in D]
+    signs=((-1,-1),(1,-1),(1,1),(-1,1))
+    ke=[[0.0]*8 for _ in range(8)]
+    g=1/math.sqrt(3)
+    for xi in (-g,g):
+        for eta in (-g,g):
+            B=[[0.0]*8 for _ in range(3)]
+            for q,(sx,sy) in enumerate(signs):
+                dx=sx*(1+sy*eta)/2
+                dy=sy*(1+sx*xi)/2
+                B[0][2*q]=B[2][2*q+1]=dx
+                B[1][2*q+1]=B[2][2*q]=dy
+            for i in range(8):
+                for j in range(8):
+                    ke[i][j]+=sum(B[a][i]*D[a][c]*B[c][j]
+                                  for a in range(3) for c in range(3))/4
+    # Symmetrize only element-rounding noise. Assemble each free pair once.
+    for i in range(8):
+        for j in range(i):
+            ke[i][j]=ke[j][i]=(ke[i][j]+ke[j][i])/2
+    free={2*(i*side+j)+d:k for k,(i,j,d) in enumerate(
+          (i,j,d) for i in range(side) for j in range(1,side) for d in (0,1))}
+    n=len(free)
+    entries={}
+    def add(i,j,v):
+        if i in free and j in free:
+            key=(free[i],free[j])
+            entries[key]=entries.get(key,0.)+v
+    for i in range(side-1):
+        for j in range(side-1):
+            nodes=(i*side+j,i*side+j+1,(i+1)*side+j+1,(i+1)*side+j)
+            dofs=[2*p+d for p in nodes for d in (0,1)]
+            young=contrast if j>=(side-1)//2 else 1.
+            for k in range(8):
+                for l in range(8):
+                    add(dofs[k],dofs[l],young*ke[k][l])
+    if penalty:
+        for i in range(1,side//2):
+            a=2*(i*side+side-1)
+            b=2*((side-1-i)*side+side//2)
+            for k,l,v in ((a,a,penalty),(b,b,penalty),(a,b,-penalty),(b,a,-penalty)):
+                add(k,l,v)
+    entries={key:v for key,v in entries.items() if v!=0.}
+    assert all(entries.get((j,i))==v for (i,j),v in entries.items())
+    assert all(entries[i,i]>0. for i in range(n))
+    exact=[math.sin(.17*i+.2) for i in range(n)]
+    rhs=[0.]*n
+    with path.open("w") as f:
+        f.write(f"%%MatrixMarket matrix coordinate real general\n{n} {n} {len(entries)}\n")
+        for (i,j),v in sorted(entries.items()):
+            f.write(f"{i+1} {j+1} {v:.17g}\n")
+            rhs[i]+=v*exact[j]
+    # LIS plain vector format: one scalar on each line.
+    rhs_path.write_text("".join(f"{v:.17g}\n" for v in rhs))
+    return n,len(entries)
+
 def require(condition,message):
     if not condition:
         raise RuntimeError(message)
 
-def run_case(bench,root,kind,variant,matrix,n,nnz):
+def run_case(bench,root,kind,variant,matrix,n,nnz,rhs='known'):
     name,gpu,lcap,ucap,correction=variant
     # Do not inherit tuning from a previous experiment or caller.
     env={k:v for k,v in os.environ.items()
@@ -83,7 +147,7 @@ def run_case(bench,root,kind,variant,matrix,n,nnz):
                    LIS_OPENCL_ISAI_RESIDUAL_CORRECTION=str(correction))
     logfile=root/f"{kind}-{name}.log"
     with logfile.open("w") as f:
-        proc=subprocess.run([str(bench),str(matrix),"known","fgmres","ilut",str(TOL)],
+        proc=subprocess.run([str(bench),str(matrix),str(rhs),"fgmres","ilut",str(TOL)],
                             env=env,stdout=f,stderr=subprocess.STDOUT,timeout=120)
     log=logfile.read_text()
     print(f"\n===== {kind} {name} exit={proc.returncode} =====\n{log}",flush=True)
@@ -155,11 +219,19 @@ def main():
     root.mkdir(parents=True,exist_ok=True)
     with (root/"summary.csv").open("w",newline="") as out:
         writer=None
-        for kind in ("diffusion","contrast","nonsymmetric"):
+        for kind in ("diffusion","contrast","nonsymmetric",
+                     "elastic","elastic-contrast","elastic-penalty"):
             matrix=root/f"{kind}.mtx"
-            n,nnz=fixture(matrix,kind)
+            rhs="known"
+            if kind.startswith("elastic"):
+                rhs=root/f"{kind}.rhs"
+                n,nnz=elastic_fixture(matrix,rhs,
+                    1e4 if kind!="elastic" else 1.,
+                    1e4 if kind=="elastic-penalty" else 0.)
+            else:
+                n,nnz=fixture(matrix,kind)
             for variant in VARIANTS:
-                row=run_case(bench,root,kind,variant,matrix,n,nnz)
+                row=run_case(bench,root,kind,variant,matrix,n,nnz,rhs)
                 if writer is None:
                     writer=csv.DictWriter(out,fieldnames=list(row))
                     writer.writeheader()
