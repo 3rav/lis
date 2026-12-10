@@ -1,0 +1,38 @@
+[
+  {
+    "path": ".github/workflows/opencl-distribution.yml",
+    "ours": "c7d20fcf716c70d6c12f5e6b12330d3dd81aa28e",
+    "theirs": "ed2666476f61b2ced03898e57caff7a465f89418",
+    "hunks": [
+      {
+        "left": [
+          "    branches: [opencl-upstream-v2.1.27-dist-reviewed, upstream/sell-fp64-opt-in, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration]"
+        ],
+        "right": [
+          "    branches: [opencl-upstream-v2.1.27-dist-reviewed, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell]"
+        ],
+        "resolved": [
+          "    branches: [opencl-upstream-v2.1.27-dist-reviewed, upstream/sell-fp64-opt-in, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell]"
+        ]
+      }
+    ]
+  },
+  {
+    "path": ".github/workflows/opencl-fp32-smoke.yml",
+    "ours": "c26f82e041a942e45b8b366f83bdcb88250bdcea",
+    "theirs": "e49723c947c91b74a8f88bb7b9f8dadf57236f52",
+    "hunks": [
+      {
+        "left": [
+          "    branches: [opencl-upstream-integration-fp32, opencl-review-r2-05-fp32, opencl-perf-fp32, opencl-perf-v2.1.27, opencl-perf-v2.1.27-reduce-sync, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, upstream/sell-fp64-opt-in, upstream/opencl-weighted-fp64-partition, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration]"
+        ],
+        "right": [
+          "    branches: [opencl-upstream-integration-fp32, opencl-review-r2-05-fp32, opencl-perf-fp32, opencl-perf-v2.1.27, opencl-perf-v2.1.27-reduce-sync, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell]"
+        ],
+        "resolved": [
+          "    branches: [opencl-upstream-integration-fp32, opencl-review-r2-05-fp32, opencl-perf-fp32, opencl-perf-v2.1.27, opencl-perf-v2.1.27-reduce-sync, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, upstream/sell-fp64-opt-in, upstream/opencl-weighted-fp64-partition, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell]"
+        ]
+      }
+    ]
+  }
+]

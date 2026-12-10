@@ -47,7 +47,9 @@ jobs:
             stopped="$(git rev-parse REBASE_HEAD 2>/dev/null || true)"
             test -n "$stopped" || break
             if ! python3 "$review/resolve_reviewed.py"; then
-              if ! python3 "$review/resolve_isai_safety.py"; then break; fi
+              if ! python3 "$review/resolve_isai_safety.py"; then
+                if ! python3 "$review/resolve_ci_branches.py"; then break; fi
+              fi
             fi
             test -z "$(git diff --name-only --diff-filter=U)"
             git diff --cached --check
