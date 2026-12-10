@@ -1,0 +1,126 @@
+[
+  {
+    "path": "src/matvec/lis_matvec_csr.c",
+    "ours": "73b71a33bfb831d9dd2d3c1f9814b864de361344",
+    "theirs": "8e3700347bb98983f642ca5902c1acf1b370e127",
+    "hunks": [
+      {
+        "left": [
+          "    int iter, precon, accepted, ilu, amg, budget,tns_degree=-1,fsai_cap=0;",
+          "    const char *fsai=getenv(\"LIS_OPENCL_FSAI_CAP\");"
+        ],
+        "right": [
+          "    int iter, precon, accepted, ilu, amg, budget,tns_degree=-1;"
+        ],
+        "resolved": [
+          "    int iter, precon, accepted, ilu, amg, budget,tns_degree=-1,fsai_cap=0;",
+          "    const char *fsai=getenv(\"LIS_OPENCL_FSAI_CAP\");"
+        ]
+      },
+      {
+        "left": [
+          "    if(fsai) {",
+          "        const char *cmd=getenv(\"LIS_OPENCL_COMMAND_BUFFER\");",
+          "        char *end;long cap;",
+          "        errno=0;cap=strtol(fsai,&end,10);",
+          "        if(errno || end==fsai || *end || cap<1 || cap>LIS_NATIVE_FSAI_CAP ||",
+          "           method!=3 || precon!=LIS_PRECON_TYPE_JACOBI ||",
+          "           lis_opencl_current_scope->precision!=0 || lis_opencl_policy_on(\"LIS_OPENCL_ADAPTIVE\",1) ||",
+          "           (cmd && strcmp(cmd,\"0\")))return 0;",
+          "        fsai_cap=(int)cap;"
+        ],
+        "right": [
+          "    if(tns) {",
+          "        const char *isai=getenv(\"LIS_OPENCL_ILU_NATIVE_ISAI\"),*cmd=getenv(\"LIS_OPENCL_COMMAND_BUFFER\");",
+          "        const char *batch=getenv(\"LIS_OPENCL_ILU_BATCH_LEVELS\");",
+          "        tns_degree=lis_native_isai_option(tns,-1,0,16);",
+          "        if(tns_degree<0 || method!=3 || precon!=LIS_PRECON_TYPE_ILUT ||",
+          "           lis_opencl_current_scope->precision!=0 || lis_opencl_policy_on(\"LIS_OPENCL_ADAPTIVE\",1) ||",
+          "           (isai && strcmp(isai,\"0\")) || (cmd && strcmp(cmd,\"0\")) || (batch && strcmp(batch,\"0\")))return 0;"
+        ],
+        "resolved": [
+          "    if(fsai) {",
+          "        const char *cmd=getenv(\"LIS_OPENCL_COMMAND_BUFFER\");",
+          "        char *end;long cap;",
+          "        errno=0;cap=strtol(fsai,&end,10);",
+          "        if(errno || end==fsai || *end || cap<1 || cap>LIS_NATIVE_FSAI_CAP ||",
+          "           method!=3 || precon!=LIS_PRECON_TYPE_JACOBI ||",
+          "           lis_opencl_current_scope->precision!=0 || lis_opencl_policy_on(\"LIS_OPENCL_ADAPTIVE\",1) ||",
+          "           (cmd && strcmp(cmd,\"0\")))return 0;",
+          "        fsai_cap=(int)cap;"
+        ]
+      }
+    ]
+  },
+  {
+    "path": "src/matvec/lis_opencl_state.h",
+    "ours": "0ca6301742f4ebff03dd969a1066550aa8c0d0f6",
+    "theirs": "02f01923748eba996bd749db7a335db9277b6478",
+    "hunks": [
+      {
+        "left": [
+          "    cl_kernel tns_kernel;",
+          "    cl_mem tns_tmp[3];",
+          "    int tns_enabled,tns_degree;",
+          "    size_t tns_applies,tns_launches;",
+          "    cl_kernel isai_kernel;"
+        ],
+        "right": [
+          "    cl_kernel isai_kernel,tns_kernel;",
+          "    cl_mem tns_tmp[3];",
+          "    int tns_enabled,tns_degree;",
+          "    size_t tns_applies,tns_launches;"
+        ],
+        "resolved": [
+          "    cl_kernel tns_kernel;",
+          "    cl_mem tns_tmp[3];",
+          "    int tns_enabled,tns_degree;",
+          "    size_t tns_applies,tns_launches;",
+          "    cl_kernel isai_kernel;"
+        ]
+      }
+    ]
+  },
+  {
+    "path": "test/test_opencl_csr.c",
+    "ours": "8b68a77470a64e5e60abf02cb0d4f44bf0fe80ba",
+    "theirs": "3cc32f238667ce5ff6d87ecc1b91c3e48c9a2979",
+    "hunks": [
+      {
+        "left": [
+          "    if(argc==2 && !strcmp(argv[1],\"--spmm-only\")) {",
+          "        CHECK(test_spmm_staged());rc=0;goto done;",
+          "    }",
+          "    if(argc==2 && !strcmp(argv[1],\"--tns-only\")) {",
+          "        CHECK(test_tns_polynomial(&s));rc=0;goto done;",
+          "    }",
+          "    if(argc==2 && !strcmp(argv[1],\"--fsai-only\")) {",
+          "        CHECK(test_fsai_factor(&s));rc=0;goto done;",
+          "    }",
+          "    if(argc==2 && (!strcmp(argv[1],\"--sell-only\") || !strcmp(argv[1],\"--sell\"))) {",
+          "        CHECK(test_spmv_sell(&s));rc=0;goto done;",
+          "    }"
+        ],
+        "right": [
+          "    if(argc==2 && !strcmp(argv[1],\"--tns-only\")) {",
+          "        CHECK(test_tns_polynomial(&s));rc=0;goto done;",
+          "    }"
+        ],
+        "resolved": [
+          "    if(argc==2 && !strcmp(argv[1],\"--spmm-only\")) {",
+          "        CHECK(test_spmm_staged());rc=0;goto done;",
+          "    }",
+          "    if(argc==2 && !strcmp(argv[1],\"--tns-only\")) {",
+          "        CHECK(test_tns_polynomial(&s));rc=0;goto done;",
+          "    }",
+          "    if(argc==2 && !strcmp(argv[1],\"--fsai-only\")) {",
+          "        CHECK(test_fsai_factor(&s));rc=0;goto done;",
+          "    }",
+          "    if(argc==2 && (!strcmp(argv[1],\"--sell-only\") || !strcmp(argv[1],\"--sell\"))) {",
+          "        CHECK(test_spmv_sell(&s));rc=0;goto done;",
+          "    }"
+        ]
+      }
+    ]
+  }
+]

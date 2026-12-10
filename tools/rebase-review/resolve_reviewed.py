@@ -63,6 +63,28 @@ def main():
         content=content[:second]+content[second+len(block):]
         if content.count(block)!=1:raise ValueError("duplicate removal failed")
         output.append((path,content.encode()))
+    dedup=ROOT/(sha[:7]+".dedup.json")
+    if dedup.exists():
+        spec=json.loads(dedup.read_text())
+        if spec["commit"]!=sha:raise ValueError("dedup commit mismatch")
+        staged=dict(output)
+        for rule in spec["rules"]:
+            path=pathlib.Path(rule["path"])
+            content=staged.get(path,path.read_bytes()).decode()
+            marker=rule["marker"];block=rule["block"]
+            count=content.count(marker)
+            if count==2:
+                if content.count(block)==2:
+                    first=content.find(block)
+                    pos=content.find(block,first+len(block))
+                elif content.count(block)==1:
+                    pos=content.find(block)
+                else:raise ValueError("unexpected duplicate block: "+str(path))
+                content=content[:pos]+content[pos+len(block):]
+                if content.count(marker)!=1:raise ValueError("dedup failed: "+str(path))
+            elif count!=1:raise ValueError("unexpected marker count: "+str(path)+" "+str(count))
+            staged[path]=content.encode()
+        output=list(staged.items())
     for path,content in output:
         path.write_bytes(content)
         subprocess.run(["git","add",str(path)],check=True)
