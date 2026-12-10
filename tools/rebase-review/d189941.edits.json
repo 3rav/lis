@@ -1,0 +1,40 @@
+{
+  "commit": "d18994147a9ffe8aa6d1c3df285a38a00ec69e1f",
+  "edits": [
+    {
+      "path": "src/matvec/lis_opencl_ilu.h",
+      "old": "static inline int lis_opencl_fsai_setup(lis_opencl_state *s,int n,int nnz,\n    const int *p,const int *j,const double *a,int cap)\n",
+      "new": "static inline int lis_opencl_fsai_setup_impl(lis_opencl_state *s,int n,int nnz,\n    const int *p,const int *j,const double *a,int cap,int block)\n"
+    },
+    {
+      "path": "src/matvec/lis_opencl_ilu.h",
+      "old": "    int age_limit=lis_native_isai_option(getenv(\"LIS_OPENCL_FSAI_REFRESH_MAX_AGE\"),4,0,1000);\n    cl_int err;\n",
+      "new": "    int age_limit=lis_native_isai_option(getenv(\"LIS_OPENCL_FSAI_REFRESH_MAX_AGE\"),4,0,1000);\n    cl_int err;\n    if(block && ((block!=3 && block!=6) || cap!=block || n<=0 || n%block))return 0;\n"
+    },
+    {
+      "path": "src/matvec/lis_opencl_ilu.h",
+      "old": "    if(getenv(\"LIS_OPENCL_FSAI_CACHE\") && !strcmp(getenv(\"LIS_OPENCL_FSAI_CACHE\"),\"1\")) {\n",
+      "new": "    if(!block && getenv(\"LIS_OPENCL_FSAI_CACHE\") && !strcmp(getenv(\"LIS_OPENCL_FSAI_CACHE\"),\"1\")) {\n"
+    },
+    {
+      "path": "src/matvec/lis_opencl_ilu.h",
+      "old": "        if(!lis_opencl_fsai_build_budgeted(n,nnz,p,j,a,cap,gp,gj,gv,charged,&charged,threads,&actual,NULL,NULL,0))goto done;\n",
+      "new": "        if(block){\n            /* Full lower block pattern, including structurally absent entries. */\n            int count=0;\n            if((uint64_t)rows+(uint64_t)capacity*sizeof(int)>LIS_NATIVE_FSAI_BYTES-estimate)goto done;\n            fp=malloc(rows);fj=malloc(capacity*sizeof(int));\n            if(!fp || !fj)goto done;\n            fp[0]=0;\n            for(i=0;i<n;++i){\n                for(k=i-i%block;k<=i;++k)fj[count++]=k;\n                fp[i+1]=count;\n            }\n            if(!lis_opencl_fsai_build_budgeted(n,nnz,p,j,a,cap,gp,gj,gv,charged,&charged,threads,&actual,fp,fj,count))goto done;\n            free(fp);fp=NULL;free(fj);fj=NULL;\n        }else if(!lis_opencl_fsai_build_budgeted(n,nnz,p,j,a,cap,gp,gj,gv,charged,&charged,threads,&actual,NULL,NULL,0))goto done;\n"
+    },
+    {
+      "path": "src/matvec/lis_opencl_ilu.h",
+      "old": "    if(lis_opencl_verbose())fprintf(stderr,\"LIS OpenCL: native FSAI selected cap=%d nnz=%d work=%llu sorted_copy=%d\\n\",\n        cap,nz,(unsigned long long)charged,unsorted);\n",
+      "new": "    if(lis_opencl_verbose()){\n        if(block)fprintf(stderr,\"LIS OpenCL: native block Jacobi selected dof=%d blocks=%d factor_nnz=%d work=%llu\\n\",\n            block,n/block,nz,(unsigned long long)charged);\n        else fprintf(stderr,\"LIS OpenCL: native FSAI selected cap=%d nnz=%d work=%llu sorted_copy=%d\\n\",\n            cap,nz,(unsigned long long)charged,unsorted);\n    }\n"
+    },
+    {
+      "path": "src/matvec/lis_opencl_ilu.h",
+      "old": "static inline int lis_opencl_fsai_apply(lis_opencl_state *s,int n,cl_mem r,cl_mem z)\n",
+      "new": "static inline int lis_opencl_fsai_setup(lis_opencl_state *s,int n,int nnz,\n    const int *p,const int *j,const double *a,int cap)\n{ return lis_opencl_fsai_setup_impl(s,n,nnz,p,j,a,cap,0); }\n\nstatic inline int lis_opencl_block_jacobi_setup(lis_opencl_state *s,int n,int nnz,\n    const int *p,const int *j,const double *a,int block)\n{ return (block==3 || block==6) && lis_opencl_fsai_setup_impl(s,n,nnz,p,j,a,block,block); }\n\nstatic inline int lis_opencl_fsai_apply(lis_opencl_state *s,int n,cl_mem r,cl_mem z)\n"
+    },
+    {
+      "path": "test/test_opencl_csr.c",
+      "old": "static int test_fsai_parallel(void)\n",
+      "new": "/* Independent block action witness: r=B*x, where B is the\n * diagonal block part of a matrix with nonzero off-block couplings. */\nstatic int test_block_jacobi(lis_opencl_state *s)\n{\n    enum {N=12,NNZ=N*N};\n    int p[N+1],j[NNZ],i,k,bs,alias,ok=0;\n    double a[NNZ],rhs[N],want[N],got[N];\n    cl_mem in=NULL,out=NULL;cl_int err;\n    in=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(rhs),NULL,&err);\n    if(!in || err!=CL_SUCCESS)goto done;\n    out=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,sizeof(rhs),NULL,&err);\n    if(!out || err!=CL_SUCCESS)goto done;\n    for(bs=3;bs<=6;bs+=3){\n        for(i=0;i<N;++i){\n            p[i]=i*N;want[i]=sin(.3*(i+1));\n            for(k=0;k<N;++k){\n                j[i*N+k]=k;\n                a[i*N+k]=i==k?4.+.125*i:i/bs==k/bs?-.25/(1.+abs(i-k)):.01/(1.+abs(i-k));\n            }\n        }\n        p[N]=NNZ;\n        for(i=0;i<N;++i){\n            rhs[i]=0.;\n            for(k=i-i%bs;k<i-i%bs+bs;++k)rhs[i]+=a[i*N+k]*want[k];\n        }\n        if(!lis_opencl_block_jacobi_setup(s,N,NNZ,p,j,a,bs) ||\n           s->fsai.nnz!=N*(bs+1)/2)goto done;\n        for(alias=0;alias<2;++alias){\n            cl_mem dst=alias?in:out;\n            if(s->cl.clEnqueueWriteBuffer(s->queue,in,CL_TRUE,0,sizeof(rhs),rhs,0,NULL,NULL)!=CL_SUCCESS ||\n               !lis_opencl_fsai_apply(s,N,in,dst) ||\n               s->cl.clEnqueueReadBuffer(s->queue,dst,CL_TRUE,0,sizeof(got),got,0,NULL,NULL)!=CL_SUCCESS ||\n               !matches(got,want,N))goto done;\n        }\n        if(s->fsai.applies!=2 || s->fsai.launches!=4)goto done;\n        lis_opencl_fsai_destroy(s);\n        printf(\"BLOCK_JACOBI dof=%d inverse action and alias PASS\\n\",bs);\n    }\n    if(lis_opencl_block_jacobi_setup(s,N,NNZ,p,j,a,4) || s->fsai.ready)goto done;\n    a[1]+=.125;\n    if(lis_opencl_block_jacobi_setup(s,N,NNZ,p,j,a,3) || s->fsai.ready)goto done;\n    a[1]=a[N]=10.;\n    if(lis_opencl_block_jacobi_setup(s,N,NNZ,p,j,a,6) || s->fsai.ready)goto done;\n    puts(\"BLOCK_JACOBI invalid size, asymmetric and local non-SPD rejection PASS\");\n    ok=1;\ndone:\n    lis_opencl_fsai_destroy(s);\n    if(in)s->cl.clReleaseMemObject(in);\n    if(out)s->cl.clReleaseMemObject(out);\n    return ok;\n}\nstatic int test_fsai_parallel(void)\n"
+    }
+  ]
+}
