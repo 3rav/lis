@@ -1,0 +1,77 @@
+[
+  {
+    "path": ".github/workflows/opencl-distribution.yml",
+    "ours": "6714fcc5d2fef0f723aff4fba4973c3f4b97a7b7",
+    "theirs": "7358fb5ffcf7fc70d74ce7f783714b845baeee6d",
+    "hunks": [
+      {
+        "left": [
+          "    branches: [opencl-upstream-v2.1.27-dist-reviewed, upstream/sell-fp64-opt-in, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration]"
+        ],
+        "right": [
+          "    branches: [opencl-upstream-v2.1.27-dist-reviewed, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-parilut-fgmres]"
+        ],
+        "resolved": [
+          "    branches: [opencl-upstream-v2.1.27-dist-reviewed, upstream/sell-fp64-opt-in, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-parilut-fgmres]"
+        ]
+      }
+    ]
+  },
+  {
+    "path": ".github/workflows/opencl-fp32-smoke.yml",
+    "ours": "f84159b108b8d32222aceec4a547e551e3f8b08b",
+    "theirs": "117b3b308caaec0a6862231eb022fe7269cd5df1",
+    "hunks": [
+      {
+        "left": [
+          "    branches: [opencl-upstream-integration-fp32, opencl-review-r2-05-fp32, opencl-perf-fp32, opencl-perf-v2.1.27, opencl-perf-v2.1.27-reduce-sync, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, upstream/sell-fp64-opt-in, upstream/opencl-weighted-fp64-partition, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration]"
+        ],
+        "right": [
+          "    branches: [opencl-upstream-integration-fp32, opencl-review-r2-05-fp32, opencl-perf-fp32, opencl-perf-v2.1.27, opencl-perf-v2.1.27-reduce-sync, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-parilut-fgmres]"
+        ],
+        "resolved": [
+          "    branches: [opencl-upstream-integration-fp32, opencl-review-r2-05-fp32, opencl-perf-fp32, opencl-perf-v2.1.27, opencl-perf-v2.1.27-reduce-sync, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, upstream/sell-fp64-opt-in, upstream/opencl-weighted-fp64-partition, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-parilut-fgmres]"
+        ]
+      }
+    ]
+  },
+  {
+    "path": ".github/workflows/opencl-native.yml",
+    "ours": "3aebb89c1d4b6af8115ffa4c77df1e879f1a2ff2",
+    "theirs": "c96a9e855bcbdeb2bd4d85abfaa98e93616a9e62",
+    "hunks": [
+      {
+        "left": [
+          "    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, upstream/sell-fp64-opt-in, upstream/opencl-block-spmm-opt-in, upstream/opencl-native-tns-opt-in, upstream/opencl-native-isai-fp64, upstream/opencl-native-fsai-fp64, upstream/opencl-native-recycle-fp64, upstream/opencl-weighted-fp64-partition, feature/opencl-recycling-stage6, feature/opencl-unified-experimental, feature/opencl-resident-block-primitives, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration]"
+        ],
+        "right": [
+          "    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, feature/opencl-recycling-stage6, feature/opencl-unified-experimental, feature/opencl-resident-block-primitives, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-parilut-fgmres]"
+        ],
+        "resolved": [
+          "    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, upstream/sell-fp64-opt-in, upstream/opencl-block-spmm-opt-in, upstream/opencl-native-tns-opt-in, upstream/opencl-native-isai-fp64, upstream/opencl-native-fsai-fp64, upstream/opencl-native-recycle-fp64, upstream/opencl-weighted-fp64-partition, feature/opencl-recycling-stage6, feature/opencl-unified-experimental, feature/opencl-resident-block-primitives, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-parilut-fgmres]"
+        ]
+      }
+    ]
+  },
+  {
+    "path": "src/matvec/lis_matvec_csr.c",
+    "ours": "d4c1777273f4cc755057231a1c768a5ffec3e538",
+    "theirs": "2eed41ef11e845aa2994c59066dac450b846d86b",
+    "hunks": [
+      {
+        "left": [
+          "    ok=lis_opencl_mpi_requested(method) && !getenv(\"LIS_OPENCL_FSAI_CAP\") && !getenv(\"LIS_OPENCL_ILU_TNS_DEGREE\") && (!getenv(\"LIS_OPENCL_ILU_NATIVE_ISAI\") ||",
+          "        !strcmp(getenv(\"LIS_OPENCL_ILU_NATIVE_ISAI\"),\"0\")) && state && !state->disabled && mode>=0 &&"
+        ],
+        "right": [
+          "    ok=lis_opencl_mpi_requested(method) && !getenv(\"LIS_OPENCL_ILU_TNS_DEGREE\") &&",
+          "        !getenv(\"LIS_OPENCL_FSAI_CAP\") && !getenv(\"LIS_OPENCL_PARILUT_FILL\") && state && !state->disabled && mode>=0 &&"
+        ],
+        "resolved": [
+          "    ok=lis_opencl_mpi_requested(method) && !getenv(\"LIS_OPENCL_FSAI_CAP\") && !getenv(\"LIS_OPENCL_ILU_TNS_DEGREE\") && !getenv(\"LIS_OPENCL_PARILUT_FILL\") && (!getenv(\"LIS_OPENCL_ILU_NATIVE_ISAI\") ||",
+          "        !strcmp(getenv(\"LIS_OPENCL_ILU_NATIVE_ISAI\"),\"0\")) && state && !state->disabled && mode>=0 &&"
+        ]
+      }
+    ]
+  }
+]
