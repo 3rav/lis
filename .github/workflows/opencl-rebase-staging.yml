@@ -33,26 +33,17 @@ jobs:
           fp32_up=604d0afaebc1d457b8ab3ef4d8fc2561c97ab839
           git merge-base --is-ancestor "$fp32_up" 9191db1ce9bc0775963acfd06074dc3950c524ac
           test "$(git rev-parse "$fp32_old^{tree}")" = "$(git rev-parse "$fp32_up^{tree}")"
-          git config rebase.abbreviateCommands false
+          # All remaining commits descend from the exact original FP32 tree.
+          # Rebase the suffix by changing the exclusive lower bound, not the todo.
+          git merge-base --is-ancestor "$fp32_old" HEAD
+          test "$(git rev-list --count "$fp32_old"..HEAD)" = 151
+          while read -r sha; do
+            git merge-base --is-ancestor "$fp32_old" "$sha"
+          done < <(git rev-list "$fp32_old"..HEAD)
+          git log --graph --oneline "$fp32_old"..HEAD > /tmp/rebase-evidence/suffix-history.txt
           git config core.abbrev 40
-          cat >/tmp/rebase-sequence.py <<'PY'
-          #!/usr/bin/env python3
-          import pathlib,sys
-          p=pathlib.Path(sys.argv[1])
-          lines=p.read_text().splitlines(keepends=True)
-          pathlib.Path("/tmp/rebase-evidence/original-todo.txt").write_text("".join(lines))
-          sha="42b30fb1a8d374557e303523e85b0a0880c8805c"
-          matches=[i for i,l in enumerate(lines) if l.startswith("pick ") and len(l.split())>=2 and sha.startswith(l.split()[1])]
-          if len(matches)!=1:
-              raise SystemExit("Expected exactly one verified FP32 duplicate in todo")
-          i=matches[0]
-          lines[i]="drop "+lines[i][5:]
-          p.write_text("".join(lines))
-          pathlib.Path("/tmp/rebase-evidence/reviewed-todo.txt").write_text("".join(lines))
-          PY
-          chmod +x /tmp/rebase-sequence.py
           set +e
-          GIT_SEQUENCE_EDITOR=/tmp/rebase-sequence.py GIT_EDITOR=: git rebase --rebase-merges --onto 9191db1ce9bc0775963acfd06074dc3950c524ac a5faf659ea30ad5da3a297ba0a7e01c10ee15333 > /tmp/rebase-evidence/rebase.log 2>&1
+          GIT_SEQUENCE_EDITOR=: GIT_EDITOR=: git rebase --rebase-merges --onto 9191db1ce9bc0775963acfd06074dc3950c524ac "$fp32_old" > /tmp/rebase-evidence/rebase.log 2>&1
           rc=$?
           set -e
           cat /tmp/rebase-evidence/rebase.log
@@ -71,7 +62,7 @@ jobs:
           fi
           git merge-base --is-ancestor 9191db1ce9bc0775963acfd06074dc3950c524ac HEAD
           git rev-parse HEAD | tee /tmp/rebase-evidence/candidate-sha.txt
-          git range-diff a5faf659ea30ad5da3a297ba0a7e01c10ee15333..9a7ed407371df3204287774d7f928bf514aea07f 9191db1ce9bc0775963acfd06074dc3950c524ac..HEAD > /tmp/rebase-evidence/range-diff.txt || true
+          git range-diff "$fp32_old"..9a7ed407371df3204287774d7f928bf514aea07f 9191db1ce9bc0775963acfd06074dc3950c524ac..HEAD > /tmp/rebase-evidence/range-diff.txt || true
           git diff --check 9191db1ce9bc0775963acfd06074dc3950c524ac..HEAD
           # Publish only a new staging ref, never force-push any existing branch.
           test -z "$(git ls-remote --heads origin refs/heads/rebase/opencl-ccx-upstream-20261210)"
