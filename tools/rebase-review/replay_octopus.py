@@ -24,6 +24,8 @@ UPSTREAM="9191db1ce9bc0775963acfd06074dc3950c524ac"
 ROOT=pathlib.Path(__file__).resolve().parent
 DOC="doc/opencl-unified-experimental.md"
 DOC_BLOB="d565184c07a8a9d73952d595523431fc86003090"
+DOC_BASE=ORIGINAL_PARENTS[0]
+FIRST_TARGET=TARGET
 
 def git(*args, input=None, env=None):
     return subprocess.check_output(["git",*args],text=True,input=input,env=env).strip()
@@ -62,7 +64,13 @@ def merge_pair(acc,p):
     return nxt
 
 def main():
-    if len(sys.argv)!=6 or sys.argv[1]!=TARGET:
+    global TARGET, ORIGINAL_PARENTS, DOC_BLOB, DOC_BASE
+    if len(sys.argv)>1 and sys.argv[1]=="04759f293832162527f2945ff1e0f2a5afee7f12":
+        TARGET=sys.argv[1]
+        ORIGINAL_PARENTS=["d0747d1e1ad15b97442290ff1fe923231af478e1","6720b202178a15905ef01ff0252ec3eafd9287a5","e32beb4dec54f691ea2f25c48b42f579a5259f67"]
+        DOC_BLOB="34d84271577d75a716093c8d4b559b8694a81136"
+        DOC_BASE=FIRST_TARGET
+    if len(sys.argv)!=len(ORIGINAL_PARENTS)+1 or sys.argv[1]!=TARGET:
         raise ValueError("unapproved octopus target")
     if git("status","--porcelain"):
         raise ValueError("dirty worktree before octopus")
@@ -70,7 +78,7 @@ def main():
         raise ValueError("unexpected original parents")
     parents=[git("rev-parse","HEAD")]+[
         git("rev-parse","refs/rewritten/"+label) for label in sys.argv[2:]]
-    if len(set(parents))!=5:
+    if len(set(parents))!=len(ORIGINAL_PARENTS):
         raise ValueError("unexpected rebased parent identities")
     for old,new in zip(ORIGINAL_PARENTS,parents):
         ancestor(UPSTREAM,new)
@@ -85,8 +93,8 @@ def main():
         raise ValueError("unexpected original merge document")
     original_docs=[subprocess.check_output(["git","show",old+":"+DOC]) for old in ORIGINAL_PARENTS]
     final_doc=subprocess.check_output(["git","show",TARGET+":"+DOC])
-    baseline=original_docs[0]
-    if not final_doc.startswith(baseline):
+    baseline=subprocess.check_output(["git","show",DOC_BASE+":"+DOC])
+    if not final_doc.startswith(original_docs[0]) or not final_doc.startswith(baseline):
         raise ValueError("original merge did not preserve base documentation")
     for old,new,doc in zip(ORIGINAL_PARENTS,parents,original_docs):
         if not doc.startswith(baseline) or doc[len(baseline):] not in final_doc:
@@ -111,9 +119,12 @@ def main():
             subprocess.run(["git","restore","--source="+TARGET,"--staged","--worktree","--",DOC],check=True)
             actual=git("write-tree")
             delta=subprocess.check_output(["git","diff",expected,actual],text=True)
-            pathlib.Path("/tmp/rebase-evidence/octopus-original-tree.diff").write_text(delta)
+            pathlib.Path("/tmp/rebase-evidence/octopus-"+TARGET[:7]+"-original-tree.diff").write_text(delta)
             policies={}
             if actual!=expected:
+                if TARGET!=FIRST_TARGET:
+                    print(delta[:55000],flush=True)
+                    raise ValueError("additional original merge edits require review")
                 paths=git("diff","--name-only",expected,actual).splitlines()
                 from resolve_ci_branches import ALLOWED, LINE
                 common={"feature/opencl-sell-autotune","feature/opencl-parilut-sparse","feature/opencl-iterative-pencils"}
