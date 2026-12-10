@@ -103,7 +103,7 @@ def parse(log,rc,profile,rows,nnz):
         setup=re.findall(r"^LIS OpenCL: profile status=accepted .*?gpu_precon_setup_s=(\S+)",log,re.M)
         total=re.findall(r"^LIS OpenCL: profile status=accepted total_s=(\S+)",log,re.M)
         payload=re.findall(r"native ISAI storage=(\S+) lanes=1 local=\d+ payload_L=(\d+) payload_U=(\d+)",log)
-        policies=re.findall(r"ISAI LS policy upper=(\\d+) mode=(\\d+) budget_pct=(\\d+) limit=(\\d+)",log)
+        policies=re.findall(r"ISAI LS policy upper=(\d+) mode=(\d+) budget_pct=(\d+) limit=(\d+)",log)
         good_policy=(len(policies)==2 and {r[0] for r in policies}=={"0","1"} and
                      all(int(m)==ls and int(p)==pct for _,m,p,_ in policies) and
                      "native ISAI selected L_cap=6 U_cap=6 target_pct=20 exact_factor_uploads=0" in log)
