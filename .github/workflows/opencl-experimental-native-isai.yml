@@ -8,6 +8,7 @@ on:
       - 'src/matvec/lis_matvec.c'
       - 'src/solver/lis_solver_cg.c'
       - 'src/solver/lis_solver_gmres.c'
+      - 'src/solver/lis_solver_fgcrodr.c'
       - 'test/testmatvecblock.c'
       - 'test/test_opencl_native_isai.c'
       - 'test/bench_opencl_native.c'

@@ -8,6 +8,7 @@ on:
       - 'src/matvec/lis_opencl_ilu.h'
       - 'src/matvec/lis_opencl_gmres.h'
       - 'src/matvec/lis_matvec_csr.c'
+      - 'src/solver/lis_solver_fgcrodr.c'
       - '.github/workflows/opencl-ccx-synthetic-study.yml'
   workflow_dispatch:
 permissions:
@@ -71,6 +72,15 @@ jobs:
               --variant isai-6-6-ls-correction --variant isai-6-6-ls-correction-fp32 \
               --variant mfamg-isai-6-6-ls --variant mfamg-isai-6-6-ls-fp32
           done
+      - name: Matched FGMRES and FGCRO-DR with three mechanical interpolation modes
+        run: |
+          for side in 12 32; do
+            python3 test/bench_opencl_isai_study.py /tmp/isai-study "isai-study-recycle-$side" \
+              --structural-only --side "$side" --restart 20 --budget 240 \
+              --mfamg-basis rigid-2d --mfamg-fine-factor 2 --mfamg-deep-merge 1 \
+              --variant mfamg-isai-6-6-ls \
+              --variant mfamg-isai-6-6-ls-fgcrodr-k4 --variant mfamg-isai-6-6-ls-fgcrodr-k8
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -82,4 +92,5 @@ jobs:
             isai-study-composite/
             isai-study-basis-*/
             isai-study-storage-*/
+            isai-study-recycle-*/
           if-no-files-found: warn

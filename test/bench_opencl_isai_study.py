@@ -31,6 +31,8 @@ VARIANTS=(
     ("mfamg-isai-6-6-ls-correction",1,6,6,1,1),
     ("isai-6-6-ls-correction-fp32",1,6,6,1,1),
     ("mfamg-isai-6-6-ls-fp32",1,6,6,0,1),
+    ("mfamg-isai-6-6-ls-fgcrodr-k4",1,6,6,0,1),
+    ("mfamg-isai-6-6-ls-fgcrodr-k8",1,6,6,0,1),
 )
 
 def fixture(path,kind,side=16):
@@ -173,6 +175,11 @@ def run_case(bench,root,kind,variant,matrix,n,nnz,rhs='known',ls_budget_pct=100,
     composite=name.startswith("mfamg-")
     storage="fp32" if name.endswith("-fp32") else "fp64"
     precon="mfamg_ilutp" if composite else "ilut"
+    recycled=re.search(r"-fgcrodr-k(\d+)$",name)
+    recycle_k=int(recycled[1]) if recycled else 0
+    solver="fgcrodr" if recycle_k else "fgmres"
+    require(not recycle_k or (composite and 0<recycle_k<min(RESTART,n)),
+            "invalid composite recycle dimension")
     # Do not inherit tuning from a previous experiment or caller.
     env={k:v for k,v in os.environ.items()
          if not k.startswith(("LIS_OPENCL","LIS_MFAMG"))}
@@ -211,9 +218,12 @@ def run_case(bench,root,kind,variant,matrix,n,nnz,rhs='known',ls_budget_pct=100,
             env["LIS_OPENCL_BENCH_MFAMG_FINE_AGG_FACTOR"]=str(fine_factor)
         if deep_merge is not None:
             env["LIS_OPENCL_BENCH_MFAMG_DEEP_MERGE"]=str(deep_merge)
+    if recycle_k:
+        env.update(LIS_OPENCL_RECYCLE="1",LIS_OPENCL_RECYCLE_MFAMG_ISAI="1",
+                   LIS_OPENCL_BENCH_RECYCLE_K=str(recycle_k))
     logfile=root/f"{kind}-{name}.log"
     with logfile.open("w") as f:
-        proc=subprocess.run([str(bench),str(matrix),str(rhs),"fgmres",precon,str(TOL)],
+        proc=subprocess.run([str(bench),str(matrix),str(rhs),solver,precon,str(TOL)],
                             env=env,stdout=f,stderr=subprocess.STDOUT,timeout=120)
     log=logfile.read_text()
     print(f"\n===== {kind} {name} exit={proc.returncode} =====\n{log}",flush=True)
@@ -225,7 +235,7 @@ def run_case(bench,root,kind,variant,matrix,n,nnz,rhs='known',ls_budget_pct=100,
     require(len(rows)==1,label+": missing result")
     row=rows[0]
     require(int(row["rows"])==n and int(row["nnz"])==nnz and row["precon"]==precon
-            and row["requested"]==("opencl" if gpu else "cpu"),label+": wrong problem")
+            and row["requested"]==("opencl" if gpu else "cpu") and row["solver"]==solver,label+": wrong problem")
     status=int(row["status"])
     independent=float(row["independent_relative_residual"])
     reported=float(row["relative_residual"])
@@ -244,7 +254,8 @@ def run_case(bench,root,kind,variant,matrix,n,nnz,rhs='known',ls_budget_pct=100,
                 ls_budget_skips_L="",ls_budget_skips_U="",ls_work_L="",ls_work_U="",ls_budget_pct="",
                 correction_reductions="",mfamg_basis="",mfamg_levels="",
                 mfamg_first_coarse="",mfamg_terminal_n="",mfamg_weak_transfers="",
-                mfamg_sparse_terminal="",isai_storage="",payload_L="",payload_U="")
+                mfamg_sparse_terminal="",isai_storage="",payload_L="",payload_U="",
+                solver=solver,recycle_k=recycle_k,recycle_rank="",recycle_updates="")
     if not gpu:
         require("resident FGMRES certified" not in log,label+": CPU control used OpenCL")
         return result
@@ -296,11 +307,22 @@ def run_case(bench,root,kind,variant,matrix,n,nnz,rhs='known',ls_budget_pct=100,
                     label+": inconsistent sparse terminal")
             result["mfamg_terminal_n"]=int(sparse[0][1])
     fallback="trial rejected; retrying on CPU" in log
+    certificate="resident FGCRO-DR certified" if recycle_k else "resident FGMRES certified"
     require(accepted in (0,1) and fallback==(accepted==0)
-            and ("resident FGMRES certified" in log)==(accepted==1),
+            and (certificate in log)==(accepted==1),
             label+": contradictory acceptance/fallback")
     require((accepted and success and device_res<=TOL) or
             (not accepted and iterations==budget),label+": unexpected early device rejection")
+    if recycle_k:
+        require(f"FGCRO-DR restart={RESTART} recycle_k={recycle_k} intra=1" in log,
+                label+": wrong recycle policy")
+        if accepted:
+            q=re.findall(r"resident FGCRO-DR certified in (\d+) iterations recycle=(\d+) updates=(\d+)",log)
+            require(len(q)==1 and int(q[0][0])==iterations and
+                    0<int(q[0][1])<=recycle_k and int(q[0][2])>=1,
+                    label+": missing certified recycled basis")
+            result["recycle_rank"]=int(q[0][1])
+            result["recycle_updates"]=int(q[0][2])
     if correction:
         evidence=re.findall(r"native ISAI residual correction attempts=(\d+) updates=(\d+) clipped=(\d+) alpha_min=(\S+) alpha_max=(\S+) accepted=(\d+)",log)
         require(len(evidence)==1,label+": missing correction evidence")
