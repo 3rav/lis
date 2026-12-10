@@ -1,0 +1,10 @@
+{
+  "commit": "9af0a175237095d34d7b9c594d716a08ec6ba420",
+  "edits": [
+    {
+      "path": "test/test_opencl_native_isai.c",
+      "old": "    int grid=cache_test==3 || cache_test==4,n=grid?N:256,weak=cache_test==5 || cache_test==6;\n    int tiny=cache_test==6;\n",
+      "new": "    int alternative_cache=cache_test==7 || cache_test==8;\n    int grid=cache_test==3 || cache_test==4,n=grid?N:256,weak=cache_test==5 || cache_test==6 || alternative_cache;\n    int tiny=cache_test==6 || cache_test==8;\n"
+    }
+  ]
+}

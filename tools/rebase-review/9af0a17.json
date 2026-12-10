@@ -1,0 +1,363 @@
+[
+  {
+    "path": ".github/workflows/opencl-experimental-native-isai.yml",
+    "hunks": [
+      {
+        "left": [
+          "      - name: Adaptive FSAI full certified solve comparison",
+          "        run: |",
+          "          LIS_OPENCL_PRECON_AUTO=fsai /tmp/native-isai --fsai > adaptive-fsai.log 2>&1 || { cat adaptive-fsai.log; exit 1; }",
+          "          cat adaptive-fsai.log",
+          "          python3 - <<'PY'",
+          "          import math,re",
+          "          s=open('adaptive-fsai.log').read()",
+          "          rows=re.findall(r'adaptive FSAI selected=(fsai|jacobi) jacobi_first_s=(\\S+) fsai_total_s=(\\S+) jacobi_last_s=(\\S+) jacobi_first_iter=(\\d+) fsai_iter=(\\d+) jacobi_last_iter=(\\d+) fsai_applications=(\\d+) selected_iter=(\\d+)',s)",
+          "          assert len(rows)==2,rows",
+          "          for choice,a,b,c,i,j,k,p,q in rows:",
+          "              a,b,c=map(float,(a,b,c));i,j,k,p,q=map(int,(i,j,k,p,q))",
+          "              assert all(math.isfinite(v) and v>0 for v in (a,b,c))",
+          "              assert 0<i<=64 and 0<j<=64 and 0<k<=64 and p==j",
+          "              assert q==(j if choice=='fsai' else k)",
+          "              if abs(b/min(a,c)-.9)>1e-6:assert (choice=='fsai')==(b<.9*min(a,c))",
+          "          assert re.findall(r'adaptive FSAI certified iterations=(\\d+)',s)==[r[-1] for r in rows]",
+          "          assert len(re.findall(r'^NATIVE_FSAI .*certification=1 PASS$',s,re.M))==2",
+          "          assert len(re.findall(r'^NATIVE_FSAI .*certification=0 PASS$',s,re.M))==2",
+          "          assert s.count('adaptive FSAI ineligible; using CPU')==1",
+          "          print('PASS: adaptive FSAI full certified comparisons='+','.join(r[0] for r in rows))",
+          "          PY",
+          "          LIS_OPENCL_PRECON_AUTO=fsai LIS_OPENCL_TRIAL_MAXITER=1 /tmp/native-isai --fsai --cpu > adaptive-fsai-reject.log 2>&1 || { cat adaptive-fsai-reject.log; exit 1; }",
+          "          test \"$(grep -c '^NATIVE_FSAI .*certification=0 PASS$' adaptive-fsai-reject.log)\" = 4",
+          "          ! grep -q 'adaptive FSAI certified' adaptive-fsai-reject.log",
+          "          LIS_OPENCL_PRECON_AUTO=fsai LIS_OPENCL_FSAI_CACHE=1 /tmp/native-isai --fsai --cpu > adaptive-fsai-incompatible.log 2>&1 || { cat adaptive-fsai-incompatible.log; exit 1; }",
+          "          test \"$(grep -c '^NATIVE_FSAI .*certification=0 PASS$' adaptive-fsai-incompatible.log)\" = 4",
+          "          ! grep -q 'adaptive FSAI selected=' adaptive-fsai-incompatible.log",
+          "      - name: Adaptive FSAI exact decision cache age and recovery",
+          "        run: |",
+          "          LIS_OPENCL_PRECON_AUTO=fsai-cache LIS_OPENCL_CONTEXT_CACHE=1 /tmp/native-isai --fsai-adaptive-cache > adaptive-fsai-cache.log 2>&1 || { cat adaptive-fsai-cache.log; exit 1; }",
+          "          cat adaptive-fsai-cache.log",
+          "          python3 - <<'PY'",
+          "          import math,re",
+          "          s=open('adaptive-fsai-cache.log').read()",
+          "          events=re.findall(r'adaptive FSAI cache (miss|hit)|adaptive FSAI certified iterations=(\\d+)|FGMRES trial (rejected)',s)",
+          "          tags=[a if a else 'cert' if b else 'reject' for a,b,c in events]",
+          "          assert tags==['miss','cert']+['hit','cert']*8+['miss','cert']+['miss','cert','hit','cert','miss','reject','miss','cert','hit','cert'],tags",
+          "          hits=re.findall(r'adaptive FSAI cache hit selected=(fsai|jacobi) age=(\\d+) iterations=(\\d+) total_s=(\\S+)',s)",
+          "          assert [int(r[1]) for r in hits]==list(range(1,9))+[1,1]",
+          "          assert all(0<int(r[2])<=64 and math.isfinite(float(r[3])) and float(r[3])>0 for r in hits)",
+          "          assert len(re.findall(r'adaptive FSAI selected=',s))==4",
+          "          rows=re.findall(r'^NATIVE_FSAI .*iterations=(\\d+) residual=(\\S+) certification=([01]) PASS$',s,re.M)",
+          "          assert len(rows)==15 and [int(r[2]) for r in rows]==[1]*12+[0,1,1]",
+          "          assert all(math.isfinite(float(r[1])) and 0<=float(r[1])<=1e-10 for r in rows)",
+          "          print('PASS: adaptive FSAI exact decision cache, 10 hits, age expiry, mutation and rejected trial recovery')",
+          "          PY",
+          "          LIS_OPENCL_PRECON_AUTO=fsai-cache LIS_OPENCL_CONTEXT_CACHE=0 /tmp/native-isai --fsai > adaptive-fsai-cache-off.log 2>&1 || { cat adaptive-fsai-cache-off.log; exit 1; }",
+          "          test \"$(grep -c 'adaptive FSAI selected=' adaptive-fsai-cache-off.log)\" = 2",
+          "          ! grep -q 'adaptive FSAI cache hit' adaptive-fsai-cache-off.log"
+        ],
+        "right": [
+          "      - name: Adaptive ISAI and ParILUT decision retention",
+          "        run: |",
+          "          for policy in isai parilut; do",
+          "            LIS_OPENCL_PRECON_AUTO=\"$policy-cache\" LIS_OPENCL_CONTEXT_CACHE=1 /tmp/native-isai \"--auto-precon-$policy-cache\" > \"adaptive-$policy-cache.log\" 2>&1 || { cat \"adaptive-$policy-cache.log\"; exit 1; }",
+          "            cat \"adaptive-$policy-cache.log\"",
+          "          done",
+          "          python3 - <<'PY'",
+          "          import math,re",
+          "          for policy,label in [('isai','ISAI'),('parilut','ParILUT')]:",
+          "              s=open(f'adaptive-{policy}-cache.log').read()",
+          "              events=re.findall(r'adaptive precon cache (miss|hit)|adaptive '+label+r' certified selected=(\\w+)',s)",
+          "              tags=[a if a else 'cert' for a,b in events]",
+          "              assert tags==['miss','cert']+['hit','cert']*8+['miss','cert','miss','cert','hit','cert'],tags",
+          "              hits=re.findall(r'adaptive precon cache hit selected=(\\w+) prior_iterations=(\\d+)',s)",
+          "              assert len(hits)==9 and all(a in (policy,'exact') and int(b)>0 for a,b in hits)",
+          "              checks=re.findall(r'adaptive alternative recheck operator=(\\w+) selected=(\\w+) exact_q0=(\\S+) alternative_q0=(\\S+)',s)",
+          "              assert len(checks)==sum(a==policy for a,b in hits),checks",
+          "              for op,choice,e,q in checks:",
+          "                  e,q=float(e),float(q)",
+          "                  assert op==policy and choice=='alternative' and math.isfinite(e) and math.isfinite(q)",
+          "                  assert e>=0 and 0<=q<=.9 and q<=1.1*e+.001",
+          "              assert s.count(f'adaptive {label} selected=')==3",
+          "              cert=re.findall(r'adaptive '+label+r' certified selected=(\\w+) applications=(\\d+)',s)",
+          "              rows=re.findall(r'^ADAPTIVE_QUALITY rows=256 pass=\\d+ iterations=(\\d+) original_residual=(\\S+) PASS$',s,re.M)",
+          "              assert len(rows)==len(cert)==12 and [a for a,b in rows]==[b for a,b in cert]",
+          "              assert all(math.isfinite(float(b)) and 0<=float(b)<=1e-8 for a,b in rows)",
+          "              assert 'trial rejected' not in s",
+          "              print(f'PASS: adaptive {label} 12 certified solves, 9 hits, age expiry and matrix invalidation')",
+          "          PY"
+        ],
+        "resolved": [
+          "      - name: Adaptive FSAI full certified solve comparison",
+          "        run: |",
+          "          LIS_OPENCL_PRECON_AUTO=fsai /tmp/native-isai --fsai > adaptive-fsai.log 2>&1 || { cat adaptive-fsai.log; exit 1; }",
+          "          cat adaptive-fsai.log",
+          "          python3 - <<'PY'",
+          "          import math,re",
+          "          s=open('adaptive-fsai.log').read()",
+          "          rows=re.findall(r'adaptive FSAI selected=(fsai|jacobi) jacobi_first_s=(\\S+) fsai_total_s=(\\S+) jacobi_last_s=(\\S+) jacobi_first_iter=(\\d+) fsai_iter=(\\d+) jacobi_last_iter=(\\d+) fsai_applications=(\\d+) selected_iter=(\\d+)',s)",
+          "          assert len(rows)==2,rows",
+          "          for choice,a,b,c,i,j,k,p,q in rows:",
+          "              a,b,c=map(float,(a,b,c));i,j,k,p,q=map(int,(i,j,k,p,q))",
+          "              assert all(math.isfinite(v) and v>0 for v in (a,b,c))",
+          "              assert 0<i<=64 and 0<j<=64 and 0<k<=64 and p==j",
+          "              assert q==(j if choice=='fsai' else k)",
+          "              if abs(b/min(a,c)-.9)>1e-6:assert (choice=='fsai')==(b<.9*min(a,c))",
+          "          assert re.findall(r'adaptive FSAI certified iterations=(\\d+)',s)==[r[-1] for r in rows]",
+          "          assert len(re.findall(r'^NATIVE_FSAI .*certification=1 PASS$',s,re.M))==2",
+          "          assert len(re.findall(r'^NATIVE_FSAI .*certification=0 PASS$',s,re.M))==2",
+          "          assert s.count('adaptive FSAI ineligible; using CPU')==1",
+          "          print('PASS: adaptive FSAI full certified comparisons='+','.join(r[0] for r in rows))",
+          "          PY",
+          "          LIS_OPENCL_PRECON_AUTO=fsai LIS_OPENCL_TRIAL_MAXITER=1 /tmp/native-isai --fsai --cpu > adaptive-fsai-reject.log 2>&1 || { cat adaptive-fsai-reject.log; exit 1; }",
+          "          test \"$(grep -c '^NATIVE_FSAI .*certification=0 PASS$' adaptive-fsai-reject.log)\" = 4",
+          "          ! grep -q 'adaptive FSAI certified' adaptive-fsai-reject.log",
+          "          LIS_OPENCL_PRECON_AUTO=fsai LIS_OPENCL_FSAI_CACHE=1 /tmp/native-isai --fsai --cpu > adaptive-fsai-incompatible.log 2>&1 || { cat adaptive-fsai-incompatible.log; exit 1; }",
+          "          test \"$(grep -c '^NATIVE_FSAI .*certification=0 PASS$' adaptive-fsai-incompatible.log)\" = 4",
+          "          ! grep -q 'adaptive FSAI selected=' adaptive-fsai-incompatible.log",
+          "      - name: Adaptive FSAI exact decision cache age and recovery",
+          "        run: |",
+          "          LIS_OPENCL_PRECON_AUTO=fsai-cache LIS_OPENCL_CONTEXT_CACHE=1 /tmp/native-isai --fsai-adaptive-cache > adaptive-fsai-cache.log 2>&1 || { cat adaptive-fsai-cache.log; exit 1; }",
+          "          cat adaptive-fsai-cache.log",
+          "          python3 - <<'PY'",
+          "          import math,re",
+          "          s=open('adaptive-fsai-cache.log').read()",
+          "          events=re.findall(r'adaptive FSAI cache (miss|hit)|adaptive FSAI certified iterations=(\\d+)|FGMRES trial (rejected)',s)",
+          "          tags=[a if a else 'cert' if b else 'reject' for a,b,c in events]",
+          "          assert tags==['miss','cert']+['hit','cert']*8+['miss','cert']+['miss','cert','hit','cert','miss','reject','miss','cert','hit','cert'],tags",
+          "          hits=re.findall(r'adaptive FSAI cache hit selected=(fsai|jacobi) age=(\\d+) iterations=(\\d+) total_s=(\\S+)',s)",
+          "          assert [int(r[1]) for r in hits]==list(range(1,9))+[1,1]",
+          "          assert all(0<int(r[2])<=64 and math.isfinite(float(r[3])) and float(r[3])>0 for r in hits)",
+          "          assert len(re.findall(r'adaptive FSAI selected=',s))==4",
+          "          rows=re.findall(r'^NATIVE_FSAI .*iterations=(\\d+) residual=(\\S+) certification=([01]) PASS$',s,re.M)",
+          "          assert len(rows)==15 and [int(r[2]) for r in rows]==[1]*12+[0,1,1]",
+          "          assert all(math.isfinite(float(r[1])) and 0<=float(r[1])<=1e-10 for r in rows)",
+          "          print('PASS: adaptive FSAI exact decision cache, 10 hits, age expiry, mutation and rejected trial recovery')",
+          "          PY",
+          "          LIS_OPENCL_PRECON_AUTO=fsai-cache LIS_OPENCL_CONTEXT_CACHE=0 /tmp/native-isai --fsai > adaptive-fsai-cache-off.log 2>&1 || { cat adaptive-fsai-cache-off.log; exit 1; }",
+          "          test \"$(grep -c 'adaptive FSAI selected=' adaptive-fsai-cache-off.log)\" = 2",
+          "          ! grep -q 'adaptive FSAI cache hit' adaptive-fsai-cache-off.log",
+          "      - name: Adaptive ISAI and ParILUT decision retention",
+          "        run: |",
+          "          for policy in isai parilut; do",
+          "            LIS_OPENCL_PRECON_AUTO=\"$policy-cache\" LIS_OPENCL_CONTEXT_CACHE=1 /tmp/native-isai \"--auto-precon-$policy-cache\" > \"adaptive-$policy-cache.log\" 2>&1 || { cat \"adaptive-$policy-cache.log\"; exit 1; }",
+          "            cat \"adaptive-$policy-cache.log\"",
+          "          done",
+          "          python3 - <<'PY'",
+          "          import math,re",
+          "          for policy,label in [('isai','ISAI'),('parilut','ParILUT')]:",
+          "              s=open(f'adaptive-{policy}-cache.log').read()",
+          "              events=re.findall(r'adaptive precon cache (miss|hit)|adaptive '+label+r' certified selected=(\\w+)',s)",
+          "              tags=[a if a else 'cert' for a,b in events]",
+          "              assert tags==['miss','cert']+['hit','cert']*8+['miss','cert','miss','cert','hit','cert'],tags",
+          "              hits=re.findall(r'adaptive precon cache hit selected=(\\w+) prior_iterations=(\\d+)',s)",
+          "              assert len(hits)==9 and all(a in (policy,'exact') and int(b)>0 for a,b in hits)",
+          "              checks=re.findall(r'adaptive alternative recheck operator=(\\w+) selected=(\\w+) exact_q0=(\\S+) alternative_q0=(\\S+)',s)",
+          "              assert len(checks)==sum(a==policy for a,b in hits),checks",
+          "              for op,choice,e,q in checks:",
+          "                  e,q=float(e),float(q)",
+          "                  assert op==policy and choice=='alternative' and math.isfinite(e) and math.isfinite(q)",
+          "                  assert e>=0 and 0<=q<=.9 and q<=1.1*e+.001",
+          "              assert s.count(f'adaptive {label} selected=')==3",
+          "              cert=re.findall(r'adaptive '+label+r' certified selected=(\\w+) applications=(\\d+)',s)",
+          "              rows=re.findall(r'^ADAPTIVE_QUALITY rows=256 pass=\\d+ iterations=(\\d+) original_residual=(\\S+) PASS$',s,re.M)",
+          "              assert len(rows)==len(cert)==12 and [a for a,b in rows]==[b for a,b in cert]",
+          "              assert all(math.isfinite(float(b)) and 0<=float(b)<=1e-8 for a,b in rows)",
+          "              assert 'trial rejected' not in s",
+          "              print(f'PASS: adaptive {label} 12 certified solves, 9 hits, age expiry and matrix invalidation')",
+          "          PY"
+        ]
+      }
+    ],
+    "ours": "17efc5b0c747977e480e44780b3dbb75e65872c5",
+    "theirs": "8cd1d63ff3e9723a63bcf97eaf787273ae54855c"
+  },
+  {
+    "path": "doc/opencl-unified-experimental.md",
+    "hunks": [
+      {
+        "left": [
+          "### Native CPU versus OpenCL portability boundary",
+          "",
+          "The ordinary LIS CPU implementation remains usable with `./configure --disable-opencl --enable-omp` (no OpenCL driver, SDK or context), or with `LIS_OPENCL=0` in an OpenCL-enabled build. Standard CG/BiCGSTAB/GMRES/FGMRES, ILU/ILUT, Jacobi, native GCRO-DR/FGCRO-DR, the public block FGMRES and block inverse-pencil APIs have CPU paths. The current experimental TNS, ISAI, FSAI and ParILUT resident dispatch, SELL mirror retention, device tuning, and adaptive selection/cache/revalidation policies are OpenCL-specific; the host construction portions of ISAI/FSAI are reusable but are not exposed as native CPU preconditioners. The CPU fallback uses the original native solver/preconditioner, not a transparent CPU port of the chosen device operator. Existing native ILUT/ILUTP, SAINV, MFAMG and sequence reuse should not be confused with new device policies. PoCL on CPU is still OpenCL. Native CPU performance must be benchmarked separately. CI builds the same manufactured-residual fixture against a disabled-OpenCL library and requires 92 solves across one/two OpenMP threads, zero resident witnesses, unchanged native iteration counts when OpenCL-only flags are supplied, plus native block/pencil tests and no OpenCL linkage. This is a compatibility gate, not new CPU acceleration.",
+          "",
+          "Future native-CPU ports should share bounded host builders and explicit operator contracts, use native CSR/vector operations, then qualify serial and threaded solves with independent original-system residuals before any MPI or default-dispatch changes. Start with reusable host ISAI/FSAI construction and CPU application, then TNS and ParILUT numerical factorization; use CPU-specific measured total-cost selection rather than copying GPU timing decisions. No native implementation is claimed by this documentation.",
+          "",
+          "### v42 adaptive FSAI full-solve experiment",
+          "",
+          "Opt-in LIS_OPENCL_PRECON_AUTO=fsai, serial real FP64 FGMRES/-p jacobi, unscaled CSR, sufficient SPD condition (strict positive diagonal dominance and exact symmetry). Bounded 8192 rows/262144 nnz, at most 64 directions per trial; existing FSAI cap 3 builder, existing certified FGMRES recurrence, no duplicated solver. Same initial iterate and RHS on two private host buffers. Shared context initialized first; two completed Jacobi solves bracket one completed FSAI solve including factor setup. Choose FSAI only if its measured total clears 10% margin against faster Jacobi, otherwise publish last certified Jacobi. No probe result published unless all three independently pass original-system CSR certification and queue completion; no timing/cache publication; failure falls back to native Jacobi. This expensive experiment is not a first-solve acceleration claim, does not account for context initialization or destruction in the candidate comparison, and measures only within-context elapsed trial costs, not entire lis_solve. No override/cache/refresh/recycling interaction, no defaults changed. CI checks two SPD fixtures, asymmetry/fixed GMRES guards, forced budget recovery and incompatible cache guard; no forced winner.",
+          "",
+          "### v42 exact-input FSAI decision retention",
+          "",
+          "Opt-in LIS_OPENCL_PRECON_AUTO=fsai-cache with retained context uses the existing bounded preconditioner snapshot (8 MiB key, combined idle memory limit, max eight hits), separate policy tag 42 and byte-exact matrix CSR, actual Jacobi diagonal, RHS/initial iterate/residual, tolerance, norm, restart, convergence mode and budget. On a certified hit perform a single complete FGMRES trial with the chosen operator and reconstruct FSAI if chosen; no factor cache, timing replay or output vector retention. Eligibility and independent CSR certification unchanged. Only publish after successful completed solve; failure discards decision, uses native CPU fallback. On miss keep the three-trial conservative comparison. Context disabled means no decision retained for that solve. CI 15 solves including age expiry, changed matrix/RHS, forced budget CPU recovery and next miss, plus cache-off controls. No guaranteed speedup or changed default."
+        ],
+        "right": [
+          "### Exact-input ISAI and ParILUT decision retention",
+          "",
+          "Opt-in LIS_OPENCL_PRECON_AUTO=isai-cache or parilut-cache, context retention enabled. Reuses existing bounded exact-input snapshot, distinct policy tags 2 and 3, original CSR, actual native ILUT factors, RHS/residual/initial iterate, tolerance, norm, restart and budget. Device identity follows the exclusive idle context. No factor or timing retention. A prior exact choice uses exact; a prior approximate choice reconstructs the existing operator and uses the existing one-vector original CSR action-quality gate before actual certified solve. No duplicated builder or schedule ownership logic. Failed recheck discards choice (driver failure rejects entire trial); actual applications and final independent certification required for republishing; maximum eight hits. CI expects 12 solutions per policy, nine hits, age expiry and numeric mutation, no forced timing winner. This is a reduced pilot, not a no-cost hit or a guaranteed speedup. Defaults unchanged."
+        ],
+        "resolved": [
+          "### Exact-input ISAI and ParILUT decision retention",
+          "",
+          "Opt-in LIS_OPENCL_PRECON_AUTO=isai-cache or parilut-cache, context retention enabled. Reuses existing bounded exact-input snapshot, distinct policy tags 2 and 3, original CSR, actual native ILUT factors, RHS/residual/initial iterate, tolerance, norm, restart and budget. Device identity follows the exclusive idle context. No factor or timing retention. A prior exact choice uses exact; a prior approximate choice reconstructs the existing operator and uses the existing one-vector original CSR action-quality gate before actual certified solve. No duplicated builder or schedule ownership logic. Failed recheck discards choice (driver failure rejects entire trial); actual applications and final independent certification required for republishing; maximum eight hits. CI expects 12 solutions per policy, nine hits, age expiry and numeric mutation, no forced timing winner. This is a reduced pilot, not a no-cost hit or a guaranteed speedup. Defaults unchanged.",
+          "",
+          "### Native CPU versus OpenCL portability boundary",
+          "",
+          "The ordinary LIS CPU implementation remains usable with `./configure --disable-opencl --enable-omp` (no OpenCL driver, SDK or context), or with `LIS_OPENCL=0` in an OpenCL-enabled build. Standard CG/BiCGSTAB/GMRES/FGMRES, ILU/ILUT, Jacobi, native GCRO-DR/FGCRO-DR, the public block FGMRES and block inverse-pencil APIs have CPU paths. The current experimental TNS, ISAI, FSAI and ParILUT resident dispatch, SELL mirror retention, device tuning, and adaptive selection/cache/revalidation policies are OpenCL-specific; the host construction portions of ISAI/FSAI are reusable but are not exposed as native CPU preconditioners. The CPU fallback uses the original native solver/preconditioner, not a transparent CPU port of the chosen device operator. Existing native ILUT/ILUTP, SAINV, MFAMG and sequence reuse should not be confused with new device policies. PoCL on CPU is still OpenCL. Native CPU performance must be benchmarked separately. CI builds the same manufactured-residual fixture against a disabled-OpenCL library and requires 92 solves across one/two OpenMP threads, zero resident witnesses, unchanged native iteration counts when OpenCL-only flags are supplied, plus native block/pencil tests and no OpenCL linkage. This is a compatibility gate, not new CPU acceleration.",
+          "",
+          "Future native-CPU ports should share bounded host builders and explicit operator contracts, use native CSR/vector operations, then qualify serial and threaded solves with independent original-system residuals before any MPI or default-dispatch changes. Start with reusable host ISAI/FSAI construction and CPU application, then TNS and ParILUT numerical factorization; use CPU-specific measured total-cost selection rather than copying GPU timing decisions. No native implementation is claimed by this documentation.",
+          "",
+          "### v42 adaptive FSAI full-solve experiment",
+          "",
+          "Opt-in LIS_OPENCL_PRECON_AUTO=fsai, serial real FP64 FGMRES/-p jacobi, unscaled CSR, sufficient SPD condition (strict positive diagonal dominance and exact symmetry). Bounded 8192 rows/262144 nnz, at most 64 directions per trial; existing FSAI cap 3 builder, existing certified FGMRES recurrence, no duplicated solver. Same initial iterate and RHS on two private host buffers. Shared context initialized first; two completed Jacobi solves bracket one completed FSAI solve including factor setup. Choose FSAI only if its measured total clears 10% margin against faster Jacobi, otherwise publish last certified Jacobi. No probe result published unless all three independently pass original-system CSR certification and queue completion; no timing/cache publication; failure falls back to native Jacobi. This expensive experiment is not a first-solve acceleration claim, does not account for context initialization or destruction in the candidate comparison, and measures only within-context elapsed trial costs, not entire lis_solve. No override/cache/refresh/recycling interaction, no defaults changed. CI checks two SPD fixtures, asymmetry/fixed GMRES guards, forced budget recovery and incompatible cache guard; no forced winner.",
+          "",
+          "### v42 exact-input FSAI decision retention",
+          "",
+          "Opt-in LIS_OPENCL_PRECON_AUTO=fsai-cache with retained context uses the existing bounded preconditioner snapshot (8 MiB key, combined idle memory limit, max eight hits), separate policy tag 42 and byte-exact matrix CSR, actual Jacobi diagonal, RHS/initial iterate/residual, tolerance, norm, restart, convergence mode and budget. On a certified hit perform a single complete FGMRES trial with the chosen operator and reconstruct FSAI if chosen; no factor cache, timing replay or output vector retention. Eligibility and independent CSR certification unchanged. Only publish after successful completed solve; failure discards decision, uses native CPU fallback. On miss keep the three-trial conservative comparison. Context disabled means no decision retained for that solve. CI 15 solves including age expiry, changed matrix/RHS, forced budget CPU recovery and next miss, plus cache-off controls. No guaranteed speedup or changed default."
+        ]
+      }
+    ],
+    "ours": "b9fb18bab4c97f08ccdf4319eacc905850f614b0",
+    "theirs": "aa792e8338dd1a2cbba8c56dc7beff4878b0004b"
+  },
+  {
+    "path": "src/matvec/lis_matvec_csr.c",
+    "hunks": [
+      {
+        "left": [
+          "    if(auto_fsai && lis_opencl_verbose())",
+          "        fprintf(stderr,\"LIS OpenCL: adaptive FSAI certified iterations=%d\\n\",iter);",
+          "    else if(auto_precon && !strcmp(auto_precon,\"parilut\") && lis_opencl_verbose())"
+        ],
+        "right": [
+          "    if(auto_precon && (!strcmp(auto_precon,\"parilut\") || !strcmp(auto_precon,\"parilut-cache\")) && lis_opencl_verbose())"
+        ],
+        "resolved": [
+          "    if(auto_fsai && lis_opencl_verbose())",
+          "        fprintf(stderr,\"LIS OpenCL: adaptive FSAI certified iterations=%d\\n\",iter);",
+          "    else if(auto_precon && (!strcmp(auto_precon,\"parilut\") || !strcmp(auto_precon,\"parilut-cache\")) && lis_opencl_verbose())"
+        ]
+      }
+    ],
+    "ours": "bf88d2c087ff6b8fffb4c30865a7449cb5299702",
+    "theirs": "e79e4ea41d5b89f37bc1bf2b88105e5e8bb8b391"
+  },
+  {
+    "path": "src/matvec/lis_opencl_context.h",
+    "hunks": [
+      {
+        "left": [
+          "        if(!policy || (strcmp(policy,\"tns-cache\") && strcmp(policy,\"tns-revalidate\") && strcmp(policy,\"fsai-cache\")) || !s->precon_choice.certified ||"
+        ],
+        "right": [
+          "        if(!policy || (strcmp(policy,\"tns-cache\") && strcmp(policy,\"tns-revalidate\") &&",
+          "                       strcmp(policy,\"isai-cache\") && strcmp(policy,\"parilut-cache\")) || !s->precon_choice.certified ||"
+        ],
+        "resolved": [
+          "        if(!policy || (strcmp(policy,\"tns-cache\") && strcmp(policy,\"tns-revalidate\") && strcmp(policy,\"fsai-cache\") &&",
+          "                       strcmp(policy,\"isai-cache\") && strcmp(policy,\"parilut-cache\")) || !s->precon_choice.certified ||"
+        ]
+      }
+    ],
+    "ours": "4c0f808e7aad16c71bf3103a9ad25bd18456e44b",
+    "theirs": "2b559ea00d46528cdd95121ae531f5b94fd550b9"
+  },
+  {
+    "path": "test/test_opencl_native_isai.c",
+    "hunks": [
+      {
+        "left": [
+          "    if(lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,n))goto done;",
+          "    for(i=0;i<n;++i){",
+          "        if(grid){",
+          "            int node=i/3,dof=i%3,other;",
+          "            /* Connected synthetic 2-D grid with three coupled scalar",
+          "             * unknowns per node, not an assembled elasticity matrix. */",
+          "            if(node%SIDE && lis_matrix_set_value(LIS_INS_VALUE,i,i-3,-1.5,A))goto done;",
+          "            if(node%SIDE!=SIDE-1 && lis_matrix_set_value(LIS_INS_VALUE,i,i+3,-.5,A))goto done;",
+          "            if(node>=SIDE && lis_matrix_set_value(LIS_INS_VALUE,i,i-3*SIDE,-1.,A))goto done;",
+          "            if(node<SIDE*(SIDE-1) && lis_matrix_set_value(LIS_INS_VALUE,i,i+3*SIDE,-1.,A))goto done;",
+          "            for(other=0;other<3;++other)if(other!=dof &&",
+          "                lis_matrix_set_value(LIS_INS_VALUE,i,3*node+other,-.12,A))goto done;",
+          "            if(lis_matrix_set_value(LIS_INS_VALUE,i,i,4.7+.05*(node%7)+.03*dof,A))goto done;",
+          "        }else{",
+          "            if(i>0 && lis_matrix_set_value(LIS_INS_VALUE,i,i-1,tiny?-.0001:weak?-.0006:-.06,A))goto done;",
+          "            if(lis_matrix_set_value(LIS_INS_VALUE,i,i,4.+(i%7)*.125,A))goto done;",
+          "            if(i+1<n && lis_matrix_set_value(LIS_INS_VALUE,i,i+1,tiny?-.00008:weak?-.0004:-.04,A))goto done;",
+          "        }",
+          "    }",
+          "    if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||",
+          "       lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x))goto done;",
+          "    for(pass=0;pass<(grid?6:cache_test==2?12:cache_test==1?7:3);++pass){",
+          "        int rhs_id=cache_test==1?(pass<2?0:1):pass;",
+          "        int expected=grid && cache_test==4 && pass==2?0:require;",
+          "        if(cache_test==4 && pass==2 && setenv(\"LIS_OPENCL_TRIAL_MAXITER\",\"1\",1))goto done;",
+          "        if(cache_test==4 && pass==3 && setenv(\"LIS_OPENCL_TRIAL_MAXITER\",\"0\",1))goto done;",
+          "        if((cache_test==1 && pass==4) || (cache_test==2 && pass==10) || (grid && pass==4)){"
+        ],
+        "right": [
+          "    int alternative_cache=cache_test==7 || cache_test==8;",
+          "    int weak=cache_test==5 || cache_test==6 || alternative_cache;",
+          "    int tiny=cache_test==6 || cache_test==8;",
+          "    char options[512];",
+          "    if(lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,N))goto done;",
+          "    for(i=0;i<N;++i){",
+          "        if(i>0 && lis_matrix_set_value(LIS_INS_VALUE,i,i-1,tiny?-.0001:weak?-.0006:-.06,A))goto done;",
+          "        if(lis_matrix_set_value(LIS_INS_VALUE,i,i,4.+(i%7)*.125,A))goto done;",
+          "        if(i+1<N && lis_matrix_set_value(LIS_INS_VALUE,i,i+1,tiny?-.00008:weak?-.0004:-.04,A))goto done;",
+          "    }",
+          "    if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||",
+          "       lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x))goto done;",
+          "    for(pass=0;pass<(alternative_cache?12:cache_test==2?12:cache_test==1?7:3);++pass){",
+          "        int rhs_id=alternative_cache?0:cache_test==1?(pass<2?0:1):pass;",
+          "        if((cache_test==1 && pass==4) || (cache_test==2 && pass==10) || (alternative_cache && pass==10)){"
+        ],
+        "resolved": [
+          "    if(lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,n))goto done;",
+          "    for(i=0;i<n;++i){",
+          "        if(grid){",
+          "            int node=i/3,dof=i%3,other;",
+          "            /* Connected synthetic 2-D grid with three coupled scalar",
+          "             * unknowns per node, not an assembled elasticity matrix. */",
+          "            if(node%SIDE && lis_matrix_set_value(LIS_INS_VALUE,i,i-3,-1.5,A))goto done;",
+          "            if(node%SIDE!=SIDE-1 && lis_matrix_set_value(LIS_INS_VALUE,i,i+3,-.5,A))goto done;",
+          "            if(node>=SIDE && lis_matrix_set_value(LIS_INS_VALUE,i,i-3*SIDE,-1.,A))goto done;",
+          "            if(node<SIDE*(SIDE-1) && lis_matrix_set_value(LIS_INS_VALUE,i,i+3*SIDE,-1.,A))goto done;",
+          "            for(other=0;other<3;++other)if(other!=dof &&",
+          "                lis_matrix_set_value(LIS_INS_VALUE,i,3*node+other,-.12,A))goto done;",
+          "            if(lis_matrix_set_value(LIS_INS_VALUE,i,i,4.7+.05*(node%7)+.03*dof,A))goto done;",
+          "        }else{",
+          "            if(i>0 && lis_matrix_set_value(LIS_INS_VALUE,i,i-1,tiny?-.0001:weak?-.0006:-.06,A))goto done;",
+          "            if(lis_matrix_set_value(LIS_INS_VALUE,i,i,4.+(i%7)*.125,A))goto done;",
+          "            if(i+1<n && lis_matrix_set_value(LIS_INS_VALUE,i,i+1,tiny?-.00008:weak?-.0004:-.04,A))goto done;",
+          "        }",
+          "    }",
+          "    if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||",
+          "       lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x))goto done;",
+          "    for(pass=0;pass<(grid?6:alternative_cache?12:cache_test==2?12:cache_test==1?7:3);++pass){",
+          "        int rhs_id=alternative_cache?0:cache_test==1?(pass<2?0:1):pass;",
+          "        int expected=grid && cache_test==4 && pass==2?0:require;",
+          "        if(cache_test==4 && pass==2 && setenv(\"LIS_OPENCL_TRIAL_MAXITER\",\"1\",1))goto done;",
+          "        if(cache_test==4 && pass==3 && setenv(\"LIS_OPENCL_TRIAL_MAXITER\",\"0\",1))goto done;",
+          "        if((cache_test==1 && pass==4) || (cache_test==2 && pass==10) || (grid && pass==4) || (alternative_cache && pass==10)){"
+        ]
+      },
+      {
+        "left": [
+          "    if(argc>1 && !strcmp(argv[1],\"--auto-precon-grid-reject\")){adaptive_quality=5;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}",
+          "    if(argc>1 && !strcmp(argv[1],\"--auto-precon-grid-cost\")){adaptive_quality=4;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}"
+        ],
+        "right": [
+          "    if(argc>1 && !strcmp(argv[1],\"--auto-precon-isai-cache\")){adaptive_quality=8;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}",
+          "    if(argc>1 && !strcmp(argv[1],\"--auto-precon-parilut-cache\")){adaptive_quality=9;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}"
+        ],
+        "resolved": [
+          "    if(argc>1 && !strcmp(argv[1],\"--auto-precon-grid-reject\")){adaptive_quality=5;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}",
+          "    if(argc>1 && !strcmp(argv[1],\"--auto-precon-grid-cost\")){adaptive_quality=4;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}",
+          "    if(argc>1 && !strcmp(argv[1],\"--auto-precon-isai-cache\")){adaptive_quality=8;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}",
+          "    if(argc>1 && !strcmp(argv[1],\"--auto-precon-parilut-cache\")){adaptive_quality=9;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}"
+        ]
+      }
+    ],
+    "ours": "cfa00682d718db9dd1b4269b3c5ed7992868d0ee",
+    "theirs": "6750c4fbb5d770a14fb15f9d410c3c8739467e15"
+  }
+]
