@@ -17,7 +17,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: opencl-rebase-evidence
-          run-id: 48557346793
+          run-id: 48558561370
           github-token: ${{ github.token }}
           path: /tmp/previous-rebase
       - name: Restore pinned rebased history and apply reviewed build repairs
@@ -27,24 +27,23 @@ jobs:
           mkdir -p /tmp/rebase-evidence
           cd /tmp/previous-rebase
           sha256sum -c <(sed 's@/tmp/rebase-evidence/candidate.bundle@candidate.bundle@' candidate-bundle.sha256)
-          test "$(cat candidate-sha.txt)" = b1cf5b35049dbec87b7e2c4d1f66e63339139383
+          test "$(cat candidate-sha.txt)" = 2ecebe38256120a4be7c76f961b283162c528e31
           git clone --branch rebase/opencl-ccx-upstream-20261210 candidate.bundle /tmp/repaired-candidate
           cd /tmp/repaired-candidate
-          test "$(git rev-parse HEAD)" = b1cf5b35049dbec87b7e2c4d1f66e63339139383
+          test "$(git rev-parse HEAD)" = 2ecebe38256120a4be7c76f961b283162c528e31
           git config user.name "OpenCL rebase staging"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          python3 "$GITHUB_WORKSPACE/tools/rebase-review/post-rebase-005.py"
-          python3 test/test_opencl_tools.py
-          git add tools/benchmark_opencl_reuse.py test/test_opencl_tools.py
+          python3 "$GITHUB_WORKSPACE/tools/rebase-review/post-rebase-006.py"
+          git add src/matvec/lis_matvec_csr.c
           git diff --cached --check
-          git diff --cached | tee /tmp/rebase-evidence/post-rebase-005.patch
-          git commit -m "Accept validated upstream FSAI sorting diagnostic in reuse evidence"
+          git diff --cached | tee /tmp/rebase-evidence/post-rebase-006.patch
+          git commit -m "Honor qualified flexible TNS and FSAI recycling after explicit policy checks"
           git merge-base --is-ancestor 9191db1ce9bc0775963acfd06074dc3950c524ac HEAD
-          git merge-base --is-ancestor b1cf5b35049dbec87b7e2c4d1f66e63339139383 HEAD
+          git merge-base --is-ancestor 2ecebe38256120a4be7c76f961b283162c528e31 HEAD
           git diff --check 9191db1ce9bc0775963acfd06074dc3950c524ac..HEAD -- . ':(exclude)configure'
           git -c core.whitespace=-space-before-tab diff --check 9191db1ce9bc0775963acfd06074dc3950c524ac..HEAD -- configure
           git rev-parse HEAD | tee /tmp/rebase-evidence/candidate-sha.txt
-          git diff --binary b1cf5b35049dbec87b7e2c4d1f66e63339139383..HEAD > /tmp/rebase-evidence/post-rebase.patch
+          git diff --binary 2ecebe38256120a4be7c76f961b283162c528e31..HEAD > /tmp/rebase-evidence/post-rebase.patch
           git bundle create /tmp/rebase-evidence/candidate.bundle refs/heads/rebase/opencl-ccx-upstream-20261210
           git bundle verify /tmp/rebase-evidence/candidate.bundle
           git bundle list-heads /tmp/rebase-evidence/candidate.bundle
