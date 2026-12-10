@@ -1,0 +1,312 @@
+{
+  "date": "2026-12-10",
+  "archive": "radeon-warm-isai.zip",
+  "archive_sha256": "948f23b1d2be4f4b7fdc18a22d8cb108ab9d36beb6f01fda42032543ff06580c",
+  "candidate": "e9d8665409d26b76ed78383144444caf1692089a",
+  "bundle_sha256": "65b1f48b5553088b06059dcbc4ef2ea7a90f12c4ebd115a414601edc48bfd79f",
+  "helper_sha256": "0110b88965b3fbbb0eeac33b4c48c244ba23ffb4b0a61e5fb8e24edb46536351",
+  "binary_sha256": "2ed1e68b53dae61de7298758e4d78b6b160aba77a6f6d385441c274d3848f733",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "device": "gfx1200 / RX 9060 XT / AMD 3686.0 (PAL,LC)",
+  "threads": 1,
+  "repeats": 5,
+  "batches": 3,
+  "tolerance": 1e-8,
+  "verified_file_hashes": 55,
+  "solves": 90,
+  "cpu_solves": 30,
+  "gpu_resident_solves": 60,
+  "context_hits": 48,
+  "inverse_hits": 24,
+  "inverse_factor_build_records": 72,
+  "max_independent_residual": 9.942906798551901e-9,
+  "verification": "ZIP CRC, complete SHA256 inventory, 90 rows checked directly against raw CSV and per-case samples; each GPU solve individually checked for gfx1200, resident FGMRES certificate, native ISAI applications, two SpMV launches per application, expected context and inverse hits/misses, exactly two successful upper/lower builds on misses or cache-off and none on hits, FP64 lanes=1, zero exact factor uploads, 3 CSR uploads, accepted profiles. All batch timings and summary medians reproduced. Matrices and RHS hashes match prior serial FGMRES.",
+  "matrices": [
+    {
+      "side": 24,
+      "n": 13824,
+      "nnz": 93312,
+      "cpu_iterations": 17,
+      "isai_iterations": 38,
+      "matrix_sha256": "8f98b9f0755001b860bd634f98016b7095a023f1a26b0cb8615f240a75e88ed2",
+      "rhs_sha256": "d44bd68deae702f32e243ffa53851b1686b824867732ce02ded6c1420b98b18e"
+    },
+    {
+      "side": 48,
+      "n": 110592,
+      "nnz": 760320,
+      "cpu_iterations": 32,
+      "isai_iterations": 93,
+      "matrix_sha256": "378d81324fd8f75c7cb4ba8a84e21a4ea110563f968516f63a75ebe59bc96618",
+      "rhs_sha256": "83e69dddc913d3a23eea0e7277e6c2f571c71d70e259934802a43603ddb518dc"
+    }
+  ],
+  "rows_schema": [
+    "cube_side",
+    "batch",
+    "cpu_wall_s",
+    "gpu_inverse_cache_off_wall_s",
+    "gpu_inverse_cache_on_wall_s"
+  ],
+  "rows": [
+    [
+      24,
+      1,
+      [
+        0.013999939,
+        0.0150001049,
+        0.0149998665,
+        0.013999939,
+        0.013999939
+      ],
+      [
+        0.361999989,
+        0.110999823,
+        0.10800004,
+        0.103000164,
+        0.107000113
+      ],
+      [
+        0.496000051,
+        0.157000065,
+        0.0970001221,
+        0.0999999046,
+        0.0959999561
+      ]
+    ],
+    [
+      24,
+      2,
+      [
+        0.0140001774,
+        0.013999939,
+        0.013999939,
+        0.013999939,
+        0.0130000114
+      ],
+      [
+        0.328999996,
+        0.105999947,
+        0.105000019,
+        0.103000164,
+        0.105000019
+      ],
+      [
+        0.33100009,
+        0.0929999352,
+        0.0920000076,
+        0.0929999352,
+        0.0940001011
+      ]
+    ],
+    [
+      24,
+      3,
+      [
+        0.0150001049,
+        0.0149998665,
+        0.013999939,
+        0.013999939,
+        0.0140001774
+      ],
+      [
+        0.325000048,
+        0.105000019,
+        0.108999968,
+        0.103000164,
+        0.105000019
+      ],
+      [
+        0.325999975,
+        0.0959999561,
+        0.0989999771,
+        0.0939998627,
+        0.0960001945
+      ]
+    ],
+    [
+      48,
+      1,
+      [
+        0.214999914,
+        0.217000008,
+        0.215999842,
+        0.217000008,
+        0.214000225
+      ],
+      [
+        0.576999903,
+        0.333999872,
+        0.332999945,
+        0.336999893,
+        0.375
+      ],
+      [
+        0.582000017,
+        0.247999907,
+        0.292000055,
+        0.245000124,
+        0.243999958
+      ]
+    ],
+    [
+      48,
+      2,
+      [
+        0.213999987,
+        0.213999987,
+        0.22300005,
+        0.21600008,
+        0.220999956
+      ],
+      [
+        0.667999983,
+        0.338999987,
+        0.369999886,
+        0.345000029,
+        0.375999928
+      ],
+      [
+        0.593999863,
+        0.245999813,
+        0.263000011,
+        0.238000154,
+        0.243000031
+      ]
+    ],
+    [
+      48,
+      3,
+      [
+        0.212999821,
+        0.215000153,
+        0.213999987,
+        0.217000008,
+        0.215999842
+      ],
+      [
+        0.611999989,
+        0.345999956,
+        0.338999987,
+        0.338000059,
+        0.342000008
+      ],
+      [
+        0.580000162,
+        0.246999979,
+        0.240999937,
+        0.242999792,
+        0.240999937
+      ]
+    ]
+  ],
+  "comparisons": [
+    {
+      "side": 24,
+      "cases": {
+        "cpu": {
+          "cold_s": 0.0140001774,
+          "warm_median_s": 0.014000058199999998,
+          "sequence_s": 0.0719997884
+        },
+        "inverse-cache-0": {
+          "cold_s": 0.328999996,
+          "warm_median_s": 0.105000019,
+          "sequence_s": 0.748000145
+        },
+        "inverse-cache-1": {
+          "cold_s": 0.33100009,
+          "warm_median_s": 0.0960000753,
+          "sequence_s": 0.7109999654
+        }
+      },
+      "warm_speedup_vs_cpu": 0.1458338251949267,
+      "sequence_speedup_vs_cpu": 0.10126553010377967,
+      "inverse_cache_warm_speedup": 1.0937493400070282,
+      "inverse_cache_sequence_speedup": 1.0520396362877236
+    },
+    {
+      "side": 48,
+      "cases": {
+        "cpu": {
+          "cold_s": 0.213999987,
+          "warm_median_s": 0.21649992499999998,
+          "sequence_s": 1.078999997
+        },
+        "inverse-cache-0": {
+          "cold_s": 0.611999989,
+          "warm_median_s": 0.34049999750000004,
+          "sequence_s": 1.976999999
+        },
+        "inverse-cache-1": {
+          "cold_s": 0.582000017,
+          "warm_median_s": 0.244499922,
+          "sequence_s": 1.583999872
+        }
+      },
+      "warm_speedup_vs_cpu": 0.8854805483332627,
+      "sequence_speedup_vs_cpu": 0.6811869218383371,
+      "inverse_cache_warm_speedup": 1.3926384708621709,
+      "inverse_cache_sequence_speedup": 1.2481061608318111
+    }
+  ],
+  "phase_rows_schema": [
+    "cube_side",
+    "case",
+    "total_s",
+    "gpu_precon_setup_s",
+    "iterations_s",
+    "cpu_certify_s",
+    "base_program_s",
+    "destroy_s"
+  ],
+  "phase_medians_over_12_warm_solves": [
+    [
+      24,
+      "inverse-cache-0",
+      0.09732619995,
+      0.01680175005,
+      0.07332995,
+      0.0001216999955,
+      0.00000194995664,
+      0.002855499975
+    ],
+    [
+      24,
+      "inverse-cache-1",
+      0.08765255005,
+      0.00610479992,
+      0.0730729001,
+      0.0001221499405,
+      0.00000200001523,
+      0.003275899915
+    ],
+    [
+      48,
+      "inverse-cache-0",
+      0.2841653,
+      0.10244835,
+      0.1725018,
+      0.000970250112,
+      0.00000280002132,
+      0.00290409988
+    ],
+    [
+      48,
+      "inverse-cache-1",
+      0.1886807,
+      0.0131946,
+      0.16491245,
+      0.0009193499575,
+      0.00000289990567,
+      0.00314269995
+    ]
+  ],
+  "limitations": [
+    "Both GPU profiles have context cache enabled. 30 GPU solves cache-off each build L/U, cache-on first solve of each of six processes builds L/U, remaining 24 cache-on solves hit.",
+    "CPU uses exact serial ILUT; GPU uses approximate inverse, different preconditioners and iteration counts. Cache-off/on ISAI comparison isolates inverse retention; CPU comparison is practical baseline, not same factor.",
+    "Same matrix/RHS, zero start, fresh solver; no evidence for changed coefficients/RHS or Krylov recycling in this benchmark.",
+    "Fixed-order tests, three batches; possible thermal/driver-cache effects. Solve time excludes file input and final independent residual evaluation; sum of solve times not whole process.",
+    "No actual CalculiX matrix performance results. Raw ZIP retained by owner. No source changes."
+  ]
+}
