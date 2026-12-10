@@ -702,8 +702,8 @@ static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int 
     /* Internal backstop: an ISAI snapshot is legal only for the flexible
      * physical basis, never the fixed domain relation or a custom operator. */
     if(correction && ((strcmp(correction_option,"1") && !correction_paired) || !s->ilu.ready ||
-       !s->ilu.isai_enabled || s->ilu.isai_storage || s->amg.ready ||
-       s->composite_isai || snapshot || op || recycle_count || recycle_target ||
+       !s->ilu.isai_enabled || s->ilu.isai_storage || (s->amg.ready && !s->composite_isai) ||
+       snapshot || op || recycle_count || recycle_target ||
        diagonal || (uint64_t)n*2*sizeof(cl_double)>UINT64_C(128)*1024*1024))return 0;
     if(s->composite_isai && (!s->amg.ready || !s->ilu.ready || !s->ilu.isai_enabled ||
        snapshot || op || recycle_count || recycle_target || diagonal))return 0;
@@ -835,7 +835,7 @@ static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int 
         for (j=0;j<m && iter<maxiter;++j) {
             double *col=h+(size_t)j*ld;
             if(lis_opencl_trial_expired(deadline)) goto done;
-            if(s->composite_isai) {
+            if(s->composite_isai && !correction) {
                 /* z1=M(r); r1=r-A*z1; z=z1+ISAI(r1).
                  * All vectors are disjoint, resident and in physical order. */
                 if(!lis_opencl_amg_apply(s,n,v[j],z[j]) ||
@@ -846,12 +846,14 @@ static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int 
                 ++composite_applies;
             } else if(correction) {
                 /* Right-preconditioned FGMRES, original physical coordinates.
-                 * z0=M r; e=r-A z0; d=M e; w=A d.
+                 * z0=M r; e=r-A z0; d=ISAI(e); w=A d.
+                 * M is ISAI for standalone or MFAMG for the composite.
                  * Minimize ||e-alpha w|| over alpha in [-2,2].
                  * No exact factors, additional host vectors or changed CSR.
                  * Recompute A*z below, not a separately rounded recurrence. */
                 double cross,ww,alpha=0.;
-                if(!lis_opencl_ilu_apply(s,n,v[j],z[j]) ||
+                if(!(s->composite_isai?lis_opencl_amg_apply(s,n,v[j],z[j]):
+                       lis_opencl_ilu_apply(s,n,v[j],z[j])) ||
                    !lis_opencl_spmv_device(s,n,z[j],composite_rhs) ||
                    !lis_opencl_vec_xpay(s,n,-1.,v[j],composite_rhs) ||
                    !lis_opencl_ilu_apply(s,n,composite_rhs,composite_z) ||
@@ -894,6 +896,7 @@ static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int 
                 if(!correction_attempts || alpha<correction_min)correction_min=alpha;
                 if(!correction_attempts || alpha>correction_max)correction_max=alpha;
                 ++correction_attempts;
+                if(s->composite_isai)++composite_applies;
             } else if(!lis_opencl_apply_diag(s,n,d,v[j],z[j])) goto done;
             if(!lis_opencl_recycle_multiply(s,op,n,z[j],v[j+1])) goto done;
             if(recycle_count && !lis_opencl_recycle_arnoldi(s,n,recycle_count,rc,v[j+1],

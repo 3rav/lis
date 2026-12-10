@@ -1065,7 +1065,8 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
             const char *isai=getenv("LIS_OPENCL_ILU_NATIVE_ISAI");
             const char *cmd=getenv("LIS_OPENCL_COMMAND_BUFFER");
             const char *recycle=getenv("LIS_OPENCL_RECYCLE");
-            if((strcmp(correction,"1") && strcmp(correction,"2")) || method!=3 || precon!=LIS_PRECON_TYPE_ILUT ||
+            if((strcmp(correction,"1") && strcmp(correction,"2")) || method!=3 ||
+               (precon!=LIS_PRECON_TYPE_ILUT && !composite) ||
                !isai || strcmp(isai,"1") || lis_opencl_current_scope->precision!=0 ||
                lis_opencl_policy_on("LIS_OPENCL_ADAPTIVE",1) ||
                lis_opencl_performance_auto() || auto_precon || parilut || fsai || tns ||

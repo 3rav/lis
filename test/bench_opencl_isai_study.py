@@ -26,6 +26,9 @@ VARIANTS=(
     ("isai-6-6-priority-correction",1,6,6,1,2),
     ("isai-6-6-ls-paired",1,6,6,2,1),
     ("isai-6-6-priority-paired",1,6,6,2,2),
+    ("mfamg-isai-6-6",1,6,6,0,0),
+    ("mfamg-isai-6-6-ls",1,6,6,0,1),
+    ("mfamg-isai-6-6-ls-correction",1,6,6,1,1),
 )
 
 def fixture(path,kind,side=16):
@@ -128,6 +131,8 @@ def require(condition,message):
 
 def run_case(bench,root,kind,variant,matrix,n,nnz,rhs='known',ls_budget_pct=100):
     name,gpu,lcap,ucap,correction,ls=variant
+    composite=name.startswith("mfamg-")
+    precon="mfamg_ilutp" if composite else "ilut"
     # Do not inherit tuning from a previous experiment or caller.
     env={k:v for k,v in os.environ.items()
          if not k.startswith(("LIS_OPENCL","LIS_MFAMG"))}
@@ -152,9 +157,13 @@ def run_case(bench,root,kind,variant,matrix,n,nnz,rhs='known',ls_budget_pct=100)
                    LIS_OPENCL_ISAI_RESIDUAL_CORRECTION=str(correction),
                    LIS_OPENCL_ISAI_LS=str(ls),
                    LIS_OPENCL_ISAI_LS_BUDGET_PCT=str(ls_budget_pct if ls else 100))
+    if composite:
+        env.update(LIS_OPENCL_MFAMG_COMPOSITE_ISAI="1",LIS_OPENCL_MFAMG_COARSE="gpu",
+                   LIS_MFAMG_SPARSE_TERMINAL="1",LIS_MFAMG_SPARSE_TERMINAL_PASSES="8",
+                   LIS_OPENCL_BENCH_MFAMG_BASIS="constant",LIS_OPENCL_BENCH_MFAMG_SMOOTH_STEPS="1")
     logfile=root/f"{kind}-{name}.log"
     with logfile.open("w") as f:
-        proc=subprocess.run([str(bench),str(matrix),str(rhs),"fgmres","ilut",str(TOL)],
+        proc=subprocess.run([str(bench),str(matrix),str(rhs),"fgmres",precon,str(TOL)],
                             env=env,stdout=f,stderr=subprocess.STDOUT,timeout=120)
     log=logfile.read_text()
     print(f"\n===== {kind} {name} exit={proc.returncode} =====\n{log}",flush=True)
@@ -165,7 +174,7 @@ def run_case(bench,root,kind,variant,matrix,n,nnz,rhs='known',ls_budget_pct=100)
     rows=list(csv.DictReader(lines[start:start+2]))
     require(len(rows)==1,label+": missing result")
     row=rows[0]
-    require(int(row["rows"])==n and int(row["nnz"])==nnz and row["precon"]=="ilut"
+    require(int(row["rows"])==n and int(row["nnz"])==nnz and row["precon"]==precon
             and row["requested"]==("opencl" if gpu else "cpu"),label+": wrong problem")
     status=int(row["status"])
     independent=float(row["independent_relative_residual"])
@@ -199,8 +208,13 @@ def run_case(bench,root,kind,variant,matrix,n,nnz,rhs='known',ls_budget_pct=100)
     device_res=float(traces[-1][1])
     require(budget==BUDGET and 0<iterations<=budget and int(traces[-1][0])==iterations
             and math.isfinite(device_res) and device_res>=0,label+": invalid device trace")
-    require(applications==iterations*(1+int(bool(correction))) and launches==2*applications,
+    require(applications==iterations*(1+int(bool(correction) and not composite)) and launches==2*applications,
             label+": factor application accounting mismatch")
+    if composite:
+        selected=re.findall(r"native MFAMG\+ISAI selected levels=(\d+) smooth_steps=1",log)
+        applies=re.findall(r"native MFAMG\+ISAI applications=(\d+) accepted=(\d+)",log)
+        require(len(selected)==1 and int(selected[0])>=2 and applies==[(str(iterations),str(accepted))],
+                label+": missing multilevel composite evidence")
     fallback="trial rejected; retrying on CPU" in log
     require(accepted in (0,1) and fallback==(accepted==0)
             and ("resident FGMRES certified" in log)==(accepted==1),
@@ -277,7 +291,7 @@ def main():
     if not 1<=args.ls_budget_pct<=100:
         parser.error("require LS budget percent 1..100")
     BUDGET,RESTART=args.budget,args.restart
-    variants=[v for v in VARIANTS if not args.variant or v[0] in args.variant]
+    variants=[v for v in VARIANTS if (v[0] in args.variant if args.variant else not v[0].startswith("mfamg-"))]
     kinds=("elastic","elastic-contrast","elastic-penalty")
     if not args.structural_only:
         kinds=("diffusion","contrast","nonsymmetric")+kinds
@@ -300,7 +314,7 @@ def main():
             for variant in variants:
                 row=run_case(bench,root,kind,variant,matrix,n,nnz,rhs,args.ls_budget_pct)
                 if variant[1]:
-                    key=(variant[2],variant[3])
+                    key=(variant[2],variant[3],variant[0].startswith("mfamg-"))
                     pattern=(row["factor_nnz_L"],row["factor_nnz_U"],
                              row["factor_visits_L"],row["factor_visits_U"])
                     if key in controls:

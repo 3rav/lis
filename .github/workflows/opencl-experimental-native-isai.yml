@@ -1447,21 +1447,35 @@ jobs:
           export LIS_OPENCL_MFAMG_COMPOSITE_ISAI=1 LIS_OPENCL_MFAMG_COARSE=gpu LIS_OPENCL_ILU_NATIVE_ISAI=1 LIS_OPENCL_ILU_NATIVE_ISAI_L_CAP=4 LIS_OPENCL_ILU_NATIVE_ISAI_U_CAP=6 LIS_OPENCL_ILU_NATIVE_ISAI_TARGET_PCT=20
           export LIS_MFAMG_SPARSE_TERMINAL=1 LIS_MFAMG_SPARSE_TERMINAL_PASSES=8
           export LIS_OPENCL_BENCH_ILUTP_PROFILE=1 LIS_OPENCL_BENCH_MFAMG_BASIS=constant LIS_OPENCL_BENCH_MFAMG_SMOOTH_STEPS=1 LIS_OPENCL_BENCH_MAXITER=200 LIS_OPENCL_GMRES_TRACE=1
-          for budget in 200 1; do
-            LIS_OPENCL_TRIAL_MAXITER="$budget" /tmp/block-local-bench /tmp/mfamg-composite-A.mtx known fgmres mfamg_ilutp 1e-10 > "mfamg-isai-$budget.csv" 2> "mfamg-isai-$budget.log" || { cat "mfamg-isai-$budget.log" "mfamg-isai-$budget.csv"; exit 1; }
-            cat "mfamg-isai-$budget.log" "mfamg-isai-$budget.csv"
+          for mode in 0 1 2; do
+            for budget in 200 1; do
+              LIS_OPENCL_ISAI_LS="$((mode>0))" LIS_OPENCL_ISAI_RESIDUAL_CORRECTION="$mode" LIS_OPENCL_TRIAL_MAXITER="$budget" /tmp/block-local-bench /tmp/mfamg-composite-A.mtx known fgmres mfamg_ilutp 1e-10 > "mfamg-isai-$mode-$budget.csv" 2> "mfamg-isai-$mode-$budget.log" || { cat "mfamg-isai-$mode-$budget.log" "mfamg-isai-$mode-$budget.csv"; exit 1; }
+              cat "mfamg-isai-$mode-$budget.log" "mfamg-isai-$mode-$budget.csv"
+            done
           done
           python3 - <<'PY'
           import csv,re
           from pathlib import Path
-          for budget in (200,1):
-              s=Path(f'mfamg-isai-{budget}.log').read_text()
+          for mode in (0,1,2):
+            for budget in (200,1):
+              s=Path(f'mfamg-isai-{mode}-{budget}.log').read_text()
               assert re.search(r'native MFAMG\+ISAI selected levels=([2-9]|[12][0-9]|3[012]) smooth_steps=1',s),s
               m=re.search(r'native MFAMG\+ISAI applications=(\d+) accepted=(\d+)',s)
               assert m and int(m[1])>0 and int(m[2])==(budget==200),s
               assert ('resident FGMRES certified' in s)==(budget==200),s
               assert ('trial rejected; retrying on CPU' in s)==(budget==1),s
-              lines=Path(f'mfamg-isai-{budget}.csv').read_text().splitlines()
+              counts=re.search(r'native ISAI applications=(\d+) spmv_launches=(\d+)',s)
+              assert counts and int(counts[1])==int(m[1]) and int(counts[2])==2*int(m[1]),s
+              if mode:
+                  assert len(re.findall(r'ISAI fixed-pattern LS upper=',s))==2,s
+                  q=re.search(r'native ISAI residual correction attempts=(\d+) updates=(\d+) clipped=(\d+) alpha_min=(\S+) alpha_max=(\S+) accepted=(\d+)',s)
+                  assert q and int(q[1])==int(m[1]) and 0<=int(q[3])<=int(q[2])<=int(q[1]),s
+                  assert -2<=float(q[4])<=float(q[5])<=2 and int(q[6])==int(m[2]),s
+              else:
+                  assert 'native ISAI residual correction attempts=' not in s,s
+              paired=re.findall(r'native ISAI correction paired_reductions=(\d+)',s)
+              assert paired==([m[1]] if mode==2 else []),s
+              lines=Path(f'mfamg-isai-{mode}-{budget}.csv').read_text().splitlines()
               start=next(i for i,line in enumerate(lines) if line.startswith('requested,solver,precon,'))
               rows=list(csv.DictReader(lines[start:]))
               assert len(rows)==1 and rows[0]['precon']=='mfamg_ilutp' and rows[0]['status']=='0' and float(rows[0]['independent_relative_residual'])<=1e-10,rows
