@@ -1,0 +1,315 @@
+{
+  "date": "2026-12-10",
+  "archive": "radeon-warm-cg.zip",
+  "archive_sha256": "84fb98102089d8d78985124d6495c63093290067fc862addb87aa430e99d8584",
+  "summary_sha256": "30f046ac2407cceabdf35146bb2a6ff31506315342881beb87d882756f4115c7",
+  "candidate": "e9d8665409d26b76ed78383144444caf1692089a",
+  "bundle_sha256": "65b1f48b5553088b06059dcbc4ef2ea7a90f12c4ebd115a414601edc48bfd79f",
+  "binary_sha256": "35d1a74c3a40ac32256f33f4e51eae6860234aee5f7b2e48e66acb1ff745187d",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "device": "gfx1200 / RX 9060 XT / AMD 3686.0 (PAL,LC)",
+  "threads": 8,
+  "repeats": 5,
+  "batches": 3,
+  "tolerance": 1e-8,
+  "verified_file_hashes": 55,
+  "solves": 90,
+  "cpu_solves": 30,
+  "gpu_resident_solves": 60,
+  "context_hits": 24,
+  "max_independent_residual": 9.988265215199103e-9,
+  "verification": "ZIP CRC, complete file hash inventory, pinned candidate identifiers, all 90 raw rows independently reparsed using candidate reuse harness, strict Radeon device and profile checks, all 6 nested summaries match their stdout logs, per-batch and aggregated metrics exactly reproduced; each GPU solve uploads 3 CSR buffers. Matrix and RHS SHA-256 match preceding large cold benchmark for both sizes.",
+  "matrices": [
+    {
+      "side": 80,
+      "n": 512000,
+      "nnz": 3545600,
+      "iterations": 163,
+      "matrix_sha256": "cf5a85d03774af735aeddcaffecaea0161f84d38246620d7dba485b39346069a",
+      "rhs_sha256": "6e07876a2fc6d1acaee9b5ec3e98e14d1823b009115fdd4258981297b7b51b89"
+    },
+    {
+      "side": 96,
+      "n": 884736,
+      "nnz": 6137856,
+      "iterations": 197,
+      "matrix_sha256": "f64b8ac5eed4586661b598bfe20fd3ea218ba6abc32546f2e70ecee3abddc065",
+      "rhs_sha256": "335b8627ef4d36ddc856e1eb8b8133ac12f123f61dd347a36241e67920c725b0"
+    }
+  ],
+  "rows_schema": [
+    "cube_side",
+    "batch",
+    "cpu_wall_s",
+    "gpu_cache_off_wall_s",
+    "gpu_cache_on_wall_s"
+  ],
+  "rows": [
+    [
+      80,
+      1,
+      [
+        0.217000008,
+        0.224000216,
+        0.221999884,
+        0.226999998,
+        0.220000029
+      ],
+      [
+        0.446000099,
+        0.315999985,
+        0.319000006,
+        0.306999922,
+        0.303999901
+      ],
+      [
+        0.400000095,
+        0.147000074,
+        0.14199996,
+        0.14199996,
+        0.143999815
+      ]
+    ],
+    [
+      80,
+      2,
+      [
+        0.264999866,
+        0.221999884,
+        0.226999998,
+        0.21999979,
+        0.228999853
+      ],
+      [
+        0.441999912,
+        0.305999994,
+        0.301000118,
+        0.299000025,
+        0.305999994
+      ],
+      [
+        0.40500021,
+        0.146999836,
+        0.142999887,
+        0.14199996,
+        0.144000053
+      ]
+    ],
+    [
+      80,
+      3,
+      [
+        0.215000153,
+        0.222999811,
+        0.21999979,
+        0.262000084,
+        0.222000122
+      ],
+      [
+        0.436000109,
+        0.299000025,
+        0.298999786,
+        0.315999985,
+        0.30099988
+      ],
+      [
+        0.40199995,
+        0.149999857,
+        0.14199996,
+        0.144000053,
+        0.142999887
+      ]
+    ],
+    [
+      96,
+      1,
+      [
+        0.514999866,
+        0.523000002,
+        0.539999962,
+        0.538000107,
+        0.532999992
+      ],
+      [
+        0.595000029,
+        0.453999996,
+        0.472999811,
+        0.468999863,
+        0.460000038
+      ],
+      [
+        0.538000107,
+        0.274000168,
+        0.25,
+        0.249000072,
+        0.257999897
+      ]
+    ],
+    [
+      96,
+      2,
+      [
+        0.513000011,
+        0.514999866,
+        0.540999889,
+        0.53399992,
+        0.539000034
+      ],
+      [
+        0.596999884,
+        0.457000017,
+        0.460999966,
+        0.452000141,
+        0.467000008
+      ],
+      [
+        0.539999962,
+        0.256000042,
+        0.251999855,
+        0.246000051,
+        0.256000042
+      ]
+    ],
+    [
+      96,
+      3,
+      [
+        0.512999773,
+        0.519999981,
+        0.53399992,
+        0.544999838,
+        0.53399992
+      ],
+      [
+        0.619999886,
+        0.480000019,
+        0.467000008,
+        0.453999996,
+        0.49000001
+      ],
+      [
+        0.541000128,
+        0.254999876,
+        0.250999928,
+        0.248999834,
+        0.261000156
+      ]
+    ]
+  ],
+  "comparisons": [
+    {
+      "side": 80,
+      "cases": {
+        "cpu": {
+          "cold_s": 0.217000008,
+          "warm_median_s": 0.22300005,
+          "sequence_s": 1.1419999600000001
+        },
+        "cache-0": {
+          "cold_s": 0.441999912,
+          "warm_median_s": 0.30350005599999996,
+          "sequence_s": 1.654000043
+        },
+        "cache-1": {
+          "cold_s": 0.40199995,
+          "warm_median_s": 0.14349996999999998,
+          "sequence_s": 0.9809997069999999
+        }
+      },
+      "warm_speedup": 1.5540076419528175,
+      "sequence_speedup": 1.1641185536052359,
+      "context_cache_warm_speedup": 2.1149834107979255
+    },
+    {
+      "side": 96,
+      "cases": {
+        "cpu": {
+          "cold_s": 0.513000011,
+          "warm_median_s": 0.5355000495,
+          "sequence_s": 2.6459994319999995
+        },
+        "cache-0": {
+          "cold_s": 0.596999884,
+          "warm_median_s": 0.46449995050000004,
+          "sequence_s": 2.450999737
+        },
+        "cache-1": {
+          "cold_s": 0.539999962,
+          "warm_median_s": 0.25399994849999996,
+          "sequence_s": 1.5569999219999997
+        }
+      },
+      "warm_speedup": 2.108268338881179,
+      "sequence_speedup": 1.6994216856486137,
+      "context_cache_warm_speedup": 1.828740333386328
+    }
+  ],
+  "phase_rows_schema": [
+    "cube_side",
+    "case",
+    "total_s",
+    "discovery_s",
+    "context_queue_s",
+    "base_program_s",
+    "buffers_s",
+    "iterations_s",
+    "cpu_certify_s",
+    "destroy_s"
+  ],
+  "phase_medians_over_12_warm_solves": [
+    [
+      80,
+      "cache-0",
+      0.30154625,
+      0.009458150015,
+      0.01884789995,
+      0.05482215005,
+      0.0111169999,
+      0.15975715,
+      0.004119100045,
+      0.03378355015
+    ],
+    [
+      80,
+      "cache-1",
+      0.14031275,
+      0.000317750033,
+      0.0055043,
+      0.00000280002132,
+      0.00677779992,
+      0.11237915,
+      0.004113149945,
+      0.00402875
+    ],
+    [
+      96,
+      "cache-0",
+      0.4591371,
+      0.009052700015,
+      0.0188837999,
+      0.05565975,
+      0.01789080015,
+      0.28264985,
+      0.006631299965,
+      0.05713394995
+    ],
+    [
+      96,
+      "cache-1",
+      0.24855525,
+      0.000313349883,
+      0.005122049945,
+      0.00000249990262,
+      0.01159565015,
+      0.20522455,
+      0.00661854993,
+      0.00459389994
+    ]
+  ],
+  "limitations": [
+    "Fixed order cache-off, cache-on, CPU; same matrix and RHS, fresh solver, zero start; thermal/driver-cache/order effects not controlled.",
+    "Times exclude file reading and final independent residual evaluation; include solver and internal CPU certification. Sum of solve times, not whole process elapsed.",
+    "Context/program reuse, not reuse of matrix data or factorization or Krylov subspace.",
+    "Synthetic Poisson only; no real MES or physical GPU MPI results."
+  ]
+}

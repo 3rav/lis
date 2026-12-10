@@ -111,7 +111,7 @@ CPU ILUT kontra GPU exact ILUT, ISAI, TNS-2. Dla realnej macierzy użyć --matri
 
 ## 6. Otwarte zadania, kolejność i reguły
 
-1. **Najbliższy krok:** benchmark warm context/reuse CG 80^3 i 96^3 (sekcja 10), następnie cache ISAI i rzeczywiste macierze CalculiX. Większe zimne CG zakończone: 24/24 numerycznie, 21/24 zgodnie z żądanym profilem, pierwsza przewaga scalar CSR GPU 1.07047x przy 884736 niewiadomych. 3/3 żądań SELL na 96^3 bezpiecznie wróciło do GPU CSR z powodu limitu pakowania 128 MiB. Serial FGMRES 24/24 PASS. Nie powtarzać wykonanych zimnych benchmarków bez powodu ani osłabiać kryteriów kwalifikacji.
+1. **Najbliższy krok:** benchmark ISAI cache off/on (sekcja 11), potem rzeczywiste macierze CalculiX. Warm CG 80^3 i 96^3 zakończony 90/90, 60 resident GPU, 24 trafienia cache; 1.55x i 2.11x warm speedup vs CPU, 1.16x i 1.70x dla sumy pięciu solve. Większe zimne CG zakończone: 24/24 numerycznie, 21/24 zgodnie z żądanym profilem, pierwsza przewaga scalar CSR GPU 1.07047x przy 884736 niewiadomych. 3/3 żądań SELL na 96^3 bezpiecznie wróciło do GPU CSR z powodu limitu pakowania 128 MiB. Serial FGMRES 24/24 PASS. Nie powtarzać wykonanych zimnych benchmarków bez powodu ani osłabiać kryteriów kwalifikacji.
 2. Benchmark preconditionerów; następnie rzeczywiste macierze/RHS CalculiX (statyka/nieliniowe, częstotliwości/wyboczenie), cold/warm, reuse i próg GPU. Fizyczny K1100M nadal do sprawdzenia.
 3. Audyt lis_opencl_ilu.h oraz lis_opencl_adaptive.inc: własność zasobów, cache, setup/refresh, allocation retry, stabilność, granice. Optymalizacja Block Gram dopiero po pomiarach. MPI: nie zastępować Allreduce lokalnym getenv; ewentualnie wykorzystać istniejące zbiorowe sprawdzenie opcji. Centralny parser konfiguracji, kompatybilność env. Nie usuwać funkcji.
 4. Przygotować pięć zależnych PR (jeszcze nie wydzielono ani nie otwarto): (1) infrastruktura/build/runtime/SELL; (2) Block Krylov i inverse-pencil; (3) jawne preconditionery ILU/ISAI/TNS/FSAI/ParILUT/block; (4) recycling/CalculiX/MPI/partition; (5) adaptacyjne polityki i narzędzia pomiarowe. Każdy budowalny i testowany; rozdzielanie wg symboli/hunków, nie tylko plików. Historyczne raporty pozostawić w gałęzi badawczej, nie w docelowych PR. Pełny plan w pliku obok.
@@ -168,4 +168,20 @@ python3 benchmark-lis-radeon-warm.py opencl-cleanup-e9d86654.zip \
   --repeats 5 --batches 3 --out radeon-warm-cg
 ```
 
-Oczekiwany następny załącznik: radeon-warm-cg.zip. Po audycie przygotować/uruchomić ISAI cache z --suite isai --threads 1 --sizes 24,48 --out radeon-warm-isai (analogicznie 5 powtórzeń i 3 batch'e). Jeszcze brak pomiarów warm, nie twierdzić, że cache już przyspiesza. Następnie rzeczywisty CalculiX.
+Odebrano i zweryfikowano radeon-warm-cg.zip (sekcja 11). Następnie uruchomić ISAI cache z --suite isai --threads 1 --sizes 24,48 --out radeon-warm-isai (analogicznie 5 powtórzeń i 3 batch'e). Warm CG już zweryfikowany; brak jeszcze pomiarów warm ISAI. Następnie rzeczywisty CalculiX.
+
+## 11. Warm CG na RX 9060 XT — 2026-12-10
+
+- [Audyt liczbowy warm CG](tools/rebase-review/handoff/radeon-warm-cg-audit.json). Surowy ZIP radeon-warm-cg.zip (u właściciela) SHA256 84fb98102089d8d78985124d6495c63093290067fc862addb87aa430e99d8584. CRC, komplet 55 hashy, 90 wierszy CSV/log ponownie zweryfikowanych oryginalnym parserem e9d86654, wszystkie 6 podsumowań i mediany odtworzone dokładnie. Macierze i RHS identyczne hashami z cold 80/96. 90/90 PASS, 30 CPU, 60 resident gfx1200, 24/24 trafienia cache; maks. niezależny residual 9.988265215199103e-9, iteracje 163/197 identyczne. Brak fallbacku.
+- Mediany warm [ms] CPU 8 threads / GPU context off / GPU context on: 80^3: 223 / 303.5 / 143.5; 96^3: 535.5 / 464.5 / 254. GPU cache-on względem CPU 1.5540x / 2.1083x; względem GPU cache-off 2.1150x / 1.8287x. Median pierwszego solve [ms]: 217 / 442 / 402; 513 / 597 / 540. Suma pięciu solve median [s] CPU / off / on: 1.142 / 1.654 / 0.981; 2.646 / 2.451 / 1.557. Sekwencja GPU cache-on względem CPU 1.1641x / 1.6994x.
+- Profile (mediany 12 warm solve w każdej konfiguracji): 96^3 base_program 55.660 ms -> 0.00250 ms, destroy 57.134 -> 4.594 ms, context_queue 18.884 -> 5.122 ms, iterations 282.650 -> 205.225 ms, CPU certify 6.631 -> 6.619 ms. Fazy mogą się nakładać (nie sumować). Każdy solve nadal raportuje CSR uploads=3. Cache kontekstu/programu, nie reuse macierzy, preconditionera ani Krylov.
+- Porównanie w stałej kolejności cache-off/on/CPU, trzy niezależne batch'e, pięć solve w procesie, zero start, identyczny RHS. Sumy solve bez wczytania i końcowej niezależnej kontroli, nie całkowity czas procesu. Możliwy efekt temperatury i driver cache. Nie generalizować na MES.
+- **Następny załącznik: radeon-warm-isai.zip.** Ten sam runner warm, już wykonany w trybie CG na Windows. Tryb ISAI wymaga 1 wątku hosta, FGMRES+ILUT, dwa profile GPU z identycznym ISAI FP64 lanes=1 i aktywnym cache kontekstu, zmieniamy tylko inverse cache. CPU reference to serial exact ILUT (inny preconditioner niż ISAI, jawnie oznaczyć). Pinned tools/benchmark_opencl_reuse.py sprawdza ordered miss/build0/build1 i hit/cert/apply, realne aplikacje ISAI, 4 trafienia faktora przy 5 solve, zgodne iteracje cache-off/on. Tryb ISAI jeszcze niepotwierdzony fizycznie w runnerze warm. Oczekujemy 90 solve i 24 inverse hits. Polecenie:
+
+```bash
+python3 benchmark-lis-radeon-warm.py opencl-cleanup-e9d86654.zip \
+  --device 0 --threads 1 --jobs 8 --suite isai --sizes 24,48 \
+  --repeats 5 --batches 3 --out radeon-warm-isai
+```
+
+Po audycie: pomiar na rzeczywistych macierzach/RHS CalculiX, opcjonalnie reuse przy zmiennym RHS i zmiennych współczynnikach. Kod LIS bez zmian, nie otwarto PR. Zachować wszystkie algorytmy i oryginalny bundle.
