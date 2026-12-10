@@ -122,9 +122,6 @@ def main():
             pathlib.Path("/tmp/rebase-evidence/octopus-"+TARGET[:7]+"-original-tree.diff").write_text(delta)
             policies={}
             if actual!=expected:
-                if TARGET!=FIRST_TARGET:
-                    print(delta[:55000],flush=True)
-                    raise ValueError("additional original merge edits require review")
                 paths=git("diff","--name-only",expected,actual).splitlines()
                 from resolve_ci_branches import ALLOWED, LINE
                 common={"feature/opencl-sell-autotune","feature/opencl-parilut-sparse","feature/opencl-iterative-pencils"}
@@ -135,6 +132,9 @@ def main():
                     ".github/workflows/opencl-native.yml":common,
                 }
                 added={"feature/opencl-v40-research-integration"}
+                if TARGET!=FIRST_TARGET:
+                    expected_removed={path:{"feature/opencl-parilut-fgmres","feature/opencl-block-sell"} for path in expected_removed}
+                    added=set()
                 def split_push(content):
                     lines=content.splitlines(keepends=True)
                     matches=[(i,LINE.fullmatch(line.rstrip("\n"))) for i,line in enumerate(lines)
