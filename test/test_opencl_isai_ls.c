@@ -44,6 +44,16 @@ static int check_factor(int upper)
         if(b<a-1e-8)++improved;
     }
     if(!improved)return 0;
+    /* With ample work, ranked and sequential modes refine identical rows. */
+    {
+        int p[N+1],j[N*CAP];double v[N*CAP];uint64_t work;
+        if(setenv("LIS_OPENCL_ISAI_LS","2",1) ||
+           !lis_native_isai_rows(N,upper,CAP,0.,counts,indices,values,d,p,j,v,&work) ||
+           work!=lswork || memcmp(p,lp,sizeof(p)) ||
+           memcmp(j,lj,(size_t)p[N]*sizeof(int)) ||
+           memcmp(v,lv,(size_t)p[N]*sizeof(double)))return 0;
+        if(setenv("LIS_OPENCL_ISAI_LS","1",1))return 0;
+    }
     /* Full triangular pattern must retain an accurate inverse. */
     {
         int p[N+1],j[N*N];double v[N*N];uint64_t work;
@@ -65,6 +75,14 @@ static int check_factor(int upper)
 }
 int main(void)
 {
+    lis_native_isai_ls_candidate rows[]={{.5,4},{2.,3},{2.,1},{.2,0}};
+    qsort(rows,4,sizeof(rows[0]),lis_native_isai_ls_compare);
+    if(rows[0].row!=1 || rows[1].row!=3 || rows[2].row!=4 || rows[3].row!=0)return 1;
+    {
+        uint64_t work=7;
+        if(lis_native_isai_ls_charge(&work,4,10) || work!=7 ||
+           !lis_native_isai_ls_charge(&work,3,10) || work!=10)return 1;
+    }
     if(!check_factor(0) || !check_factor(1))return 1;
     puts("PASS: fixed-pattern ISAI LS independent triangular residual and work rejection");
     return 0;

@@ -23,6 +23,7 @@ VARIANTS=(
     ("isai-6-6-correction",1,6,6,1,0),
     ("isai-6-6-ls",1,6,6,0,1),
     ("isai-6-6-ls-correction",1,6,6,1,1),
+    ("isai-6-6-priority-correction",1,6,6,1,2),
 )
 
 def fixture(path,kind,side=16):
@@ -123,7 +124,7 @@ def require(condition,message):
     if not condition:
         raise RuntimeError(message)
 
-def run_case(bench,root,kind,variant,matrix,n,nnz,rhs='known'):
+def run_case(bench,root,kind,variant,matrix,n,nnz,rhs='known',ls_budget_pct=100):
     name,gpu,lcap,ucap,correction,ls=variant
     # Do not inherit tuning from a previous experiment or caller.
     env={k:v for k,v in os.environ.items()
@@ -147,7 +148,8 @@ def run_case(bench,root,kind,variant,matrix,n,nnz,rhs='known'):
                    LIS_OPENCL_ISAI_DIAG="1",
                    LIS_OPENCL_GMRES_TRACE="1",
                    LIS_OPENCL_ISAI_RESIDUAL_CORRECTION=str(correction),
-                   LIS_OPENCL_ISAI_LS=str(ls))
+                   LIS_OPENCL_ISAI_LS=str(ls),
+                   LIS_OPENCL_ISAI_LS_BUDGET_PCT=str(ls_budget_pct if ls else 100))
     logfile=root/f"{kind}-{name}.log"
     with logfile.open("w") as f:
         proc=subprocess.run([str(bench),str(matrix),str(rhs),"fgmres","ilut",str(TOL)],
@@ -178,7 +180,7 @@ def run_case(bench,root,kind,variant,matrix,n,nnz,rhs='known'):
                 device_iteration_s="",fallback="",factor_applications="",factor_launches="",
                 setup_s="",factor_nnz_L="",factor_nnz_U="",factor_visits_L="",factor_visits_U="",
                 ls_attempts_L="",ls_attempts_U="",ls_improved_L="",ls_improved_U="",
-                ls_budget_skips_L="",ls_budget_skips_U="",ls_work_L="",ls_work_U="")
+                ls_budget_skips_L="",ls_budget_skips_U="",ls_work_L="",ls_work_U="",ls_budget_pct="")
     if not gpu:
         require("resident FGMRES certified" not in log,label+": CPU control used OpenCL")
         return result
@@ -222,11 +224,16 @@ def run_case(bench,root,kind,variant,matrix,n,nnz,rhs='known'):
             label+": missing or invalid setup timing")
     result["setup_s"]=float(setup[0])
     if ls:
+        result["ls_budget_pct"]=ls_budget_pct
+        policies=re.findall(r"ISAI LS policy upper=(\d+) mode=(\d+) budget_pct=(\d+) limit=(\d+)",log)
+        require(len(policies)==2 and {q[0] for q in policies}=={"0","1"} and
+                all(int(mode)==ls and int(pct)==ls_budget_pct and int(limit)==2000000*ls_budget_pct
+                    for _,mode,pct,limit in policies),label+": invalid LS policy")
         evidence=re.findall(r"ISAI fixed-pattern LS upper=(\d+) rows=(\d+) attempts=(\d+) improved=(\d+) budget_skips=(\d+) work=(\d+)",log)
         require(len(evidence)==2 and {q[0] for q in evidence}=={"0","1"},label+": missing LS evidence")
         for upper,nrows,attempts,improved,skipped,work in evidence:
             require(int(nrows)==n and 0<=int(improved)+int(skipped)<=int(attempts)<=n
-                    and 0<=int(work)<=200000000,label+": invalid LS accounting")
+                    and 0<=int(work)<=2000000*ls_budget_pct,label+": invalid LS accounting")
             suffix="U" if upper=="1" else "L"
             result["ls_attempts_"+suffix]=int(attempts)
             result["ls_improved_"+suffix]=int(improved)
@@ -252,9 +259,12 @@ def main():
     parser.add_argument("--budget",type=int,default=BUDGET)
     parser.add_argument("--restart",type=int,default=RESTART)
     parser.add_argument("--variant",choices=[v[0] for v in VARIANTS],action="append")
+    parser.add_argument("--ls-budget-pct",type=int,default=100)
     args=parser.parse_args()
     if not 4<=args.side<=48 or not 1<=args.restart<=128 or not args.restart<=args.budget<=500:
         parser.error("require side=4..48 and 1<=restart<=128, restart<=budget<=500")
+    if not 1<=args.ls_budget_pct<=100:
+        parser.error("require LS budget percent 1..100")
     BUDGET,RESTART=args.budget,args.restart
     variants=[v for v in VARIANTS if not args.variant or v[0] in args.variant]
     kinds=("elastic","elastic-contrast","elastic-penalty")
@@ -277,7 +287,7 @@ def main():
                 n,nnz=fixture(matrix,kind)
             controls={}
             for variant in variants:
-                row=run_case(bench,root,kind,variant,matrix,n,nnz,rhs)
+                row=run_case(bench,root,kind,variant,matrix,n,nnz,rhs,args.ls_budget_pct)
                 if variant[1]:
                     key=(variant[2],variant[3])
                     pattern=(row["factor_nnz_L"],row["factor_nnz_U"],

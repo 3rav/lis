@@ -303,15 +303,15 @@ static inline int lis_native_isai_row(int i,int upper,int cap,double target,
 #define LIS_NATIVE_ISAI_LS_CAP 8
 #define LIS_NATIVE_ISAI_LS_WIDTH 256
 #define LIS_NATIVE_ISAI_LS_WORK UINT64_C(200000000)
-static inline int lis_native_isai_ls_charge(uint64_t *work,uint64_t cost)
+static inline int lis_native_isai_ls_charge(uint64_t *work,uint64_t cost,uint64_t limit)
 {
-    if(*work>LIS_NATIVE_ISAI_LS_WORK || cost>LIS_NATIVE_ISAI_LS_WORK-*work)return 0;
+    if(*work>limit || cost>limit-*work)return 0;
     *work+=cost;return 1;
 }
-static inline int lis_native_isai_ls_row(int i,int upper,int count,
+static inline int lis_native_isai_ls_row_limit(int i,int upper,int count,
     const int *counts,int *const *indices,double *const *values,const double *di,
     int *seen,double *slots,int *stamp,const int *mj,double *mv,double *defect,
-    uint64_t *work)
+    uint64_t *work,uint64_t limit)
 {
     double q[LIS_NATIVE_ISAI_LS_CAP][LIS_NATIVE_ISAI_LS_WIDTH];
     double r[LIS_NATIVE_ISAI_LS_CAP][LIS_NATIVE_ISAI_LS_CAP]={{0}};
@@ -326,7 +326,7 @@ static inline int lis_native_isai_ls_row(int i,int upper,int count,
         if(counts[k]>=LIS_NATIVE_ISAI_LS_WIDTH)return 0;
         raw+=(uint64_t)counts[k]+1;
     }
-    if(!lis_native_isai_ls_charge(work,4*raw))return -1;
+    if(!lis_native_isai_ls_charge(work,4*raw,limit))return -1;
     ++*stamp;seen[i]=*stamp;slots[i]=0.;
     for(j=0;j<count;++j) {
         k=mj[j];
@@ -345,7 +345,7 @@ static inline int lis_native_isai_ls_row(int i,int upper,int count,
     /* Charge a conservative dense-operation estimate before QR. The
      * independent limit includes assembly and direct verification visits. */
     if(!lis_native_isai_ls_charge(work,(uint64_t)width*(8*count*count+16*count+8)
-                                   +4*(uint64_t)count*count+4*raw))return -1;
+                                   +4*(uint64_t)count*count+4*raw,limit))return -1;
     for(j=0;j<count;++j) {
         k=mj[j];
         memset(q[j],0,(size_t)width*sizeof(double));
@@ -398,6 +398,25 @@ static inline int lis_native_isai_ls_row(int i,int upper,int count,
     return 1;
 }
 
+static inline int lis_native_isai_ls_row(int i,int upper,int count,
+    const int *counts,int *const *indices,double *const *values,const double *di,
+    int *seen,double *slots,int *stamp,const int *mj,double *mv,double *defect,
+    uint64_t *work)
+{
+    return lis_native_isai_ls_row_limit(i,upper,count,counts,indices,values,di,
+        seen,slots,stamp,mj,mv,defect,work,LIS_NATIVE_ISAI_LS_WORK);
+}
+/* Fixed deterministic ranking, ties resolved by native row index.
+ * A local defect is a heuristic, not a physical Krylov convergence bound. */
+typedef struct { double defect; int row; } lis_native_isai_ls_candidate;
+static inline int lis_native_isai_ls_compare(const void *av,const void *bv)
+{
+    const lis_native_isai_ls_candidate *a=av,*b=bv;
+    if(a->defect>b->defect)return -1;
+    if(a->defect<b->defect)return 1;
+    return (a->row>b->row)-(a->row<b->row);
+}
+
 /* Return success only after all rows are complete. Caller owns output.
  * Parallel rows occupy disjoint n*cap slots; compact in ascending row order
  * only after every worker succeeds. No additional n*cap staging allocation. */
@@ -414,9 +433,12 @@ static inline int lis_native_isai_rows_impl(int n,int upper,int cap,double targe
     uint64_t work=initial_work;
     const char *quality_option=getenv("LIS_OPENCL_ISAI_DIAG");
     int quality=quality_option && !strcmp(quality_option,"1") && !frozen_nnz;
-    int ls=lis_native_isai_option(getenv("LIS_OPENCL_ISAI_LS"),0,0,1);
-    uint64_t ls_work=0;
+    int ls=lis_native_isai_option(getenv("LIS_OPENCL_ISAI_LS"),0,0,2);
+    int ls_pct=lis_native_isai_option(getenv("LIS_OPENCL_ISAI_LS_BUDGET_PCT"),100,1,100);
+    uint64_t ls_work=0,ls_limit;
     int ls_attempts=0,ls_improved=0,ls_budget_skips=0;
+    if(ls_pct<0)return 0;
+    ls_limit=LIS_NATIVE_ISAI_LS_WORK*(uint64_t)ls_pct/100;
     *visits=initial_work;*actual=0;
     if(ls<0 || (ls && (threads!=1 || frozen_nnz || cap>LIS_NATIVE_ISAI_LS_CAP)))return 0;
     if(initial_work>LIS_NATIVE_ISAI_WORK || frozen_nnz<0)return 0;
@@ -425,7 +447,8 @@ static inline int lis_native_isai_rows_impl(int n,int upper,int cap,double targe
     threads=1;
 #endif
     if(cap<1 || cap>LIS_NATIVE_ISAI_CAP || n<=0 || n>=INT_MAX/cap ||
-       (uint64_t)n*threads*(2*sizeof(int)+sizeof(double))>LIS_NATIVE_ISAI_BYTES ||
+       (uint64_t)n*(threads*(2*sizeof(int)+sizeof(double))+
+           (ls==2?sizeof(lis_native_isai_ls_candidate):0))>LIS_NATIVE_ISAI_BYTES ||
        !counts || !indices || !values || !di || !mp || !mj || !mv ||
        !isfinite(target) || target<0. || target>1.)return 0;
     for(i=0;i<n;++i){
@@ -454,10 +477,11 @@ static inline int lis_native_isai_rows_impl(int n,int upper,int cap,double targe
     if(threads==1) {
         int *seen=calloc((size_t)n,sizeof(int)),*touched=malloc((size_t)n*sizeof(int)),stamp=0;
         double *res=malloc((size_t)n*sizeof(double));
+        lis_native_isai_ls_candidate *ranked=ls==2?malloc((size_t)n*sizeof(*ranked)):NULL;
         int above=0,at_cap=0,cap_above=0,worst=0;
         double defect_norm=0.,max_defect=0.;
         *actual=1;
-        if(seen && touched && res) {
+        if(seen && touched && res && (ls!=2 || ranked)) {
             for(i=0;i<n;++i) {
                 int start=frozen_nnz?mp[i]:used;
                 double defect=0.;
@@ -465,13 +489,14 @@ static inline int lis_native_isai_rows_impl(int n,int upper,int cap,double targe
                     seen,touched,res,&stamp,&work,0,mj+start,mv+start,
                     frozen_nnz?mj+start:NULL,frozen_nnz?mp[i+1]-start:0,(quality||ls)?&defect:NULL);
                 if(!count)break;
-                if(ls && defect>1e-14) {
-                    int refined=lis_native_isai_ls_row(i,upper,count,counts,indices,values,di,
-                        seen,res,&stamp,mj+start,mv+start,&defect,&ls_work);
+                if(ls==1 && defect>1e-14) {
+                    int refined=lis_native_isai_ls_row_limit(i,upper,count,counts,indices,values,di,
+                        seen,res,&stamp,mj+start,mv+start,&defect,&ls_work,ls_limit);
                     ++ls_attempts;
                     ls_improved+=refined>0;ls_budget_skips+=refined<0;
                 }
-                if(quality) {
+                if(ls==2) { ranked[i].row=i;ranked[i].defect=defect; }
+                if(quality && ls!=2) {
                     above+=defect>target;at_cap+=count==cap;
                     cap_above+=(count==cap && defect>target);
                     defect_norm=hypot(defect_norm,defect);
@@ -480,12 +505,35 @@ static inline int lis_native_isai_rows_impl(int n,int upper,int cap,double targe
                 if(!frozen_nnz){used+=count;mp[i+1]=used;}
             }
             ok=i==n;
+            if(ok && ls==2) {
+                qsort(ranked,(size_t)n,sizeof(*ranked),lis_native_isai_ls_compare);
+                for(k=0;k<n;++k) {
+                    int row=ranked[k].row,start=mp[row],count=mp[row+1]-start;
+                    double defect=ranked[k].defect;
+                    if(defect>1e-14) {
+                        int refined=lis_native_isai_ls_row_limit(row,upper,count,counts,indices,values,di,
+                            seen,res,&stamp,mj+start,mv+start,&defect,&ls_work,ls_limit);
+                        ++ls_attempts;
+                        ls_improved+=refined>0;ls_budget_skips+=refined<0;
+                    }
+                    if(quality) {
+                        above+=defect>target;at_cap+=count==cap;
+                        cap_above+=(count==cap && defect>target);
+                        defect_norm=hypot(defect_norm,defect);
+                        if(defect>max_defect || (defect==max_defect && row<worst)){
+                            max_defect=defect;worst=row;
+                        }
+                    }
+                }
+            }
+            if(ls && ok)fprintf(stderr,"LIS OpenCL: ISAI LS policy upper=%d mode=%d budget_pct=%d limit=%llu\n",
+                upper,ls,ls_pct,(unsigned long long)ls_limit);
             if(ls && ok)fprintf(stderr,"LIS OpenCL: ISAI fixed-pattern LS upper=%d rows=%d attempts=%d improved=%d budget_skips=%d work=%llu\n",
                 upper,n,ls_attempts,ls_improved,ls_budget_skips,(unsigned long long)ls_work);
             if(quality && ok)fprintf(stderr,"LIS OpenCL: ISAI row quality upper=%d rows=%d cap=%d target=%.17g met=%d above=%d at_cap=%d cap_above=%d rms=%.17g max=%.17g worst_row=%d\n",
                 upper,n,cap,target,n-above,above,at_cap,cap_above,defect_norm/sqrt((double)n),max_defect,worst);
         }
-        free(seen);free(touched);free(res);
+        free(seen);free(touched);free(res);free(ranked);
     }
 #ifdef _OPENMP
     else {
@@ -1262,9 +1310,10 @@ static inline int lis_native_isai_prepare(lis_opencl_state *s,int n,
     int age_limit=lis_native_isai_option(getenv("LIS_OPENCL_ISAI_REFRESH_MAX_AGE"),4,0,1000);
     uint64_t bytes,spent[2]={0,0};cl_int err;
     int policy[6],refresh_enabled,refreshed=0,automatic=0,age=0;
-    int ls=lis_native_isai_option(getenv("LIS_OPENCL_ISAI_LS"),0,0,1);
+    int ls=lis_native_isai_option(getenv("LIS_OPENCL_ISAI_LS"),0,0,2);
     const char *cache=getenv("LIS_OPENCL_ISAI_CACHE");
-    if(ls<0)return 0;
+    int ls_pct=lis_native_isai_option(getenv("LIS_OPENCL_ISAI_LS_BUDGET_PCT"),100,1,100);
+    if(ls<0 || ls_pct<0 || (!ls && ls_pct!=100))return 0;
     if(auto_refresh && strcmp(auto_refresh,"0") && strcmp(auto_refresh,"1"))return 0;
     automatic=auto_refresh && !strcmp(auto_refresh,"1");
     if(automatic && (drift_pct<0 || age_limit<0))return 0;
@@ -1292,7 +1341,8 @@ static inline int lis_native_isai_prepare(lis_opencl_state *s,int n,
      * Excludes native matrix/factors and driver overhead. */
     bytes=2*((uint64_t)(n+1)*2*sizeof(int)+(uint64_t)n*(l+u)*(sizeof(int)+sizeof(double)))+
           (uint64_t)n*(6*sizeof(int)+8*sizeof(double)+8*sizeof(int16_t))+
-          (uint64_t)n*(threads-1)*(2*sizeof(int)+sizeof(double));
+          (uint64_t)n*(threads-1)*(2*sizeof(int)+sizeof(double))+
+          (ls==2?(uint64_t)n*sizeof(lis_native_isai_ls_candidate):0);
     if(bytes>LIS_NATIVE_ISAI_BYTES || bytes>SIZE_MAX)return 0;
     if(p->isai_storage || lanes>1){
         p->isai_kernel=lis_opencl_optional_kernel(s,"lis_isai_vector",&err);

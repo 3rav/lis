@@ -39,6 +39,11 @@ jobs:
             --structural-only --side 32 --restart 80 --budget 240 \
             --variant cpu-ilutp --variant isai-6-6 --variant isai-6-6-correction \
             --variant isai-6-6-ls --variant isai-6-6-ls-correction
+      - name: Matched constrained LS budget and priority ordering
+        run: |
+          python3 test/bench_opencl_isai_study.py /tmp/isai-study isai-study-priority \
+            --structural-only --side 32 --restart 80 --budget 240 --ls-budget-pct 5 \
+            --variant isai-6-6-ls-correction --variant isai-6-6-priority-correction
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -46,4 +51,5 @@ jobs:
           path: |
             isai-study-results/
             isai-study-scale/
+            isai-study-priority/
           if-no-files-found: warn
