@@ -1,0 +1,30 @@
+[
+  {
+    "path": "src/matvec/lis_matvec_csr.c",
+    "ours": "049daca8139bb7eb840f7f7a983fe0c4b87d5a04",
+    "theirs": "fb050cae35401fcd551c556fbc33808b69ad144d",
+    "hunks": [
+      {
+        "left": [
+          "    state->cache_allowed=1;",
+          "    if(!lis_opencl_recycle_candidate_allowed(solver,target))return 0;"
+        ],
+        "right": [
+          "    state->cache_allowed=solver->options[LIS_OPTIONS_PRECON]!=LIS_PRECON_TYPE_MFAMG_ILUTP;",
+          "    if(solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_MFAMG_ILUTP &&",
+          "       !lis_opencl_recycle_setup_composite(state,solver)) {",
+          "        lis_opencl_state_destroy(state);state->disabled=1;return 0;",
+          "    }"
+        ],
+        "resolved": [
+          "    state->cache_allowed=solver->options[LIS_OPTIONS_PRECON]!=LIS_PRECON_TYPE_MFAMG_ILUTP;",
+          "    if(!lis_opencl_recycle_candidate_allowed(solver,target))return 0;",
+          "    if(solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_MFAMG_ILUTP &&",
+          "       !lis_opencl_recycle_setup_composite(state,solver)) {",
+          "        lis_opencl_state_destroy(state);state->disabled=1;return 0;",
+          "    }"
+        ]
+      }
+    ]
+  }
+]
