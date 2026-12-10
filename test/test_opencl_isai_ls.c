@@ -1,0 +1,71 @@
+/* Independent host-only fixed-pattern ISAI least-squares contract. */
+#define _POSIX_C_SOURCE 200809L
+#include "../src/matvec/lis_matvec_opencl.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <math.h>
+
+#define N 5
+#define CAP 2
+static double row_defect(int row,int start,int end,const int *j,const double *v,
+                         double T[N][N])
+{
+    double r[N]={0},norm=0.;
+    r[row]=1.;
+    for(int k=start;k<end;++k)
+        for(int c=0;c<N;++c)r[c]-=v[k]*T[j[k]][c];
+    for(int c=0;c<N;++c)norm=hypot(norm,r[c]);
+    return norm;
+}
+static int check_factor(int upper)
+{
+    int counts[N],idx[N][N],*indices[N],mp[N+1],lp[N+1],mj[N*CAP],lj[N*CAP];
+    double vals[N][N],*values[N],d[N],mv[N*CAP],lv[N*CAP],T[N][N]={{0}};
+    uint64_t basework,lswork;
+    int improved=0;
+    for(int i=0;i<N;++i){
+        indices[i]=idx[i];values[i]=vals[i];counts[i]=0;
+        T[i][i]=upper?1.+.25*i:1.;d[i]=1./T[i][i];
+        for(int j=0;j<N;++j)if(upper?j>i:j<i){
+            double v=((i+j)%2?-.7:1.6)+.1*(i+j);
+            idx[i][counts[i]]=j;vals[i][counts[i]++]=v;T[i][j]=v;
+        }
+    }
+    if(setenv("LIS_OPENCL_ISAI_LS","0",1) ||
+       !lis_native_isai_rows(N,upper,CAP,0.,counts,indices,values,d,mp,mj,mv,&basework) ||
+       setenv("LIS_OPENCL_ISAI_LS","1",1) ||
+       !lis_native_isai_rows(N,upper,CAP,0.,counts,indices,values,d,lp,lj,lv,&lswork))return 0;
+    if(basework!=lswork || memcmp(mp,lp,sizeof(mp)) ||
+       memcmp(mj,lj,(size_t)mp[N]*sizeof(int)))return 0;
+    for(int i=0;i<N;++i){
+        double a=row_defect(i,mp[i],mp[i+1],mj,mv,T);
+        double b=row_defect(i,lp[i],lp[i+1],lj,lv,T);
+        if(!isfinite(a) || !isfinite(b) || b>a+1e-12)return 0;
+        if(b<a-1e-8)++improved;
+    }
+    if(!improved)return 0;
+    /* Full triangular pattern must retain an accurate inverse. */
+    {
+        int p[N+1],j[N*N];double v[N*N];uint64_t work;
+        if(!lis_native_isai_rows(N,upper,N,0.,counts,indices,values,d,p,j,v,&work))return 0;
+        for(int i=0;i<N;++i)if(row_defect(i,p[i],p[i+1],j,v,T)>1e-10)return 0;
+    }
+    /* A budget rejection cannot publish different coefficients. */
+    {
+        int seen[N]={0},stamp=0;
+        double slots[N],v=1.,defect=2.;
+        int row=upper?0:N-1;
+        uint64_t work=LIS_NATIVE_ISAI_LS_WORK;
+        if(lis_native_isai_ls_row(row,upper,1,counts,indices,values,d,
+              seen,slots,&stamp,&row,&v,&defect,&work)!=-1 ||
+           v!=1. || defect!=2. || work!=LIS_NATIVE_ISAI_LS_WORK)return 0;
+    }
+    printf("ISAI_LS_HOST upper=%d improved=%d same_pattern=1 PASS\n",upper,improved);
+    return 1;
+}
+int main(void)
+{
+    if(!check_factor(0) || !check_factor(1))return 1;
+    puts("PASS: fixed-pattern ISAI LS independent triangular residual and work rejection");
+    return 0;
+}

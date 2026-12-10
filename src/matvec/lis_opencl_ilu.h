@@ -293,6 +293,111 @@ static inline int lis_native_isai_row(int i,int upper,int cap,double target,
         seen,touched,res,stamp,work,parallel,mj,mv,pattern,nsel,NULL);
 }
 
+
+/* Optional fixed-pattern least squares, deliberately small and bounded.
+ * Columns of the tall QR problem are rows of the native triangular factor.
+ * Scale columns, use twice-orthogonalized MGS, reject poorly conditioned
+ * candidates, and verify both defects directly in native coordinates.
+ * Existing greedy coefficients are kept on any rejection; the old pattern
+ * and its independent work budget are untouched. */
+#define LIS_NATIVE_ISAI_LS_CAP 8
+#define LIS_NATIVE_ISAI_LS_WIDTH 256
+#define LIS_NATIVE_ISAI_LS_WORK UINT64_C(200000000)
+static inline int lis_native_isai_ls_charge(uint64_t *work,uint64_t cost)
+{
+    if(*work>LIS_NATIVE_ISAI_LS_WORK || cost>LIS_NATIVE_ISAI_LS_WORK-*work)return 0;
+    *work+=cost;return 1;
+}
+static inline int lis_native_isai_ls_row(int i,int upper,int count,
+    const int *counts,int *const *indices,double *const *values,const double *di,
+    int *seen,double *slots,int *stamp,const int *mj,double *mv,double *defect,
+    uint64_t *work)
+{
+    double q[LIS_NATIVE_ISAI_LS_CAP][LIS_NATIVE_ISAI_LS_WIDTH];
+    double r[LIS_NATIVE_ISAI_LS_CAP][LIS_NATIVE_ISAI_LS_CAP]={{0}};
+    double scale[LIS_NATIVE_ISAI_LS_CAP],y[LIS_NATIVE_ISAI_LS_CAP],x[LIS_NATIVE_ISAI_LS_CAP];
+    double before[LIS_NATIVE_ISAI_LS_WIDTH],after[LIS_NATIVE_ISAI_LS_WIDTH];
+    double oldnorm=0.,newnorm=0.;
+    int j,k,h,t,pass,width=1,slot;
+    uint64_t raw=0;
+    if(count<1 || count>LIS_NATIVE_ISAI_LS_CAP || !isfinite(*defect) || *defect<=1e-14)return 0;
+    for(j=0;j<count;++j) {
+        k=mj[j];
+        if(counts[k]>=LIS_NATIVE_ISAI_LS_WIDTH)return 0;
+        raw+=(uint64_t)counts[k]+1;
+    }
+    if(!lis_native_isai_ls_charge(work,4*raw))return -1;
+    ++*stamp;seen[i]=*stamp;slots[i]=0.;
+    for(j=0;j<count;++j) {
+        k=mj[j];
+        if(seen[k]!=*stamp) {
+            if(width==LIS_NATIVE_ISAI_LS_WIDTH)return 0;
+            seen[k]=*stamp;slots[k]=(double)width++;
+        }
+        for(t=0;t<counts[k];++t) {
+            h=indices[k][t];
+            if(seen[h]!=*stamp) {
+                if(width==LIS_NATIVE_ISAI_LS_WIDTH)return 0;
+                seen[h]=*stamp;slots[h]=(double)width++;
+            }
+        }
+    }
+    /* Charge a conservative dense-operation estimate before QR. The
+     * independent limit includes assembly and direct verification visits. */
+    if(!lis_native_isai_ls_charge(work,(uint64_t)width*(8*count*count+16*count+8)
+                                   +4*(uint64_t)count*count+4*raw))return -1;
+    for(j=0;j<count;++j) {
+        k=mj[j];
+        memset(q[j],0,(size_t)width*sizeof(double));
+        q[j][(int)slots[k]]=upper?1./di[k]:1.;
+        for(t=0;t<counts[k];++t)
+            q[j][(int)slots[indices[k][t]]]+=values[k][t];
+        scale[j]=0.;
+        for(t=0;t<width;++t)scale[j]=hypot(scale[j],q[j][t]);
+        if(!isfinite(scale[j]) || scale[j]<=0.)return 0;
+        for(t=0;t<width;++t)q[j][t]/=scale[j];
+        for(pass=0;pass<2;++pass)for(h=0;h<j;++h) {
+            double dot=0.;
+            for(t=0;t<width;++t)dot+=q[h][t]*q[j][t];
+            r[h][j]+=dot;
+            for(t=0;t<width;++t)q[j][t]-=dot*q[h][t];
+        }
+        r[j][j]=0.;
+        for(t=0;t<width;++t)r[j][j]=hypot(r[j][j],q[j][t]);
+        if(!isfinite(r[j][j]) || r[j][j]<1e-10)return 0;
+        for(t=0;t<width;++t)q[j][t]/=r[j][j];
+        y[j]=q[j][0]; /* slot zero is the target row */
+    }
+    for(j=count-1;j>=0;--j) {
+        for(h=j+1;h<count;++h)y[j]-=r[j][h]*y[h];
+        y[j]/=r[j][j];
+        x[j]=y[j]/scale[j];
+        if(!isfinite(y[j]) || !isfinite(x[j]))return 0;
+    }
+    memset(before,0,(size_t)width*sizeof(double));
+    memset(after,0,(size_t)width*sizeof(double));
+    before[0]=after[0]=1.;
+    for(j=0;j<count;++j) {
+        double diag;
+        k=mj[j];diag=upper?1./di[k]:1.;
+        slot=(int)slots[k];
+        before[slot]-=mv[j]*diag;after[slot]-=x[j]*diag;
+        for(t=0;t<counts[k];++t) {
+            slot=(int)slots[indices[k][t]];
+            before[slot]-=mv[j]*values[k][t];
+            after[slot]-=x[j]*values[k][t];
+        }
+    }
+    for(t=0;t<width;++t) {
+        oldnorm=hypot(oldnorm,before[t]);newnorm=hypot(newnorm,after[t]);
+    }
+    if(!isfinite(oldnorm) || !isfinite(newnorm) ||
+       !(newnorm<oldnorm*(1.-1e-12)))return 0;
+    memcpy(mv,x,(size_t)count*sizeof(double));
+    *defect=newnorm;
+    return 1;
+}
+
 /* Return success only after all rows are complete. Caller owns output.
  * Parallel rows occupy disjoint n*cap slots; compact in ascending row order
  * only after every worker succeeds. No additional n*cap staging allocation. */
@@ -309,7 +414,11 @@ static inline int lis_native_isai_rows_impl(int n,int upper,int cap,double targe
     uint64_t work=initial_work;
     const char *quality_option=getenv("LIS_OPENCL_ISAI_DIAG");
     int quality=quality_option && !strcmp(quality_option,"1") && !frozen_nnz;
+    int ls=lis_native_isai_option(getenv("LIS_OPENCL_ISAI_LS"),0,0,1);
+    uint64_t ls_work=0;
+    int ls_attempts=0,ls_improved=0,ls_budget_skips=0;
     *visits=initial_work;*actual=0;
+    if(ls<0 || (ls && (threads!=1 || frozen_nnz || cap>LIS_NATIVE_ISAI_LS_CAP)))return 0;
     if(initial_work>LIS_NATIVE_ISAI_WORK || frozen_nnz<0)return 0;
     if(threads<1 || threads>LIS_NATIVE_ISAI_THREADS)return 0;
 #ifndef _OPENMP
@@ -354,8 +463,14 @@ static inline int lis_native_isai_rows_impl(int n,int upper,int cap,double targe
                 double defect=0.;
                 int count=lis_native_isai_row_quality(i,upper,cap,target,counts,indices,values,di,
                     seen,touched,res,&stamp,&work,0,mj+start,mv+start,
-                    frozen_nnz?mj+start:NULL,frozen_nnz?mp[i+1]-start:0,quality?&defect:NULL);
+                    frozen_nnz?mj+start:NULL,frozen_nnz?mp[i+1]-start:0,(quality||ls)?&defect:NULL);
                 if(!count)break;
+                if(ls && defect>1e-14) {
+                    int refined=lis_native_isai_ls_row(i,upper,count,counts,indices,values,di,
+                        seen,res,&stamp,mj+start,mv+start,&defect,&ls_work);
+                    ++ls_attempts;
+                    ls_improved+=refined>0;ls_budget_skips+=refined<0;
+                }
                 if(quality) {
                     above+=defect>target;at_cap+=count==cap;
                     cap_above+=(count==cap && defect>target);
@@ -365,6 +480,8 @@ static inline int lis_native_isai_rows_impl(int n,int upper,int cap,double targe
                 if(!frozen_nnz){used+=count;mp[i+1]=used;}
             }
             ok=i==n;
+            if(ls && ok)fprintf(stderr,"LIS OpenCL: ISAI fixed-pattern LS upper=%d rows=%d attempts=%d improved=%d budget_skips=%d work=%llu\n",
+                upper,n,ls_attempts,ls_improved,ls_budget_skips,(unsigned long long)ls_work);
             if(quality && ok)fprintf(stderr,"LIS OpenCL: ISAI row quality upper=%d rows=%d cap=%d target=%.17g met=%d above=%d at_cap=%d cap_above=%d rms=%.17g max=%.17g worst_row=%d\n",
                 upper,n,cap,target,n-above,above,at_cap,cap_above,defect_norm/sqrt((double)n),max_defect,worst);
         }
@@ -1145,6 +1262,9 @@ static inline int lis_native_isai_prepare(lis_opencl_state *s,int n,
     int age_limit=lis_native_isai_option(getenv("LIS_OPENCL_ISAI_REFRESH_MAX_AGE"),4,0,1000);
     uint64_t bytes,spent[2]={0,0};cl_int err;
     int policy[6],refresh_enabled,refreshed=0,automatic=0,age=0;
+    int ls=lis_native_isai_option(getenv("LIS_OPENCL_ISAI_LS"),0,0,1);
+    const char *cache=getenv("LIS_OPENCL_ISAI_CACHE");
+    if(ls<0)return 0;
     if(auto_refresh && strcmp(auto_refresh,"0") && strcmp(auto_refresh,"1"))return 0;
     automatic=auto_refresh && !strcmp(auto_refresh,"1");
     if(automatic && (drift_pct<0 || age_limit<0))return 0;
@@ -1161,6 +1281,12 @@ static inline int lis_native_isai_prepare(lis_opencl_state *s,int n,
     if(p->isai_storage==1 && (sizeof(float)!=4 || FLT_RADIX!=2 || FLT_MANT_DIG!=24 || FLT_MAX_EXP!=128))return 0;
     p->isai_lanes=lanes;
     if(l<1 || u<1 || pct<0 || n<=0 || n>=INT_MAX/(l>u?l:u))return 0;
+    if(ls && (p->isai_storage || threads!=1 || l>LIS_NATIVE_ISAI_LS_CAP ||
+       u>LIS_NATIVE_ISAI_LS_CAP || (cache && strcmp(cache,"0")) ||
+       refresh_enabled || automatic || (device_refresh && strcmp(device_refresh,"0")))) {
+        if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: fixed-pattern ISAI LS unsupported configuration\n");
+        return 0;
+    }
     /* Conservative payload bound: host+device copies of both CSR factors,
      * scratch and work vectors, including possible permutation workspace.
      * Excludes native matrix/factors and driver overhead. */
@@ -1179,7 +1305,13 @@ static inline int lis_native_isai_prepare(lis_opencl_state *s,int n,
     }
     policy[0]=n;policy[1]=l;policy[2]=u;policy[3]=pct;
     policy[4]=p->isai_storage;policy[5]=lanes;
-    if(!lis_native_isai_cache_take(s,policy,refresh_enabled,refresh_pct,lc,li,lv,uc,ui,uv,di)) {
+    if(ls) {
+        /* LS coefficients are not equivalent to the cached greedy values.
+         * Do not read, populate or retain an old-format cache entry. */
+        lis_opencl_isai_cache_release(&s->cl,&s->isai_cache);
+        if(!lis_native_isai_factor(s,n,0,l,pct*.01,threads,lc,li,lv,di,0) ||
+           !lis_native_isai_factor(s,n,1,u,pct*.01,threads,uc,ui,uv,di,0))return 0;
+    }else if(!lis_native_isai_cache_take(s,policy,refresh_enabled,refresh_pct,lc,li,lv,uc,ui,uv,di)) {
         int try_refresh=refresh_enabled;
         if(try_refresh && automatic) {
             lis_opencl_isai_cache *cached=&s->isai_cache;

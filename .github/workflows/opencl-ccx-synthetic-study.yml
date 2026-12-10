@@ -4,6 +4,8 @@ on:
     branches: [feature/opencl-ccx-diagnostics]
     paths:
       - 'test/bench_opencl_isai_study.py'
+      - 'test/test_opencl_isai_ls.c'
+      - 'src/matvec/lis_opencl_ilu.h'
       - '.github/workflows/opencl-ccx-synthetic-study.yml'
   workflow_dispatch:
 permissions:
@@ -18,12 +20,18 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ocl-icd-libopencl1 pocl-opencl-icd
+      - name: Independent host fixed-pattern least-squares test
+        run: |
+          cc -std=c11 -O2 -Isrc/matvec/opencl_headers test/test_opencl_isai_ls.c -ldl -lm -o /tmp/isai-ls-host
+          /tmp/isai-ls-host
+          cc -std=c11 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc/matvec/opencl_headers test/test_opencl_isai_ls.c -ldl -lm -o /tmp/isai-ls-host-san
+          /tmp/isai-ls-host-san
       - name: Build native LIS and independent benchmark
         run: |
           CPPFLAGS=-DLIS_OPENCL_TEST_CPU_DEVICE sh configure-opencl.sh --enable-omp --enable-half --disable-shared
           make -C src -j2
           cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/bench_opencl_native.c src/.libs/liblis.a -ldl -lm -o /tmp/isai-study
-      - name: Compare exact CPU and three actual OpenCL variants
+      - name: Compare exact CPU and five actual OpenCL variants
         run: python3 test/bench_opencl_isai_study.py /tmp/isai-study isai-study-results
       - uses: actions/upload-artifact@v4
         if: always()

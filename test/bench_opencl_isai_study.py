@@ -17,10 +17,12 @@ TOL=1e-8
 BUDGET=120
 RESTART=40
 VARIANTS=(
-    ("cpu-ilutp",0,4,6,0),
-    ("isai-4-6",1,4,6,0),
-    ("isai-6-6",1,6,6,0),
-    ("isai-6-6-correction",1,6,6,1),
+    ("cpu-ilutp",0,4,6,0,0),
+    ("isai-4-6",1,4,6,0,0),
+    ("isai-6-6",1,6,6,0,0),
+    ("isai-6-6-correction",1,6,6,1,0),
+    ("isai-6-6-ls",1,6,6,0,1),
+    ("isai-6-6-ls-correction",1,6,6,1,1),
 )
 
 def fixture(path,kind,side=16):
@@ -122,7 +124,7 @@ def require(condition,message):
         raise RuntimeError(message)
 
 def run_case(bench,root,kind,variant,matrix,n,nnz,rhs='known'):
-    name,gpu,lcap,ucap,correction=variant
+    name,gpu,lcap,ucap,correction,ls=variant
     # Do not inherit tuning from a previous experiment or caller.
     env={k:v for k,v in os.environ.items()
          if not k.startswith(("LIS_OPENCL","LIS_MFAMG"))}
@@ -144,7 +146,8 @@ def run_case(bench,root,kind,variant,matrix,n,nnz,rhs='known'):
                    LIS_OPENCL_ISAI_BUILD_THREADS="1",
                    LIS_OPENCL_ISAI_DIAG="1",
                    LIS_OPENCL_GMRES_TRACE="1",
-                   LIS_OPENCL_ISAI_RESIDUAL_CORRECTION=str(correction))
+                   LIS_OPENCL_ISAI_RESIDUAL_CORRECTION=str(correction),
+                   LIS_OPENCL_ISAI_LS=str(ls))
     logfile=root/f"{kind}-{name}.log"
     with logfile.open("w") as f:
         proc=subprocess.run([str(bench),str(matrix),str(rhs),"fgmres","ilut",str(TOL)],
@@ -172,7 +175,8 @@ def run_case(bench,root,kind,variant,matrix,n,nnz,rhs='known'):
                 exit=proc.returncode,final_status=status,final_iterations=int(row["iterations"]),
                 independent_residual=independent,wall_s=float(row["wall_s"]),
                 device_certified="",device_iterations="",device_residual="",device_trial_s="",
-                device_iteration_s="",fallback="",factor_applications="",factor_launches="")
+                device_iteration_s="",fallback="",factor_applications="",factor_launches="",
+                ls_improved_L="",ls_improved_U="",ls_work_L="",ls_work_U="")
     if not gpu:
         require("resident FGMRES certified" not in log,label+": CPU control used OpenCL")
         return result
@@ -202,6 +206,18 @@ def run_case(bench,root,kind,variant,matrix,n,nnz,rhs='known'):
         a,u,c,lo,hi,ok=evidence[0]
         require(int(a)==iterations and 0<int(u)<=int(a) and 0<=int(c)<=int(u)
                 and -2<=float(lo)<=float(hi)<=2 and int(ok)==accepted,label+": invalid correction evidence")
+    if ls:
+        evidence=re.findall(r"ISAI fixed-pattern LS upper=(\d+) rows=(\d+) attempts=(\d+) improved=(\d+) budget_skips=(\d+) work=(\d+)",log)
+        require(len(evidence)==2 and {q[0] for q in evidence}=={"0","1"},label+": missing LS evidence")
+        for upper,nrows,attempts,improved,skipped,work in evidence:
+            require(int(nrows)==n and 0<=int(improved)+int(skipped)<=int(attempts)<=n
+                    and 0<=int(work)<=200000000,label+": invalid LS accounting")
+            suffix="U" if upper=="1" else "L"
+            result["ls_improved_"+suffix]=int(improved)
+            result["ls_work_"+suffix]=int(work)
+        require(int(result["ls_improved_L"])+int(result["ls_improved_U"])>0,label+": no LS refinement executed")
+    else:
+        require("ISAI fixed-pattern LS upper=" not in log,label+": default unexpectedly changed")
     profile_status,total,phase=profiles[0]
     require(profile_status==("accepted" if accepted else "rejected"),label+": profile mismatch")
     result.update(device_certified=accepted,device_iterations=iterations,device_residual=device_res,
