@@ -28,6 +28,7 @@ jobs:
           git show HEAD:tools/rebase-review/99e741a/hunks.json >/tmp/rebase-review/hunks.json
           git show HEAD:tools/rebase-review/f698619.json >/tmp/rebase-review/f698619.json
           git show HEAD:tools/rebase-review/7272b48.json >/tmp/rebase-review/7272b48.json
+          git show HEAD:tools/rebase-review/20321ce.json >/tmp/rebase-review/20321ce.json
           for i in 0 1 2 3 4; do
             git show HEAD:tools/rebase-review/99e741a/$i.resolved >/tmp/rebase-review/$i.resolved
           done
@@ -195,6 +196,47 @@ jobs:
             rc=$?
             set -e
             cat /tmp/rebase-evidence/rebase-threads-continue.log
+          fi
+          if [ "$rc" -ne 0 ] && [ "$(git rev-parse REBASE_HEAD 2>/dev/null || true)" = "20321cecc337655f6cbdc36f6489ad4bf5a5cf25" ]; then
+            python3 - <<'PY'
+          import json,pathlib,subprocess
+          manifest=json.loads(pathlib.Path("/tmp/rebase-review/20321ce.json").read_text())
+          def stage(n,path):
+              return subprocess.check_output(["git","rev-parse",f":{n}:{path}"],text=True).strip()
+          for entry in manifest:
+              path=entry["path"]
+              if stage(2,path)!=entry["ours"] or stage(3,path)!=entry["theirs"]:
+                  raise SystemExit("Unexpected conflict stage: "+path)
+          for entry in manifest:
+              path=pathlib.Path(entry["path"])
+              src=path.read_text().splitlines()
+              out=[];i=0;k=0
+              while i<len(src):
+                  if not src[i].startswith("<<<<<<< "):
+                      out.append(src[i]);i+=1;continue
+                  j=i+1
+                  while j<len(src) and src[j]!="=======":j+=1
+                  m=j+1
+                  while m<len(src) and not src[m].startswith(">>>>>>> "):m+=1
+                  if j>=len(src) or m>=len(src) or k>=len(entry["hunks"]):
+                      raise SystemExit("Unexpected conflict hunk: "+str(path))
+                  h=entry["hunks"][k]
+                  if src[i+1:j]!=h["left"] or src[j+1:m]!=h["right"]:
+                      raise SystemExit("Hunk text changed: "+str(path)+":"+str(k+1))
+                  out.extend(h["resolved"]);i=m+1;k+=1
+              if k!=len(entry["hunks"]):raise SystemExit("Hunk count mismatch: "+str(path))
+              path.write_text("\n".join(out)+"\n")
+              subprocess.run(["git","add",str(path)],check=True)
+              print("REVIEWED RESOLUTION:",path)
+          PY
+            test -z "$(git diff --name-only --diff-filter=U)"
+            git diff --cached --check
+            git diff --cached > /tmp/rebase-evidence/reviewed-refresh.patch
+            set +e
+            GIT_EDITOR=: git rebase --continue > /tmp/rebase-evidence/rebase-refresh-continue.log 2>&1
+            rc=$?
+            set -e
+            cat /tmp/rebase-evidence/rebase-refresh-continue.log
           fi
           if [ "$rc" -ne 0 ]; then
             git rev-parse HEAD | tee /tmp/rebase-evidence/last-replayed-sha.txt

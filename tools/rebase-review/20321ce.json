@@ -1,0 +1,54 @@
+[
+  {
+    "path": "src/matvec/lis_opencl_ilu.h",
+    "ours": "035079221ea3abdaf148f05d87722c89735e2acd",
+    "theirs": "7c2cc2c409911b320029f8c6db4d174cb7d601b0",
+    "hunks": [
+      {
+        "left": [
+          "    uint64_t bytes;cl_int err;int policy[6];",
+          "    if(threads<1)return 0;",
+          "    if(p->ready || p->isai_enabled || p->isai_kernel || lanes<1 || (lanes&(lanes-1)))return 0;"
+        ],
+        "right": [
+          "    const char *refresh=getenv(\"LIS_OPENCL_ISAI_REFRESH\");",
+          "    int refresh_pct=lis_native_isai_option(getenv(\"LIS_OPENCL_ISAI_REFRESH_MAX_PCT\"),50,0,100);",
+          "    uint64_t bytes,spent[2]={0,0};cl_int err;int policy[6];",
+          "    if(threads<1 || (refresh && strcmp(refresh,\"0\") && strcmp(refresh,\"1\")) ||",
+          "       (refresh && !strcmp(refresh,\"1\") && refresh_pct<0))return 0;",
+          "    if(lanes<1 || (lanes&(lanes-1)))return 0;"
+        ],
+        "resolved": [
+          "    const char *refresh=getenv(\"LIS_OPENCL_ISAI_REFRESH\");",
+          "    int refresh_pct=lis_native_isai_option(getenv(\"LIS_OPENCL_ISAI_REFRESH_MAX_PCT\"),50,0,100);",
+          "    uint64_t bytes,spent[2]={0,0};cl_int err;int policy[6];",
+          "    if(threads<1 || (refresh && strcmp(refresh,\"0\") && strcmp(refresh,\"1\")) ||",
+          "       (refresh && !strcmp(refresh,\"1\") && refresh_pct<0))return 0;",
+          "    if(p->ready || p->isai_enabled || p->isai_kernel || lanes<1 || (lanes&(lanes-1)))return 0;"
+        ]
+      },
+      {
+        "left": [
+          "        if(!lis_native_isai_factor(s,n,0,l,pct*.01,threads,lc,li,lv,di) ||",
+          "           !lis_native_isai_factor(s,n,1,u,pct*.01,threads,uc,ui,uv,di))goto fail;"
+        ],
+        "right": [
+          "        if(!refresh || strcmp(refresh,\"1\") ||",
+          "           !lis_native_isai_cache_refresh(s,policy,threads,refresh_pct,bytes,spent,lc,li,lv,uc,ui,uv,di)) {",
+          "            lis_opencl_isai_cache_release(&s->cl,&s->isai_cache);",
+          "            if(!lis_native_isai_factor(s,n,0,l,pct*.01,threads,lc,li,lv,di,spent[0]) ||",
+          "               !lis_native_isai_factor(s,n,1,u,pct*.01,threads,uc,ui,uv,di,spent[1]))return 0;",
+          "        }"
+        ],
+        "resolved": [
+          "        if(!refresh || strcmp(refresh,\"1\") ||",
+          "           !lis_native_isai_cache_refresh(s,policy,threads,refresh_pct,bytes,spent,lc,li,lv,uc,ui,uv,di)) {",
+          "            lis_opencl_isai_cache_release(&s->cl,&s->isai_cache);",
+          "            if(!lis_native_isai_factor(s,n,0,l,pct*.01,threads,lc,li,lv,di,spent[0]) ||",
+          "               !lis_native_isai_factor(s,n,1,u,pct*.01,threads,uc,ui,uv,di,spent[1]))goto fail;",
+          "        }"
+        ]
+      }
+    ]
+  }
+]
