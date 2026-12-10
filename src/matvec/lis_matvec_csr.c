@@ -1350,7 +1350,7 @@ static int lis_opencl_recycle_composite_requested(LIS_SOLVER solver)
         combine && !strcmp(combine,"1") && recycle && !strcmp(recycle,"1") &&
         composite && !strcmp(composite,"1") && isai && !strcmp(isai,"1") &&
         ls && (!strcmp(ls,"1") || !strcmp(ls,"2")) &&
-        (!storage || !strcmp(storage,"fp64")) &&
+        (!storage || !strcmp(storage,"fp64") || !strcmp(storage,"fp32")) &&
         (!correction || !strcmp(correction,"0")) &&
         (!cmd || !strcmp(cmd,"0")) && adaptive && !strcmp(adaptive,"0") &&
         !getenv("LIS_OPENCL_DEVICES") && !getenv("LIS_OPENCL_PRECON_AUTO") &&
@@ -1499,7 +1499,7 @@ static int lis_opencl_recycle_setup_composite(lis_opencl_state *state,LIS_SOLVER
         pc->U->nnz,pc->U->index,pc->U->value,pc->D->value,
         pc->ilut_perm,pc->ilutp_colperm,pc->ilut_row_scale,pc->ilut_col_scale,
         NULL,NULL,NULL,NULL,NULL,NULL) &&
-        state->ilu.isai_enabled && !state->ilu.isai_storage &&
+        state->ilu.isai_enabled && state->ilu.isai_storage<=1 &&
         lis_opencl_amg_setup(state,&view) &&
         (state->amg.sparse_passes || state->amg.coarse_kernel);
     lis_opencl_profile_stop(&state->profile,LIS_CL_PROF_PRECON,started);

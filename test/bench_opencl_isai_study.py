@@ -33,6 +33,10 @@ VARIANTS=(
     ("mfamg-isai-6-6-ls-fp32",1,6,6,0,1),
     ("mfamg-isai-6-6-ls-fgcrodr-k4",1,6,6,0,1),
     ("mfamg-isai-6-6-ls-fgcrodr-k8",1,6,6,0,1),
+    ("mfamg-isai-6-6-ls-fgcrodr-k4-fp32",1,6,6,0,1),
+    ("mfamg-isai-6-6-ls-fgcrodr-k8-fp32",1,6,6,0,1),
+    ("mfamg-isai-6-6-priority-fgcrodr-k4",1,6,6,0,2),
+    ("mfamg-isai-6-6-priority-fgcrodr-k4-fp32",1,6,6,0,2),
 )
 
 def fixture(path,kind,side=16):
@@ -175,7 +179,7 @@ def run_case(bench,root,kind,variant,matrix,n,nnz,rhs='known',ls_budget_pct=100,
     composite=name.startswith("mfamg-")
     storage="fp32" if name.endswith("-fp32") else "fp64"
     precon="mfamg_ilutp" if composite else "ilut"
-    recycled=re.search(r"-fgcrodr-k(\d+)$",name)
+    recycled=re.search(r"-fgcrodr-k(\d+)(?:-fp32)?$",name)
     recycle_k=int(recycled[1]) if recycled else 0
     solver="fgcrodr" if recycle_k else "fgmres"
     require(not recycle_k or (composite and 0<recycle_k<min(RESTART,n)),

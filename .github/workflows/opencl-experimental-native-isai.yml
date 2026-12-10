@@ -1539,18 +1539,21 @@ jobs:
           export LIS_OPENCL_ISAI_LS=1 LIS_OPENCL_ISAI_BUILD_THREADS=1 LIS_OPENCL_ISAI_RESIDUAL_CORRECTION=0
           export LIS_MFAMG_SPARSE_TERMINAL=1 LIS_MFAMG_SPARSE_TERMINAL_PASSES=8 LIS_OPENCL_BENCH_MFAMG_BASIS=constant LIS_OPENCL_BENCH_MFAMG_SMOOTH_STEPS=1 LIS_OPENCL_BENCH_ILUTP_PROFILE=1
           export LIS_OPENCL_BENCH_MAXITER=200 LIS_OPENCL_BENCH_RESTART=3 LIS_OPENCL_BENCH_RECYCLE_K=1 LIS_OPENCL_GMRES_TRACE=1
-          for budget in 200 1; do
-            LIS_OPENCL_TRIAL_MAXITER="$budget" /tmp/block-local-bench /tmp/mfamg-composite-A.mtx known fgcrodr mfamg_ilutp 1e-10 > "mfamg-recycle-$budget.log" 2>&1 || { cat "mfamg-recycle-$budget.log"; exit 1; }
-            cat "mfamg-recycle-$budget.log"
+          for storage in fp64 fp32; do
+            for budget in 200 1; do
+              LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE="$storage" LIS_OPENCL_TRIAL_MAXITER="$budget" /tmp/block-local-bench /tmp/mfamg-composite-A.mtx known fgcrodr mfamg_ilutp 1e-10 > "mfamg-recycle-$storage-$budget.log" 2>&1 || { cat "mfamg-recycle-$storage-$budget.log"; exit 1; }
+              cat "mfamg-recycle-$storage-$budget.log"
+            done
           done
-          LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE=fp32 /tmp/block-local-bench /tmp/mfamg-composite-A.mtx known fgcrodr mfamg_ilutp 1e-10 > mfamg-recycle-unsupported.log 2>&1
+          LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE=fp16 /tmp/block-local-bench /tmp/mfamg-composite-A.mtx known fgcrodr mfamg_ilutp 1e-10 > mfamg-recycle-unsupported.log 2>&1
           grep -F 'MFAMG+ISAI with recycling unsupported; using CPU' mfamg-recycle-unsupported.log
           python3 - <<'PY'
           import csv,re
           from pathlib import Path
-          for budget in (200,1):
-              s=Path(f'mfamg-recycle-{budget}.log').read_text()
+          for storage,budget in ((s,b) for s in ('fp64','fp32') for b in (200,1)):
+              s=Path(f'mfamg-recycle-{storage}-{budget}.log').read_text()
               assert len(re.findall(r'ISAI fixed-pattern LS upper=',s))==2,s
+              assert f'native ISAI storage={storage} lanes=1' in s,s
               assert re.search(r'native MFAMG\+ISAI selected levels=([2-9]|[12][0-9]|3[012]) smooth_steps=1',s),s
               m=re.search(r'native MFAMG\+ISAI applications=(\d+) accepted=(\d+)',s)
               assert m and int(m[1])>0 and int(m[2])==(budget==200),s

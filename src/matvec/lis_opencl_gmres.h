@@ -714,7 +714,8 @@ static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int 
     if(s->composite_isai && (snapshot || recycle_count || recycle_target)) {
         const char *combine=getenv("LIS_OPENCL_RECYCLE_MFAMG_ISAI");
         if(!combine || strcmp(combine,"1") || !flexible || !snapshot ||
-           !recycle_target || correction || s->ilu.isai_storage || s->cache_allowed)return 0;
+           !recycle_target || correction || s->ilu.isai_storage>1 || s->cache_allowed ||
+           !ls_option || (strcmp(ls_option,"1") && strcmp(ls_option,"2")))return 0;
     }
     if(s->block_ilu0.kernel && (snapshot || op || recycle_count || recycle_target))return 0;
     if(s->ilu.isai_enabled && snapshot && (!flexible || op))return 0;
