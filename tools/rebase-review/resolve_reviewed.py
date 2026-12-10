@@ -85,6 +85,19 @@ def main():
             elif count!=1:raise ValueError("unexpected marker count: "+str(path)+" "+str(count))
             staged[path]=content.encode()
         output=list(staged.items())
+    edits=ROOT/(sha[:7]+".edits.json")
+    if edits.exists():
+        spec=json.loads(edits.read_text())
+        if spec["commit"]!=sha:raise ValueError("edits commit mismatch")
+        staged=dict(output)
+        for edit in spec["edits"]:
+            path=pathlib.Path(edit["path"])
+            content=staged.get(path,path.read_bytes()).decode()
+            if content.count(edit["old"])!=1:
+                raise ValueError("reviewed edit anchor mismatch: "+str(path))
+            content=content.replace(edit["old"],edit["new"],1)
+            staged[path]=content.encode()
+        output=list(staged.items())
     for path,content in output:
         path.write_bytes(content)
         subprocess.run(["git","add",str(path)],check=True)
