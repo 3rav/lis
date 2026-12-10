@@ -200,3 +200,13 @@ python3 benchmark-lis-radeon-ucrt64-v2.py opencl-cleanup-e9d86654.zip \
 ```
 
 Kod LIS bez zmian; 5 PR nadal nie wydzielono. Jeśli eksportów CCX brak, najpierw ustalić wersję CalculiX, dostępny mechanizm eksportu lub model testowy. Nie zastępować rzeczywistej macierzy kolejnym Poissonem w claimach MES.
+
+## 13. Brak wejść benchmarku CCX — 2026-12-10, 21:12 CET
+
+Użytkownik uruchomił benchmark v2 w UCRT64 z przykładowymi nazwami K.mtx i rhs.mtx. Parser zatrzymał się przed kompilacją: "matrix file missing". To brak danych, nie regresja LIS/OpenCL. Nie powtarzać dotychczasowych benchmarków.
+
+Sprawdzono drzewo e9d86654 oraz publiczne forki 3rav/CalculiX (main) i 3rav/CalculiX-1 (master). Dokument doc/ilutp_contact_ccx_v2_benchmarks.md opisuje prywatną serię 15 układów Newtona, 60265 DOF, ~3.62–3.65 mln wpisów; oryginalne pary A/b nie są w Git. Osobny przypadek 256_snapshot03_A.mtx / 256_snapshot03_b.mtx nie jest tym samym układem. Doc/opencl-ccx-partition-replay.md wymaga dla docelowego replay 60265 wierszy, 3629759 wpisów CSR i rzeczywistej bazy mechanicznej; nie mieszać snapshotów. Najpierw odszukać istniejące pary A/b na komputerze właściciela, nie generować zastępczego RHS. Ścieżki mogą być inne niż przykładowe.
+
+Istniejący tools/calculix_matrixstorage_to_mtx.py w LIS konwertuje symetryczny eksport .sti/.con; nie eksportuje RHS. Sprawdzony matrixstorage.c CCX zapisuje tylko macierz, nie rzeczywisty wektor obciążenia. W sprawdzonym linstatic.c wektor b jest tworzony jako fext-f, przed solverem; gdy oryginalnych danych brak, ustalić wersję i ścieżkę używanego CCX i przygotować opt-in eksport pasującej pary przed solve (bez modyfikowania solvera, bez domyślnego zapisu prywatnych danych). Nie zakładać, że kod starego forka jest kodem zainstalowanego CCX. Na tym etapie żadnych zmian CCX ani LIS.
+
+Następny krok: otrzymać listę plików lub ścieżki istniejącej pary A/b; w razie braku ustalić źródło CCX i model .inp. Uruchomić benchmark v2 z rzeczywistymi pełnymi ścieżkami w cudzysłowie. Nie publikować prywatnych macierzy w repozytorium. Dotychczasowy stan GPU, CI, benchmarki i plan 5 PR pozostają bez zmian.
