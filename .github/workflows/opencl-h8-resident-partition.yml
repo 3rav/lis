@@ -10,6 +10,7 @@ on:
       - 'test/bench_opencl_native.c'
       - 'test/bench_opencl_isai_study.py'
       - 'test/bench_opencl_h8_resident_partition.py'
+      - 'test/bench_opencl_partition_finalize.py'
       - '.github/workflows/opencl-h8-resident-partition.yml'
   workflow_dispatch:
 permissions:
@@ -17,7 +18,7 @@ permissions:
 jobs:
   compare:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - name: Install software OpenCL
@@ -33,6 +34,13 @@ jobs:
         run: |
           for side in 6 8; do
             python3 test/bench_opencl_h8_resident_partition.py /tmp/h8-partition "h8-resident-partition-$side" --side "$side"
+          done
+      - name: Explicit resident rejection and CPU fallback controls
+        run: python3 test/bench_opencl_partition_finalize.py /tmp/h8-partition h8-resident-partition-guards --guards
+      - name: Matched repeated cost comparison
+        run: |
+          for side in 8 10; do
+            python3 test/bench_opencl_partition_finalize.py /tmp/h8-partition "h8-resident-partition-cost-$side" --side "$side"
           done
       - uses: actions/upload-artifact@v4
         if: always()

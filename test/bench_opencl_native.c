@@ -140,7 +140,9 @@ int main(int argc,char **argv)
     int fine_factor=0,deep_merge=0,smooth_steps=1,is_mfamg,composite,profile_gpu=0;
     const char *ilutp_profile=getenv("LIS_OPENCL_BENCH_ILUTP_PROFILE");
     const char *ras_option=getenv("LIS_OPENCL_BENCH_RAS_DOMAINS");
-    int ras_domains=0;
+    const char *ras_overlap_option=getenv("LIS_OPENCL_BENCH_RAS_OVERLAP");
+    const char *ras_schur_option=getenv("LIS_OPENCL_BENCH_RAS_SCHUR");
+    int ras_domains=0,ras_overlap=0,ras_schur=0;
     const char *basis_file=getenv("LIS_OPENCL_BENCH_MFAMG_BASIS_FILE");
     const char *basis_mode=getenv("LIS_OPENCL_BENCH_MFAMG_BASIS");
     const char *fine_option=getenv("LIS_OPENCL_BENCH_MFAMG_FINE_AGG_FACTOR");
@@ -202,15 +204,24 @@ int main(int argc,char **argv)
     if(ras_option) {
         long nd=strtol(ras_option,&end,10);
         if(end==ras_option || *end || nd<2 || nd>16 ||
-           !enabled || (strcmp(enabled,"0") &&
-              !(profile_gpu && composite && getenv("LIS_OPENCL_MFAMG_PARTITION_ISAI") &&
-                !strcmp(getenv("LIS_OPENCL_MFAMG_PARTITION_ISAI"),"1"))) || !ilutp_profile ||
+           !enabled || (strcmp(enabled,"0") && !(profile_gpu && composite)) || !ilutp_profile ||
            strcmp(ilutp_profile,"1") || strcmp(argv[3],"fgmres") ||
            (!composite && strcmp(argv[4],"ilut"))) {
             fprintf(stderr,"RAS benchmark requires CPU or explicit partition composite OpenCL FGMRES, ILUTP profile and 2..16 domains\n");
             return 2;
         }
         ras_domains=(int)nd;
+    }
+    /* Benchmark-only negative controls: allow requesting an unsupported
+     * resident profile so CI can prove that the real solver declines it. */
+    if(ras_overlap_option || ras_schur_option) {
+        if(!ras_domains ||
+           (ras_overlap_option && strcmp(ras_overlap_option,"0") &&
+            strcmp(ras_overlap_option,"1") && strcmp(ras_overlap_option,"2")) ||
+           (ras_schur_option && strcmp(ras_schur_option,"0") &&
+            strcmp(ras_schur_option,"1"))) return 2;
+        if(ras_overlap_option) ras_overlap=atoi(ras_overlap_option);
+        if(ras_schur_option) ras_schur=atoi(ras_schur_option);
     }
     if(basis_file || basis_mode || fine_option || deep_option || smooth_option) {
         if(!is_mfamg || (basis_file && (!*basis_file || basis_mode)) ||
@@ -332,10 +343,10 @@ int main(int argc,char **argv)
     }
     if(ras_domains) {
         int added=snprintf(options+option_len,sizeof(options)-(size_t)option_len,
-            " -ilut_ras_overlap 0 -ilut_ras_domains %d -ilut_schur 0",ras_domains);
+            " -ilut_ras_overlap %d -ilut_ras_domains %d -ilut_schur %d",ras_overlap,ras_domains,ras_schur);
         if(added<0 || added>=(int)(sizeof(options)-(size_t)option_len)) goto done;
         option_len+=added;
-        fprintf(stderr,"LIS benchmark: %s ILUTP partition domains=%d overlap=0 schur=0\n",profile_gpu?"OpenCL":"CPU",ras_domains);
+        fprintf(stderr,"LIS benchmark: %s ILUTP partition domains=%d overlap=%d schur=%d\n",profile_gpu?"OpenCL":"CPU",ras_domains,ras_overlap,ras_schur);
     }
     for(repeat=0;repeat<repeats;++repeat) {
     rc=1;actual=0;residual=0;iter=0;status=LIS_SUCCESS;

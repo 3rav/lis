@@ -1365,6 +1365,7 @@ extern int lis_opencl_harmonic_select(int,int,const double *,const double *,int,
 static int lis_opencl_recycle_composite_requested(LIS_SOLVER solver)
 {
     const char *combine=getenv("LIS_OPENCL_RECYCLE_MFAMG_ISAI");
+    const char *partition=getenv("LIS_OPENCL_MFAMG_PARTITION_ISAI");
     const char *recycle=getenv("LIS_OPENCL_RECYCLE");
     const char *composite=getenv("LIS_OPENCL_MFAMG_COMPOSITE_ISAI");
     const char *isai=getenv("LIS_OPENCL_ILU_NATIVE_ISAI");
@@ -1375,6 +1376,7 @@ static int lis_opencl_recycle_composite_requested(LIS_SOLVER solver)
     const char *adaptive=getenv("LIS_OPENCL_ADAPTIVE");
     return solver && solver->options[LIS_OPTIONS_SOLVER]==LIS_SOLVER_FGCRODR &&
         solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_MFAMG_ILUTP &&
+        (!partition || !strcmp(partition,"0")) &&
         combine && !strcmp(combine,"1") && recycle && !strcmp(recycle,"1") &&
         composite && !strcmp(composite,"1") && isai && !strcmp(isai,"1") &&
         ls && (!strcmp(ls,"1") || !strcmp(ls,"2")) &&
