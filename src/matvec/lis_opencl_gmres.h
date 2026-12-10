@@ -710,7 +710,12 @@ static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int 
        snapshot || op || recycle_count || recycle_target ||
        diagonal || (uint64_t)n*2*sizeof(cl_double)>UINT64_C(128)*1024*1024))return 0;
     if(s->composite_isai && (!s->amg.ready || !s->ilu.ready || !s->ilu.isai_enabled ||
-       snapshot || op || recycle_count || recycle_target || diagonal))return 0;
+       op || diagonal || (uint64_t)n*2*sizeof(cl_double)>UINT64_C(128)*1024*1024))return 0;
+    if(s->composite_isai && (snapshot || recycle_count || recycle_target)) {
+        const char *combine=getenv("LIS_OPENCL_RECYCLE_MFAMG_ISAI");
+        if(!combine || strcmp(combine,"1") || !flexible || !snapshot ||
+           !recycle_target || correction || s->ilu.isai_storage || s->cache_allowed)return 0;
+    }
     if(s->block_ilu0.kernel && (snapshot || op || recycle_count || recycle_target))return 0;
     if(s->ilu.isai_enabled && snapshot && (!flexible || op))return 0;
     if((s->ilu.tns_enabled || s->fsai.ready) && (snapshot || op || recycle_count || recycle_target) &&

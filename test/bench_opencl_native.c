@@ -181,6 +181,9 @@ int main(int argc,char **argv)
         const char *adaptive=getenv("LIS_OPENCL_ADAPTIVE");
         const char *cmd=getenv("LIS_OPENCL_COMMAND_BUFFER");
         const char *compose=getenv("LIS_OPENCL_MFAMG_COMPOSITE_ISAI");
+        const char *recycle_composite=getenv("LIS_OPENCL_RECYCLE_MFAMG_ISAI");
+        int composite_flexible=composite && !strcmp(argv[3],"fgcrodr") &&
+            recycle_composite && !strcmp(recycle_composite,"1");
         profile_gpu=(!composite || (compose && !strcmp(compose,"1"))) && enabled && !strcmp(enabled,"1") &&
             isai && !strcmp(isai,"1") && precision && !strcmp(precision,"fp64") &&
             adaptive && !strcmp(adaptive,"0") && (!cmd || !strcmp(cmd,"0")) &&
@@ -189,8 +192,9 @@ int main(int argc,char **argv)
             !getenv("LIS_OPENCL_ILU_TNS_DEGREE");
         if(!ilutp_profile || strcmp(ilutp_profile,"1") ||
            (!composite && strcmp(argv[4],"ilut")) ||
-           !enabled || (strcmp(enabled,"0") && !profile_gpu) || strcmp(argv[3],"fgmres")) {
-            fprintf(stderr,"ILUTP benchmark profile requires LIS_OPENCL=0 or explicit FP64 native ISAI (composite requires opt-in) (no adaptive/command buffer/alternative precon), FGMRES, ilut or mfamg_ilutp, and profile=1\n");return 2;
+           !enabled || (strcmp(enabled,"0") && !profile_gpu) ||
+           (strcmp(argv[3],"fgmres") && !composite_flexible)) {
+            fprintf(stderr,"ILUTP benchmark profile requires LIS_OPENCL=0 or explicit FP64 native ISAI (composite requires opt-in) (no adaptive/command buffer/alternative precon), FGMRES or explicit composite FGCRO-DR, ilut or mfamg_ilutp, and profile=1\n");return 2;
         }
     }
     if(basis_file || basis_mode || fine_option || deep_option || smooth_option) {

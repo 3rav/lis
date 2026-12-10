@@ -1333,12 +1333,45 @@ int lis_opencl_try_gmres(LIS_SOLVER solver,LIS_VECTOR r,int flexible)
  * physical recycle directions separately. Unsupported factors use CPU. */
 extern int lis_opencl_harmonic_select(int,int,const double *,const double *,int,double *);
 
+/* Flexible physical directions only; no retained device cache. */
+static int lis_opencl_recycle_composite_requested(LIS_SOLVER solver)
+{
+    const char *combine=getenv("LIS_OPENCL_RECYCLE_MFAMG_ISAI");
+    const char *recycle=getenv("LIS_OPENCL_RECYCLE");
+    const char *composite=getenv("LIS_OPENCL_MFAMG_COMPOSITE_ISAI");
+    const char *isai=getenv("LIS_OPENCL_ILU_NATIVE_ISAI");
+    const char *ls=getenv("LIS_OPENCL_ISAI_LS");
+    const char *storage=getenv("LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE");
+    const char *correction=getenv("LIS_OPENCL_ISAI_RESIDUAL_CORRECTION");
+    const char *cmd=getenv("LIS_OPENCL_COMMAND_BUFFER");
+    const char *adaptive=getenv("LIS_OPENCL_ADAPTIVE");
+    return solver && solver->options[LIS_OPTIONS_SOLVER]==LIS_SOLVER_FGCRODR &&
+        solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_MFAMG_ILUTP &&
+        combine && !strcmp(combine,"1") && recycle && !strcmp(recycle,"1") &&
+        composite && !strcmp(composite,"1") && isai && !strcmp(isai,"1") &&
+        ls && (!strcmp(ls,"1") || !strcmp(ls,"2")) &&
+        (!storage || !strcmp(storage,"fp64")) &&
+        (!correction || !strcmp(correction,"0")) &&
+        (!cmd || !strcmp(cmd,"0")) && adaptive && !strcmp(adaptive,"0") &&
+        !getenv("LIS_OPENCL_DEVICES") && !getenv("LIS_OPENCL_PRECON_AUTO") &&
+        !getenv("LIS_OPENCL_PARILUT_FILL") && !getenv("LIS_OPENCL_FSAI_CAP") &&
+        !getenv("LIS_OPENCL_ILU_TNS_DEGREE") &&
+        lis_opencl_current_scope && lis_opencl_current_scope->precision==0 &&
+        !lis_opencl_performance_auto() && lis_opencl_requested();
+}
+
 static int lis_opencl_gcrodr_requested(LIS_SOLVER solver)
 {
     const char *enabled=getenv("LIS_OPENCL_RECYCLE");
     const char *isai=getenv("LIS_OPENCL_ILU_NATIVE_ISAI");
     const char *tns=getenv("LIS_OPENCL_ILU_TNS_DEGREE");
     const char *fsai=getenv("LIS_OPENCL_FSAI_CAP");
+    if(solver && solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_MFAMG_ILUTP) {
+        int ok=lis_opencl_recycle_composite_requested(solver);
+        if(!ok && lis_opencl_verbose())
+            fprintf(stderr,"LIS OpenCL: MFAMG+ISAI with recycling unsupported; using CPU\n");
+        return ok;
+    }
     if(getenv("LIS_OPENCL_PARILUT_FILL") || getenv("LIS_OPENCL_PRECON_AUTO"))return 0;
     if(fsai) {
         const char *combine=getenv("LIS_OPENCL_RECYCLE_FSAI"),*cmd=getenv("LIS_OPENCL_COMMAND_BUFFER");
@@ -1437,6 +1470,45 @@ static int lis_opencl_recycle_setup_mfamg(lis_opencl_state *state,LIS_SOLVER sol
     lis_opencl_mfamg_view view;
     if(!lis_opencl_mfamg_export(solver,&view)) return 0;
     return lis_opencl_amg_setup(state,&view);
+}
+
+static int lis_opencl_recycle_setup_composite(lis_opencl_state *state,LIS_SOLVER solver)
+{
+    LIS_SOLVER amg=NULL,ilu=NULL;
+    LIS_PRECON pc;
+    lis_opencl_mfamg_view view;
+    int n=solver->A->n,ok;
+    double started;
+#ifdef _OPENMP
+    if(omp_get_max_threads()!=1)return 0;
+#endif
+    if(!lis_opencl_recycle_composite_requested(solver) || solver->A->is_scaled ||
+       !lis_opencl_mfamg_ilutp_children(solver,&amg,&ilu) ||
+       !lis_opencl_mfamg_export(amg,&view) || view.star_core)return 0;
+    pc=ilu->precon;
+    if(!pc || !pc->L || !pc->U || !pc->D || !pc->D->value ||
+       pc->L->n!=n || pc->U->n!=n || pc->D->n!=n ||
+       pc->L->bs!=1 || pc->U->bs!=1 || pc->half || pc->ilut_ras ||
+       pc->ilutp_fp32_l || pc->ilutp_fp32_u || pc->ilut_apply_active ||
+       ilu->ilut_schur || pc->ilutp_symbolic_factor)return 0;
+    state->cache_allowed=0;
+    lis_opencl_profile_begin(&state->profile);
+    started=lis_opencl_profile_now(&state->profile);
+    ok=lis_opencl_ilu_setup_packed(state,n,
+        pc->L->nnz,pc->L->index,pc->L->value,
+        pc->U->nnz,pc->U->index,pc->U->value,pc->D->value,
+        pc->ilut_perm,pc->ilutp_colperm,pc->ilut_row_scale,pc->ilut_col_scale,
+        NULL,NULL,NULL,NULL,NULL,NULL) &&
+        state->ilu.isai_enabled && !state->ilu.isai_storage &&
+        lis_opencl_amg_setup(state,&view) &&
+        (state->amg.sparse_passes || state->amg.coarse_kernel);
+    lis_opencl_profile_stop(&state->profile,LIS_CL_PROF_PRECON,started);
+    if(!ok)return 0;
+    state->composite_isai=1;
+    if(lis_opencl_verbose())fprintf(stderr,
+        "LIS OpenCL: native MFAMG+ISAI selected levels=%d smooth_steps=%d\n",
+        state->amg.nlevels,state->amg.smooth_steps);
+    return 1;
 }
 
 /* Multi-device recycling is deliberately limited to identity/Jacobi.
@@ -1585,7 +1657,11 @@ int lis_opencl_try_fgcrodr(LIS_SOLVER solver,LIS_VECTOR r,int target,int old,
     if(!budget) return 0;
     state=&lis_opencl_current_scope->state;
     if(state->disabled) return 0;
-    state->cache_allowed=1;
+    state->cache_allowed=solver->options[LIS_OPTIONS_PRECON]!=LIS_PRECON_TYPE_MFAMG_ILUTP;
+    if(solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_MFAMG_ILUTP &&
+       !lis_opencl_recycle_setup_composite(state,solver)) {
+        lis_opencl_state_destroy(state);state->disabled=1;return 0;
+    }
     if((solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_ILU ||
         solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_ILUT) &&
        !lis_opencl_recycle_setup_ilu(state,solver)) {

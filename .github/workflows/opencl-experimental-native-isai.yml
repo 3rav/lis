@@ -1530,6 +1530,45 @@ jobs:
           grep -F 'fixed-pattern ISAI LS unsupported configuration' ls-fp16-unsupported.log
           ! grep -F 'resident FGMRES certified' ls-fp16-unsupported.log
           echo 'PASS: LS FP32 factor storage, device certificate, CPU retry and FP16 exclusion'
+      - name: Flexible physical recycling with fixed-weight MFAMG ISAI LS
+        run: |
+          export OMP_NUM_THREADS=1 LIS_OPENCL=1 LIS_OPENCL_GMRES=1 LIS_OPENCL_VERBOSE=1 LIS_OPENCL_PRECISION=fp64 LIS_OPENCL_ADAPTIVE=0 LIS_OPENCL_COMMAND_BUFFER=0
+          export LIS_OPENCL_RECYCLE=1 LIS_OPENCL_RECYCLE_MFAMG_ISAI=1 LIS_OPENCL_MFAMG_COMPOSITE_ISAI=1 LIS_OPENCL_MFAMG_COARSE=gpu
+          export LIS_OPENCL_ILU_NATIVE_ISAI=1 LIS_OPENCL_ILU_NATIVE_ISAI_L_CAP=4 LIS_OPENCL_ILU_NATIVE_ISAI_U_CAP=6 LIS_OPENCL_ILU_NATIVE_ISAI_TARGET_PCT=20 LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE=fp64
+          export LIS_OPENCL_ISAI_LS=1 LIS_OPENCL_ISAI_BUILD_THREADS=1 LIS_OPENCL_ISAI_RESIDUAL_CORRECTION=0
+          export LIS_MFAMG_SPARSE_TERMINAL=1 LIS_MFAMG_SPARSE_TERMINAL_PASSES=8 LIS_OPENCL_BENCH_MFAMG_BASIS=constant LIS_OPENCL_BENCH_MFAMG_SMOOTH_STEPS=1 LIS_OPENCL_BENCH_ILUTP_PROFILE=1
+          export LIS_OPENCL_BENCH_MAXITER=200 LIS_OPENCL_BENCH_RESTART=3 LIS_OPENCL_BENCH_RECYCLE_K=1 LIS_OPENCL_GMRES_TRACE=1
+          for budget in 200 1; do
+            LIS_OPENCL_TRIAL_MAXITER="$budget" /tmp/block-local-bench /tmp/mfamg-composite-A.mtx known fgcrodr mfamg_ilutp 1e-10 > "mfamg-recycle-$budget.log" 2>&1 || { cat "mfamg-recycle-$budget.log"; exit 1; }
+            cat "mfamg-recycle-$budget.log"
+          done
+          LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE=fp32 /tmp/block-local-bench /tmp/mfamg-composite-A.mtx known fgcrodr mfamg_ilutp 1e-10 > mfamg-recycle-unsupported.log 2>&1
+          grep -F 'MFAMG+ISAI with recycling unsupported; using CPU' mfamg-recycle-unsupported.log
+          python3 - <<'PY'
+          import csv,re
+          from pathlib import Path
+          for budget in (200,1):
+              s=Path(f'mfamg-recycle-{budget}.log').read_text()
+              assert len(re.findall(r'ISAI fixed-pattern LS upper=',s))==2,s
+              assert re.search(r'native MFAMG\+ISAI selected levels=([2-9]|[12][0-9]|3[012]) smooth_steps=1',s),s
+              m=re.search(r'native MFAMG\+ISAI applications=(\d+) accepted=(\d+)',s)
+              assert m and int(m[1])>0 and int(m[2])==(budget==200),s
+              factors=re.search(r'native ISAI applications=(\d+) spmv_launches=(\d+)',s)
+              assert factors and int(factors[1])==int(m[1]) and int(factors[2])==2*int(m[1]),s
+              assert ('FGCRO-DR trial rejected; retrying on CPU' in s)==(budget==1),s
+              if budget==200:
+                  q=re.search(r'resident FGCRO-DR certified in (\d+) iterations recycle=(\d+) updates=(\d+)',s)
+                  assert q and int(q[1])==int(m[1]) and int(q[1])>3 and int(q[2])==1 and int(q[3])>=1,s
+              else:
+                  assert 'resident FGCRO-DR certified' not in s,s
+              lines=s.splitlines()
+              start=next(i for i,line in enumerate(lines) if line.startswith('requested,solver,precon,'))
+              rows=list(csv.DictReader(lines[start:start+2]))
+              assert len(rows)==1 and rows[0]['solver']=='fgcrodr' and rows[0]['precon']=='mfamg_ilutp' and rows[0]['status']=='0' and float(rows[0]['independent_relative_residual'])<=1e-10,rows
+          s=Path('mfamg-recycle-unsupported.log').read_text()
+          assert 'resident FGCRO-DR certified' not in s and 'native MFAMG+ISAI selected' not in s,s
+          print('PASS: flexible composite recycling, independent certificate and rejected/unsupported CPU fallback')
+          PY
       - name: Controlled ISAI cache reuse benchmark (software OpenCL)
         run: |
           cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/bench_opencl_native.c src/.libs/liblis.a -ldl -lm -o /tmp/isai-benchmark
