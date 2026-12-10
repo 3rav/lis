@@ -17,7 +17,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: opencl-rebase-evidence
-          run-id: 48595601894
+          run-id: 48606171123
           github-token: ${{ github.token }}
           path: /tmp/previous-rebase
       - name: Restore pinned rebased history and apply reviewed build repairs
@@ -27,40 +27,34 @@ jobs:
           mkdir -p /tmp/rebase-evidence
           cd /tmp/previous-rebase
           sha256sum -c <(sed 's@/tmp/rebase-evidence/candidate.bundle@candidate.bundle@' candidate-bundle.sha256)
-          test "$(cat candidate-sha.txt)" = 68425212ff6accce159166f3815e06835a9f94f4
+          test "$(cat candidate-sha.txt)" = bd06a8a7bc9a6b9e3bf46897258a4387c73507eb
           git clone --branch review/opencl-ccx-cleanup-20261210 candidate.bundle /tmp/repaired-candidate
           cd /tmp/repaired-candidate
-          test "$(git rev-parse HEAD)" = 68425212ff6accce159166f3815e06835a9f94f4
+          test "$(git rev-parse HEAD)" = bd06a8a7bc9a6b9e3bf46897258a4387c73507eb
           git config user.name "OpenCL rebase staging"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          test "$(git rev-parse HEAD^{tree})" = 9439e707feff1fc488c7681148bb0e42bba7ea2c
-          base64 -d "$GITHUB_WORKSPACE/tools/rebase-review/post-cleanup-003.diff.gz.b64" | gzip -d > /tmp/rebase-evidence/review-contract.patch
-          echo '871bcc9128e64418392830c7b4f315e8284f3b259d81d6b06624f945675442a3  /tmp/rebase-evidence/review-contract.patch' | sha256sum -c -
-          git apply --check --unidiff-zero /tmp/rebase-evidence/review-contract.patch
-          git apply --index --unidiff-zero /tmp/rebase-evidence/review-contract.patch
+          base64 -d "$GITHUB_WORKSPACE/tools/rebase-review/post-cleanup-005-cg.diff.gz.b64" | gzip -d > /tmp/rebase-evidence/block-cg.patch
+          echo 'ef6587d780ecb879ae348ad0c722fac85745bfdceb13aa3316397f0e0eba1770  /tmp/rebase-evidence/block-cg.patch' | sha256sum -c -
+          git apply --check /tmp/rebase-evidence/block-cg.patch
+          git apply --index /tmp/rebase-evidence/block-cg.patch
           git diff --cached --check
-          test "$(git write-tree)" = 9ae97275d8ecb8df12487db4b86e2bfbb08d6316
-          git commit -m "Document pencil limits and add opt-in inner preconditioning and standard regressions"
-          python3 "$GITHUB_WORKSPACE/tools/rebase-review/post-cleanup-004.py"
-          git add .github/workflows test/Makefile.am test/test_opencl_partition.c test/test_opencl_partition_host.sh
+          test "$(git write-tree)" = 6eff510d6f3caca3950679dc8e2e43356662ee06
+          git commit -m "Retry finite block CG certificate misses within the original trial budget"
+          python3 "$GITHUB_WORKSPACE/tools/rebase-review/post-cleanup-005-ci.py"
+          git add .github/workflows tools/ci/opencl
           git diff --cached --check
-          test "$(git write-tree)" = 1933bdbfd3bee7820091b42f2edc6de78568586f
-          git commit -m "Exercise owned partition export in make check and scope CCX research triggers"
-          sh tools/install_opencl_autotools.sh /tmp/lis-autotools
-          PATH="/tmp/lis-autotools/bin:$PATH" sh tools/regenerate_opencl_autotools.sh
-          test "$(git diff --name-only | sort | tr '\n' ' ')" = "Makefile.in test/Makefile.in "
-          git add Makefile.in test/Makefile.in
-          git diff --cached --check -- Makefile.in
-          python3 "$GITHUB_WORKSPACE/tools/rebase-review/check-generated-test-whitespace.py" --cached
-          git commit -m "Regenerate distribution and test templates using pinned upstream tools"
+          test "$(git write-tree)" = b3b0a08fb909c14f73513eef44bd12d6a1715759
+          git commit -m "Preserve qualification commands in thematic scripts and pin feature workflow actions"
+          cc -std=c11 -O1 -g -fsanitize=undefined -fno-sanitize-recover=all -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/cleanup-policy
+          /tmp/cleanup-policy --policy-only
           python3 test/test_opencl_tools.py
           git merge-base --is-ancestor 9191db1ce9bc0775963acfd06074dc3950c524ac HEAD
-          git merge-base --is-ancestor 68425212ff6accce159166f3815e06835a9f94f4 HEAD
+          git merge-base --is-ancestor bd06a8a7bc9a6b9e3bf46897258a4387c73507eb HEAD
           git diff --check 9191db1ce9bc0775963acfd06074dc3950c524ac..HEAD -- . ':(exclude)configure' ':(exclude)test/Makefile.in'
           python3 "$GITHUB_WORKSPACE/tools/rebase-review/check-generated-test-whitespace.py" 9191db1ce9bc0775963acfd06074dc3950c524ac..HEAD
           git -c core.whitespace=-space-before-tab diff --check 9191db1ce9bc0775963acfd06074dc3950c524ac..HEAD -- configure
           git rev-parse HEAD | tee /tmp/rebase-evidence/candidate-sha.txt
-          git diff --binary 68425212ff6accce159166f3815e06835a9f94f4..HEAD > /tmp/rebase-evidence/post-rebase.patch
+          git diff --binary bd06a8a7bc9a6b9e3bf46897258a4387c73507eb..HEAD > /tmp/rebase-evidence/post-rebase.patch
           git bundle create /tmp/rebase-evidence/candidate.bundle refs/heads/review/opencl-ccx-cleanup-20261210
           git bundle verify /tmp/rebase-evidence/candidate.bundle
           git bundle list-heads /tmp/rebase-evidence/candidate.bundle
