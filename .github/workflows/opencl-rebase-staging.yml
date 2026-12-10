@@ -29,6 +29,7 @@ jobs:
           git show HEAD:tools/rebase-review/f698619.json >/tmp/rebase-review/f698619.json
           git show HEAD:tools/rebase-review/7272b48.json >/tmp/rebase-review/7272b48.json
           git show HEAD:tools/rebase-review/20321ce.json >/tmp/rebase-review/20321ce.json
+          git show HEAD:tools/rebase-review/resolve_isai_safety.py >/tmp/rebase-review/resolve_isai_safety.py
           for i in 0 1 2 3 4; do
             git show HEAD:tools/rebase-review/99e741a/$i.resolved >/tmp/rebase-review/$i.resolved
           done
@@ -238,6 +239,22 @@ jobs:
             set -e
             cat /tmp/rebase-evidence/rebase-refresh-continue.log
           fi
+          # For later ISAI prepare commits, accept only the two exact
+          # already-reviewed upstream safety deltas against stage 1.
+          for attempt in $(seq 1 32); do
+            test "$rc" -ne 0 || break
+            stopped="$(git rev-parse REBASE_HEAD 2>/dev/null || true)"
+            test -n "$stopped" || break
+            if ! python3 /tmp/rebase-review/resolve_isai_safety.py; then break; fi
+            test -z "$(git diff --name-only --diff-filter=U)"
+            git diff --cached --check
+            git diff --cached > "/tmp/rebase-evidence/audited-$stopped.patch"
+            set +e
+            GIT_EDITOR=: git rebase --continue > "/tmp/rebase-evidence/rebase-$stopped.log" 2>&1
+            rc=$?
+            set -e
+            cat "/tmp/rebase-evidence/rebase-$stopped.log"
+          done
           if [ "$rc" -ne 0 ]; then
             git rev-parse HEAD | tee /tmp/rebase-evidence/last-replayed-sha.txt
             git status --short > /tmp/rebase-evidence/conflicts.txt
