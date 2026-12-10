@@ -9,6 +9,8 @@ import os
 import pathlib
 import subprocess
 import sys
+import tempfile
+import re
 
 TARGET="f8fb433408e93f6eaf4ed5651aeef002e3805d66"
 ORIGINAL_PARENTS=[
@@ -31,6 +33,22 @@ def commit(tree,parents,message,env=None):
 def ancestor(a,b):
     subprocess.run(["git","merge-base","--is-ancestor",a,b],check=True)
 
+def merge_pair(acc,p):
+    if git("rev-parse","HEAD")!=acc or git("status","--porcelain"):
+        raise ValueError("unexpected pairwise merge state")
+    rc=subprocess.run(["git","merge","--no-ff","--no-commit","-s","ort",p]).returncode
+    if rc:
+        paths=git("diff","--name-only","--diff-filter=U")
+        if not paths or subprocess.run([sys.executable,str(ROOT/"resolve_ci_branches.py")]).returncode:
+            raise ValueError("unreviewed octopus pairwise conflict")
+    if git("diff","--name-only","--diff-filter=U"):
+        raise ValueError("unresolved pairwise conflict")
+    subprocess.run(["git","diff","--cached","--check"],check=True)
+    tree=git("write-tree")
+    nxt=commit(tree,[acc,p],"Temporary rebased pairwise merge\n")
+    subprocess.run(["git","reset","--hard",nxt],check=True)
+    return nxt
+
 def main():
     if len(sys.argv)!=6 or sys.argv[1]!=TARGET:
         raise ValueError("unapproved octopus target")
@@ -38,15 +56,48 @@ def main():
         raise ValueError("dirty worktree before octopus")
     if git("show","-s","--format=%P",TARGET).split()!=ORIGINAL_PARENTS:
         raise ValueError("unexpected original parents")
-    # Prove original octopus had no extra manual tree changes beyond
-    # these pairwise clean merges, before modifying the working tree.
-    acc=ORIGINAL_PARENTS[0]
-    for p in ORIGINAL_PARENTS[1:]:
-        tree=git("merge-tree","--write-tree",acc,p)
-        acc=commit(tree,[acc,p],"Temporary original merge-tree verification\n")
+    # Reconstruct the original merge in an isolated worktree. Original
+    # octopus commits can contain manual CI branch-list resolutions too.
+    # Require identical final content, except proven ordering-only changes
+    # in known CI push lists; report everything else and stop.
     expected=git("rev-parse",TARGET+"^{tree}")
-    if git("rev-parse",acc+"^{tree}")!=expected:
-        raise ValueError("original merge tree differs; manual review required")
+    start=pathlib.Path.cwd()
+    with tempfile.TemporaryDirectory(prefix="rebase-original-octopus-") as tmp:
+        work=pathlib.Path(tmp)/"original"
+        subprocess.run(["git","worktree","add","--detach",str(work),ORIGINAL_PARENTS[0]],check=True)
+        try:
+            os.chdir(work)
+            acc=ORIGINAL_PARENTS[0]
+            for p in ORIGINAL_PARENTS[1:]:
+                acc=merge_pair(acc,p)
+            actual=git("rev-parse",acc+"^{tree}")
+            delta=subprocess.check_output(["git","diff",expected,actual],text=True)
+            pathlib.Path("/tmp/rebase-evidence/octopus-original-tree.diff").write_text(delta)
+            if actual!=expected:
+                paths=git("diff","--name-only",expected,actual).splitlines()
+                from resolve_ci_branches import ALLOWED, LINE
+                def normalized(tree,path):
+                    lines=git("show",tree+":"+path).splitlines()
+                    n=0
+                    for i,line in enumerate(lines):
+                        m=LINE.fullmatch(line)
+                        if m and i and lines[i-1].strip()=="push:":
+                            names=m.group(1).split(", ")
+                            if len(names)!=len(set(names)):
+                                raise ValueError("duplicate branch in original verification")
+                            lines[i]="    branches: ["+", ".join(sorted(names))+"]"
+                            n+=1
+                    if n!=1:
+                        raise ValueError("not a single push list")
+                    return lines
+                if any(path not in ALLOWED or normalized(expected,path)!=normalized(actual,path)
+                       for path in paths):
+                    print(delta[:55000],flush=True)
+                    raise ValueError("original merge tree differs beyond CI branch order")
+                print("OCTOPUS ORIGINAL CI ORDER ONLY:",*paths,flush=True)
+        finally:
+            os.chdir(start)
+            subprocess.run(["git","worktree","remove","--force",str(work)],check=True)
     print("OCTOPUS ORIGINAL TREE VERIFIED:",expected,flush=True)
     parents=[git("rev-parse","HEAD")]+[
         git("rev-parse","refs/rewritten/"+label) for label in sys.argv[2:]]
@@ -60,20 +111,7 @@ def main():
     print("OCTOPUS PARENTS VERIFIED:",*parents,flush=True)
     acc=parents[0]
     for p in parents[1:]:
-        if git("rev-parse","HEAD")!=acc or git("status","--porcelain"):
-            raise ValueError("unexpected pairwise merge state")
-        rc=subprocess.run(["git","merge","--no-ff","--no-commit","-s","ort",p]).returncode
-        if rc:
-            paths=git("diff","--name-only","--diff-filter=U")
-            if not paths or subprocess.run([sys.executable,str(ROOT/"resolve_ci_branches.py")]).returncode:
-                raise ValueError("unreviewed octopus pairwise conflict")
-        if git("diff","--name-only","--diff-filter=U"):
-            raise ValueError("unresolved pairwise conflict")
-        subprocess.run(["git","diff","--cached","--check"],check=True)
-        tree=git("write-tree")
-        nxt=commit(tree,[acc,p],"Temporary rebased pairwise merge\n")
-        subprocess.run(["git","reset","--hard",nxt],check=True)
-        acc=nxt
+        acc=merge_pair(acc,p)
     tree=git("rev-parse",acc+"^{tree}")
     name,email,date=git("show","-s","--format=%an%x00%ae%x00%aI",TARGET).split("\0")
     env=dict(os.environ,GIT_AUTHOR_NAME=name,GIT_AUTHOR_EMAIL=email,GIT_AUTHOR_DATE=date)
