@@ -5503,7 +5503,10 @@ static int lis_fgcrodr_opencl_trial(LIS_SOLVER solver,LIS_VECTOR r)
 #ifndef USE_MPI
         || solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_ILU ||
         solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_ILUT ||
-        solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_MFAMG
+        solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_MFAMG ||
+        (solver->options[LIS_OPTIONS_PRECON]==LIS_PRECON_TYPE_MFAMG_ILUTP &&
+         getenv("LIS_OPENCL_RECYCLE_MFAMG_ISAI") &&
+         !strcmp(getenv("LIS_OPENCL_RECYCLE_MFAMG_ISAI"),"1"))
 #endif
         );
 #ifdef USE_MPI
