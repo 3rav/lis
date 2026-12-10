@@ -1,0 +1,44 @@
+[
+  {
+    "path": "test/test_opencl_cg.c",
+    "ours": "04dcd99e5a0c09f2efbaf9201689bb09dc138dfc",
+    "theirs": "afd1acd56dfd346d6318c83aa0a771bd5ad966d7",
+    "hunks": [
+      {
+        "left": [
+          "    int method,pc,rc=0,strict=0,structure=0,sell=0,sell_cache=0,sell_layout=0,block=0,tns=0,isai=0,fsai=0,recycle=0,factors=0,cache=0,amg=0,precision=0;",
+          "    unsigned int certified=0;",
+          "    while(argc>1 && (!strcmp(argv[1],\"--require-resident\") || !strcmp(argv[1],\"--structure-cache\") || !strcmp(argv[1],\"--sell\") || !strcmp(argv[1],\"--sell-cache\") || !strcmp(argv[1],\"--sell-layout-cache\") || !strcmp(argv[1],\"--block-spmm\") || !strcmp(argv[1],\"--tns\") || !strcmp(argv[1],\"--isai\") || !strcmp(argv[1],\"--fsai\") || !strcmp(argv[1],\"--recycle\") || !strcmp(argv[1],\"--recycle-factors\") || !strcmp(argv[1],\"--recycle-cache\") || !strcmp(argv[1],\"--recycle-mfamg\") || !strcmp(argv[1],\"--recycle-fp32\") || !strcmp(argv[1],\"--recycle-mixed\"))) {"
+        ],
+        "right": [
+          "    int method,pc,rc=0,strict=0,structure=0,sell=0,sell_cache=0,sell_layout=0,sell_tune_layout=0,recycle=0,factors=0,cache=0,amg=0,precision=0;",
+          "    unsigned int certified=0;",
+          "    while(argc>1 && (!strcmp(argv[1],\"--require-resident\") || !strcmp(argv[1],\"--structure-cache\") || !strcmp(argv[1],\"--sell\") || !strcmp(argv[1],\"--sell-cache\") || !strcmp(argv[1],\"--sell-layout-cache\") || !strcmp(argv[1],\"--sell-tune-layout-cache\") || !strcmp(argv[1],\"--recycle\") || !strcmp(argv[1],\"--recycle-factors\") || !strcmp(argv[1],\"--recycle-cache\") || !strcmp(argv[1],\"--recycle-mfamg\") || !strcmp(argv[1],\"--recycle-fp32\") || !strcmp(argv[1],\"--recycle-mixed\"))) {"
+        ],
+        "resolved": [
+          "    int method,pc,rc=0,strict=0,structure=0,sell=0,sell_cache=0,sell_layout=0,sell_tune_layout=0,block=0,tns=0,isai=0,fsai=0,recycle=0,factors=0,cache=0,amg=0,precision=0;",
+          "    unsigned int certified=0;",
+          "    while(argc>1 && (!strcmp(argv[1],\"--require-resident\") || !strcmp(argv[1],\"--structure-cache\") || !strcmp(argv[1],\"--sell\") || !strcmp(argv[1],\"--sell-cache\") || !strcmp(argv[1],\"--sell-layout-cache\") || !strcmp(argv[1],\"--sell-tune-layout-cache\") || !strcmp(argv[1],\"--block-spmm\") || !strcmp(argv[1],\"--tns\") || !strcmp(argv[1],\"--isai\") || !strcmp(argv[1],\"--fsai\") || !strcmp(argv[1],\"--recycle\") || !strcmp(argv[1],\"--recycle-factors\") || !strcmp(argv[1],\"--recycle-cache\") || !strcmp(argv[1],\"--recycle-mfamg\") || !strcmp(argv[1],\"--recycle-fp32\") || !strcmp(argv[1],\"--recycle-mixed\"))) {"
+        ]
+      },
+      {
+        "left": [
+          "        else if(!strcmp(argv[1],\"--block-spmm\")) block=1;",
+          "        else if(!strcmp(argv[1],\"--tns\")) tns=1;",
+          "        else if(!strcmp(argv[1],\"--isai\")) isai=1;",
+          "        else if(!strcmp(argv[1],\"--fsai\")) fsai=1;"
+        ],
+        "right": [
+          "        else if(!strcmp(argv[1],\"--sell-tune-layout-cache\")) sell_layout=sell_tune_layout=1;"
+        ],
+        "resolved": [
+          "        else if(!strcmp(argv[1],\"--sell-tune-layout-cache\")) sell_layout=sell_tune_layout=1;",
+          "        else if(!strcmp(argv[1],\"--block-spmm\")) block=1;",
+          "        else if(!strcmp(argv[1],\"--tns\")) tns=1;",
+          "        else if(!strcmp(argv[1],\"--isai\")) isai=1;",
+          "        else if(!strcmp(argv[1],\"--fsai\")) fsai=1;"
+        ]
+      }
+    ]
+  }
+]
