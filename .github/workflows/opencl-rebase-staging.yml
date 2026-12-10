@@ -50,12 +50,14 @@ jobs:
           PATH="/tmp/lis-autotools/bin:$PATH" sh tools/regenerate_opencl_autotools.sh
           test "$(git diff --name-only | sort | tr '\n' ' ')" = "Makefile.in test/Makefile.in "
           git add Makefile.in test/Makefile.in
-          git diff --cached --check
+          git diff --cached --check -- Makefile.in
+          python3 "$GITHUB_WORKSPACE/tools/rebase-review/check-generated-test-whitespace.py" --cached
           git commit -m "Regenerate distribution and test templates using pinned upstream tools"
           python3 test/test_opencl_tools.py
           git merge-base --is-ancestor 9191db1ce9bc0775963acfd06074dc3950c524ac HEAD
           git merge-base --is-ancestor 68425212ff6accce159166f3815e06835a9f94f4 HEAD
-          git diff --check 9191db1ce9bc0775963acfd06074dc3950c524ac..HEAD -- . ':(exclude)configure'
+          git diff --check 9191db1ce9bc0775963acfd06074dc3950c524ac..HEAD -- . ':(exclude)configure' ':(exclude)test/Makefile.in'
+          python3 "$GITHUB_WORKSPACE/tools/rebase-review/check-generated-test-whitespace.py" 9191db1ce9bc0775963acfd06074dc3950c524ac..HEAD
           git -c core.whitespace=-space-before-tab diff --check 9191db1ce9bc0775963acfd06074dc3950c524ac..HEAD -- configure
           git rev-parse HEAD | tee /tmp/rebase-evidence/candidate-sha.txt
           git diff --binary 68425212ff6accce159166f3815e06835a9f94f4..HEAD > /tmp/rebase-evidence/post-rebase.patch
