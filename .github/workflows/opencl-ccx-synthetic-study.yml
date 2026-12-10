@@ -1,0 +1,33 @@
+name: OpenCL ISAI synthetic comparison
+on:
+  push:
+    branches: [feature/opencl-ccx-diagnostics]
+    paths:
+      - 'test/bench_opencl_isai_study.py'
+      - '.github/workflows/opencl-ccx-synthetic-study.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install software OpenCL
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ocl-icd-libopencl1 pocl-opencl-icd
+      - name: Build native LIS and independent benchmark
+        run: |
+          CPPFLAGS=-DLIS_OPENCL_TEST_CPU_DEVICE sh configure-opencl.sh --enable-omp --enable-half --disable-shared
+          make -C src -j2
+          cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/bench_opencl_native.c src/.libs/liblis.a -ldl -lm -o /tmp/isai-study
+      - name: Compare exact CPU and three actual OpenCL variants
+        run: python3 test/bench_opencl_isai_study.py /tmp/isai-study isai-study-results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: isai-synthetic-study
+          path: isai-study-results/
+          if-no-files-found: warn
