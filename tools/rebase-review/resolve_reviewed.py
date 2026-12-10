@@ -30,6 +30,23 @@ def resolve_hunks(path,hunks):
     return ("\n".join(out)+"\n").encode()
 def main():
     sha=run("rev-parse","REBASE_HEAD")
+    # This pinned repair is already represented by the intact parent CI
+    # blocks selected at the preceding merge. Preserve its history entry,
+    # but never auto-accept other empty commits.
+    if sha=="be9f1afe9971b55703aed8ce1b8c5d57a21a0d8d":
+        path=".github/workflows/opencl-experimental-native-isai.yml"
+        if run("status","--porcelain") or run("diff-tree","--no-commit-id","--name-only","-r",sha)!=path:
+            raise ValueError("unexpected state for empty workflow repair")
+        entries=json.loads((ROOT/"9af0a17.json").read_text())
+        entry=next(e for e in entries if e["path"]==path)
+        witness="\n".join(entry["hunks"][0]["resolved"])
+        current=pathlib.Path(path).read_text()
+        original=run("show",sha+":"+path)
+        if current.count(witness)!=1 or original.count(witness)!=1:
+            raise ValueError("repaired workflow witness mismatch")
+        subprocess.run(["git","commit","--allow-empty","-C",sha],check=True)
+        print("REVIEWED EMPTY REPAIR PRESERVED:",sha)
+        return 0
     if sha=="99e741a68129be7f7c20dba3f04850bb2cec34e0":
         entries=json.loads((ROOT/"99e741a/manifest.json").read_text())+json.loads((ROOT/"99e741a/hunks.json").read_text())
     else:
