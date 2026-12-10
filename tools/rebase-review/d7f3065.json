@@ -1,0 +1,86 @@
+[
+  {
+    "path": ".github/workflows/opencl-distribution.yml",
+    "ours": "68de60cad41f7f0b671f3e84ab256189c2fe8c54",
+    "theirs": "c41ffb94ddeb28b17acbc6ac2a4c76ca08fab4f9",
+    "hunks": [
+      {
+        "left": [
+          "    branches: [opencl-upstream-v2.1.27-dist-reviewed, upstream/sell-fp64-opt-in, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres]"
+        ],
+        "right": [
+          "    branches: [opencl-upstream-v2.1.27-dist-reviewed, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-parilut-sparse]"
+        ],
+        "resolved": [
+          "    branches: [opencl-upstream-v2.1.27-dist-reviewed, upstream/sell-fp64-opt-in, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-parilut-sparse]"
+        ]
+      }
+    ]
+  },
+  {
+    "path": ".github/workflows/opencl-fp32-smoke.yml",
+    "ours": "0d2e3e559712ceebf78937e3f6eaeeef396e9edf",
+    "theirs": "a842dca17ac182dbba541c21f02c410870532cc8",
+    "hunks": [
+      {
+        "left": [
+          "    branches: [opencl-upstream-integration-fp32, opencl-review-r2-05-fp32, opencl-perf-fp32, opencl-perf-v2.1.27, opencl-perf-v2.1.27-reduce-sync, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, upstream/sell-fp64-opt-in, upstream/opencl-weighted-fp64-partition, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres]"
+        ],
+        "right": [
+          "    branches: [opencl-upstream-integration-fp32, opencl-review-r2-05-fp32, opencl-perf-fp32, opencl-perf-v2.1.27, opencl-perf-v2.1.27-reduce-sync, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-parilut-sparse]"
+        ],
+        "resolved": [
+          "    branches: [opencl-upstream-integration-fp32, opencl-review-r2-05-fp32, opencl-perf-fp32, opencl-perf-v2.1.27, opencl-perf-v2.1.27-reduce-sync, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, upstream/sell-fp64-opt-in, upstream/opencl-weighted-fp64-partition, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-parilut-sparse]"
+        ]
+      }
+    ]
+  },
+  {
+    "path": ".github/workflows/opencl-native.yml",
+    "ours": "7779926b668369d960e5c481c04271bbac28a6c5",
+    "theirs": "3716dd61fa8890f5a8dd364d150abb524dc41c3d",
+    "hunks": [
+      {
+        "left": [
+          "    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, upstream/sell-fp64-opt-in, upstream/opencl-block-spmm-opt-in, upstream/opencl-native-tns-opt-in, upstream/opencl-native-isai-fp64, upstream/opencl-native-fsai-fp64, upstream/opencl-native-recycle-fp64, upstream/opencl-weighted-fp64-partition, feature/opencl-recycling-stage6, feature/opencl-unified-experimental, feature/opencl-resident-block-primitives, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres]"
+        ],
+        "right": [
+          "    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, feature/opencl-recycling-stage6, feature/opencl-unified-experimental, feature/opencl-resident-block-primitives, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-parilut-sparse]"
+        ],
+        "resolved": [
+          "    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, upstream/sell-fp64-opt-in, upstream/opencl-block-spmm-opt-in, upstream/opencl-native-tns-opt-in, upstream/opencl-native-isai-fp64, upstream/opencl-native-fsai-fp64, upstream/opencl-native-recycle-fp64, upstream/opencl-weighted-fp64-partition, feature/opencl-recycling-stage6, feature/opencl-unified-experimental, feature/opencl-resident-block-primitives, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-parilut-sparse]"
+        ]
+      }
+    ]
+  },
+  {
+    "path": "test/test_opencl_csr.c",
+    "ours": "7a71636c0e715432d521ab4e582b0770fdd09b5c",
+    "theirs": "cd43505d47cd9bf910a55bf15ad4e43a310347c9",
+    "hunks": [
+      {
+        "left": [
+          "    if(argc==2 && !strcmp(argv[1],\"--fsai-only\")) {",
+          "        CHECK(test_fsai_factor(&s));rc=0;goto done;",
+          "    }",
+          "    if(argc==2 && (!strcmp(argv[1],\"--sell-only\") || !strcmp(argv[1],\"--sell\"))) {",
+          "        CHECK(test_spmv_sell(&s));rc=0;goto done;"
+        ],
+        "right": [
+          "    if(argc==2 && !strcmp(argv[1],\"--parilut-sparse\")) {",
+          "        CHECK(test_parilut_sparse(&s));rc=0;goto done;"
+        ],
+        "resolved": [
+          "    if(argc==2 && !strcmp(argv[1],\"--fsai-only\")) {",
+          "        CHECK(test_fsai_factor(&s));rc=0;goto done;",
+          "    }",
+          "    if(argc==2 && (!strcmp(argv[1],\"--sell-only\") || !strcmp(argv[1],\"--sell\"))) {",
+          "        CHECK(test_spmv_sell(&s));rc=0;goto done;",
+          "    }",
+          "    if(argc==2 && !strcmp(argv[1],\"--parilut-sparse\")) {",
+          "        CHECK(test_parilut_sparse(&s));rc=0;goto done;"
+        ]
+      }
+    ]
+  }
+]
