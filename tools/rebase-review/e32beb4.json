@@ -1,0 +1,128 @@
+[
+  {
+    "path": ".github/workflows/opencl-distribution.yml",
+    "ours": "6714fcc5d2fef0f723aff4fba4973c3f4b97a7b7",
+    "theirs": "25d6af748eeb182cfc6e62be4f30422772eb19d0",
+    "hunks": [
+      {
+        "left": [
+          "    branches: [opencl-upstream-v2.1.27-dist-reviewed, upstream/sell-fp64-opt-in, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration]"
+        ],
+        "right": [
+          "    branches: [opencl-upstream-v2.1.27-dist-reviewed, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-block-sell]"
+        ],
+        "resolved": [
+          "    branches: [opencl-upstream-v2.1.27-dist-reviewed, upstream/sell-fp64-opt-in, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-block-sell]"
+        ]
+      }
+    ]
+  },
+  {
+    "path": ".github/workflows/opencl-fp32-smoke.yml",
+    "ours": "f84159b108b8d32222aceec4a547e551e3f8b08b",
+    "theirs": "7f1bcd7936d67b15ca16853d35e2805067be3954",
+    "hunks": [
+      {
+        "left": [
+          "    branches: [opencl-upstream-integration-fp32, opencl-review-r2-05-fp32, opencl-perf-fp32, opencl-perf-v2.1.27, opencl-perf-v2.1.27-reduce-sync, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, upstream/sell-fp64-opt-in, upstream/opencl-weighted-fp64-partition, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration]"
+        ],
+        "right": [
+          "    branches: [opencl-upstream-integration-fp32, opencl-review-r2-05-fp32, opencl-perf-fp32, opencl-perf-v2.1.27, opencl-perf-v2.1.27-reduce-sync, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-block-sell]"
+        ],
+        "resolved": [
+          "    branches: [opencl-upstream-integration-fp32, opencl-review-r2-05-fp32, opencl-perf-fp32, opencl-perf-v2.1.27, opencl-perf-v2.1.27-reduce-sync, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, upstream/sell-fp64-opt-in, upstream/opencl-weighted-fp64-partition, feature/opencl-unified-experimental, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-block-sell]"
+        ]
+      }
+    ]
+  },
+  {
+    "path": ".github/workflows/opencl-native.yml",
+    "ours": "0c12ebf66b804c30b14b1fc71d50d25690e69be5",
+    "theirs": "13401299682d5a1c1abc8d879788d645c31ff609",
+    "hunks": [
+      {
+        "left": [
+          "    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, upstream/sell-fp64-opt-in, upstream/opencl-block-spmm-opt-in, upstream/opencl-native-tns-opt-in, upstream/opencl-native-isai-fp64, upstream/opencl-native-fsai-fp64, upstream/opencl-native-recycle-fp64, upstream/opencl-weighted-fp64-partition, feature/opencl-recycling-stage6, feature/opencl-unified-experimental, feature/opencl-resident-block-primitives, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration]"
+        ],
+        "right": [
+          "    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, feature/opencl-recycling-stage6, feature/opencl-unified-experimental, feature/opencl-resident-block-primitives, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-block-sell]"
+        ],
+        "resolved": [
+          "    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, upstream/sell-fp64-opt-in, upstream/opencl-block-spmm-opt-in, upstream/opencl-native-tns-opt-in, upstream/opencl-native-isai-fp64, upstream/opencl-native-fsai-fp64, upstream/opencl-native-recycle-fp64, upstream/opencl-weighted-fp64-partition, feature/opencl-recycling-stage6, feature/opencl-unified-experimental, feature/opencl-resident-block-primitives, feature/opencl-unified-v38b-sell-integration, feature/opencl-persistent-sell, feature/opencl-persistent-sell-fp32, feature/opencl-resident-block-fgmres, feature/opencl-v40-research-integration, feature/opencl-block-sell]"
+        ]
+      },
+      {
+        "left": [],
+        "right": [
+          "          /tmp/opencl-csr --resident-block-primitives",
+          "          LIS_OPENCL_SPMV=sell LIS_OPENCL_BLOCK_SELL=1 /tmp/opencl-csr --block-sell-only"
+        ],
+        "resolved": [
+          "          LIS_OPENCL_SPMV=sell LIS_OPENCL_BLOCK_SELL=1 /tmp/opencl-csr --block-sell-only"
+        ]
+      }
+    ]
+  },
+  {
+    "path": "src/matvec/lis_opencl_kernels.h",
+    "ours": "387ae3fa0cc1eb88a2269142e8a87887fd108458",
+    "theirs": "24b0d07b9bb3f3abe32a0d8d73224de953cab791",
+    "hunks": [
+      {
+        "left": [],
+        "right": [
+          "    \"/* Four RHS per work item, sharing CSR coefficient/index loads.\\n\"",
+          "    \" * Row-major block vectors, non-aliasing. Tail lanes are guarded. */\\n\"",
+          "    \"__kernel void lis_sell_spmm4(const int n,const int nrhs,const int c,\\n\"",
+          "    \"    __global const int *offset,__global const int *row,__global const int *col,\\n\"",
+          "    \"    __global const double *val,__global const double *x,__global double *y) {\\n\"",
+          "    \"    size_t groups=((size_t)nrhs+3)/4,gid=get_global_id(0);\\n\"",
+          "    \"    size_t i=gid/groups,rhs=4*(gid%groups);\\n\"",
+          "    \"    if(i>=(size_t)n)return;\\n\"",
+          "    \"    size_t slice=i/(size_t)c,p=(size_t)offset[slice]+i%(size_t)c;\\n\"",
+          "    \"    double sum[4]={0.,0.,0.,0.};\\n\"",
+          "    \"    for(;p<(size_t)offset[slice+1];p+=(size_t)c){\\n\"",
+          "    \"        int j=col[p];if(j<0)break;\\n\"",
+          "    \"        size_t start=(size_t)j*nrhs+rhs;double a=val[p];\\n\"",
+          "    \"        for(int q=0;q<4;++q)if(rhs+q<(size_t)nrhs)sum[q]+=a*x[start+q];\\n\"",
+          "    \"    }\\n\"",
+          "    \"    for(int q=0;q<4;++q)if(rhs+q<(size_t)nrhs)y[(size_t)row[i]*nrhs+rhs+q]=sum[q];\\n\"",
+          "    \"}\\n\"",
+          "    \"__kernel void lis_csr_spmm4(const int n,const int nrhs,\\n\"",
+          "    \"    __global const int *ptr,__global const int *idx,__global const double *val,\\n\"",
+          "    \"    __global const double *x,__global double *y) {\\n\"",
+          "    \"    size_t groups=((size_t)nrhs+3)/4,gid=get_global_id(0);\\n\"",
+          "    \"    size_t row=gid/groups,col=4*(gid%groups);\\n\"",
+          "    \"    if(row>=(size_t)n)return;\\n\"",
+          "    \"    double sum[4]={0.,0.,0.,0.};\\n\"",
+          "    \"    for(int p=ptr[row];p<ptr[row+1];++p){\\n\"",
+          "    \"        size_t start=(size_t)idx[p]*nrhs+col;\\n\"",
+          "    \"        double a=val[p];\\n\"",
+          "    \"        for(int k=0;k<4;++k)if(col+k<(size_t)nrhs)sum[k]+=a*x[start+k];\\n\"",
+          "    \"    }\\n\"",
+          "    \"    for(int k=0;k<4;++k)if(col+k<(size_t)nrhs)y[row*(size_t)nrhs+col+k]=sum[k];\\n\"",
+          "    \"}\\n\""
+        ],
+        "resolved": [
+          "    \"/* Four RHS per work item, sharing SELL coefficient/index loads.\\n\"",
+          "    \" * Row-major block vectors, non-aliasing. Tail lanes are guarded. */\\n\"",
+          "    \"__kernel void lis_sell_spmm4(const int n,const int nrhs,const int c,\\n\"",
+          "    \"    __global const int *offset,__global const int *row,__global const int *col,\\n\"",
+          "    \"    __global const double *val,__global const double *x,__global double *y) {\\n\"",
+          "    \"    size_t groups=((size_t)nrhs+3)/4,gid=get_global_id(0);\\n\"",
+          "    \"    size_t i=gid/groups,rhs=4*(gid%groups);\\n\"",
+          "    \"    if(i>=(size_t)n)return;\\n\"",
+          "    \"    size_t slice=i/(size_t)c,p=(size_t)offset[slice]+i%(size_t)c;\\n\"",
+          "    \"    double sum[4]={0.,0.,0.,0.};\\n\"",
+          "    \"    for(;p<(size_t)offset[slice+1];p+=(size_t)c){\\n\"",
+          "    \"        int j=col[p];if(j<0)break;\\n\"",
+          "    \"        size_t start=(size_t)j*nrhs+rhs;double a=val[p];\\n\"",
+          "    \"        for(int q=0;q<4;++q)if(rhs+q<(size_t)nrhs)sum[q]+=a*x[start+q];\\n\"",
+          "    \"    }\\n\"",
+          "    \"    for(int q=0;q<4;++q)if(rhs+q<(size_t)nrhs)y[(size_t)row[i]*nrhs+rhs+q]=sum[q];\\n\"",
+          "    \"}\\n\""
+        ]
+      }
+    ]
+  }
+]
