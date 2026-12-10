@@ -1,0 +1,106 @@
+[
+  {
+    "path": ".github/workflows/opencl-native.yml",
+    "ours": "0606e1d2d3b457da3124b6d5939d99b0e5825bf8",
+    "theirs": "eac9b07c20a2d814abe73e9a8dc833e69e696b56",
+    "hunks": [
+      {
+        "left": [
+          "    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, upstream/sell-fp64-opt-in, upstream/opencl-block-spmm-opt-in, upstream/opencl-native-tns-opt-in, upstream/opencl-native-isai-fp64, upstream/opencl-native-fsai-fp64, upstream/opencl-native-recycle-fp64, upstream/opencl-weighted-fp64-partition, feature/opencl-recycling-stage6, feature/opencl-unified-experimental]"
+        ],
+        "right": [
+          "    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, feature/opencl-recycling-stage6, feature/opencl-unified-experimental, feature/opencl-resident-block-primitives]"
+        ],
+        "resolved": [
+          "    branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, upstream/sell-fp64-opt-in, upstream/opencl-block-spmm-opt-in, upstream/opencl-native-tns-opt-in, upstream/opencl-native-isai-fp64, upstream/opencl-native-fsai-fp64, upstream/opencl-native-recycle-fp64, upstream/opencl-weighted-fp64-partition, feature/opencl-recycling-stage6, feature/opencl-unified-experimental, feature/opencl-resident-block-primitives]"
+        ]
+      }
+    ]
+  },
+  {
+    "path": "src/matvec/lis_opencl_kernels.h",
+    "ours": "1de7d400e388777af11640a83006ba6fa5fa1357",
+    "theirs": "0f1cbd341b557b762e5a0eb5e70e641c47893718",
+    "hunks": [
+      {
+        "left": [],
+        "right": [
+          "    \"/* Four RHS per work item, sharing CSR coefficient/index loads.\\n\"",
+          "    \" * Row-major block vectors, non-aliasing. Tail lanes are guarded. */\\n\"",
+          "    \"__kernel void lis_csr_spmm4(const int n,const int nrhs,\\n\"",
+          "    \"    __global const int *ptr,__global const int *idx,__global const double *val,\\n\"",
+          "    \"    __global const double *x,__global double *y) {\\n\"",
+          "    \"    size_t groups=((size_t)nrhs+3)/4,gid=get_global_id(0);\\n\"",
+          "    \"    size_t row=gid/groups,col=4*(gid%groups);\\n\"",
+          "    \"    if(row>=(size_t)n)return;\\n\"",
+          "    \"    double sum[4]={0.,0.,0.,0.};\\n\"",
+          "    \"    for(int p=ptr[row];p<ptr[row+1];++p){\\n\"",
+          "    \"        size_t start=(size_t)idx[p]*nrhs+col;\\n\"",
+          "    \"        double a=val[p];\\n\"",
+          "    \"        for(int k=0;k<4;++k)if(col+k<(size_t)nrhs)sum[k]+=a*x[start+k];\\n\"",
+          "    \"    }\\n\"",
+          "    \"    for(int k=0;k<4;++k)if(col+k<(size_t)nrhs)y[row*(size_t)nrhs+col+k]=sum[k];\\n\"",
+          "    \"}\\n\"",
+          "    \"/* Block Krylov primitives, row-major vectors. One work-group per Gram\\n\"",
+          "    \" * entry; power-of-two local width. Only the small Gram reaches host. */\\n\"",
+          "    \"__kernel void lis_block_gram(const int n,const int k,\\n\"",
+          "    \"    __global const double *u,__global const double *v,\\n\"",
+          "    \"    __global double *gram,__local double *tmp) {\\n\"",
+          "    \"    size_t pair=get_group_id(0),lid=get_local_id(0),w=get_local_size(0);\\n\"",
+          "    \"    size_t a=pair/(size_t)k,b=pair%(size_t)k;\\n\"",
+          "    \"    double sum=0.;\\n\"",
+          "    \"    for(size_t row=lid;row<(size_t)n;row+=w)\\n\"",
+          "    \"        sum+=u[row*(size_t)k+a]*v[row*(size_t)k+b];\\n\"",
+          "    \"    tmp[lid]=sum;\\n\"",
+          "    \"    barrier(CLK_LOCAL_MEM_FENCE);\\n\"",
+          "    \"    for(size_t step=w/2;step>0;step/=2) {\\n\"",
+          "    \"        if(lid<step)tmp[lid]+=tmp[lid+step];\\n\"",
+          "    \"        barrier(CLK_LOCAL_MEM_FENCE);\\n\"",
+          "    \"    }\\n\"",
+          "    \"    if(!lid)gram[pair]=tmp[0];\\n\"",
+          "    \"}\\n\"",
+          "    \"/* out = base + alpha * U*C; base may alias out, U may not. */\\n\"",
+          "    \"__kernel void lis_block_axpy(const int n,const int k,const double alpha,\\n\"",
+          "    \"    __global const double *base,__global const double *u,\\n\"",
+          "    \"    __global const double *c,__global double *out) {\\n\"",
+          "    \"    size_t id=get_global_id(0),row=id/(size_t)k,col=id%(size_t)k;\\n\"",
+          "    \"    if(row>=(size_t)n)return;\\n\"",
+          "    \"    double sum=0.;\\n\"",
+          "    \"    for(int j=0;j<k;++j)sum+=u[row*(size_t)k+j]*c[(size_t)j*k+col];\\n\"",
+          "    \"    out[id]=base[id]+alpha*sum;\\n\"",
+          "    \"}\\n\""
+        ],
+        "resolved": [
+          "    \"/* Block Krylov primitives, row-major vectors. One work-group per Gram\\n\"",
+          "    \" * entry; power-of-two local width. Only the small Gram reaches host. */\\n\"",
+          "    \"__kernel void lis_block_gram(const int n,const int k,\\n\"",
+          "    \"    __global const double *u,__global const double *v,\\n\"",
+          "    \"    __global double *gram,__local double *tmp) {\\n\"",
+          "    \"    size_t pair=get_group_id(0),lid=get_local_id(0),w=get_local_size(0);\\n\"",
+          "    \"    size_t a=pair/(size_t)k,b=pair%(size_t)k;\\n\"",
+          "    \"    double sum=0.;\\n\"",
+          "    \"    for(size_t row=lid;row<(size_t)n;row+=w)\\n\"",
+          "    \"        sum+=u[row*(size_t)k+a]*v[row*(size_t)k+b];\\n\"",
+          "    \"    tmp[lid]=sum;\\n\"",
+          "    \"    barrier(CLK_LOCAL_MEM_FENCE);\\n\"",
+          "    \"    for(size_t step=w/2;step>0;step/=2) {\\n\"",
+          "    \"        if(lid<step)tmp[lid]+=tmp[lid+step];\\n\"",
+          "    \"        barrier(CLK_LOCAL_MEM_FENCE);\\n\"",
+          "    \"    }\\n\"",
+          "    \"    if(!lid)gram[pair]=tmp[0];\\n\"",
+          "    \"}\\n\"",
+          "    \"/* out = base + alpha * U*C; base may alias out, U may not. */\\n\"",
+          "    \"__kernel void lis_block_axpy(const int n,const int k,const double alpha,\\n\"",
+          "    \"    __global const double *base,__global const double *u,\\n\"",
+          "    \"    __global const double *c,__global double *out) {\\n\"",
+          "    \"    size_t id=get_global_id(0),row=id/(size_t)k,col=id%(size_t)k;\\n\"",
+          "    \"    if(row>=(size_t)n)return;\\n\"",
+          "    \"    double sum=0.;\\n\"",
+          "    \"    for(int j=0;j<k;++j)sum+=u[row*(size_t)k+j]*c[(size_t)j*k+col];\\n\"",
+          "    \"    out[id]=base[id]+alpha*sum;\\n\"",
+          "    \"}\\n\""
+        ]
+      }
+    ]
+  }
+]
