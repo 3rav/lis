@@ -1,0 +1,367 @@
+{
+  "date": "2026-12-10",
+  "candidate": "e9d8665409d26b76ed78383144444caf1692089a",
+  "bundle_sha256": "65b1f48b5553088b06059dcbc4ef2ea7a90f12c4ebd115a414601edc48bfd79f",
+  "platform": "Windows 11 UCRT64 AMD gfx1200, driver 3686.0 (PAL,LC)",
+  "threads": 8,
+  "repeats": 3,
+  "tolerance": 1e-8,
+  "archives": [
+    {
+      "name": "radeon-performance.zip",
+      "sha256": "fbd4357ad29f0419444bc7d8029fa9a5a7248ed2ecf424de868a214f3ee15ba2",
+      "samples": 36,
+      "valid": 36,
+      "log_hashes_verified": 72,
+      "binary_sha256": "c854f15e4de82e518032a7e2f569d1a1f959e17f9980cb0a0022710bc1f96d26"
+    },
+    {
+      "name": "radeon-preconditioners.zip",
+      "sha256": "c1aa545df5c5dfcbe19afbb6dcf98cbd545b9eeed525d67c32cae92126e46376",
+      "samples": 24,
+      "valid": 6,
+      "log_hashes_verified": 48,
+      "binary_sha256": "4774bf4ef53f2dc4cc8606a093ad73fbb2f2555488237fc69e775c96e86c9827"
+    }
+  ],
+  "verification": "ZIP CRC, 120 SHA-256 log digests, pinned candidate identifiers, all 60 raw CSV/log records independently parsed via original strict parser and exactly matched to saved samples; recomputed comparisons exactly equal summaries. All solver statuses and residuals pass; 18 requested GPU FGMRES runs lack any GPU diagnostic and are excluded.",
+  "matrix_hashes": [
+    {
+      "side": 24,
+      "matrix_sha256": "8f98b9f0755001b860bd634f98016b7095a023f1a26b0cb8615f240a75e88ed2",
+      "rhs_sha256": "d44bd68deae702f32e243ffa53851b1686b824867732ce02ded6c1420b98b18e"
+    },
+    {
+      "side": 48,
+      "matrix_sha256": "378d81324fd8f75c7cb4ba8a84e21a4ea110563f968516f63a75ebe59bc96618",
+      "rhs_sha256": "83e69dddc913d3a23eea0e7277e6c2f571c71d70e259934802a43603ddb518dc"
+    },
+    {
+      "side": 64,
+      "matrix_sha256": "11d4f6123ecaac77fe360943c6d4ee6d3633ce594208620824332c5c16444f5b",
+      "rhs_sha256": "457087cb4905a9c769e4dd0e4801a907681a7712a797c50ee9ad61ff759b54b2"
+    }
+  ],
+  "rows_schema": [
+    "cube_side",
+    "rows",
+    "nnz",
+    "profile",
+    "wall_ms_repeat_order_rounded",
+    "median_process_ms_rounded",
+    "iterations_each",
+    "max_independent_residual",
+    "qualified_repeats"
+  ],
+  "cg": [
+    [
+      24,
+      13824,
+      93312,
+      "cpu",
+      [
+        25,
+        25,
+        25
+      ],
+      66.968,
+      64,
+      9.993844268839547e-9,
+      3
+    ],
+    [
+      24,
+      13824,
+      93312,
+      "csr",
+      [
+        255,
+        242,
+        239
+      ],
+      312.788,
+      64,
+      9.993844267171711e-9,
+      3
+    ],
+    [
+      24,
+      13824,
+      93312,
+      "sell",
+      [
+        311,
+        309,
+        312
+      ],
+      379.767,
+      64,
+      9.993844267171711e-9,
+      3
+    ],
+    [
+      24,
+      13824,
+      93312,
+      "sell-tune",
+      [
+        319,
+        326,
+        349
+      ],
+      393.064,
+      64,
+      9.993844267252059e-9,
+      3
+    ],
+    [
+      48,
+      110592,
+      760320,
+      "cpu",
+      [
+        78,
+        73,
+        73
+      ],
+      321.055,
+      146,
+      8.903187219055213e-9,
+      3
+    ],
+    [
+      48,
+      110592,
+      760320,
+      "csr",
+      [
+        291,
+        284,
+        287
+      ],
+      565.164,
+      146,
+      8.903187203187614e-9,
+      3
+    ],
+    [
+      48,
+      110592,
+      760320,
+      "sell",
+      [
+        374,
+        358,
+        375
+      ],
+      651.582,
+      146,
+      8.903187203187614e-9,
+      3
+    ],
+    [
+      48,
+      110592,
+      760320,
+      "sell-tune",
+      [
+        404,
+        415,
+        429
+      ],
+      690.717,
+      146,
+      8.903187207389359e-9,
+      3
+    ],
+    [
+      64,
+      262144,
+      1810432,
+      "cpu",
+      [
+        112,
+        92,
+        92
+      ],
+      685.713,
+      135,
+      9.812915677888128e-9,
+      3
+    ],
+    [
+      64,
+      262144,
+      1810432,
+      "csr",
+      [
+        323,
+        322,
+        327
+      ],
+      942.872,
+      135,
+      9.812915678741363e-9,
+      3
+    ],
+    [
+      64,
+      262144,
+      1810432,
+      "sell",
+      [
+        427,
+        437,
+        436
+      ],
+      1040.193,
+      135,
+      9.812915678741363e-9,
+      3
+    ],
+    [
+      64,
+      262144,
+      1810432,
+      "sell-tune",
+      [
+        572,
+        560,
+        565
+      ],
+      1179.64,
+      135,
+      9.812915675901029e-9,
+      3
+    ]
+  ],
+  "fgmres": [
+    [
+      24,
+      13824,
+      93312,
+      "cpu",
+      [
+        51,
+        51,
+        52
+      ],
+      94.048,
+      27,
+      9.116005751421311e-9,
+      3
+    ],
+    [
+      24,
+      13824,
+      93312,
+      "exact-ilut",
+      [
+        53,
+        53,
+        52
+      ],
+      94.505,
+      27,
+      9.116005751421311e-9,
+      0
+    ],
+    [
+      24,
+      13824,
+      93312,
+      "isai",
+      [
+        52,
+        51,
+        54
+      ],
+      94.128,
+      27,
+      9.116005751421311e-9,
+      0
+    ],
+    [
+      24,
+      13824,
+      93312,
+      "tns-2",
+      [
+        52,
+        51,
+        51
+      ],
+      97.21,
+      27,
+      9.116005751421311e-9,
+      0
+    ],
+    [
+      48,
+      110592,
+      760320,
+      "cpu",
+      [
+        190,
+        196,
+        193
+      ],
+      445.367,
+      50,
+      7.660768459668975e-9,
+      3
+    ],
+    [
+      48,
+      110592,
+      760320,
+      "exact-ilut",
+      [
+        187,
+        193,
+        190
+      ],
+      444.746,
+      50,
+      7.660768459668975e-9,
+      0
+    ],
+    [
+      48,
+      110592,
+      760320,
+      "isai",
+      [
+        188,
+        193,
+        205
+      ],
+      459.502,
+      50,
+      7.660768459668975e-9,
+      0
+    ],
+    [
+      48,
+      110592,
+      760320,
+      "tns-2",
+      [
+        203,
+        206,
+        196
+      ],
+      456.672,
+      50,
+      7.660768459668975e-9,
+      0
+    ]
+  ],
+  "notes": [
+    "36 CG qualified, 27 resident on gfx1200, 9 CPU; all nine autotune samples chose vector CSR choice=3 C=0 sigma=0; explicit SELL no fallback. No tested GPU CG profile beats CPU for cold solves.",
+    "6/24 FGMRES qualified (CPU only); remaining 18 have empty stderr and no resident/factor counters, all solve successfully on CPU. Source guard in src/matvec/lis_matvec_csr.c:648 requires omp_get_max_threads()==1 for native ILU/ILUT. Do not remove guard: parallel ILUT has different factor semantics.",
+    "Fresh processes; wall_s includes solve/init/setup/CPU certification, excludes file input and final independent residual evaluation; process_s includes everything. Reported precon time is not total device setup. Three repetitions, synthetic Poisson, no warm reuse or physical MPI evidence. Original raw archives remain with owner. Numerical validation 43/43 unaffected.",
+    "Runner v2 only fixes thread policy; no LIS source changes; native ILUT benchmarks with one host thread in CPU and GPU samples, build jobs can remain 8. Nine policy cases and existing self-test passed locally; new physical run pending."
+  ],
+  "runner_v2_sha256": "0110b88965b3fbbb0eeac33b4c48c244ba23ffb4b0a61e5fb8e24edb46536351"
+}
