@@ -1,0 +1,22 @@
+[
+  {
+    "path": ".github/workflows/opencl-native.yml",
+    "ours": "ddd39350b1f111de94cb67176c06a5a891773a39",
+    "theirs": "5d8479b74ef3430c7b5cca08b3bdbbf29f1b0525",
+    "hunks": [
+      {
+        "left": [
+          "          LIS_OPENCL_SPMV=sell LIS_OPENCL_SELL_C=32 LIS_OPENCL_SELL_SIGMA=256 LIS_OPENCL_ADAPTIVE=0 /tmp/opencl-cg --sell --require-resident > /tmp/sell.log 2>&1 || { cat /tmp/sell.log; exit 1; }"
+        ],
+        "right": [
+          "          LIS_OPENCL_SELL_CACHE=1 LIS_OPENCL_CONTEXT_CACHE=1 /tmp/opencl-csr --sell-faults",
+          "          LIS_OPENCL_SPMV=sell LIS_OPENCL_SELL_C=32 LIS_OPENCL_SELL_SIGMA=256 /tmp/opencl-cg --sell --require-resident > /tmp/sell.log 2>&1 || { cat /tmp/sell.log; exit 1; }"
+        ],
+        "resolved": [
+          "          LIS_OPENCL_SELL_CACHE=1 LIS_OPENCL_CONTEXT_CACHE=1 /tmp/opencl-csr --sell-faults",
+          "          LIS_OPENCL_SPMV=sell LIS_OPENCL_SELL_C=32 LIS_OPENCL_SELL_SIGMA=256 LIS_OPENCL_ADAPTIVE=0 /tmp/opencl-cg --sell --require-resident > /tmp/sell.log 2>&1 || { cat /tmp/sell.log; exit 1; }"
+        ]
+      }
+    ]
+  }
+]
