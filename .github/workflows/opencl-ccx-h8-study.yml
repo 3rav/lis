@@ -4,6 +4,8 @@ on:
     branches: [feature/opencl-ccx-diagnostics]
     paths:
       - 'test/bench_opencl_h8_study.py'
+      - 'test/bench_opencl_h8_composite_study.py'
+      - 'test/bench_opencl_isai_study.py'
       - '.github/workflows/opencl-ccx-h8-study.yml'
   workflow_dispatch:
 permissions:
@@ -11,7 +13,7 @@ permissions:
 jobs:
   compare:
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Install software OpenCL
@@ -27,6 +29,11 @@ jobs:
         run: |
           for side in 6 8; do
             python3 test/bench_opencl_h8_study.py /tmp/h8-study "h8-study-$side" --side "$side"
+          done
+      - name: Matched H8 composite FP64 and FP32 recycling and priority LS
+        run: |
+          for side in 6 8; do
+            python3 test/bench_opencl_h8_composite_study.py /tmp/h8-study "h8-study-composite-$side" --side "$side"
           done
       - uses: actions/upload-artifact@v4
         if: always()
