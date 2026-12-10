@@ -1,0 +1,20 @@
+name: Private CCX replay report controls
+on:
+  push:
+    branches: [feature/opencl-ccx-diagnostics]
+    paths:
+      - 'tools/replay_ccx_partition.py'
+      - 'tools/test_replay_ccx_partition.py'
+      - '.github/workflows/ccx-replay-report.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  parser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          python3 tools/test_replay_ccx_partition.py -v
+          python3 tools/replay_ccx_partition.py --help
