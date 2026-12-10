@@ -7,6 +7,8 @@ on:
       - 'test/bench_opencl_native.c'
       - 'src/precon/lis_precon_ilut_ras.c'
       - 'src/precon/lis_precon_mfamg_ilutp.c'
+      - 'src/precon/lis_ilut_ras_export.h'
+      - 'test/testmfamgilutp.c'
       - '.github/workflows/h8-native-partition-study.yml'
   workflow_dispatch:
 permissions:
@@ -22,6 +24,11 @@ jobs:
           CPPFLAGS=-DLIS_OPENCL_TEST_CPU_DEVICE sh configure-opencl.sh --enable-omp --enable-half --disable-shared
           make -C src -j2
           cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/bench_opencl_native.c src/.libs/liblis.a -ldl -lm -o /tmp/h8-native
+      - name: Verify private partition factor export against native host apply
+        run: |
+          cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/testmfamgilutp.c src/.libs/liblis.a -ldl -lm -o /tmp/h8-export
+          OMP_NUM_THREADS=1 LIS_OPENCL=0 /tmp/h8-export | tee h8-export.log
+          grep -q 'MFAMG_ILUTP_PARTITION_EXPORT PASS' h8-export.log
       - name: Compare native partition ILUTP and MFAMG composition
         run: |
           for side in 6 8; do
