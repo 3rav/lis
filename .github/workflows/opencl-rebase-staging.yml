@@ -1,10 +1,11 @@
-name: OpenCL upstream rebase staging
+name: OpenCL post-rebase qualification
 on:
   push:
     branches: [automation/opencl-ccx-rebase-20261210]
     paths: ['.github/workflows/opencl-rebase-staging.yml', 'tools/rebase-review/**']
 permissions:
   contents: read
+  actions: read
 jobs:
   rebase:
     runs-on: ubuntu-24.04
@@ -13,76 +14,45 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Replay pinned research history with reviewed conflict resolutions
+      - uses: actions/download-artifact@v4
+        with:
+          name: opencl-rebase-evidence
+          run-id: 48551994397
+          github-token: ${{ github.token }}
+          path: /tmp/previous-rebase
+      - name: Restore pinned rebased history and apply reviewed build repairs
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p /tmp/rebase-evidence /tmp/rebase-review-root
+          mkdir -p /tmp/rebase-evidence
+          cd /tmp/previous-rebase
+          sha256sum -c <(sed 's@/tmp/rebase-evidence/candidate.bundle@candidate.bundle@' candidate-bundle.sha256)
+          test "$(cat candidate-sha.txt)" = 9cd571e6c61379f72755139742163bcb8b81789b
+          git clone --branch rebase/opencl-ccx-upstream-20261210 candidate.bundle /tmp/repaired-candidate
+          cd /tmp/repaired-candidate
+          test "$(git rev-parse HEAD)" = 9cd571e6c61379f72755139742163bcb8b81789b
           git config user.name "OpenCL rebase staging"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git config core.abbrev 40
-          git archive HEAD tools/rebase-review | tar -x -C /tmp/rebase-review-root
-          review=/tmp/rebase-review-root/tools/rebase-review
-          upstream=9191db1ce9bc0775963acfd06074dc3950c524ac
-          original=9a7ed407371df3204287774d7f928bf514aea07f
-          fp32_old=42b30fb1a8d374557e303523e85b0a0880c8805c
-          fp32_up=604d0afaebc1d457b8ab3ef4d8fc2561c97ab839
-          git fetch --no-tags https://github.com/anishida/lis.git "$upstream"
-          test "$(git rev-parse FETCH_HEAD)" = "$upstream"
-          git checkout --detach "$original"
-          test "$(git merge-base HEAD "$upstream")" = a5faf659ea30ad5da3a297ba0a7e01c10ee15333
-          git merge-base --is-ancestor "$fp32_up" "$upstream"
-          test "$(git rev-parse "$fp32_old^{tree}")" = "$(git rev-parse "$fp32_up^{tree}")"
-          git merge-base --is-ancestor "$fp32_old" HEAD
-          test "$(git rev-list --count "$fp32_old"..HEAD)" = 151
-          while read -r sha; do git merge-base --is-ancestor "$fp32_old" "$sha"; done < <(git rev-list "$fp32_old"..HEAD)
-          git log --graph --oneline "$fp32_old"..HEAD > /tmp/rebase-evidence/original-history.txt
-          set +e
-          GIT_SEQUENCE_EDITOR="python3 $review/edit_octopus_todo.py" GIT_EDITOR=: git rebase -i --rebase-merges --onto "$upstream" "$fp32_old" > /tmp/rebase-evidence/rebase.log 2>&1
-          rc=$?
-          set -e
-          cat /tmp/rebase-evidence/rebase.log
-          for attempt in $(seq 1 215); do
-            test "$rc" -ne 0 || break
-            stopped="$(git rev-parse --verify REBASE_HEAD 2>/dev/null || true)"
-            test -n "$stopped" || break
-            if ! python3 "$review/resolve_reviewed.py"; then
-              if ! python3 "$review/resolve_isai_safety.py"; then
-                if ! python3 "$review/resolve_ci_branches.py"; then break; fi
-              fi
-            fi
-            test -z "$(git diff --name-only --diff-filter=U)"
-            git diff --cached --check
-            git diff --cached > "/tmp/rebase-evidence/reviewed-$stopped.patch"
-            set +e
-            GIT_EDITOR=: git rebase --continue > "/tmp/rebase-evidence/rebase-$stopped.log" 2>&1
-            rc=$?
-            set -e
-            cat "/tmp/rebase-evidence/rebase-$stopped.log"
-          done
-          if [ "$rc" -ne 0 ]; then
-            git rev-parse HEAD | tee /tmp/rebase-evidence/last-replayed-sha.txt
-            git status --short > /tmp/rebase-evidence/conflicts.txt
-            git diff --name-only --diff-filter=U >> /tmp/rebase-evidence/conflicts.txt
-            git ls-files -u > /tmp/rebase-evidence/conflict-stages.txt
-            git rebase --show-current-patch > /tmp/rebase-evidence/current.patch 2>&1 || true
-            git diff --cc > /tmp/rebase-evidence/combined-conflict.diff
-            git rev-parse REBASE_HEAD > /tmp/rebase-evidence/stopped-commit.txt 2>/dev/null || true
-            for path in $(git diff --name-only --diff-filter=U); do
-              echo "REMAINING CONFLICT: $path"
-              git diff --cc -- "$path" | head -c 55000 || true
-            done
-            cat /tmp/rebase-evidence/conflicts.txt
-            git rebase --abort || true
-            exit "$rc"
-          fi
-          git merge-base --is-ancestor "$upstream" HEAD
+          python3 "$GITHUB_WORKSPACE/tools/rebase-review/post-rebase-001.py"
+          git add src/matvec/lis_opencl_context.h Makefile.am
+          git diff --cached --check
+          git diff --cached | tee /tmp/rebase-evidence/post-rebase-001.patch
+          git commit -m "Fix duplicate SELL invalidation and distribute OpenCL research sources"
+          # Regenerate project files with the same tool versions used by qualification.
+          autoreconf -fi
+          # Keep the existing tracked third-party toolchain macros and helpers.
+          git restore -- m4 config INSTALL
+          autoconf -f
+          git add -u -- configure Makefile.in ':(glob)**/Makefile.in' include/lis_config.h.in
+          git diff --cached --stat
+          git diff --cached --check
+          if ! git diff --cached --quiet; then git commit -m "Regenerate project Autotools outputs for repaired source distribution"; fi
+          git restore --worktree .
+          git merge-base --is-ancestor 9191db1ce9bc0775963acfd06074dc3950c524ac HEAD
+          git merge-base --is-ancestor 9cd571e6c61379f72755139742163bcb8b81789b HEAD
+          git diff --check 9191db1ce9bc0775963acfd06074dc3950c524ac..HEAD
           git rev-parse HEAD | tee /tmp/rebase-evidence/candidate-sha.txt
-          git range-diff "$fp32_old".."$original" "$upstream"..HEAD > /tmp/rebase-evidence/range-diff.txt || true
-          git diff --check "$upstream"..HEAD
-          # The Actions token cannot publish changed workflow files.
-          # Preserve the complete candidate locally as a self-contained bundle.
-          git branch rebase/opencl-ccx-upstream-20261210 HEAD
+          git diff --binary 9cd571e6c61379f72755139742163bcb8b81789b..HEAD > /tmp/rebase-evidence/post-rebase.patch
           git bundle create /tmp/rebase-evidence/candidate.bundle refs/heads/rebase/opencl-ccx-upstream-20261210
           git bundle verify /tmp/rebase-evidence/candidate.bundle
           git bundle list-heads /tmp/rebase-evidence/candidate.bundle
