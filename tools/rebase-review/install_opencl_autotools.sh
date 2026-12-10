@@ -1,5 +1,7 @@
 #!/bin/sh
-# Provision release tools from GNU release announcements; preserve tracked Libtool macros.
+# Provision release tools; preserve tracked Libtool macros.
+# Autoconf digest: GNU release announcement. Automake digest: independently
+# matched by Buildroot package/automake/automake.hash and FreeBSD ports distinfo.
 set -eu
 [ "$#" -eq 1 ] || { echo "usage: $0 ABSOLUTE_PREFIX" >&2; exit 2; }
 case "$1" in /*) prefix=$1;; *) echo 'absolute prefix required' >&2; exit 2;; esac
@@ -22,4 +24,4 @@ install_one() (
     make install
 )
 install_one autoconf 2.72 ba885c1319578d6c94d46e9b0dceb4014caafe2490e437a0dbca3f270a223f5a
-install_one automake 1.18.1 7a658b0e322d75d841e3b7b1b92f8061c5ad947207f8919dec5f9361be4c21bc
+install_one automake 1.18.1 168aa363278351b89af56684448f525a5bce5079d0b6842bd910fdd3f1646887
