@@ -1,0 +1,175 @@
+[
+  {
+    "path": "src/matvec/lis_opencl_device.h",
+    "ours": "834d3e9dcbf48ac6b75715f59b7f74f271320b9c",
+    "theirs": "80db1064b6dbd57285dc6dde4ee062f1bed560b7",
+    "hunks": [
+      {
+        "left": [
+          "    if(!text || !weights || count<2 || count>16)return 0;"
+        ],
+        "right": [
+          "    if(!text)return 0;"
+        ],
+        "resolved": [
+          "    if(!text || !weights || count<2 || count>16)return 0;"
+        ]
+      },
+      {
+        "left": [
+          "    if(n<count || count<2 || count>16 || nnz<=0 || !ptr || !weights || !bounds || ptr[0]!=0 || ptr[n]!=nnz)return 0;"
+        ],
+        "right": [
+          "    if(n<count || count<2 || count>16 || nnz<=0)return 0;"
+        ],
+        "resolved": [
+          "    if(n<count || count<2 || count>16 || nnz<=0 || !ptr || !weights || !bounds || ptr[0]!=0 || ptr[n]!=nnz)return 0;"
+        ]
+      }
+    ]
+  },
+  {
+    "path": "src/matvec/lis_opencl_multigpu.h",
+    "ours": "b0d0a3a8228cb838919de6b239673bc321f49e48",
+    "theirs": "141a35705b43ab1f8e4508ac41cbbf0c1b228803",
+    "hunks": [
+      {
+        "left": [
+          "    const char *weight_policy=new_devices?getenv(\"LIS_OPENCL_FP64_MULTI_WEIGHTS\"):NULL;",
+          "    size_t sizes[5],width=0;",
+          "    if(p->disabled || count<2 || n<count || n==INT_MAX || nnz<count || !ptr || !idx || !val || !x || !y ||"
+        ],
+        "right": [
+          "    const char *weight_policy=getenv(\"LIS_OPENCL_FP64_MULTI_WEIGHTS\");",
+          "    size_t sizes[5],width=0;",
+          "    if(p->disabled || count<2 || n<count || n==INT_MAX || nnz<=0 || !ptr || !idx || !val || !x || !y ||"
+        ],
+        "resolved": [
+          "    const char *weight_policy=new_devices?getenv(\"LIS_OPENCL_FP64_MULTI_WEIGHTS\"):NULL;",
+          "    size_t sizes[5],width=0;",
+          "    if(p->disabled || count<2 || n<count || n==INT_MAX || nnz<count || !ptr || !idx || !val || !x || !y ||"
+        ]
+      },
+      {
+        "left": [
+          "        if(!lis_opencl_partition_weights(weight_policy,count,w)) {",
+          "            if(lis_opencl_verbose()) fprintf(stderr,\"LIS OpenCL: invalid FP64 multi-device weights\\n\");",
+          "            return 0;",
+          "        }",
+          "        if(!lis_opencl_partition_nnz(n,nnz,ptr,count,w,bounds))return 0;"
+        ],
+        "right": [
+          "        if(!lis_opencl_partition_weights(weight_policy,count,w) ||",
+          "           !lis_opencl_partition_nnz(n,nnz,ptr,count,w,bounds))return 0;"
+        ],
+        "resolved": [
+          "        if(!lis_opencl_partition_weights(weight_policy,count,w)) {",
+          "            if(lis_opencl_verbose()) fprintf(stderr,\"LIS OpenCL: invalid FP64 multi-device weights\\n\");",
+          "            return 0;",
+          "        }",
+          "        if(!lis_opencl_partition_nnz(n,nnz,ptr,count,w,bounds))return 0;"
+        ]
+      },
+      {
+        "left": [
+          "                if(!lis_opencl_state_init_ordinal(s,ord[i]))goto fail;",
+          "                for(j=0;j<i;++j)if(p->device[j].device==s->device)goto fail;",
+          "                p->weights[i]=lis_opencl_multi_auto_weight(s);",
+          "                if(!p->weights[i]) {",
+          "                    if(lis_opencl_verbose())fprintf(stderr,\"LIS OpenCL: FP64 auto weights unavailable; using equal rows\\n\");",
+          "                    p->weighted=0;memset(p->weights,0,sizeof(p->weights));break;",
+          "                }"
+        ],
+        "right": [
+          "                cl_uint cu=0,mhz=0;uint64_t score;",
+          "                if(!lis_opencl_state_init_ordinal(s,ord[i]))goto fail;",
+          "                for(j=0;j<i;++j)if(p->device[j].device==s->device)goto fail;",
+          "                if(s->cl.clGetDeviceInfo(s->device,CL_DEVICE_MAX_COMPUTE_UNITS,sizeof(cu),&cu,NULL)!=CL_SUCCESS ||",
+          "                   s->cl.clGetDeviceInfo(s->device,CL_DEVICE_MAX_CLOCK_FREQUENCY,sizeof(mhz),&mhz,NULL)!=CL_SUCCESS || !cu || !mhz) {",
+          "                    p->weighted=0;continue;",
+          "                }",
+          "                score=(uint64_t)cu*mhz;p->weights[i]=(unsigned)(score>1000000u?1000000u:score);"
+        ],
+        "resolved": [
+          "                if(!lis_opencl_state_init_ordinal(s,ord[i]))goto fail;",
+          "                for(j=0;j<i;++j)if(p->device[j].device==s->device)goto fail;",
+          "                p->weights[i]=lis_opencl_multi_auto_weight(s);",
+          "                if(!p->weights[i]) {",
+          "                    if(lis_opencl_verbose())fprintf(stderr,\"LIS OpenCL: FP64 auto weights unavailable; using equal rows\\n\");",
+          "                    p->weighted=0;memset(p->weights,0,sizeof(p->weights));break;",
+          "                }"
+        ]
+      },
+      {
+        "left": [
+          "        if(!lis_opencl_partition_nnz(n,nnz,ptr,count,p->weights,bounds)) {",
+          "            if(new_devices)lis_opencl_multi_destroy(p);",
+          "            return 0;",
+          "        }",
+          "    }else{",
+          "        for(i=0;i<=count;++i)bounds[i]=lis_opencl_multi_boundary(n,count,i);",
+          "        for(i=0;i<count;++i)if(ptr[bounds[i]]==ptr[bounds[i+1]]) {",
+          "            if(new_devices)lis_opencl_multi_destroy(p);",
+          "            return 0;",
+          "        }"
+        ],
+        "right": [
+          "        if(!lis_opencl_partition_nnz(n,nnz,ptr,count,p->weights,bounds))return 0;",
+          "    }else{",
+          "        for(i=0;i<=count;++i)bounds[i]=lis_opencl_multi_boundary(n,count,i);",
+          "        for(i=0;i<count;++i)if(ptr[bounds[i]]==ptr[bounds[i+1]])return 0;"
+        ],
+        "resolved": [
+          "        if(!lis_opencl_partition_nnz(n,nnz,ptr,count,p->weights,bounds)) {",
+          "            if(new_devices)lis_opencl_multi_destroy(p);",
+          "            return 0;",
+          "        }",
+          "    }else{",
+          "        for(i=0;i<=count;++i)bounds[i]=lis_opencl_multi_boundary(n,count,i);",
+          "        for(i=0;i<count;++i)if(ptr[bounds[i]]==ptr[bounds[i+1]]) {",
+          "            if(new_devices)lis_opencl_multi_destroy(p);",
+          "            return 0;",
+          "        }"
+        ]
+      }
+    ]
+  },
+  {
+    "path": "test/test_opencl_csr.c",
+    "ours": "8b68a77470a64e5e60abf02cb0d4f44bf0fe80ba",
+    "theirs": "fb7c9c0f1a835effb540a2e95f6f186d7f15e224",
+    "hunks": [
+      {
+        "left": [
+          "           lis_opencl_partition_weights(\"1,1000001\",2,w) ||",
+          "           lis_opencl_partition_weights(\"1,\",2,w) ||",
+          "           lis_opencl_partition_weights(\"1, 2\",2,w) ||",
+          "           lis_opencl_partition_weights(\"+1,2\",2,w) ||",
+          "           lis_opencl_partition_weights(\"1,2\",0,w) ||",
+          "           lis_opencl_partition_weights(\"1,2\",17,w) ||",
+          "           lis_opencl_partition_weights(\"1,2\",2,NULL) ||",
+          "           lis_opencl_partition_nnz(6,20,NULL,2,w,b))return 0;",
+          "        /* Tie at 5 nonzeros chooses the lower row boundary (4 vs 6). */",
+          "        {const int tie[]={0,4,6,10};unsigned eq[]={1,1};",
+          "         if(!lis_opencl_partition_nnz(3,10,tie,2,eq,b) || b[1]!=1)return 0;}"
+        ],
+        "right": [
+          "           lis_opencl_partition_weights(\"1,1000001\",2,w))return 0;"
+        ],
+        "resolved": [
+          "           lis_opencl_partition_weights(\"1,1000001\",2,w) ||",
+          "           lis_opencl_partition_weights(\"1,\",2,w) ||",
+          "           lis_opencl_partition_weights(\"1, 2\",2,w) ||",
+          "           lis_opencl_partition_weights(\"+1,2\",2,w) ||",
+          "           lis_opencl_partition_weights(\"1,2\",0,w) ||",
+          "           lis_opencl_partition_weights(\"1,2\",17,w) ||",
+          "           lis_opencl_partition_weights(\"1,2\",2,NULL) ||",
+          "           lis_opencl_partition_nnz(6,20,NULL,2,w,b))return 0;",
+          "        /* Tie at 5 nonzeros chooses the lower row boundary (4 vs 6). */",
+          "        {const int tie[]={0,4,6,10};unsigned eq[]={1,1};",
+          "         if(!lis_opencl_partition_nnz(3,10,tie,2,eq,b) || b[1]!=1)return 0;}"
+        ]
+      }
+    ]
+  }
+]
