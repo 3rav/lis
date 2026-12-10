@@ -1,0 +1,75 @@
+[
+  {
+    "path": "test/test_opencl_native_isai.c",
+    "hunks": [
+      {
+        "left": [
+          "    if(lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,n))goto done;",
+          "    for(i=0;i<n;++i){",
+          "        if(grid){",
+          "            int node=i/3,dof=i%3,other;",
+          "            /* Connected synthetic 2-D grid with three coupled scalar",
+          "             * unknowns per node, not an assembled elasticity matrix. */",
+          "            if(node%SIDE && lis_matrix_set_value(LIS_INS_VALUE,i,i-3,-1.5,A))goto done;",
+          "            if(node%SIDE!=SIDE-1 && lis_matrix_set_value(LIS_INS_VALUE,i,i+3,-.5,A))goto done;",
+          "            if(node>=SIDE && lis_matrix_set_value(LIS_INS_VALUE,i,i-3*SIDE,-1.,A))goto done;",
+          "            if(node<SIDE*(SIDE-1) && lis_matrix_set_value(LIS_INS_VALUE,i,i+3*SIDE,-1.,A))goto done;",
+          "            for(other=0;other<3;++other)if(other!=dof &&",
+          "                lis_matrix_set_value(LIS_INS_VALUE,i,3*node+other,-.12,A))goto done;",
+          "            if(lis_matrix_set_value(LIS_INS_VALUE,i,i,4.7+.05*(node%7)+.03*dof,A))goto done;",
+          "        }else{",
+          "            if(i>0 && lis_matrix_set_value(LIS_INS_VALUE,i,i-1,weak?-.0006:-.06,A))goto done;",
+          "            if(lis_matrix_set_value(LIS_INS_VALUE,i,i,4.+(i%7)*.125,A))goto done;",
+          "            if(i+1<n && lis_matrix_set_value(LIS_INS_VALUE,i,i+1,weak?-.0004:-.04,A))goto done;",
+          "        }"
+        ],
+        "right": [
+          "    int weak=cache_test==5 || cache_test==6;",
+          "    int tiny=cache_test==6;",
+          "    char options[512];",
+          "    if(lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,N))goto done;",
+          "    for(i=0;i<N;++i){",
+          "        if(i>0 && lis_matrix_set_value(LIS_INS_VALUE,i,i-1,tiny?-.0001:weak?-.0006:-.06,A))goto done;",
+          "        if(lis_matrix_set_value(LIS_INS_VALUE,i,i,4.+(i%7)*.125,A))goto done;",
+          "        if(i+1<N && lis_matrix_set_value(LIS_INS_VALUE,i,i+1,tiny?-.00008:weak?-.0004:-.04,A))goto done;"
+        ],
+        "resolved": [
+          "    if(lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,n))goto done;",
+          "    for(i=0;i<n;++i){",
+          "        if(grid){",
+          "            int node=i/3,dof=i%3,other;",
+          "            /* Connected synthetic 2-D grid with three coupled scalar",
+          "             * unknowns per node, not an assembled elasticity matrix. */",
+          "            if(node%SIDE && lis_matrix_set_value(LIS_INS_VALUE,i,i-3,-1.5,A))goto done;",
+          "            if(node%SIDE!=SIDE-1 && lis_matrix_set_value(LIS_INS_VALUE,i,i+3,-.5,A))goto done;",
+          "            if(node>=SIDE && lis_matrix_set_value(LIS_INS_VALUE,i,i-3*SIDE,-1.,A))goto done;",
+          "            if(node<SIDE*(SIDE-1) && lis_matrix_set_value(LIS_INS_VALUE,i,i+3*SIDE,-1.,A))goto done;",
+          "            for(other=0;other<3;++other)if(other!=dof &&",
+          "                lis_matrix_set_value(LIS_INS_VALUE,i,3*node+other,-.12,A))goto done;",
+          "            if(lis_matrix_set_value(LIS_INS_VALUE,i,i,4.7+.05*(node%7)+.03*dof,A))goto done;",
+          "        }else{",
+          "            if(i>0 && lis_matrix_set_value(LIS_INS_VALUE,i,i-1,tiny?-.0001:weak?-.0006:-.06,A))goto done;",
+          "            if(lis_matrix_set_value(LIS_INS_VALUE,i,i,4.+(i%7)*.125,A))goto done;",
+          "            if(i+1<n && lis_matrix_set_value(LIS_INS_VALUE,i,i+1,tiny?-.00008:weak?-.0004:-.04,A))goto done;",
+          "        }"
+        ]
+      },
+      {
+        "left": [
+          "    if(argc>1 && !strcmp(argv[1],\"--auto-precon-grid-reject\")){adaptive_quality=5;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}",
+          "    if(argc>1 && !strcmp(argv[1],\"--auto-precon-grid-cost\")){adaptive_quality=4;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}"
+        ],
+        "right": [
+          "    if(argc>1 && !strcmp(argv[1],\"--auto-precon-parilut-quality\")){adaptive_quality=7;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}"
+        ],
+        "resolved": [
+          "    if(argc>1 && !strcmp(argv[1],\"--auto-precon-grid-reject\")){adaptive_quality=5;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}",
+          "    if(argc>1 && !strcmp(argv[1],\"--auto-precon-grid-cost\")){adaptive_quality=4;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}",
+          "    if(argc>1 && !strcmp(argv[1],\"--auto-precon-parilut-quality\")){adaptive_quality=7;--argc;memmove(argv+1,argv+2,(size_t)argc*sizeof(*argv));}"
+        ]
+      }
+    ],
+    "ours": "f0b4af82ca9d54c74fe8e817f609b9ecdf96b501",
+    "theirs": "0108f6521ccccc84e75b90e25bdbfcb095861c24"
+  }
+]
