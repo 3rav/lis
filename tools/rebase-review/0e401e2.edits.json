@@ -1,0 +1,25 @@
+{
+  "commit": "0e401e2bfe07db77f58b3c746bc9f881bf447bd7",
+  "edits": [
+    {
+      "path": "src/matvec/lis_opencl_ilu.h",
+      "old": "static inline int lis_opencl_tns_prepare(lis_opencl_state *s,int degree)\n",
+      "new": "static inline int lis_opencl_tns_prepare_impl(lis_opencl_state *s,int degree,int announce)\n"
+    },
+    {
+      "path": "src/matvec/lis_opencl_ilu.h",
+      "old": "    if(lis_opencl_verbose())fprintf(stderr,\"LIS OpenCL: native TNS selected degree=%d\\n\",degree);",
+      "new": "    if(announce && lis_opencl_verbose())fprintf(stderr,\"LIS OpenCL: native TNS selected degree=%d\\n\",degree);"
+    },
+    {
+      "path": "src/matvec/lis_opencl_ilu.h",
+      "old": "static inline cl_mem lis_opencl_tns_factor(lis_opencl_state *s,int n,int upper,",
+      "new": "static inline int lis_opencl_tns_prepare(lis_opencl_state *s,int degree)\n{ return lis_opencl_tns_prepare_impl(s,degree,1); }\n\n/* Proxy quality is relative action defect, NOT predicted convergence.\n * Penalize measured preparation by the bounded assumed apply count. */\nstatic inline int lis_opencl_adaptive_tns_choice(double direct,double tns,double setup,\n    int expected,const double exact[2],const double approx[2])\n{\n    int i;\n    if(!isfinite(direct) || direct<=0. || !isfinite(tns) || tns<=0. ||\n       !isfinite(setup) || setup<0. || expected<8 || expected>64)return 0;\n    for(i=0;i<2;++i)\n        if(!isfinite(exact[i]) || exact[i]<0. || !isfinite(approx[i]) ||\n           approx[i]<0. || approx[i]>.9 || approx[i]>1.1*exact[i]+.001)return 0;\n    return tns+setup/expected<.9*direct;\n}\nstatic inline int lis_opencl_tns_drop_candidate(lis_opencl_state *s)\n{\n    lis_opencl_ilu *p=&s->ilu;int i,ok=1;\n    for(i=0;i<3;++i)if(p->tns_tmp[i]){\n        if(s->cl.clReleaseMemObject(p->tns_tmp[i])!=CL_SUCCESS)ok=0;\n        p->tns_tmp[i]=NULL;\n    }\n    if(p->tns_kernel && s->cl.clReleaseKernel(p->tns_kernel)!=CL_SUCCESS)ok=0;\n    p->tns_kernel=NULL;p->tns_enabled=p->tns_degree=0;\n    return ok;\n}\nstatic inline cl_mem lis_opencl_tns_factor(lis_opencl_state *s,int n,int upper,"
+    },
+    {
+      "path": "test/test_opencl_csr.c",
+      "old": "    cl_mem db=NULL,dx=NULL;cl_int err;int rejected;\n    for(i=0;i<N;++i){",
+      "new": "    cl_mem db=NULL,dx=NULL;cl_int err;int rejected;\n    {double exact[2]={.1,.2},approx[2]={.1,.2};\n     if(!lis_opencl_adaptive_tns_choice(10.,4.,8.,64,exact,approx) ||\n        lis_opencl_adaptive_tns_choice(10.,9.,0.,64,exact,approx) ||\n        lis_opencl_adaptive_tns_choice(10.,4.,500.,64,exact,approx) ||\n        lis_opencl_adaptive_tns_choice(10.,4.,0.,7,exact,approx))goto done;\n     approx[1]=.5;\n     if(lis_opencl_adaptive_tns_choice(10.,4.,0.,64,exact,approx))goto done;\n     approx[1]=NAN;\n     if(lis_opencl_adaptive_tns_choice(10.,4.,0.,64,exact,approx))goto done;}\n    puts(\"PASS: adaptive TNS decision timing, setup cost, quality and nonfinite guards\");\n    for(i=0;i<N;++i){"
+    }
+  ]
+}
