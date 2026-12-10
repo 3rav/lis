@@ -17,7 +17,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: opencl-rebase-evidence
-          run-id: 48551994397
+          run-id: 48553863088
           github-token: ${{ github.token }}
           path: /tmp/previous-rebase
       - name: Restore pinned rebased history and apply reviewed build repairs
@@ -27,45 +27,23 @@ jobs:
           mkdir -p /tmp/rebase-evidence
           cd /tmp/previous-rebase
           sha256sum -c <(sed 's@/tmp/rebase-evidence/candidate.bundle@candidate.bundle@' candidate-bundle.sha256)
-          test "$(cat candidate-sha.txt)" = 9cd571e6c61379f72755139742163bcb8b81789b
+          test "$(cat candidate-sha.txt)" = cfefc0f9a5cdc3e70778945331390529e07b0541
           git clone --branch rebase/opencl-ccx-upstream-20261210 candidate.bundle /tmp/repaired-candidate
           cd /tmp/repaired-candidate
-          test "$(git rev-parse HEAD)" = 9cd571e6c61379f72755139742163bcb8b81789b
+          test "$(git rev-parse HEAD)" = cfefc0f9a5cdc3e70778945331390529e07b0541
           git config user.name "OpenCL rebase staging"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          python3 "$GITHUB_WORKSPACE/tools/rebase-review/post-rebase-001.py"
-          git add src/matvec/lis_opencl_context.h Makefile.am
+          python3 "$GITHUB_WORKSPACE/tools/rebase-review/post-rebase-002.py"
+          git add test/test_opencl_csr.c .github/workflows/opencl-distribution.yml
           git diff --cached --check
-          git diff --cached | tee /tmp/rebase-evidence/post-rebase-001.patch
-          git commit -m "Fix duplicate SELL invalidation and distribute OpenCL research sources"
-          # Regenerate project files with the same tool versions used by qualification.
-          autoreconf -fi
-          # Isolate the runner's complete generated toolchain refresh in its own commit.
-          # The qualification jobs use the same generator versions.
-          autoconf -f
-          git status --short
-          python3 - <<'PY'
-          import subprocess
-          paths = subprocess.check_output(['git','diff','--name-only','-z']).decode().split(chr(0))
-          allowed = {'INSTALL','aclocal.m4','configure','include/lis_config.h.in',
-                     'config/compile','config/config.guess','config/config.sub','config/depcomp',
-                     'config/install-sh','config/ltmain.sh','config/missing','config/mkinstalldirs','config/test-driver',
-                     'm4/libtool.m4','m4/ltoptions.m4','m4/ltsugar.m4','m4/ltversion.m4','m4/lt~obsolete.m4'}
-          changed=[p for p in paths if p]
-          assert all(p in allowed or p.endswith('Makefile.in') for p in changed),changed
-          if changed: subprocess.run(['git','add','--',*changed],check=True)
-          PY
-          git diff --cached --stat
-          git diff --cached --check -- . ':(exclude)configure'
-          git -c core.whitespace=-space-before-tab diff --cached --check -- configure
-          if ! git diff --cached --quiet; then git commit -m "Regenerate tracked Autotools outputs using qualification runner versions"; fi
-          git restore --worktree .
+          git diff --cached | tee /tmp/rebase-evidence/post-rebase-002.patch
+          git commit -m "Deduplicate identical SELL tests and make generator version reporting pipe-safe"
           git merge-base --is-ancestor 9191db1ce9bc0775963acfd06074dc3950c524ac HEAD
-          git merge-base --is-ancestor 9cd571e6c61379f72755139742163bcb8b81789b HEAD
+          git merge-base --is-ancestor cfefc0f9a5cdc3e70778945331390529e07b0541 HEAD
           git diff --check 9191db1ce9bc0775963acfd06074dc3950c524ac..HEAD -- . ':(exclude)configure'
           git -c core.whitespace=-space-before-tab diff --check 9191db1ce9bc0775963acfd06074dc3950c524ac..HEAD -- configure
           git rev-parse HEAD | tee /tmp/rebase-evidence/candidate-sha.txt
-          git diff --binary 9cd571e6c61379f72755139742163bcb8b81789b..HEAD > /tmp/rebase-evidence/post-rebase.patch
+          git diff --binary cfefc0f9a5cdc3e70778945331390529e07b0541..HEAD > /tmp/rebase-evidence/post-rebase.patch
           git bundle create /tmp/rebase-evidence/candidate.bundle refs/heads/rebase/opencl-ccx-upstream-20261210
           git bundle verify /tmp/rebase-evidence/candidate.bundle
           git bundle list-heads /tmp/rebase-evidence/candidate.bundle
@@ -161,6 +139,7 @@ jobs:
                   for line in proc.stdout:
                       stream.write(line); print(line,end='',flush=True)
                   rc=proc.wait()
+              print(f'QUALIFY RESULT {name}: exit={rc}',flush=True)
               records.append({'name':name,'exit_code':rc})
               failed|=rc!=0
               pathlib.Path('/tmp/qualification/results.json').write_text(json.dumps(records,indent=2))
