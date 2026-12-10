@@ -38,7 +38,7 @@ jobs:
           while read -r sha; do git merge-base --is-ancestor "$fp32_old" "$sha"; done < <(git rev-list "$fp32_old"..HEAD)
           git log --graph --oneline "$fp32_old"..HEAD > /tmp/rebase-evidence/original-history.txt
           set +e
-          GIT_SEQUENCE_EDITOR="python3 $review/edit_octopus_todo.py" GIT_EDITOR=: git rebase --rebase-merges --onto "$upstream" "$fp32_old" > /tmp/rebase-evidence/rebase.log 2>&1
+          GIT_SEQUENCE_EDITOR="python3 $review/edit_octopus_todo.py" GIT_EDITOR=: git rebase -i --rebase-merges --onto "$upstream" "$fp32_old" > /tmp/rebase-evidence/rebase.log 2>&1
           rc=$?
           set -e
           cat /tmp/rebase-evidence/rebase.log
