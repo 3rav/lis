@@ -125,11 +125,48 @@ def elastic_fixture(path,rhs_path,contrast,penalty,side=12):
     rhs_path.write_text("".join(f"{v:.17g}\n" for v in rhs))
     return n,len(entries)
 
+def rigid_basis(path,side):
+    """Three restricted 2D rigid-body interpolation candidates, not nullspace.
+
+    Match elastic_fixture's free-DOF order exactly. Remove the clamped edge
+    (j=0), retain Tx, Ty and rotation about the mesh center; normalize each
+    column without altering its span. The clamped/penalty system need not
+    annihilate these vectors. Never apply them as RHS projections.
+    """
+    center=(side-1)/2.
+    modes=[[],[],[]]
+    for i in range(side):
+        for j in range(1,side):
+            for d in (0,1):
+                modes[0].append(float(d==0))
+                modes[1].append(float(d==1))
+                modes[2].append(-(i-center) if d==0 else j-center)
+    n=2*side*(side-1)
+    for k,m in enumerate(modes):
+        require(len(m)==n,"wrong rigid-mode dimension")
+        norm=math.sqrt(math.fsum(v*v for v in m))
+        require(math.isfinite(norm) and norm>0.,"invalid rigid mode")
+        modes[k]=[v/norm for v in m]
+    # Independence check using the known orthonormal translation columns.
+    rot=modes[2]
+    tx=math.fsum(x*y for x,y in zip(modes[0],rot))
+    ty=math.fsum(x*y for x,y in zip(modes[1],rot))
+    require(math.fsum((v-tx*x-ty*y)**2
+                      for v,x,y in zip(rot,modes[0],modes[1]))>0.1,
+            "dependent rotation candidate")
+    with path.open("w") as f:
+        f.write(f"%%MatrixMarket matrix array real general\n{n} 3\n")
+        for m in modes:
+            for v in m:
+                f.write(f"{v:.17g}\n")
+    return n
+
 def require(condition,message):
     if not condition:
         raise RuntimeError(message)
 
-def run_case(bench,root,kind,variant,matrix,n,nnz,rhs='known',ls_budget_pct=100):
+def run_case(bench,root,kind,variant,matrix,n,nnz,rhs='known',ls_budget_pct=100,
+             mfamg_basis=None,fine_factor=None,deep_merge=None):
     name,gpu,lcap,ucap,correction,ls=variant
     composite=name.startswith("mfamg-")
     precon="mfamg_ilutp" if composite else "ilut"
@@ -160,7 +197,15 @@ def run_case(bench,root,kind,variant,matrix,n,nnz,rhs='known',ls_budget_pct=100)
     if composite:
         env.update(LIS_OPENCL_MFAMG_COMPOSITE_ISAI="1",LIS_OPENCL_MFAMG_COARSE="gpu",
                    LIS_MFAMG_SPARSE_TERMINAL="1",LIS_MFAMG_SPARSE_TERMINAL_PASSES="8",
-                   LIS_OPENCL_BENCH_MFAMG_BASIS="constant",LIS_OPENCL_BENCH_MFAMG_SMOOTH_STEPS="1")
+                   LIS_OPENCL_BENCH_MFAMG_SMOOTH_STEPS="1",LIS_MFAMG_DIAG="1")
+        if mfamg_basis is None:
+            env["LIS_OPENCL_BENCH_MFAMG_BASIS"]="constant"
+        else:
+            env["LIS_OPENCL_BENCH_MFAMG_BASIS_FILE"]=str(mfamg_basis)
+        if fine_factor is not None:
+            env["LIS_OPENCL_BENCH_MFAMG_FINE_AGG_FACTOR"]=str(fine_factor)
+        if deep_merge is not None:
+            env["LIS_OPENCL_BENCH_MFAMG_DEEP_MERGE"]=str(deep_merge)
     logfile=root/f"{kind}-{name}.log"
     with logfile.open("w") as f:
         proc=subprocess.run([str(bench),str(matrix),str(rhs),"fgmres",precon,str(TOL)],
@@ -192,7 +237,9 @@ def run_case(bench,root,kind,variant,matrix,n,nnz,rhs='known',ls_budget_pct=100)
                 setup_s="",factor_nnz_L="",factor_nnz_U="",factor_visits_L="",factor_visits_U="",
                 ls_attempts_L="",ls_attempts_U="",ls_improved_L="",ls_improved_U="",
                 ls_budget_skips_L="",ls_budget_skips_U="",ls_work_L="",ls_work_U="",ls_budget_pct="",
-                correction_reductions="")
+                correction_reductions="",mfamg_basis="",mfamg_levels="",
+                mfamg_first_coarse="",mfamg_terminal_n="",mfamg_weak_transfers="",
+                mfamg_sparse_terminal="")
     if not gpu:
         require("resident FGMRES certified" not in log,label+": CPU control used OpenCL")
         return result
@@ -215,6 +262,34 @@ def run_case(bench,root,kind,variant,matrix,n,nnz,rhs='known',ls_budget_pct=100)
         applies=re.findall(r"native MFAMG\+ISAI applications=(\d+) accepted=(\d+)",log)
         require(len(selected)==1 and int(selected[0])>=2 and applies==[(str(iterations),str(accepted))],
                 label+": missing multilevel composite evidence")
+        result["mfamg_basis"]="rigid-2d" if mfamg_basis is not None else "constant"
+        result["mfamg_levels"]=int(selected[0])
+        if mfamg_basis is not None:
+            require(f"LIS benchmark: MFAMG interpolation basis=file rows={n} modes=3 format=array" in log,
+                    label+": missing external rigid basis evidence")
+            norms=re.findall(r"MFAMG basis column=(\d+) norm=(\S+)",log)
+            require(len(norms)==3 and {k for k,_ in norms}=={"1","2","3"} and
+                    all(abs(float(v)-1.)<1e-12 for _,v in norms),label+": invalid rigid basis norms")
+        else:
+            require("LIS benchmark: MFAMG interpolation basis=constant" in log,label+": wrong basis")
+        # Only the original setup, not any later CPU retry.
+        setup_log=log.split("native MFAMG+ISAI selected",1)[0]
+        transfers=re.findall(r"LIS_MFAMG_DIAG_TRANSFER level=(\d+) mpi_rank=0 n=(\d+) aggregates=\d+ coarse_n=(\d+) ratio=\S+ modes=(\d+) [^\n]*poor_coarsening=(\d+)",setup_log)
+        if transfers:
+            levels=[tuple(map(int,t)) for t in transfers]
+            require(levels[0][1]==n and all(0<coarse<=rows for _,rows,coarse,_,_ in levels),
+                    label+": invalid transfer dimensions")
+            result["mfamg_first_coarse"]=levels[0][2]
+            result["mfamg_terminal_n"]=levels[-1][2]
+            result["mfamg_weak_transfers"]=sum(t[4] for t in levels)
+        if mfamg_basis is not None:
+            require(bool(transfers) and int(transfers[0][3])==3,label+": missing three-mode hierarchy evidence")
+        sparse=re.findall(r"MFAMG SPARSE TERMINAL: levels=(\d+) terminal_n=(\d+) dense_limit=\d+ smoother=\S+ passes=(\d+)",setup_log)
+        result["mfamg_sparse_terminal"]=int(bool(sparse))
+        if sparse:
+            require(len(sparse)==1 and int(sparse[0][0])==int(selected[0]) and sparse[0][2]=="8",
+                    label+": inconsistent sparse terminal")
+            result["mfamg_terminal_n"]=int(sparse[0][1])
     fallback="trial rejected; retrying on CPU" in log
     require(accepted in (0,1) and fallback==(accepted==0)
             and ("resident FGMRES certified" in log)==(accepted==1),
@@ -285,6 +360,9 @@ def main():
     parser.add_argument("--restart",type=int,default=RESTART)
     parser.add_argument("--variant",choices=[v[0] for v in VARIANTS],action="append")
     parser.add_argument("--ls-budget-pct",type=int,default=100)
+    parser.add_argument("--mfamg-basis",choices=("constant","rigid-2d"),default="constant")
+    parser.add_argument("--mfamg-fine-factor",type=int,choices=(0,2,3,4))
+    parser.add_argument("--mfamg-deep-merge",type=int,choices=(0,1))
     args=parser.parse_args()
     if not 4<=args.side<=48 or not 1<=args.restart<=128 or not args.restart<=args.budget<=500:
         parser.error("require side=4..48 and 1<=restart<=128, restart<=budget<=500")
@@ -292,6 +370,8 @@ def main():
         parser.error("require LS budget percent 1..100")
     BUDGET,RESTART=args.budget,args.restart
     variants=[v for v in VARIANTS if (v[0] in args.variant if args.variant else not v[0].startswith("mfamg-"))]
+    if args.mfamg_basis=="rigid-2d" and not args.structural_only:
+        parser.error("rigid-2d basis requires --structural-only")
     kinds=("elastic","elastic-contrast","elastic-penalty")
     if not args.structural_only:
         kinds=("diffusion","contrast","nonsymmetric")+kinds
@@ -310,9 +390,14 @@ def main():
                     1e4 if kind=="elastic-penalty" else 0.,side=args.side)
             else:
                 n,nnz=fixture(matrix,kind)
+            basis=None
+            if args.mfamg_basis=="rigid-2d":
+                basis=root/f"{kind}.modes.mtx"
+                require(rigid_basis(basis,args.side)==n,"basis and matrix size mismatch")
             controls={}
             for variant in variants:
-                row=run_case(bench,root,kind,variant,matrix,n,nnz,rhs,args.ls_budget_pct)
+                row=run_case(bench,root,kind,variant,matrix,n,nnz,rhs,args.ls_budget_pct,
+                             basis,args.mfamg_fine_factor,args.mfamg_deep_merge)
                 if variant[1]:
                     key=(variant[2],variant[3],variant[0].startswith("mfamg-"))
                     pattern=(row["factor_nnz_L"],row["factor_nnz_U"],

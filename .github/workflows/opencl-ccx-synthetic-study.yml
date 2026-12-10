@@ -52,6 +52,16 @@ jobs:
             --structural-only --side 12 --restart 40 --budget 120 \
             --variant isai-6-6-ls-correction --variant mfamg-isai-6-6 \
             --variant mfamg-isai-6-6-ls --variant mfamg-isai-6-6-ls-correction
+      - name: Matched constant and three-mode Q4 MFAMG interpolation
+        run: |
+          for side in 12 32; do
+            for basis in constant rigid-2d; do
+              python3 test/bench_opencl_isai_study.py /tmp/isai-study "isai-study-basis-$side-$basis" \
+                --structural-only --side "$side" --restart 80 --budget 240 \
+                --mfamg-basis "$basis" --mfamg-fine-factor 2 --mfamg-deep-merge 1 \
+                --variant mfamg-isai-6-6-ls
+            done
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -61,4 +71,5 @@ jobs:
             isai-study-scale/
             isai-study-priority/
             isai-study-composite/
+            isai-study-basis-*/
           if-no-files-found: warn
