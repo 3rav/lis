@@ -48,6 +48,21 @@ def main():
             content=(ROOT/e["source"].removeprefix("tools/rebase-review/")).read_bytes()
         else:content=resolve_hunks(path,e["hunks"])
         output.append((path,content))
+    # Git can auto-merge the same OpenCL kernel at two insertion sites.
+    # This one known duplicate must be removed exactly, not by fuzzy match.
+    post=ROOT/(sha[:7]+".post.json")
+    if post.exists():
+        spec=json.loads(post.read_text())
+        if spec["commit"]!=sha:raise ValueError("post-check commit mismatch")
+        path=pathlib.Path(spec["path"])
+        content=path.read_text()
+        block=spec["exact_duplicate"]
+        if content.count(block)!=spec["required_count"]:
+            raise ValueError("unexpected duplicate kernel count")
+        first=content.find(block);second=content.find(block,first+len(block))
+        content=content[:second]+content[second+len(block):]
+        if content.count(block)!=1:raise ValueError("duplicate removal failed")
+        output.append((path,content.encode()))
     for path,content in output:
         path.write_bytes(content)
         subprocess.run(["git","add",str(path)],check=True)

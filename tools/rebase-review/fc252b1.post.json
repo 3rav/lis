@@ -1,0 +1,6 @@
+{
+  "commit": "fc252b18fd8c4df864b95dee376aa9c6825648c5",
+  "path": "src/matvec/lis_opencl_kernels.h",
+  "exact_duplicate": "    \"/* Four RHS per work item, sharing CSR coefficient/index loads.\\n\"\n    \" * Row-major block vectors, non-aliasing. Tail lanes are guarded. */\\n\"\n    \"__kernel void lis_csr_spmm4(const int n,const int nrhs,\\n\"\n    \"    __global const int *ptr,__global const int *idx,__global const double *val,\\n\"\n    \"    __global const double *x,__global double *y) {\\n\"\n    \"    size_t groups=((size_t)nrhs+3)/4,gid=get_global_id(0);\\n\"\n    \"    size_t row=gid/groups,col=4*(gid%groups);\\n\"\n    \"    if(row>=(size_t)n)return;\\n\"\n    \"    double sum[4]={0.,0.,0.,0.};\\n\"\n    \"    for(int p=ptr[row];p<ptr[row+1];++p){\\n\"\n    \"        size_t start=(size_t)idx[p]*nrhs+col;\\n\"\n    \"        double a=val[p];\\n\"\n    \"        for(int k=0;k<4;++k)if(col+k<(size_t)nrhs)sum[k]+=a*x[start+k];\\n\"\n    \"    }\\n\"\n    \"    for(int k=0;k<4;++k)if(col+k<(size_t)nrhs)y[row*(size_t)nrhs+col+k]=sum[k];\\n\"\n    \"}\\n\"\n",
+  "required_count": 2
+}
