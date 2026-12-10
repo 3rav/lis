@@ -99,7 +99,7 @@ python3 benchmark-lis-radeon-ucrt64.py opencl-cleanup-e9d86654.zip \
   --device 0 --threads 8 --jobs 8 --repeats 3 --out radeon-performance
 ```
 
-Oczekiwane archiwum: radeon-performance.zip. Poisson 3D 24^3=13824, 48^3=110592, 64^3=262144 niewiadomych, 4 konfiguracje CPU/CSR/SELL/SELL-tune, 3 powtórzenia = 36 pomiarów. Tolerancja 1e-8. Runner sprawdza fizyczny certyfikat, tożsamość gfx1200, liczbę iteracji i rzeczywiste użycie żądanej ścieżki, odrzuca fallback jako przyspieszenie. Następny benchmark:
+Oczekiwane archiwum: radeon-performance.zip. Poisson 3D 24^3=13824, 48^3=110592, 64^3=262144 niewiadomych, 4 konfiguracje CPU/CSR/SELL/SELL-tune, 3 powtórzenia = 36 pomiarów. Tolerancja 1e-8. Runner sprawdza fizyczny certyfikat, tożsamość gfx1200, liczbę iteracji i rzeczywiste użycie żądanej ścieżki, odrzuca fallback jako przyspieszenie. Wykonany benchmark serial FGMRES (wyniki w sekcji 9):
 
 ```bash
 python3 benchmark-lis-radeon-ucrt64-v2.py opencl-cleanup-e9d86654.zip \
@@ -111,7 +111,7 @@ CPU ILUT kontra GPU exact ILUT, ISAI, TNS-2. Dla realnej macierzy użyć --matri
 
 ## 6. Otwarte zadania, kolejność i reguły
 
-1. **Najbliższy krok:** odebrać radeon-preconditioners-serial.zip z poprawionego przebiegu FGMRES/ILUT przy OMP_NUM_THREADS=1 (CPU i GPU). Poprzednie dwa archiwa są już zweryfikowane i zapisane w audycie. Nie powtarzać CG 24/48/64 bez powodu. Jeśli któryś profil nadal nie przejdzie, zdiagnozować logi i rzeczywisty guard, nie zmieniać kryteriów kwalifikacji dla uzyskania PASS.
+1. **Najbliższy krok:** większe syntetyczne CG 80^3 i 96^3, CPU 8 wątków kontra Radeon, polecenie w sekcji 9; odebrać radeon-performance-large.zip. FGMRES serial ILUT zakończony: 24/24 PASS, 18/18 GPU. Nie powtarzać wykonanych CG 24/48/64 ani serial FGMRES 24/48 bez powodu. Po większym CG przygotować odrębny benchmark warm context/reuse, a następnie rzeczywiste macierze CalculiX. Nie zmieniać kryteriów kwalifikacji dla uzyskania PASS.
 2. Benchmark preconditionerów; następnie rzeczywiste macierze/RHS CalculiX (statyka/nieliniowe, częstotliwości/wyboczenie), cold/warm, reuse i próg GPU. Fizyczny K1100M nadal do sprawdzenia.
 3. Audyt lis_opencl_ilu.h oraz lis_opencl_adaptive.inc: własność zasobów, cache, setup/refresh, allocation retry, stabilność, granice. Optymalizacja Block Gram dopiero po pomiarach. MPI: nie zastępować Allreduce lokalnym getenv; ewentualnie wykorzystać istniejące zbiorowe sprawdzenie opcji. Centralny parser konfiguracji, kompatybilność env. Nie usuwać funkcji.
 4. Przygotować pięć zależnych PR (jeszcze nie wydzielono ani nie otwarto): (1) infrastruktura/build/runtime/SELL; (2) Block Krylov i inverse-pencil; (3) jawne preconditionery ILU/ISAI/TNS/FSAI/ParILUT/block; (4) recycling/CalculiX/MPI/partition; (5) adaptacyjne polityki i narzędzia pomiarowe. Każdy budowalny i testowany; rozdzielanie wg symboli/hunków, nie tylko plików. Historyczne raporty pozostawić w gałęzi badawczej, nie w docelowych PR. Pełny plan w pliku obok.
@@ -131,5 +131,21 @@ Nowy chat powinien odczytać bieżący dokument przez połączony GitHub, sprawd
 - **CG:** 36/36 PASS, w tym 27/27 resident gfx1200. Median wall [ms] (CPU 8 wątków / GPU CSR / SELL / tune): 24^3: 25 / 242 / 311 / 326; 48^3: 73 / 287 / 374 / 415; 64^3: 92 / 323 / 436 / 565. CPU szybszy od najlepszej GPU CSR odpowiednio 9.68x, 3.93x, 3.51x. Iteracje odpowiednio 64, 146, 135, identyczne we wszystkich profilach. Maks. independent residual 9.994e-9. Autotune wszystkie 9 razy wybrał vector CSR (choice=3 C=0 sigma=0), nie SELL. Nie ustalono progu opłacalności GPU.
 - **FGMRES:** 6 CPU references PASS, 18 requested GPU runs bez diagnostyki GPU i certyfikatu, wszystkie residuale poprawne. W źródle e9d86654 src/matvec/lis_matvec_csr.c:648 występuje jawny guard `if (omp_get_max_threads()!=1) return 0;` z komentarzem Preserve the native serial triangular semantics. Użyto OMP_NUM_THREADS=8, stąd wyjście do CPU. Nie zmieniać guardu ani zaliczać czasów fallbacku jako GPU. CPU 8-thread ILUT median 51/193 ms (24^3/48^3). Nie porównywać różnych semantyk factor jako identycznej metody.
 - Surowe archiwa są u właściciela: radeon-performance.zip SHA256 fbd4357ad29f0419444bc7d8029fa9a5a7248ed2ecf424de868a214f3ee15ba2; radeon-preconditioners.zip SHA256 c1aa545df5c5dfcbe19afbb6dcf98cbd545b9eeed525d67c32cae92126e46376. Zweryfikowano CRC, 120 hashy logów, 60 wierszy poprzez ponowne parsowanie, odtworzono wszystkie porównania identycznie. W repo zapisano audyt liczbowy bez lokalnych ścieżek z logów.
-- Runner [benchmark-lis-radeon-ucrt64-v2.py](tools/rebase-review/handoff/benchmark-lis-radeon-ucrt64-v2.py) SHA256 0110b88965b3fbbb0eeac33b4c48c244ba23ffb4b0a61e5fb8e24edb46536351. Domyślne threads=1 dla FGMRES/all/auto z macierzą, 8 dla pozostałych; jawne >1 przy FGMRES odrzucane przed kompilacją. Dziewięć testów policy, dotychczasowe self-testy i py_compile PASS. Kod LIS bez zmian; v2 nie został jeszcze uruchomiony na Windows. Polecenie w sekcji 5, --out radeon-preconditioners-serial. Dla CPU/GPU stosować w tej próbie ten sam serial ILUT, osobno zachować 8-wątkową referencję jako praktyczny baseline.
+- Runner [benchmark-lis-radeon-ucrt64-v2.py](tools/rebase-review/handoff/benchmark-lis-radeon-ucrt64-v2.py) SHA256 0110b88965b3fbbb0eeac33b4c48c244ba23ffb4b0a61e5fb8e24edb46536351. Domyślne threads=1 dla FGMRES/all/auto z macierzą, 8 dla pozostałych; jawne >1 przy FGMRES odrzucane przed kompilacją. Dziewięć testów policy, dotychczasowe self-testy i py_compile PASS. Kod LIS bez zmian; v2 następnie uruchomiono na Windows: serial FGMRES 24/24 PASS, patrz sekcja 9. Polecenie w sekcji 5, --out radeon-preconditioners-serial. Dla CPU/GPU stosować w tej próbie ten sam serial ILUT, osobno zachować 8-wątkową referencję jako praktyczny baseline.
 - Następne po serial ILUT: większe CG (80^3,96^3) i osobno warm/reuse oraz rzeczywiste macierze CalculiX. Nie uzasadniać wydajności na MES jedynie syntetycznym Poissonem. Profilować koszty inicjalizacji, redukcji i synchronizacji przed optymalizacją.
+
+## 9. Poprawiony benchmark serial FGMRES — 2026-12-10
+
+- **24/24 PASS**, 6 CPU i 18/18 rezydentnych RX 9060 XT gfx1200, brak fallbacków. OMP_NUM_THREADS=1 dla obu stron, trzy powtórzenia, FP64, tol=1e-8. Runner v2 sprawdzony fizycznie w tym zakresie. Wszystkie 48 sum kontrolnych logów zweryfikowane, 24 wiersze ponownie sparsowane, porównania identyczne z summary.json, wejścia macierzy/RHS identyczne z poprzednim benchmarkiem. Maksymalny niezależny residual 9.94290679897067e-9.
+- Surowy dowód radeon-preconditioners-serial.zip (u właściciela), SHA-256 1eb681f8cb396a58b522f7f9c4418745a67f7cb579c367627677fea1235c45b2. [Audyt liczbowy serial FGMRES](tools/rebase-review/handoff/radeon-preconditioners-serial-audit.json).
+- Median wall [ms] (CPU serial ILUT / GPU exact ILUT / GPU ISAI / GPU TNS-2): 24^3: 16 / 277 / 327 / 377; 48^3: 212 / 481 / 613 / 529. CPU szybszy od najlepszego GPU odpowiednio 17.31x i 2.27x. Iteracje 24^3: 17 / 17 / 38 / 26; 48^3: 32 / 32 / 93 / 55.
+- Liczniki kerneli preconditionera przy 48^3: exact ILUT 18112 (283+283 poziomów x 32), ISAI 186 (2 x 93), TNS-2 330 (6 x 55). ISAI i TNS redukują liczbę launchy odpowiednio 97.4x oraz 54.9x, ale wymagają więcej iteracji i w tym zimnym benchmarku są wolniejsze od exact ILUT. Nie oznacza to, że algorytmy są zbędne. GPU precon_s=0 to sposób raportowania LIS, nie zerowy koszt setupu. Nie da się wyodrębnić kosztu synchronizacji wyłącznie z tych pomiarów.
+- Następny krok: rozszerzyć CG do 512000 i 884736 niewiadomych, bez powtarzania dotychczasowych rozmiarów. Użyć już posiadanego v2 (limit side=96), osiem wątków i trzy powtórzenia. Polecenie:
+
+```bash
+python3 benchmark-lis-radeon-ucrt64-v2.py opencl-cleanup-e9d86654.zip \\
+  --device 0 --threads 8 --jobs 8 --suite cg --sizes 80,96 \\
+  --repeats 3 --out radeon-performance-large
+```
+
+Po otrzymaniu radeon-performance-large.zip sprawdzić wynik i aktualizować ten dziennik. Nadal potrzebny benchmark warm/reuse w jednym procesie (osobny runner), potem rzeczywiste macierze CalculiX. Nie twierdzić, że próg opłacalności GPU został już osiągnięty. Kod LIS i gałęzie kandydata bez zmian.

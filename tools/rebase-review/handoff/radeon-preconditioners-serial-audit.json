@@ -1,0 +1,176 @@
+{
+  "date": "2026-12-10",
+  "archive": "radeon-preconditioners-serial.zip",
+  "archive_sha256": "1eb681f8cb396a58b522f7f9c4418745a67f7cb579c367627677fea1235c45b2",
+  "summary_sha256": "3c4a59985c0a0b0c64e0a0dc39745c1b58646e080d3be3742247375a9378b783",
+  "samples_sha256": "46266c703f5e3067e659b6c84085971d7152a1f69b8ba58706d0006d19a3b278",
+  "candidate": "e9d8665409d26b76ed78383144444caf1692089a",
+  "bundle_sha256": "65b1f48b5553088b06059dcbc4ef2ea7a90f12c4ebd115a414601edc48bfd79f",
+  "binary_sha256": "90f359fed9f95dc67187fece5c184f0797023345f7792c384d29fd789fbfb75f",
+  "device": "gfx1200 / RX 9060 XT / AMD driver 3686.0 (PAL,LC)",
+  "threads": 1,
+  "repeats": 3,
+  "tolerance": 1e-8,
+  "valid": 24,
+  "cpu_valid": 6,
+  "gpu_resident_valid": 18,
+  "log_hashes_verified": 48,
+  "max_independent_residual": 9.94290679897067e-9,
+  "verification": "CRC, all 48 stdout/stderr SHA256 hashes, candidate metadata, unique and complete sample grid, independent strict parser re-run matched all 24 rows, recomputed comparisons exactly equal summary, matrix and RHS hashes equal previous 8-thread FGMRES inputs. Factor counters consistent across three repeats.",
+  "matrix_hashes": [
+    {
+      "side": 24,
+      "rows": 13824,
+      "nnz": 93312,
+      "matrix_sha256": "8f98b9f0755001b860bd634f98016b7095a023f1a26b0cb8615f240a75e88ed2",
+      "rhs_sha256": "d44bd68deae702f32e243ffa53851b1686b824867732ce02ded6c1420b98b18e"
+    },
+    {
+      "side": 48,
+      "rows": 110592,
+      "nnz": 760320,
+      "matrix_sha256": "378d81324fd8f75c7cb4ba8a84e21a4ea110563f968516f63a75ebe59bc96618",
+      "rhs_sha256": "83e69dddc913d3a23eea0e7277e6c2f571c71d70e259934802a43603ddb518dc"
+    }
+  ],
+  "rows_schema": [
+    "cube_side",
+    "profile",
+    "wall_ms_repeat_order_rounded",
+    "median_wall_s",
+    "median_process_s",
+    "iterations_each",
+    "max_independent_residual",
+    "preconditioner_kernel_launches_each",
+    "speedup_vs_serial_cpu"
+  ],
+  "rows": [
+    [
+      24,
+      "cpu",
+      [
+        16,
+        16,
+        16
+      ],
+      0.0160000324,
+      0.05752060003578663,
+      17,
+      7.597595166818331e-9,
+      null,
+      1
+    ],
+    [
+      24,
+      "exact-ilut",
+      [
+        285,
+        272,
+        277
+      ],
+      0.27699995,
+      0.3466725000180304,
+      17,
+      7.597595168422906e-9,
+      4726,
+      0.057761860245823145
+    ],
+    [
+      24,
+      "isai",
+      [
+        364,
+        327,
+        326
+      ],
+      0.327000141,
+      0.3946829999331385,
+      38,
+      8.675114154369723e-9,
+      76,
+      0.048929741592986034
+    ],
+    [
+      24,
+      "tns-2",
+      [
+        377,
+        391,
+        364
+      ],
+      0.377000093,
+      0.44934560009278357,
+      26,
+      8.882373388961984e-9,
+      156,
+      0.04244039377465087
+    ],
+    [
+      48,
+      "cpu",
+      [
+        254,
+        212,
+        199
+      ],
+      0.212000132,
+      0.4653249999973923,
+      32,
+      9.942906798551901e-9,
+      null,
+      1
+    ],
+    [
+      48,
+      "exact-ilut",
+      [
+        531,
+        471,
+        481
+      ],
+      0.481000185,
+      0.7490446998272091,
+      32,
+      9.94290679897067e-9,
+      18112,
+      0.4407485456580438
+    ],
+    [
+      48,
+      "isai",
+      [
+        668,
+        613,
+        598
+      ],
+      0.613000154,
+      0.8806416001170874,
+      93,
+      9.842632758417822e-9,
+      186,
+      0.3458402589569333
+    ],
+    [
+      48,
+      "tns-2",
+      [
+        550,
+        524,
+        529
+      ],
+      0.529000044,
+      0.7988829999230802,
+      55,
+      7.841549861985916e-9,
+      330,
+      0.4007563598614748
+    ]
+  ],
+  "notes": [
+    "No GPU fallback or missing profile certificate in serial run. All three profiles execute the requested algorithm on gfx1200.",
+    "Exact ILUT levels L/U 139/139 and 283/283; ISAI default FP64 cap L=12/U=24, lanes=1, zero exact factor uploads; TNS degree=2.",
+    "At 110592 unknowns ISAI and TNS reduce factor kernel launch counts 97.38x and 54.88x but require 93 and 55 iterations vs 32 for exact ILUT. Exact ILUT fastest GPU at both sizes; CPU remains faster 17.31x and 2.27x. No crossover established.",
+    "Measured cold solves, including LIS setup, solve, host certification; wall excludes file input and final independent residual evaluation; process includes everything. GPU precon_s=0 is a reporting detail, not zero setup cost. No warm reuse, physical MPI, or real MES performance evidence.",
+    "Corrected benchmark v2 now verified on Windows for this scope. No LIS code change. Preserve raw archive locally with owner."
+  ]
+}
