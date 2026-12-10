@@ -44,6 +44,24 @@ static int check_factor(int upper)
         if(b<a-1e-8)++improved;
     }
     if(!improved)return 0;
+    /* LS construction remains FP64. Check decoded FP32 payload independently
+     * against the original coefficients and triangular row residuals. */
+    {
+        float packed[N*CAP];int16_t scale[N];
+        double decoded[N*CAP];
+        if(!lis_native_isai_pack(N,1,lp,lj,lv,packed,scale))return 0;
+        for(int i=0;i<N;++i){
+            double largest=0.;
+            for(int k=lp[i];k<lp[i+1];++k)largest=fmax(largest,fabs(lv[k]));
+            for(int k=lp[i];k<lp[i+1];++k){
+                decoded[k]=ldexp((double)packed[k],scale[i]);
+                if(!isfinite(decoded[k]) || fabs(decoded[k]-lv[k])>1e-7*largest ||
+                   (lj[k]==i && decoded[k]==0.))return 0;
+            }
+            if(row_defect(i,lp[i],lp[i+1],lj,decoded,T)>
+               row_defect(i,lp[i],lp[i+1],lj,lv,T)+1e-5)return 0;
+        }
+    }
     /* With ample work, ranked and sequential modes refine identical rows. */
     {
         int p[N+1],j[N*CAP];double v[N*CAP];uint64_t work;
@@ -83,7 +101,15 @@ int main(void)
         if(lis_native_isai_ls_charge(&work,4,10) || work!=7 ||
            !lis_native_isai_ls_charge(&work,3,10) || work!=10)return 1;
     }
+    {
+        /* A quantized zero diagonal cannot be admitted. */
+        int p[]={0,2,3},j[]={0,1,1};
+        double v[]={ldexp(1.,-1000),1.,1.};
+        float packed[3];int16_t scale[2];
+        if(lis_native_isai_pack(2,1,p,j,v,packed,scale))return 1;
+    }
     if(!check_factor(0) || !check_factor(1))return 1;
+    puts("PASS: row-scaled FP32 LS storage and zero-diagonal rejection");
     puts("PASS: fixed-pattern ISAI LS independent triangular residual and work rejection");
     return 0;
 }

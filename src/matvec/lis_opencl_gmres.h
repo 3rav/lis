@@ -654,6 +654,9 @@ static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int 
     const char *correction_option=getenv("LIS_OPENCL_ISAI_RESIDUAL_CORRECTION");
     int correction=correction_option && strcmp(correction_option,"0");
     int correction_paired=correction_option && !strcmp(correction_option,"2");
+    const char *ls_option=getenv("LIS_OPENCL_ISAI_LS");
+    int correction_ls_fp32=!s->composite_isai && s->ilu.isai_storage==1 &&
+        ls_option && (!strcmp(ls_option,"1") || !strcmp(ls_option,"2"));
     cl_mem rc[LIMIT]={0},rzu[LIMIT]={0},newc[LIMIT]={0},newzu[LIMIT]={0};
     cl_mem domain[LIMIT]={0},inverse_d=NULL,rw[LIMIT]={0},neww[LIMIT]={0};
     const lis_opencl_recycle_operator *op=snapshot && snapshot->op.multiply?&snapshot->op:NULL;
@@ -702,7 +705,8 @@ static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int 
     /* Internal backstop: an ISAI snapshot is legal only for the flexible
      * physical basis, never the fixed domain relation or a custom operator. */
     if(correction && ((strcmp(correction_option,"1") && !correction_paired) || !s->ilu.ready ||
-       !s->ilu.isai_enabled || s->ilu.isai_storage || (s->amg.ready && !s->composite_isai) ||
+       !s->ilu.isai_enabled || (s->ilu.isai_storage && !correction_ls_fp32) ||
+       (s->amg.ready && !s->composite_isai) ||
        snapshot || op || recycle_count || recycle_target ||
        diagonal || (uint64_t)n*2*sizeof(cl_double)>UINT64_C(128)*1024*1024))return 0;
     if(s->composite_isai && (!s->amg.ready || !s->ilu.ready || !s->ilu.isai_enabled ||

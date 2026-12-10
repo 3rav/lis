@@ -1330,7 +1330,9 @@ static inline int lis_native_isai_prepare(lis_opencl_state *s,int n,
     if(p->isai_storage==1 && (sizeof(float)!=4 || FLT_RADIX!=2 || FLT_MANT_DIG!=24 || FLT_MAX_EXP!=128))return 0;
     p->isai_lanes=lanes;
     if(l<1 || u<1 || pct<0 || n<=0 || n>=INT_MAX/(l>u?l:u))return 0;
-    if(ls && (p->isai_storage || threads!=1 || l>LIS_NATIVE_ISAI_LS_CAP ||
+    /* LS is still constructed and checked in FP64. Permit only the
+     * existing row-scaled FP32 representation as its optional storage. */
+    if(ls && (p->isai_storage>1 || threads!=1 || l>LIS_NATIVE_ISAI_LS_CAP ||
        u>LIS_NATIVE_ISAI_LS_CAP || (cache && strcmp(cache,"0")) ||
        refresh_enabled || automatic || (device_refresh && strcmp(device_refresh,"0")))) {
         if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: fixed-pattern ISAI LS unsupported configuration\n");
@@ -1342,7 +1344,9 @@ static inline int lis_native_isai_prepare(lis_opencl_state *s,int n,
     bytes=2*((uint64_t)(n+1)*2*sizeof(int)+(uint64_t)n*(l+u)*(sizeof(int)+sizeof(double)))+
           (uint64_t)n*(6*sizeof(int)+8*sizeof(double)+8*sizeof(int16_t))+
           (uint64_t)n*(threads-1)*(2*sizeof(int)+sizeof(double))+
-          (ls==2?(uint64_t)n*sizeof(lis_native_isai_ls_candidate):0);
+          (ls==2?(uint64_t)n*sizeof(lis_native_isai_ls_candidate):0)+
+          (ls && p->isai_storage==1?
+           (uint64_t)n*((l>u?l:u)*sizeof(float)+sizeof(int16_t)):0);
     if(bytes>LIS_NATIVE_ISAI_BYTES || bytes>SIZE_MAX)return 0;
     if(p->isai_storage || lanes>1){
         p->isai_kernel=lis_opencl_optional_kernel(s,"lis_isai_vector",&err);

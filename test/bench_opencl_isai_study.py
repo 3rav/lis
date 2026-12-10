@@ -29,6 +29,8 @@ VARIANTS=(
     ("mfamg-isai-6-6",1,6,6,0,0),
     ("mfamg-isai-6-6-ls",1,6,6,0,1),
     ("mfamg-isai-6-6-ls-correction",1,6,6,1,1),
+    ("isai-6-6-ls-correction-fp32",1,6,6,1,1),
+    ("mfamg-isai-6-6-ls-fp32",1,6,6,0,1),
 )
 
 def fixture(path,kind,side=16):
@@ -169,6 +171,7 @@ def run_case(bench,root,kind,variant,matrix,n,nnz,rhs='known',ls_budget_pct=100,
              mfamg_basis=None,fine_factor=None,deep_merge=None):
     name,gpu,lcap,ucap,correction,ls=variant
     composite=name.startswith("mfamg-")
+    storage="fp32" if name.endswith("-fp32") else "fp64"
     precon="mfamg_ilutp" if composite else "ilut"
     # Do not inherit tuning from a previous experiment or caller.
     env={k:v for k,v in os.environ.items()
@@ -188,6 +191,8 @@ def run_case(bench,root,kind,variant,matrix,n,nnz,rhs='known',ls_budget_pct=100,
                    LIS_OPENCL_ILU_NATIVE_ISAI_L_CAP=str(lcap),
                    LIS_OPENCL_ILU_NATIVE_ISAI_U_CAP=str(ucap),
                    LIS_OPENCL_ILU_NATIVE_ISAI_TARGET_PCT="20",
+                   LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE=storage,
+                   LIS_OPENCL_ILU_NATIVE_ISAI_LANES="1",
                    LIS_OPENCL_ISAI_BUILD_THREADS="1",
                    LIS_OPENCL_ISAI_DIAG="1",
                    LIS_OPENCL_GMRES_TRACE="1",
@@ -239,7 +244,7 @@ def run_case(bench,root,kind,variant,matrix,n,nnz,rhs='known',ls_budget_pct=100,
                 ls_budget_skips_L="",ls_budget_skips_U="",ls_work_L="",ls_work_U="",ls_budget_pct="",
                 correction_reductions="",mfamg_basis="",mfamg_levels="",
                 mfamg_first_coarse="",mfamg_terminal_n="",mfamg_weak_transfers="",
-                mfamg_sparse_terminal="")
+                mfamg_sparse_terminal="",isai_storage="",payload_L="",payload_U="")
     if not gpu:
         require("resident FGMRES certified" not in log,label+": CPU control used OpenCL")
         return result
@@ -319,6 +324,16 @@ def run_case(bench,root,kind,variant,matrix,n,nnz,rhs='known',ls_budget_pct=100,
                 label+": invalid factor build accounting")
         result["factor_nnz_"+suffix]=int(entries)
         result["factor_visits_"+suffix]=int(visits)
+    payload=re.findall(r"native ISAI storage=(\S+) lanes=(\d+) local=\d+ payload_L=(\d+) payload_U=(\d+)",log)
+    require(len(payload)==1 and payload[0][0]==storage and payload[0][1]=="1",
+            label+": wrong ISAI storage policy")
+    result["isai_storage"]=storage
+    for suffix,value in zip(("L","U"),payload[0][2:]):
+        expected=(n+1)*4+int(result["factor_nnz_"+suffix])*(8 if storage=="fp32" else 12)
+        if storage=="fp32":
+            expected+=n*2
+        require(int(value)==expected,label+": wrong packed payload size")
+        result["payload_"+suffix]=int(value)
     setup=re.findall(r"^LIS OpenCL: profile status=\S+ .*?gpu_precon_setup_s=(\S+)",log,re.M)
     require(len(setup)==1 and math.isfinite(float(setup[0])) and float(setup[0])>=0,
             label+": missing or invalid setup timing")
@@ -369,7 +384,8 @@ def main():
     if not 1<=args.ls_budget_pct<=100:
         parser.error("require LS budget percent 1..100")
     BUDGET,RESTART=args.budget,args.restart
-    variants=[v for v in VARIANTS if (v[0] in args.variant if args.variant else not v[0].startswith("mfamg-"))]
+    variants=[v for v in VARIANTS if (v[0] in args.variant if args.variant else
+                                     not v[0].startswith("mfamg-") and not v[0].endswith("-fp32"))]
     if args.mfamg_basis=="rigid-2d" and not args.structural_only:
         parser.error("rigid-2d basis requires --structural-only")
     kinds=("elastic","elastic-contrast","elastic-penalty")

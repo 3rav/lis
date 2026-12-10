@@ -1481,6 +1481,55 @@ jobs:
               assert len(rows)==1 and rows[0]['precon']=='mfamg_ilutp' and rows[0]['status']=='0' and float(rows[0]['independent_relative_residual'])<=1e-10,rows
           PY
           echo 'PASS: multilevel resident MFAMG+ISAI, independent certificate and rejected-trial CPU fallback'
+      - name: FP32 LS factor storage and FP64 independent certification
+        run: |
+          export OMP_NUM_THREADS=1 LIS_OPENCL=1 LIS_OPENCL_GMRES=1 LIS_OPENCL_VERBOSE=1 LIS_OPENCL_PRECISION=fp64 LIS_OPENCL_ADAPTIVE=0 LIS_OPENCL_COMMAND_BUFFER=0 LIS_OPENCL_RECYCLE=0
+          export LIS_OPENCL_ILU_NATIVE_ISAI=1 LIS_OPENCL_ILU_NATIVE_ISAI_L_CAP=4 LIS_OPENCL_ILU_NATIVE_ISAI_U_CAP=6 LIS_OPENCL_ILU_NATIVE_ISAI_TARGET_PCT=20 LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE=fp32
+          export LIS_OPENCL_ISAI_LS=1 LIS_OPENCL_ISAI_BUILD_THREADS=1 LIS_OPENCL_BENCH_ILUTP_PROFILE=1 LIS_OPENCL_BENCH_MAXITER=200 LIS_OPENCL_GMRES_TRACE=1
+          for kind in ilut mfamg_ilutp; do
+            for budget in 200 1; do
+              (
+                matrix=/tmp/mfamg-file-A.mtx
+                export LIS_OPENCL_ISAI_RESIDUAL_CORRECTION=1
+                if test "$kind" = mfamg_ilutp; then
+                  matrix=/tmp/mfamg-composite-A.mtx
+                  export LIS_OPENCL_ISAI_RESIDUAL_CORRECTION=0 LIS_OPENCL_MFAMG_COMPOSITE_ISAI=1 LIS_OPENCL_MFAMG_COARSE=gpu LIS_MFAMG_SPARSE_TERMINAL=1 LIS_MFAMG_SPARSE_TERMINAL_PASSES=8 LIS_OPENCL_BENCH_MFAMG_BASIS=constant LIS_OPENCL_BENCH_MFAMG_SMOOTH_STEPS=1
+                fi
+                LIS_OPENCL_TRIAL_MAXITER="$budget" /tmp/block-local-bench "$matrix" known fgmres "$kind" 1e-10
+              ) > "ls-fp32-$kind-$budget.log" 2>&1 || { cat "ls-fp32-$kind-$budget.log"; exit 1; }
+              cat "ls-fp32-$kind-$budget.log"
+            done
+          done
+          python3 - <<'PY'
+          import csv,re
+          from pathlib import Path
+          for kind in ('ilut','mfamg_ilutp'):
+            for budget in (200,1):
+              s=Path(f'ls-fp32-{kind}-{budget}.log').read_text()
+              assert len(re.findall(r'ISAI fixed-pattern LS upper=',s))==2,s
+              assert 'native ISAI storage=fp32 lanes=1' in s,s
+              assert ('resident FGMRES certified' in s)==(budget==200),s
+              assert ('trial rejected; retrying on CPU' in s)==(budget==1),s
+              exits=re.findall(r'GMRES trace phase=exit iter=(\d+) budget=(\d+) accepted=(\d+)',s)
+              assert len(exits)==1,s
+              iterations,cap,accepted=map(int,exits[0])
+              assert cap==budget and 0<iterations<=budget and accepted==(budget==200),s
+              factors=re.search(r'native ISAI applications=(\d+) spmv_launches=(\d+)',s)
+              expected=iterations*(2 if kind=='ilut' else 1)
+              assert factors and tuple(map(int,factors.groups()))==(expected,2*expected),s
+              if kind=='mfamg_ilutp':
+                  assert 'native MFAMG+ISAI selected levels=' in s,s
+              else:
+                  assert 'native ISAI residual correction attempts=' in s,s
+              lines=s.splitlines()
+              start=next(i for i,line in enumerate(lines) if line.startswith('requested,solver,precon,'))
+              rows=list(csv.DictReader(lines[start:start+2]))
+              assert len(rows)==1 and rows[0]['precon']==kind and rows[0]['status']=='0' and float(rows[0]['independent_relative_residual'])<=1e-10,rows
+          PY
+          LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE=fp16 /tmp/block-local-bench /tmp/mfamg-file-A.mtx known fgmres ilut 1e-10 > ls-fp16-unsupported.log 2>&1
+          grep -F 'fixed-pattern ISAI LS unsupported configuration' ls-fp16-unsupported.log
+          ! grep -F 'resident FGMRES certified' ls-fp16-unsupported.log
+          echo 'PASS: LS FP32 factor storage, device certificate, CPU retry and FP16 exclusion'
       - name: Controlled ISAI cache reuse benchmark (software OpenCL)
         run: |
           cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/bench_opencl_native.c src/.libs/liblis.a -ldl -lm -o /tmp/isai-benchmark

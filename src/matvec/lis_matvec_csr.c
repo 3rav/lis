@@ -1011,10 +1011,17 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
         const char *cmd=getenv("LIS_OPENCL_COMMAND_BUFFER");
         const char *recycle=getenv("LIS_OPENCL_RECYCLE");
         const char *storage=getenv("LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE");
+        const char *ls=getenv("LIS_OPENCL_ISAI_LS");
+        const char *correction=getenv("LIS_OPENCL_ISAI_RESIDUAL_CORRECTION");
+        /* First mixed-storage composite qualification: fresh LS, fixed
+         * weight, FP64 vectors and reductions. Weighted mode stays FP64. */
+        int ls_fp32=storage && !strcmp(storage,"fp32") &&
+            ls && (!strcmp(ls,"1") || !strcmp(ls,"2")) &&
+            (!correction || !strcmp(correction,"0"));
         if(!opt || strcmp(opt,"1") || method!=3 ||
            !isai || strcmp(isai,"1") || !adaptive || strcmp(adaptive,"0") ||
            (cmd && strcmp(cmd,"0")) || (recycle && strcmp(recycle,"0")) ||
-           (storage && strcmp(storage,"fp64")) ||
+           (storage && strcmp(storage,"fp64") && !ls_fp32) ||
            lis_opencl_current_scope->precision!=0 || lis_opencl_performance_auto() ||
            A->is_scaled || getenv("LIS_OPENCL_DEVICES") ||
            auto_precon || parilut || fsai || tns ||
