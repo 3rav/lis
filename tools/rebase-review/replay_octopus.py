@@ -112,28 +112,43 @@ def main():
             actual=git("write-tree")
             delta=subprocess.check_output(["git","diff",expected,actual],text=True)
             pathlib.Path("/tmp/rebase-evidence/octopus-original-tree.diff").write_text(delta)
+            policies={}
             if actual!=expected:
                 paths=git("diff","--name-only",expected,actual).splitlines()
                 from resolve_ci_branches import ALLOWED, LINE
-                def normalized(tree,path):
-                    lines=git("show",tree+":"+path).splitlines()
-                    n=0
-                    for i,line in enumerate(lines):
-                        m=LINE.fullmatch(line)
-                        if m and i and lines[i-1].strip()=="push:":
-                            names=m.group(1).split(", ")
-                            if len(names)!=len(set(names)):
-                                raise ValueError("duplicate branch in original verification")
-                            lines[i]="    branches: ["+", ".join(sorted(names))+"]"
-                            n+=1
-                    if n!=1:
-                        raise ValueError("not a single push list")
-                    return lines
-                if any(path not in ALLOWED or normalized(expected,path)!=normalized(actual,path)
-                       for path in paths):
+                common={"feature/opencl-sell-autotune","feature/opencl-parilut-sparse","feature/opencl-iterative-pencils"}
+                expected_removed={
+                    ".github/workflows/opencl-distribution.yml":common|{"feature/opencl-evidence-policy"},
+                    ".github/workflows/opencl-fp32-smoke.yml":common|{"feature/opencl-evidence-policy"},
+                    ".github/workflows/opencl-experimental-native-isai.yml":common,
+                    ".github/workflows/opencl-native.yml":common,
+                }
+                added={"feature/opencl-v40-research-integration"}
+                def split_push(content):
+                    lines=content.splitlines(keepends=True)
+                    matches=[(i,LINE.fullmatch(line.rstrip("\n"))) for i,line in enumerate(lines)
+                             if i and lines[i-1].strip()=="push:"]
+                    matches=[(i,m) for i,m in matches if m]
+                    if len(matches)!=1:raise ValueError("not a single push list")
+                    i,m=matches[0]
+                    names=m.group(1).split(", ")
+                    if len(names)!=len(set(names)):raise ValueError("duplicate branch")
+                    rest=lines[:i]+["<verified push list>\n"]+lines[i+1:]
+                    return names,rest,i,lines
+                if set(paths)!=set(expected_removed):
                     print(delta[:55000],flush=True)
-                    raise ValueError("original merge tree differs beyond CI branch order")
-                print("OCTOPUS ORIGINAL CI ORDER ONLY:",*paths,flush=True)
+                    raise ValueError("unexpected original merge delta paths")
+                for path in paths:
+                    before,rest,_,_=split_push(subprocess.check_output(["git","show",actual+":"+path],text=True))
+                    after,rest2,_,_=split_push(subprocess.check_output(["git","show",expected+":"+path],text=True))
+                    if rest!=rest2 or set(before)-set(after)!=expected_removed[path] or set(after)-set(before)!=added:
+                        print(delta[:55000],flush=True)
+                        raise ValueError("original merge delta is not reviewed branch consolidation")
+                    policies[path]=(set(before),expected_removed[path],added)
+                    subprocess.run(["git","restore","--source="+TARGET,"--staged","--worktree","--",path],check=True)
+                if git("write-tree")!=expected:
+                    raise ValueError("original tree after reviewed CI consolidation mismatch")
+                print("OCTOPUS ORIGINAL CI CONSOLIDATION VERIFIED:",*paths,flush=True)
         finally:
             os.chdir(start)
             subprocess.run(["git","worktree","remove","--force",str(work)],check=True)
@@ -142,6 +157,21 @@ def main():
     for p in parents[1:]:
         acc=merge_pair(acc,p)
     subprocess.run(["git","restore","--source="+TARGET,"--staged","--worktree","--",DOC],check=True)
+    subprocess.run(["git","diff","--cached","--check"],check=True)
+    for path,(original_names,removed,added) in policies.items():
+        p=pathlib.Path(path)
+        names,_,i,lines=split_push(p.read_text())
+        if not original_names<=set(names):
+            raise ValueError("rebased CI list lost original branches: "+path)
+        # Replay the original branch-only delta; all upstream-only names survive.
+        retained=[n for n in names if n not in removed]
+        for n in sorted(added):
+            if n not in retained:retained.append(n)
+        if set(retained)!=(set(names)-removed)|added:
+            raise ValueError("unexpected rebased branch consolidation")
+        lines[i]="    branches: ["+", ".join(retained)+"]\n"
+        p.write_text("".join(lines))
+        subprocess.run(["git","add",path],check=True)
     subprocess.run(["git","diff","--cached","--check"],check=True)
     tree=git("write-tree")
     name,email,date=git("show","-s","--format=%an%x00%ae%x00%aI",TARGET).split("\0")
