@@ -655,7 +655,7 @@ static inline int lis_opencl_gmres_trial_recycle_export(lis_opencl_state *s,int 
     int correction=correction_option && strcmp(correction_option,"0");
     int correction_paired=correction_option && !strcmp(correction_option,"2");
     const char *ls_option=getenv("LIS_OPENCL_ISAI_LS");
-    int correction_ls_fp32=!s->composite_isai && s->ilu.isai_storage==1 &&
+    int correction_ls_fp32=s && !s->composite_isai && s->ilu.isai_storage==1 &&
         ls_option && (!strcmp(ls_option,"1") || !strcmp(ls_option,"2"));
     cl_mem rc[LIMIT]={0},rzu[LIMIT]={0},newc[LIMIT]={0},newzu[LIMIT]={0};
     cl_mem domain[LIMIT]={0},inverse_d=NULL,rw[LIMIT]={0},neww[LIMIT]={0};
