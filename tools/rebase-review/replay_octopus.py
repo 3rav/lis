@@ -26,6 +26,7 @@ DOC="doc/opencl-unified-experimental.md"
 DOC_BLOB="d565184c07a8a9d73952d595523431fc86003090"
 DOC_BASE=ORIGINAL_PARENTS[0]
 FIRST_TARGET=TARGET
+THIRD_TARGET="d18d379f68f1d8558eb17dfc94c529f3ca153cee"
 
 def git(*args, input=None, env=None):
     return subprocess.check_output(["git",*args],text=True,input=input,env=env).strip()
@@ -70,6 +71,11 @@ def main():
         ORIGINAL_PARENTS=["d0747d1e1ad15b97442290ff1fe923231af478e1","6720b202178a15905ef01ff0252ec3eafd9287a5","e32beb4dec54f691ea2f25c48b42f579a5259f67"]
         DOC_BLOB="34d84271577d75a716093c8d4b559b8694a81136"
         DOC_BASE=FIRST_TARGET
+    if len(sys.argv)>1 and sys.argv[1]==THIRD_TARGET:
+        TARGET=sys.argv[1]
+        ORIGINAL_PARENTS=["8cd71f23131cc4abe893c34ced852766f93a161b","61aa4bf402b5bd866de2d8bce8af1e21d406334f","85abe787dd08e40c6717b106c23a426b71200ee6","8ccb1162bc6663cdbcd3f510a577045490996afa"]
+        DOC_BLOB="f4d1109e5613d5781cefa7e321e56058eff58c47"
+        DOC_BASE="04759f293832162527f2945ff1e0f2a5afee7f12"
     if len(sys.argv)!=len(ORIGINAL_PARENTS)+1 or sys.argv[1]!=TARGET:
         raise ValueError("unapproved octopus target")
     if git("status","--porcelain"):
@@ -97,7 +103,16 @@ def main():
     if not final_doc.startswith(original_docs[0]) or not final_doc.startswith(baseline):
         raise ValueError("original merge did not preserve base documentation")
     for old,new,doc in zip(ORIGINAL_PARENTS,parents,original_docs):
-        if not doc.startswith(baseline) or doc[len(baseline):] not in final_doc:
+        # The third original merge reorders appended sections (FP32, FP64,
+        # pencil) while preserving every complete paragraph. Other merges
+        # retain their stricter contiguous-suffix requirement.
+        suffix=doc[len(baseline):]
+        if TARGET==THIRD_TARGET:
+            paragraphs=suffix.strip().split(b"\n\n")
+            retained=all(b"\n\n"+p+b"\n\n" in final_doc for p in paragraphs if p)
+        else:
+            retained=suffix in final_doc
+        if not doc.startswith(baseline) or not retained:
             raise ValueError("original parent documentation not preserved: "+old)
         if subprocess.check_output(["git","show",new+":"+DOC])!=doc:
             raise ValueError("rebased research documentation changed: "+new)
@@ -134,6 +149,11 @@ def main():
                 added={"feature/opencl-v40-research-integration"}
                 if TARGET!=FIRST_TARGET:
                     expected_removed={path:{"feature/opencl-parilut-fgmres","feature/opencl-block-sell"} for path in expected_removed}
+                    added=set()
+                if TARGET==THIRD_TARGET:
+                    removed={"feature/opencl-distributed-sell","feature/opencl-persistent-tuning-fp32",
+                             "feature/opencl-persistent-tuning-fp64","feature/fea-block-inverse-pencil-api"}
+                    expected_removed={path:removed.copy() for path in expected_removed}
                     added=set()
                 def split_push(content):
                     lines=content.splitlines(keepends=True)
