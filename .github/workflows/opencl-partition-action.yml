@@ -1,0 +1,57 @@
+name: OpenCL partition factor action
+on:
+  push:
+    branches: [feature/opencl-ccx-diagnostics]
+    paths:
+      - 'src/matvec/lis_opencl_partition.h'
+      - 'src/precon/lis_ilut_ras_export.h'
+      - 'src/precon/lis_precon_ilut_ras.c'
+      - 'test/test_opencl_partition.c'
+      - '.github/workflows/opencl-partition-action.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  action:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install software OpenCL
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ocl-icd-libopencl1 pocl-opencl-icd
+      - name: Build native LIS and partition action test
+        run: |
+          CPPFLAGS=-DLIS_OPENCL_TEST_CPU_DEVICE sh configure-opencl.sh --enable-omp --enable-half --disable-shared
+          make -C src -j2
+          cc -std=c11 -O2 -fopenmp -DLIS_OPENCL_TEST_CPU_DEVICE -Iinclude -Isrc/matvec/opencl_headers -DHAVE_CONFIG_H test/test_opencl_partition.c src/.libs/liblis.a -ldl -lm -o /tmp/partition-action
+      - name: Exact triangular and full-pattern LS action with real pivots
+        run: |
+          export OMP_NUM_THREADS=1 LIS_OPENCL=1 LIS_OPENCL_PRECISION=fp64 LIS_OPENCL_VERBOSE=1 LIS_OPENCL_ADAPTIVE=0 LIS_OPENCL_COMMAND_BUFFER=0
+          export LIS_OPENCL_ISAI_CACHE=0 LIS_OPENCL_ISAI_REFRESH=0 LIS_OPENCL_ISAI_BUILD_THREADS=1 LIS_OPENCL_ISAI_RESIDUAL_CORRECTION=0
+          export LIS_OPENCL_ILU_NATIVE_ISAI_L_CAP=8 LIS_OPENCL_ILU_NATIVE_ISAI_U_CAP=8 LIS_OPENCL_ILU_NATIVE_ISAI_TARGET_PCT=0 LIS_OPENCL_ILU_NATIVE_ISAI_LANES=1
+          LIS_OPENCL_ILU_NATIVE_ISAI=0 /tmp/partition-action > partition-direct.log 2>&1 || { cat partition-direct.log; exit 1; }
+          for storage in fp64 fp32; do
+            LIS_OPENCL_ILU_NATIVE_ISAI=1 LIS_OPENCL_ISAI_LS=1 LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE="$storage" /tmp/partition-action > "partition-ls-$storage.log" 2>&1 || { cat "partition-ls-$storage.log"; exit 1; }
+          done
+          cat partition-*.log
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          for mode in ('direct','ls-fp64','ls-fp32'):
+              log=Path('partition-'+mode+'.log').read_text()
+              rows=re.findall(r'PARTITION_DEVICE scaled=(\d+) mode=(\S+) swaps=(\d+) nonidentity=(\d+) rhs=4 max_error=(\S+) direct=(\d+) levels=(\d+) isai=(\d+) spmv=(\d+) PASS',log)
+              assert len(rows)==2 and {r[0] for r in rows}=={'0','1'},log
+              for scaled,label,swaps,nonidentity,error,direct,levels,isai,spmv in rows:
+                  assert label==mode and (scaled=='1' or (int(swaps)>0 and int(nonidentity)>0)),rows
+                  assert float(error)<=(2e-6 if mode=='ls-fp32' else 1e-10),rows
+                  assert (int(direct),int(isai),int(spmv))==((4,0,0) if mode=='direct' else (0,4,8)),rows
+          print('PASS: 24 device actions, native pivot witness, no fallback')
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: partition-action
+          path: partition-*.log
+          if-no-files-found: warn
