@@ -166,36 +166,7 @@ jobs:
                   records.append({'name':name,'status':'not run after failure'})
                   continue
               code=step['run']
-              if not isinstance(code,str) or ('
-                  raise RuntimeError(f'Unsupported shell expression: {name}')
-              step_env=dict(env)
-              step_env.update({str(k):str(v) for k,v in step.get('env',{}).items()})
-              print(f'QUALIFY {wf}/{job_name}: {name}',flush=True)
-              log=pathlib.Path(f'/tmp/qualification/{i:02d}.log')
-              with log.open('w') as stream:
-                  proc=subprocess.Popen(['bash','--noprofile','--norc','-e','-o','pipefail','-c',code],
-                      env=step_env, cwd=step.get('working-directory','.'),stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,errors='replace')
-                  for line in proc.stdout:
-                      stream.write(line); print(line,end='',flush=True)
-                  rc=proc.wait()
-              records.append({'name':name,'exit_code':rc})
-              failed|=rc!=0
-              pathlib.Path('/tmp/qualification/results.json').write_text(json.dumps(records,indent=2))
-          pathlib.Path('/tmp/qualification/results.json').write_text(json.dumps(records,indent=2))
-          sys.exit(int(failed))
-          PY
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: qualification-${{ matrix.workflow }}-${{ matrix.job }}
-          path: |
-            /tmp/qualification/
-            candidate/*.log
-            candidate/*-reuse/
-            /tmp/opencl-autotools.patch
-            /tmp/opencl-configure-only.patch
-          if-no-files-found: warn
-+'{{') in code:
+              if not isinstance(code,str) or (chr(36)+'{{') in code:
                   raise RuntimeError(f'Unsupported shell expression: {name}')
               step_env=dict(env)
               step_env.update({str(k):str(v) for k,v in step.get('env',{}).items()})
