@@ -1,0 +1,23 @@
+[
+  {
+    "path": "src/matvec/lis_matvec_csr.c",
+    "ours": "04706b01452ce8b1aa6a0e1751af85d45d68599b",
+    "theirs": "13fef67fdd8c5871b2885651cd7e5dd9481937f9",
+    "hunks": [
+      {
+        "left": [
+          "    ok=lis_opencl_mpi_requested(method) && !getenv(\"LIS_OPENCL_FSAI_CAP\") && !getenv(\"LIS_OPENCL_ILU_TNS_DEGREE\") && (!getenv(\"LIS_OPENCL_ILU_NATIVE_ISAI\") ||",
+          "        !strcmp(getenv(\"LIS_OPENCL_ILU_NATIVE_ISAI\"),\"0\")) && state && !state->disabled && mode>=0 &&"
+        ],
+        "right": [
+          "    ok=lis_opencl_mpi_requested(method) && !getenv(\"LIS_OPENCL_ILU_TNS_DEGREE\") &&",
+          "        !getenv(\"LIS_OPENCL_FSAI_CAP\") && state && !state->disabled && mode>=0 &&"
+        ],
+        "resolved": [
+          "    ok=lis_opencl_mpi_requested(method) && !getenv(\"LIS_OPENCL_FSAI_CAP\") && !getenv(\"LIS_OPENCL_ILU_TNS_DEGREE\") && (!getenv(\"LIS_OPENCL_ILU_NATIVE_ISAI\") ||",
+          "        !strcmp(getenv(\"LIS_OPENCL_ILU_NATIVE_ISAI\"),\"0\")) && state && !state->disabled && mode>=0 &&"
+        ]
+      }
+    ]
+  }
+]
