@@ -60,6 +60,7 @@
 #include "lis_opencl_fp32_bridge.h"
 #ifndef USE_MPI
 #include "lis_opencl_multigpu.h"
+#include "lis_opencl_partition.h"
 #endif
 
 /* A solve owns one thread-local scope; nested solves restore their parent.
@@ -974,7 +975,7 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
     const char *name = method == 0 ? "CG" : method == 1 ? "BiCGSTAB" :
         method == 2 ? "GMRES" : "FGMRES";
     LIS_SOLVER amg_solver=solver,ilu_solver=solver;
-    int composite=0;
+    int composite=0,partitioned=0;
     int iter, precon, accepted, ilu, amg, budget,tns_degree=-1,fsai_cap=0,parilut_fill=0,auto_fsai=0,auto_multi=0,block_size=0,block_local=0,block_lu=0,block_ilu0=0;
     const char *parilut=getenv("LIS_OPENCL_PARILUT_FILL");
     const char *auto_precon=getenv("LIS_OPENCL_PRECON_AUTO");
@@ -1013,6 +1014,18 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
         const char *storage=getenv("LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE");
         const char *ls=getenv("LIS_OPENCL_ISAI_LS");
         const char *correction=getenv("LIS_OPENCL_ISAI_RESIDUAL_CORRECTION");
+        const char *partition=getenv("LIS_OPENCL_MFAMG_PARTITION_ISAI");
+        /* Disjoint partitioned factors have their own explicit gate.
+         * No overlap, Schur, adaptive weight, recycling or cached LS. */
+        if(partition && strcmp(partition,"0")) {
+            if(strcmp(partition,"1") || !ls ||
+               (strcmp(ls,"1") && strcmp(ls,"2")) ||
+               (correction && strcmp(correction,"0")) ||
+               solver->ilut_ras_overlap!=0 || solver->ilut_schur ||
+               solver->ilut_ras_domains<2 || solver->ilut_ras_domains>16)
+                return 0;
+            partitioned=1;
+        }
         /* First mixed-storage composite qualification: fresh LS, fixed
          * weight, FP64 vectors and reductions. Weighted mode stays FP64. */
         int ls_fp32=storage && !strcmp(storage,"fp32") &&
@@ -1025,7 +1038,9 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
            lis_opencl_current_scope->precision!=0 || lis_opencl_performance_auto() ||
            A->is_scaled || getenv("LIS_OPENCL_DEVICES") ||
            auto_precon || parilut || fsai || tns ||
-           !lis_opencl_mfamg_ilutp_children(solver,&amg_solver,&ilu_solver)) return 0;
+           !(partitioned ?
+             lis_opencl_mfamg_ilutp_partition_children(solver,&amg_solver,&ilu_solver):
+             lis_opencl_mfamg_ilutp_children(solver,&amg_solver,&ilu_solver))) return 0;
         composite=ilu=amg=1;
     }
     if (precon != solver->precon->precon_type ||
@@ -1190,7 +1205,20 @@ static int lis_opencl_try_krylov(LIS_SOLVER solver, LIS_VECTOR r, int method)
         if(!accepted){lis_opencl_state_destroy(state);state->disabled=1;return 0;}
         diagonal=NULL;
     }
-    if (ilu) {
+    if (ilu && partitioned) {
+        LIS_ILUT_RAS_EXPORT packed={0};
+        lis_opencl_profile_begin(&state->profile);
+        profile_started=lis_opencl_profile_now(&state->profile);
+        accepted=lis_mfamg_ilutp_ras_export(solver,&packed) &&
+            packed.n==A->n && lis_opencl_partition_setup(state,&packed) &&
+            state->ilu.isai_enabled && state->ilu.isai_storage<=1;
+        if(accepted && lis_opencl_verbose())
+            fprintf(stderr,"LIS OpenCL: native partition ISAI domains=%d rows=%d L=%d U=%d swaps=%d\n",
+                    packed.domains,packed.n,packed.nnz[0],packed.nnz[1],packed.swaps);
+        lis_ilut_ras_export_destroy(&packed);
+        lis_opencl_profile_stop(&state->profile,LIS_CL_PROF_PRECON,profile_started);
+        if(!accepted) {lis_opencl_state_destroy(state);state->disabled=1;return 0;}
+    } else if (ilu) {
         LIS_PRECON pc=ilu_solver->precon;
         uint16_t **hl=NULL,**hu=NULL;
         const int16_t *sl=NULL,*su=NULL;

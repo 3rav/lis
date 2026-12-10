@@ -365,7 +365,12 @@ int lis_opencl_mfamg_ilutp_children(LIS_SOLVER solver,LIS_SOLVER *amg,LIS_SOLVER
 {
     return lis_mfamg_ilutp_children_checked(solver,amg,ilu,0);
 }
-/* Research export only: the existing OpenCL admission still excludes RAS. */
+/* Separate checked accessor for the explicitly gated FGMRES partition path.
+ * Global and recycling callers retain their original RAS exclusion. */
+int lis_opencl_mfamg_ilutp_partition_children(LIS_SOLVER solver,LIS_SOLVER *amg,LIS_SOLVER *ilu)
+{
+    return lis_mfamg_ilutp_children_checked(solver,amg,ilu,1);
+}
 int lis_mfamg_ilutp_ras_export(LIS_SOLVER solver,LIS_ILUT_RAS_EXPORT *out)
 {
     LIS_SOLVER amg=NULL,ilu=NULL;

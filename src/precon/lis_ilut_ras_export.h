@@ -16,6 +16,7 @@ typedef struct {
 void lis_ilut_ras_export_destroy(LIS_ILUT_RAS_EXPORT *p);
 int lis_ilut_ras_export(LIS_SOLVER solver,LIS_ILUT_RAS_EXPORT *out);
 int lis_mfamg_ilutp_ras_export(LIS_SOLVER solver,LIS_ILUT_RAS_EXPORT *out);
+int lis_opencl_mfamg_ilutp_partition_children(LIS_SOLVER solver,LIS_SOLVER *amg,LIS_SOLVER *ilu);
 /* Exact packed host reference, input and output may alias. */
 int lis_ilut_ras_export_apply(const LIS_ILUT_RAS_EXPORT *p,
                              const double *rhs,double *out);

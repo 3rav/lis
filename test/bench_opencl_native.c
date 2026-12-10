@@ -202,10 +202,12 @@ int main(int argc,char **argv)
     if(ras_option) {
         long nd=strtol(ras_option,&end,10);
         if(end==ras_option || *end || nd<2 || nd>16 ||
-           !enabled || strcmp(enabled,"0") || !ilutp_profile ||
+           !enabled || (strcmp(enabled,"0") &&
+              !(profile_gpu && composite && getenv("LIS_OPENCL_MFAMG_PARTITION_ISAI") &&
+                !strcmp(getenv("LIS_OPENCL_MFAMG_PARTITION_ISAI"),"1"))) || !ilutp_profile ||
            strcmp(ilutp_profile,"1") || strcmp(argv[3],"fgmres") ||
            (!composite && strcmp(argv[4],"ilut"))) {
-            fprintf(stderr,"RAS benchmark requires CPU FGMRES, explicit ILUTP profile and 2..16 domains\n");
+            fprintf(stderr,"RAS benchmark requires CPU or explicit partition composite OpenCL FGMRES, ILUTP profile and 2..16 domains\n");
             return 2;
         }
         ras_domains=(int)nd;
@@ -333,7 +335,7 @@ int main(int argc,char **argv)
             " -ilut_ras_overlap 0 -ilut_ras_domains %d -ilut_schur 0",ras_domains);
         if(added<0 || added>=(int)(sizeof(options)-(size_t)option_len)) goto done;
         option_len+=added;
-        fprintf(stderr,"LIS benchmark: CPU ILUTP partition domains=%d overlap=0 schur=0\n",ras_domains);
+        fprintf(stderr,"LIS benchmark: %s ILUTP partition domains=%d overlap=0 schur=0\n",profile_gpu?"OpenCL":"CPU",ras_domains);
     }
     for(repeat=0;repeat<repeats;++repeat) {
     rc=1;actual=0;residual=0;iter=0;status=LIS_SUCCESS;

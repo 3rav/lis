@@ -174,7 +174,7 @@ def require(condition,message):
         raise RuntimeError(message)
 
 def run_case(bench,root,kind,variant,matrix,n,nnz,rhs='known',ls_budget_pct=100,
-             mfamg_basis=None,fine_factor=None,deep_merge=None,mfamg_basis_modes=3):
+             mfamg_basis=None,fine_factor=None,deep_merge=None,mfamg_basis_modes=3,partition_domains=0):
     name,gpu,lcap,ucap,correction,ls=variant
     composite=name.startswith("mfamg-")
     storage="fp32" if name.endswith("-fp32") else "fp64"
@@ -222,6 +222,12 @@ def run_case(bench,root,kind,variant,matrix,n,nnz,rhs='known',ls_budget_pct=100,
             env["LIS_OPENCL_BENCH_MFAMG_FINE_AGG_FACTOR"]=str(fine_factor)
         if deep_merge is not None:
             env["LIS_OPENCL_BENCH_MFAMG_DEEP_MERGE"]=str(deep_merge)
+    if partition_domains:
+        require(composite and gpu and not recycle_k and ls and not correction
+                and 2<=partition_domains<=16,"invalid partition profile")
+        env.update(LIS_OPENCL_MFAMG_PARTITION_ISAI="1",
+                   LIS_OPENCL_BENCH_RAS_DOMAINS=str(partition_domains),
+                   LIS_ILUT_RAS_DIAG="1")
     if recycle_k:
         env.update(LIS_OPENCL_RECYCLE="1",LIS_OPENCL_RECYCLE_MFAMG_ISAI="1",
                    LIS_OPENCL_BENCH_RECYCLE_K=str(recycle_k))
@@ -260,6 +266,14 @@ def run_case(bench,root,kind,variant,matrix,n,nnz,rhs='known',ls_budget_pct=100,
                 mfamg_first_coarse="",mfamg_terminal_n="",mfamg_weak_transfers="",
                 mfamg_sparse_terminal="",isai_storage="",payload_L="",payload_U="",
                 solver=solver,recycle_k=recycle_k,recycle_rank="",recycle_updates="")
+    if partition_domains:
+        marker=re.findall(r"native partition ISAI domains=(\d+) rows=(\d+) L=(\d+) U=(\d+) swaps=(\d+)",log)
+        require(len(marker)==1 and int(marker[0][0])==partition_domains and int(marker[0][1])==n
+                and int(marker[0][2])+int(marker[0][3])>0,label+": missing partition setup evidence")
+        result.update(partition_domains=partition_domains,host_L=int(marker[0][2]),
+                      host_U=int(marker[0][3]),pivot_swaps=int(marker[0][4]))
+    else:
+        require("native partition ISAI domains=" not in log,label+": unexpected partition path")
     if not gpu:
         require("resident FGMRES certified" not in log,label+": CPU control used OpenCL")
         return result

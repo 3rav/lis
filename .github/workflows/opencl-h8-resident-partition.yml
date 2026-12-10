@@ -1,0 +1,42 @@
+name: OpenCL resident H8 partition composite
+on:
+  push:
+    branches: [feature/opencl-ccx-diagnostics]
+    paths:
+      - 'src/matvec/lis_matvec_csr.c'
+      - 'src/matvec/lis_opencl_partition.h'
+      - 'src/precon/lis_ilut_ras_export.h'
+      - 'src/precon/lis_precon_mfamg_ilutp.c'
+      - 'test/bench_opencl_native.c'
+      - 'test/bench_opencl_isai_study.py'
+      - 'test/bench_opencl_h8_resident_partition.py'
+      - '.github/workflows/opencl-h8-resident-partition.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install software OpenCL
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ocl-icd-libopencl1 pocl-opencl-icd
+      - name: Build native LIS and independent benchmark
+        run: |
+          CPPFLAGS=-DLIS_OPENCL_TEST_CPU_DEVICE sh configure-opencl.sh --enable-omp --enable-half --disable-shared
+          make -C src -j2
+          cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/bench_opencl_native.c src/.libs/liblis.a -ldl -lm -o /tmp/h8-partition
+      - name: Certify partitioned composite H8
+        run: |
+          for side in 6 8; do
+            python3 test/bench_opencl_h8_resident_partition.py /tmp/h8-partition "h8-resident-partition-$side" --side "$side"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: h8-resident-partition
+          path: h8-resident-partition-*/
+          if-no-files-found: warn
