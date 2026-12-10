@@ -1,0 +1,10 @@
+{
+  "commit": "1bd56905f40dca4a74d13917ae845f4bed725bd6",
+  "edits": [
+    {
+      "path": "test/test_opencl_csr.c",
+      "old": "    puts(\"PASS: adaptive TNS decision timing, setup cost, quality and nonfinite guards\");\n",
+      "new": "    puts(\"PASS: adaptive TNS decision timing, setup cost, quality and nonfinite guards\");\n    if(!lis_opencl_adaptive_short_guard(0.,1e-8) ||\n       !lis_opencl_adaptive_short_guard(5e-10,1e-8) ||\n       lis_opencl_adaptive_short_guard(2e-9,1e-8) ||\n       lis_opencl_adaptive_short_guard(-1.,1e-8) ||\n       lis_opencl_adaptive_short_guard(NAN,1e-8) ||\n       lis_opencl_adaptive_short_guard(0.,NAN) ||\n       lis_opencl_adaptive_short_guard(0.,0.) ||\n       lis_opencl_adaptive_short_guard(0.,2.))goto done;\n    puts(\"PASS: adaptive short guard finite conservative tolerance\");\n"
+    }
+  ]
+}
