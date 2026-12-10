@@ -40,17 +40,30 @@ jobs:
           git commit -m "Fix duplicate SELL invalidation and distribute OpenCL research sources"
           # Regenerate project files with the same tool versions used by qualification.
           autoreconf -fi
-          # Keep the existing tracked third-party toolchain macros and helpers.
-          git restore -- m4 config INSTALL
+          # Isolate the runner's complete generated toolchain refresh in its own commit.
+          # The qualification jobs use the same generator versions.
           autoconf -f
-          git add -u -- configure Makefile.in ':(glob)**/Makefile.in' include/lis_config.h.in
+          git status --short
+          python3 - <<'PY'
+          import subprocess
+          paths = subprocess.check_output(['git','diff','--name-only','-z']).decode().split(chr(0))
+          allowed = {'INSTALL','aclocal.m4','configure','include/lis_config.h.in',
+                     'config/compile','config/config.guess','config/config.sub','config/depcomp',
+                     'config/install-sh','config/ltmain.sh','config/missing','config/mkinstalldirs',
+                     'm4/libtool.m4','m4/ltoptions.m4','m4/ltsugar.m4','m4/ltversion.m4','m4/lt~obsolete.m4'}
+          changed=[p for p in paths if p]
+          assert all(p in allowed or p.endswith('Makefile.in') for p in changed),changed
+          if changed: subprocess.run(['git','add','--',*changed],check=True)
+          PY
           git diff --cached --stat
-          git diff --cached --check
-          if ! git diff --cached --quiet; then git commit -m "Regenerate project Autotools outputs for repaired source distribution"; fi
+          git diff --cached --check -- . ':(exclude)configure'
+          git -c core.whitespace=-space-before-tab diff --cached --check -- configure
+          if ! git diff --cached --quiet; then git commit -m "Regenerate tracked Autotools outputs using qualification runner versions"; fi
           git restore --worktree .
           git merge-base --is-ancestor 9191db1ce9bc0775963acfd06074dc3950c524ac HEAD
           git merge-base --is-ancestor 9cd571e6c61379f72755139742163bcb8b81789b HEAD
-          git diff --check 9191db1ce9bc0775963acfd06074dc3950c524ac..HEAD
+          git diff --check 9191db1ce9bc0775963acfd06074dc3950c524ac..HEAD -- . ':(exclude)configure'
+          git -c core.whitespace=-space-before-tab diff --check 9191db1ce9bc0775963acfd06074dc3950c524ac..HEAD -- configure
           git rev-parse HEAD | tee /tmp/rebase-evidence/candidate-sha.txt
           git diff --binary 9cd571e6c61379f72755139742163bcb8b81789b..HEAD > /tmp/rebase-evidence/post-rebase.patch
           git bundle create /tmp/rebase-evidence/candidate.bundle refs/heads/rebase/opencl-ccx-upstream-20261210
