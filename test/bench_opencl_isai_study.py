@@ -170,7 +170,7 @@ def require(condition,message):
         raise RuntimeError(message)
 
 def run_case(bench,root,kind,variant,matrix,n,nnz,rhs='known',ls_budget_pct=100,
-             mfamg_basis=None,fine_factor=None,deep_merge=None):
+             mfamg_basis=None,fine_factor=None,deep_merge=None,mfamg_basis_modes=3):
     name,gpu,lcap,ucap,correction,ls=variant
     composite=name.startswith("mfamg-")
     storage="fp32" if name.endswith("-fp32") else "fp64"
@@ -278,13 +278,13 @@ def run_case(bench,root,kind,variant,matrix,n,nnz,rhs='known',ls_budget_pct=100,
         applies=re.findall(r"native MFAMG\+ISAI applications=(\d+) accepted=(\d+)",log)
         require(len(selected)==1 and int(selected[0])>=2 and applies==[(str(iterations),str(accepted))],
                 label+": missing multilevel composite evidence")
-        result["mfamg_basis"]="rigid-2d" if mfamg_basis is not None else "constant"
+        result["mfamg_basis"]=("rigid-3d" if mfamg_basis_modes==6 else "rigid-2d") if mfamg_basis is not None else "constant"
         result["mfamg_levels"]=int(selected[0])
         if mfamg_basis is not None:
-            require(f"LIS benchmark: MFAMG interpolation basis=file rows={n} modes=3 format=array" in log,
+            require(f"LIS benchmark: MFAMG interpolation basis=file rows={n} modes={mfamg_basis_modes} format=array" in log,
                     label+": missing external rigid basis evidence")
             norms=re.findall(r"MFAMG basis column=(\d+) norm=(\S+)",log)
-            require(len(norms)==3 and {k for k,_ in norms}=={"1","2","3"} and
+            require(len(norms)==mfamg_basis_modes and {k for k,_ in norms}=={str(k) for k in range(1,mfamg_basis_modes+1)} and
                     all(abs(float(v)-1.)<1e-12 for _,v in norms),label+": invalid rigid basis norms")
         else:
             require("LIS benchmark: MFAMG interpolation basis=constant" in log,label+": wrong basis")
@@ -299,7 +299,7 @@ def run_case(bench,root,kind,variant,matrix,n,nnz,rhs='known',ls_budget_pct=100,
             result["mfamg_terminal_n"]=levels[-1][2]
             result["mfamg_weak_transfers"]=sum(t[4] for t in levels)
         if mfamg_basis is not None:
-            require(bool(transfers) and int(transfers[0][3])==3,label+": missing three-mode hierarchy evidence")
+            require(bool(transfers) and int(transfers[0][3])==mfamg_basis_modes,label+": missing rigid-mode hierarchy evidence")
         sparse=re.findall(r"MFAMG SPARSE TERMINAL: levels=(\d+) terminal_n=(\d+) dense_limit=\d+ smoother=\S+ passes=(\d+)",setup_log)
         result["mfamg_sparse_terminal"]=int(bool(sparse))
         if sparse:
