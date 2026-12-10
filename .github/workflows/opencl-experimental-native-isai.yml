@@ -1400,15 +1400,17 @@ jobs:
           export OMP_NUM_THREADS=1 LIS_OPENCL=1 LIS_OPENCL_GMRES=1 LIS_OPENCL_PRECISION=fp64 LIS_OPENCL_ADAPTIVE=0 LIS_OPENCL_COMMAND_BUFFER=0 LIS_OPENCL_RECYCLE=0
           export LIS_OPENCL_ILU_NATIVE_ISAI=1 LIS_OPENCL_ILU_NATIVE_ISAI_L_CAP=4 LIS_OPENCL_ILU_NATIVE_ISAI_U_CAP=6 LIS_OPENCL_ILU_NATIVE_ISAI_TARGET_PCT=20
           export LIS_OPENCL_ISAI_RESIDUAL_CORRECTION=1 LIS_OPENCL_BENCH_ILUTP_PROFILE=1 LIS_OPENCL_BENCH_MAXITER=200 LIS_OPENCL_GMRES_TRACE=1
-          for budget in 200 1; do
-            LIS_OPENCL_TRIAL_MAXITER="$budget" /tmp/block-local-bench /tmp/mfamg-file-A.mtx known fgmres ilut 1e-10 > "isai-correction-$budget.csv" 2> "isai-correction-$budget.log" || { cat "isai-correction-$budget.log" "isai-correction-$budget.csv"; exit 1; }
-            cat "isai-correction-$budget.log" "isai-correction-$budget.csv"
+          for mode in 1 2; do
+            for budget in 200 1; do
+              LIS_OPENCL_ISAI_RESIDUAL_CORRECTION="$mode" LIS_OPENCL_TRIAL_MAXITER="$budget" /tmp/block-local-bench /tmp/mfamg-file-A.mtx known fgmres ilut 1e-10 > "isai-correction-$mode-$budget.csv" 2> "isai-correction-$mode-$budget.log" || { cat "isai-correction-$mode-$budget.log" "isai-correction-$mode-$budget.csv"; exit 1; }
+              cat "isai-correction-$mode-$budget.log" "isai-correction-$mode-$budget.csv"
+            done
           done
           python3 - <<'PY'
           import csv,math,re
           from pathlib import Path
-          for budget in (200,1):
-              s=Path(f'isai-correction-{budget}.log').read_text()
+          for mode,budget in ((1,200),(1,1),(2,200),(2,1)):
+              s=Path(f'isai-correction-{mode}-{budget}.log').read_text()
               m=re.search(r'native ISAI residual correction attempts=(\d+) updates=(\d+) clipped=(\d+) alpha_min=(\S+) alpha_max=(\S+) accepted=(\d+)',s)
               assert m,s
               attempts,updates,clipped=map(int,m.groups()[:3])
@@ -1419,7 +1421,9 @@ jobs:
               assert ('trial rejected; retrying on CPU' in s)==(budget==1),s
               factors=re.search(r'native ISAI applications=(\d+) spmv_launches=(\d+)',s)
               assert factors and int(factors[1])==2*attempts and int(factors[2])==4*attempts,s
-              lines=Path(f'isai-correction-{budget}.csv').read_text().splitlines()
+              paired=re.findall(r'native ISAI correction paired_reductions=(\d+)',s)
+              assert paired==([str(attempts)] if mode==2 else []),s
+              lines=Path(f'isai-correction-{mode}-{budget}.csv').read_text().splitlines()
               start=next(i for i,line in enumerate(lines) if line.startswith('requested,solver,precon,'))
               rows=list(csv.DictReader(lines[start:]))
               assert len(rows)==1 and rows[0]['status']=='0' and float(rows[0]['independent_relative_residual'])<=1e-10,rows

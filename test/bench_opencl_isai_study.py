@@ -24,6 +24,8 @@ VARIANTS=(
     ("isai-6-6-ls",1,6,6,0,1),
     ("isai-6-6-ls-correction",1,6,6,1,1),
     ("isai-6-6-priority-correction",1,6,6,1,2),
+    ("isai-6-6-ls-paired",1,6,6,2,1),
+    ("isai-6-6-priority-paired",1,6,6,2,2),
 )
 
 def fixture(path,kind,side=16):
@@ -180,7 +182,8 @@ def run_case(bench,root,kind,variant,matrix,n,nnz,rhs='known',ls_budget_pct=100)
                 device_iteration_s="",fallback="",factor_applications="",factor_launches="",
                 setup_s="",factor_nnz_L="",factor_nnz_U="",factor_visits_L="",factor_visits_U="",
                 ls_attempts_L="",ls_attempts_U="",ls_improved_L="",ls_improved_U="",
-                ls_budget_skips_L="",ls_budget_skips_U="",ls_work_L="",ls_work_U="",ls_budget_pct="")
+                ls_budget_skips_L="",ls_budget_skips_U="",ls_work_L="",ls_work_U="",ls_budget_pct="",
+                correction_reductions="")
     if not gpu:
         require("resident FGMRES certified" not in log,label+": CPU control used OpenCL")
         return result
@@ -196,7 +199,7 @@ def run_case(bench,root,kind,variant,matrix,n,nnz,rhs='known',ls_budget_pct=100)
     device_res=float(traces[-1][1])
     require(budget==BUDGET and 0<iterations<=budget and int(traces[-1][0])==iterations
             and math.isfinite(device_res) and device_res>=0,label+": invalid device trace")
-    require(applications==iterations*(1+correction) and launches==2*applications,
+    require(applications==iterations*(1+int(bool(correction))) and launches==2*applications,
             label+": factor application accounting mismatch")
     fallback="trial rejected; retrying on CPU" in log
     require(accepted in (0,1) and fallback==(accepted==0)
@@ -210,6 +213,14 @@ def run_case(bench,root,kind,variant,matrix,n,nnz,rhs='known',ls_budget_pct=100)
         a,u,c,lo,hi,ok=evidence[0]
         require(int(a)==iterations and 0<int(u)<=int(a) and 0<=int(c)<=int(u)
                 and -2<=float(lo)<=float(hi)<=2 and int(ok)==accepted,label+": invalid correction evidence")
+    paired=re.findall(r"native ISAI correction paired_reductions=(\d+)",log)
+    if correction==2:
+        require(len(paired)==1 and int(paired[0])==iterations,label+": missing paired reduction evidence")
+        result["correction_reductions"]=int(paired[0])
+    else:
+        require(not paired,label+": unexpected paired reduction")
+        if correction==1:
+            result["correction_reductions"]=2*iterations
     factor_builds=re.findall(r"native ISAI factor upper=(\d+) cap=(\d+) nnz=(\d+) visits=(\d+) status=ok",log)
     require(len(factor_builds)==2 and {q[0] for q in factor_builds}=={"0","1"},label+": missing factor build evidence")
     for upper,cap,entries,visits in factor_builds:
