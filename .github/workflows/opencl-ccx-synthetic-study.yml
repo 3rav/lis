@@ -33,9 +33,17 @@ jobs:
           cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/bench_opencl_native.c src/.libs/liblis.a -ldl -lm -o /tmp/isai-study
       - name: Compare exact CPU and five actual OpenCL variants
         run: python3 test/bench_opencl_isai_study.py /tmp/isai-study isai-study-results
+      - name: Larger Q4 elasticity scale and factor construction cost
+        run: |
+          python3 test/bench_opencl_isai_study.py /tmp/isai-study isai-study-scale \
+            --structural-only --side 32 --restart 80 --budget 240 \
+            --variant cpu-ilutp --variant isai-6-6 --variant isai-6-6-correction \
+            --variant isai-6-6-ls --variant isai-6-6-ls-correction
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: isai-synthetic-study
-          path: isai-study-results/
+          path: |
+            isai-study-results/
+            isai-study-scale/
           if-no-files-found: warn

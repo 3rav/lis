@@ -176,7 +176,9 @@ def run_case(bench,root,kind,variant,matrix,n,nnz,rhs='known'):
                 independent_residual=independent,wall_s=float(row["wall_s"]),
                 device_certified="",device_iterations="",device_residual="",device_trial_s="",
                 device_iteration_s="",fallback="",factor_applications="",factor_launches="",
-                ls_improved_L="",ls_improved_U="",ls_work_L="",ls_work_U="")
+                setup_s="",factor_nnz_L="",factor_nnz_U="",factor_visits_L="",factor_visits_U="",
+                ls_attempts_L="",ls_attempts_U="",ls_improved_L="",ls_improved_U="",
+                ls_budget_skips_L="",ls_budget_skips_U="",ls_work_L="",ls_work_U="")
     if not gpu:
         require("resident FGMRES certified" not in log,label+": CPU control used OpenCL")
         return result
@@ -206,6 +208,19 @@ def run_case(bench,root,kind,variant,matrix,n,nnz,rhs='known'):
         a,u,c,lo,hi,ok=evidence[0]
         require(int(a)==iterations and 0<int(u)<=int(a) and 0<=int(c)<=int(u)
                 and -2<=float(lo)<=float(hi)<=2 and int(ok)==accepted,label+": invalid correction evidence")
+    factor_builds=re.findall(r"native ISAI factor upper=(\d+) cap=(\d+) nnz=(\d+) visits=(\d+) status=ok",log)
+    require(len(factor_builds)==2 and {q[0] for q in factor_builds}=={"0","1"},label+": missing factor build evidence")
+    for upper,cap,entries,visits in factor_builds:
+        suffix="U" if upper=="1" else "L"
+        require(int(cap)==(ucap if upper=="1" else lcap)
+                and n<=int(entries)<=n*int(cap) and 0<int(visits)<=200000000,
+                label+": invalid factor build accounting")
+        result["factor_nnz_"+suffix]=int(entries)
+        result["factor_visits_"+suffix]=int(visits)
+    setup=re.findall(r"^LIS OpenCL: profile status=\S+ .*?gpu_precon_setup_s=(\S+)",log,re.M)
+    require(len(setup)==1 and math.isfinite(float(setup[0])) and float(setup[0])>=0,
+            label+": missing or invalid setup timing")
+    result["setup_s"]=float(setup[0])
     if ls:
         evidence=re.findall(r"ISAI fixed-pattern LS upper=(\d+) rows=(\d+) attempts=(\d+) improved=(\d+) budget_skips=(\d+) work=(\d+)",log)
         require(len(evidence)==2 and {q[0] for q in evidence}=={"0","1"},label+": missing LS evidence")
@@ -213,7 +228,9 @@ def run_case(bench,root,kind,variant,matrix,n,nnz,rhs='known'):
             require(int(nrows)==n and 0<=int(improved)+int(skipped)<=int(attempts)<=n
                     and 0<=int(work)<=200000000,label+": invalid LS accounting")
             suffix="U" if upper=="1" else "L"
+            result["ls_attempts_"+suffix]=int(attempts)
             result["ls_improved_"+suffix]=int(improved)
+            result["ls_budget_skips_"+suffix]=int(skipped)
             result["ls_work_"+suffix]=int(work)
         require(int(result["ls_improved_L"])+int(result["ls_improved_U"])>0,label+": no LS refinement executed")
     else:
@@ -226,28 +243,49 @@ def run_case(bench,root,kind,variant,matrix,n,nnz,rhs='known'):
     return result
 
 def main():
+    global BUDGET,RESTART
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("bench",type=Path)
     parser.add_argument("output",type=Path)
+    parser.add_argument("--structural-only",action="store_true")
+    parser.add_argument("--side",type=int,default=12,help="elastic mesh nodes per side (4..48)")
+    parser.add_argument("--budget",type=int,default=BUDGET)
+    parser.add_argument("--restart",type=int,default=RESTART)
+    parser.add_argument("--variant",choices=[v[0] for v in VARIANTS],action="append")
     args=parser.parse_args()
+    if not 4<=args.side<=48 or not 1<=args.restart<=128 or not args.restart<=args.budget<=500:
+        parser.error("require side=4..48 and 1<=restart<=128, restart<=budget<=500")
+    BUDGET,RESTART=args.budget,args.restart
+    variants=[v for v in VARIANTS if not args.variant or v[0] in args.variant]
+    kinds=("elastic","elastic-contrast","elastic-penalty")
+    if not args.structural_only:
+        kinds=("diffusion","contrast","nonsymmetric")+kinds
     bench=args.bench.resolve()
     root=args.output.resolve()
     root.mkdir(parents=True,exist_ok=True)
     with (root/"summary.csv").open("w",newline="") as out:
         writer=None
-        for kind in ("diffusion","contrast","nonsymmetric",
-                     "elastic","elastic-contrast","elastic-penalty"):
+        for kind in kinds:
             matrix=root/f"{kind}.mtx"
             rhs="known"
             if kind.startswith("elastic"):
                 rhs=root/f"{kind}.rhs"
                 n,nnz=elastic_fixture(matrix,rhs,
                     1e4 if kind!="elastic" else 1.,
-                    1e4 if kind=="elastic-penalty" else 0.)
+                    1e4 if kind=="elastic-penalty" else 0.,side=args.side)
             else:
                 n,nnz=fixture(matrix,kind)
-            for variant in VARIANTS:
+            controls={}
+            for variant in variants:
                 row=run_case(bench,root,kind,variant,matrix,n,nnz,rhs)
+                if variant[1]:
+                    key=(variant[2],variant[3])
+                    pattern=(row["factor_nnz_L"],row["factor_nnz_U"],
+                             row["factor_visits_L"],row["factor_visits_U"])
+                    if key in controls:
+                        require(controls[key]==pattern,
+                                f"{kind}/{variant[0]}: factor counts or greedy work changed")
+                    controls[key]=pattern
                 if writer is None:
                     writer=csv.DictWriter(out,fieldnames=list(row))
                     writer.writeheader()
