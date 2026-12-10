@@ -139,6 +139,8 @@ int main(int argc,char **argv)
     int rc=1,repeat,repeats=1,maxiter=10000,restart=40,recycle_k=0,option_len;
     int fine_factor=0,deep_merge=0,smooth_steps=1,is_mfamg,composite,profile_gpu=0;
     const char *ilutp_profile=getenv("LIS_OPENCL_BENCH_ILUTP_PROFILE");
+    const char *ras_option=getenv("LIS_OPENCL_BENCH_RAS_DOMAINS");
+    int ras_domains=0;
     const char *basis_file=getenv("LIS_OPENCL_BENCH_MFAMG_BASIS_FILE");
     const char *basis_mode=getenv("LIS_OPENCL_BENCH_MFAMG_BASIS");
     const char *fine_option=getenv("LIS_OPENCL_BENCH_MFAMG_FINE_AGG_FACTOR");
@@ -196,6 +198,17 @@ int main(int argc,char **argv)
            (strcmp(argv[3],"fgmres") && !composite_flexible)) {
             fprintf(stderr,"ILUTP benchmark profile requires LIS_OPENCL=0 or explicit FP64 native ISAI (composite requires opt-in) (no adaptive/command buffer/alternative precon), FGMRES or explicit composite FGCRO-DR, ilut or mfamg_ilutp, and profile=1\n");return 2;
         }
+    }
+    if(ras_option) {
+        long nd=strtol(ras_option,&end,10);
+        if(end==ras_option || *end || nd<2 || nd>16 ||
+           !enabled || strcmp(enabled,"0") || !ilutp_profile ||
+           strcmp(ilutp_profile,"1") || strcmp(argv[3],"fgmres") ||
+           (!composite && strcmp(argv[4],"ilut"))) {
+            fprintf(stderr,"RAS benchmark requires CPU FGMRES, explicit ILUTP profile and 2..16 domains\n");
+            return 2;
+        }
+        ras_domains=(int)nd;
     }
     if(basis_file || basis_mode || fine_option || deep_option || smooth_option) {
         if(!is_mfamg || (basis_file && (!*basis_file || basis_mode)) ||
@@ -263,6 +276,7 @@ int main(int argc,char **argv)
     /* Preserve the original operator and RHS outside the timed interval.
      * Solver-side storage conversion or scaling must not alter the reference. */
     n=A->n;nnz=A->nnz;
+    if(ras_domains>n) { rc=2; goto done; }
     if(recycle_k && recycle_k>=n) {
         fprintf(stderr,"invalid LIS_OPENCL_BENCH_RECYCLE_K for matrix dimension\n");rc=2;goto done;
     }
@@ -313,6 +327,13 @@ int main(int argc,char **argv)
         option_len+=added;
         fprintf(stderr,"LIS benchmark: native ILUTP %s profile threshold=0.5 equil=1 rcm=1 drop=0.005 rate=8 composite=%d\n",
             profile_gpu?"OpenCL ISAI requested":"CPU",composite);
+    }
+    if(ras_domains) {
+        int added=snprintf(options+option_len,sizeof(options)-(size_t)option_len,
+            " -ilut_ras_overlap 0 -ilut_ras_domains %d -ilut_schur 0",ras_domains);
+        if(added<0 || added>=(int)(sizeof(options)-(size_t)option_len)) goto done;
+        option_len+=added;
+        fprintf(stderr,"LIS benchmark: CPU ILUTP partition domains=%d overlap=0 schur=0\n",ras_domains);
     }
     for(repeat=0;repeat<repeats;++repeat) {
     rc=1;actual=0;residual=0;iter=0;status=LIS_SUCCESS;

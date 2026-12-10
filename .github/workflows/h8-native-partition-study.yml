@@ -1,0 +1,35 @@
+name: Native H8 partition ILUTP study
+on:
+  push:
+    branches: [feature/opencl-ccx-diagnostics]
+    paths:
+      - 'test/bench_opencl_h8_partition_study.py'
+      - 'test/bench_opencl_native.c'
+      - 'src/precon/lis_precon_ilut_ras.c'
+      - 'src/precon/lis_precon_mfamg_ilutp.c'
+      - '.github/workflows/h8-native-partition-study.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build native LIS OpenMP benchmark
+        run: |
+          CPPFLAGS=-DLIS_OPENCL_TEST_CPU_DEVICE sh configure-opencl.sh --enable-omp --enable-half --disable-shared
+          make -C src -j2
+          cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/bench_opencl_native.c src/.libs/liblis.a -ldl -lm -o /tmp/h8-native
+      - name: Compare native partition ILUTP and MFAMG composition
+        run: |
+          for side in 6 8; do
+            python3 test/bench_opencl_h8_partition_study.py /tmp/h8-native "h8-native-$side" --side "$side"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: h8-native-partition-study
+          path: h8-native-*/
+          if-no-files-found: warn

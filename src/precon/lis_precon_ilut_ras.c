@@ -11,6 +11,8 @@
 #include <math.h>
 #include <stdint.h>
 #include <string.h>
+#include <stdlib.h>
+#include <stdio.h>
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -477,6 +479,34 @@ lis_precon_create_ilut_ras(LIS_SOLVER solver, LIS_PRECON precon)
     {
         err=lis_ilut_ras_make_schur(s);
         if(err) return err;
+    }
+    /* Opt-in structural evidence after all factor workers have completed.
+     * No logging within parallel regions and no changes to factor policy. */
+    {
+        const char *diag=getenv("LIS_ILUT_RAS_DIAG");
+        if(diag && !strcmp(diag,"1"))
+        {
+            fprintf(stderr,"LIS_ILUT_RAS_SETUP rows=%lld domains=%lld overlap=%lld schur=%lld\n",
+                    (long long)n,(long long)s->ndomains,(long long)s->overlap,
+                    (long long)solver->ilut_schur);
+            for(d=0;d<s->ndomains;d++)
+            {
+                const struct LIS_ILUT_RAS_PART *p=&s->parts[d];
+                LIS_PRECON pc=p->pc;
+                unsigned long long ln=0,un=0;
+                if(pc && pc->L && pc->U)
+                {
+                    for(i=0;i<pc->L->n;i++) ln+=(unsigned long long)pc->L->nnz[i];
+                    for(i=0;i<pc->U->n;i++) un+=(unsigned long long)pc->U->nnz[i];
+                }
+                fprintf(stderr,"LIS_ILUT_RAS_PART id=%lld start=%lld end=%lld local=%lld matrix_nnz=%lld L=%llu U=%llu pivot=%d rcm=%d row_scale=%d col_scale=%d swaps=%lld\n",
+                        (long long)d,(long long)p->start,(long long)p->end,
+                        (long long)p->nlocal,(long long)p->A->nnz,ln,un,
+                        !!(pc && pc->ilutp_colperm),!!(pc && pc->ilut_perm),
+                        !!(pc && pc->ilut_row_scale),!!(pc && pc->ilut_col_scale),
+                        pc?(long long)pc->ilutp_swap_count:0LL);
+            }
+        }
     }
     return LIS_SUCCESS;
 }
