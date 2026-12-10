@@ -1,0 +1,101 @@
+[
+  {
+    "path": "src/matvec/lis_matvec_csr.c",
+    "ours": "ec865b20d76b31565f83e3d39f356e5e798b7f19",
+    "theirs": "4f5467de5be577692a66125300e99e877da6aa15",
+    "hunks": [
+      {
+        "left": [
+          "       !A || A->label!=LIS_LABEL_MATRIX || A->status<=LIS_MATRIX_ASSEMBLING ||",
+          "       A->matrix_type!=LIS_MATRIX_CSR || A->is_splited || A->nprocs!=1 ||"
+        ],
+        "right": [
+          "       !A || A->matrix_type!=LIS_MATRIX_CSR || A->is_splited || A->nprocs!=1 ||"
+        ],
+        "resolved": [
+          "       !A || A->label!=LIS_LABEL_MATRIX || A->status<=LIS_MATRIX_ASSEMBLING ||",
+          "       A->matrix_type!=LIS_MATRIX_CSR || A->is_splited || A->nprocs!=1 ||"
+        ]
+      },
+      {
+        "left": [],
+        "right": [
+          "}",
+          "int lis_opencl_try_block_csr(LIS_MATRIX A,LIS_INT nrhs,LIS_VECTOR X[],LIS_VECTOR Y[])",
+          "{",
+          "    lis_opencl_state s={0};",
+          "    int ok=lis_opencl_try_block_csr_state(&s,A,nrhs,X,Y);",
+          "    lis_opencl_state_destroy(&s);return ok;",
+          "}",
+          "",
+          "/* Explicit workspace ownership, not TLS reuse: nested solves/callbacks",
+          " * cannot borrow block buffers. Only products in the block recurrence",
+          " * can offload. Every physical residual is independently CPU evaluated. */",
+          "void *lis_opencl_block_solve_begin(void)",
+          "{",
+          "    return lis_opencl_block_policy()?calloc(1,sizeof(lis_opencl_state)):NULL;",
+          "}",
+          "void lis_opencl_block_solve_end(void *token)",
+          "{",
+          "    lis_opencl_state *s=token;",
+          "    if(!s)return;",
+          "    if(lis_opencl_verbose())fprintf(stderr,\"LIS OpenCL: block workspace launches=%zu CSR uploads=%zu\\n\",",
+          "        s->block_spmm_calls,s->matrix_uploads);",
+          "    lis_opencl_state_destroy(s);free(s);",
+          "}",
+          "LIS_INT lis_opencl_block_solve_product(void *token,LIS_MATRIX A,LIS_INT nvec,",
+          "    LIS_VECTOR X[],LIS_VECTOR Y[],int physical)",
+          "{",
+          "    LIS_INT i,err=LIS_SUCCESS;",
+          "    const char *on=getenv(\"LIS_OPENCL_BLOCK_SPMM\");",
+          "    if(!token && (!on || strcmp(on,\"1\")))return lis_matvec_block(A,nvec,X,Y);",
+          "    if(!physical && token && lis_opencl_try_block_csr_state(token,A,nvec,X,Y))return LIS_SUCCESS;",
+          "    /* CPU fallback and physical residual use the original scalar API,",
+          "     * but must not accidentally enter its generic OpenCL dispatcher. */",
+          "    ++lis_opencl_suspended;",
+          "    for(i=0;i<nvec;++i) {",
+          "        err=lis_matvec(A,X[i],Y[i]);",
+          "        if(err)break;",
+          "    }",
+          "    --lis_opencl_suspended;",
+          "    return err;"
+        ],
+        "resolved": [
+          "}",
+          "",
+          "/* Explicit workspace ownership, not TLS reuse: nested solves/callbacks",
+          " * cannot borrow block buffers. Only products in the block recurrence",
+          " * can offload. Every physical residual is independently CPU evaluated. */",
+          "void *lis_opencl_block_solve_begin(void)",
+          "{",
+          "    return lis_opencl_block_policy()?calloc(1,sizeof(lis_opencl_state)):NULL;",
+          "}",
+          "void lis_opencl_block_solve_end(void *token)",
+          "{",
+          "    lis_opencl_state *s=token;",
+          "    if(!s)return;",
+          "    if(lis_opencl_verbose())fprintf(stderr,\"LIS OpenCL: block workspace launches=%zu CSR uploads=%zu\\n\",",
+          "        s->block_spmm_calls,s->matrix_uploads);",
+          "    lis_opencl_state_destroy(s);free(s);",
+          "}",
+          "LIS_INT lis_opencl_block_solve_product(void *token,LIS_MATRIX A,LIS_INT nvec,",
+          "    LIS_VECTOR X[],LIS_VECTOR Y[],int physical)",
+          "{",
+          "    LIS_INT i,err=LIS_SUCCESS;",
+          "    const char *on=getenv(\"LIS_OPENCL_BLOCK_SPMM\");",
+          "    if(!token && (!on || strcmp(on,\"1\")))return lis_matvec_block(A,nvec,X,Y);",
+          "    if(!physical && token && lis_opencl_try_block_csr_state(token,A,nvec,X,Y))return LIS_SUCCESS;",
+          "    /* CPU fallback and physical residual use the original scalar API,",
+          "     * but must not accidentally enter its generic OpenCL dispatcher. */",
+          "    ++lis_opencl_suspended;",
+          "    for(i=0;i<nvec;++i) {",
+          "        err=lis_matvec(A,X[i],Y[i]);",
+          "        if(err)break;",
+          "    }",
+          "    --lis_opencl_suspended;",
+          "    return err;"
+        ]
+      }
+    ]
+  }
+]
