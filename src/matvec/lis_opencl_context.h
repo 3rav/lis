@@ -14,6 +14,7 @@ typedef struct {
     int api_version,c_version;
     lis_opencl_tune_snapshot tune;
     lis_opencl_sell_cache sell;
+    lis_opencl_precon_snapshot precon_choice;
     lis_opencl_recycle_cache recycle;
     lis_opencl_isai_cache isai,fsai;
 } lis_opencl_idle_context;
@@ -35,6 +36,7 @@ static inline void lis_opencl_idle_release(lis_opencl_idle_context *c)
     if(c->program) c->cl.clReleaseProgram(c->program);
     if(c->context) c->cl.clReleaseContext(c->context);
     lis_opencl_tune_snapshot_free(&c->tune);
+    lis_opencl_precon_snapshot_free(&c->precon_choice);
     lis_cl_unload(&c->cl);
     memset(c,0,sizeof(*c));
 }
@@ -69,6 +71,7 @@ static inline int lis_opencl_cache_take_impl(lis_opencl_state *s,int enabled)
     s->context=c.context;s->program=c.program;s->optional_program=c.optional_program;
     s->optional_checked=c.optional_program!=NULL;s->prior_tune=c.tune;
     s->sell_cache=c.sell;
+    s->precon_choice=c.precon_choice;
     s->recycle=c.recycle;s->isai_cache=c.isai;s->fsai_cache=c.fsai;
     if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: context cache hit\n");
     return 1;
@@ -107,7 +110,7 @@ static inline int lis_opencl_idle_recycle_take(size_t *remaining,const lis_openc
     *remaining=r;return 1;
 }
 
-static inline void lis_opencl_cache_put_impl(lis_opencl_state *s,int enabled,int save_tune)
+static inline void lis_opencl_cache_put_policy(lis_opencl_state *s,int enabled,int save_tune,const char *policy)
 {
     lis_opencl_idle_context old,c={0};
     size_t bytes=0;
@@ -124,8 +127,8 @@ static inline void lis_opencl_cache_put_impl(lis_opencl_state *s,int enabled,int
         if(!s->valid[i] || !s->shadow[i] || s->sizes[i]>128u*1024u*1024u-bytes) save=0;
         else bytes+=s->sizes[i];
     }
-    /* One accounted idle payload budget: inverse, recycle basis, tuning and SELL.
-     * Retain inverse snapshots first, then recycling, tuning, then SELL. Drop whole
+    /* One accounted idle payload budget: inverse, recycle basis, tuning, decision and SELL.
+     * Retain inverse snapshots first, then recycling, tuning, decision, then SELL. Drop whole
      * snapshots before locking; no driver calls under the idle lock. */
     {
         size_t remaining=128u*1024u*1024u;
@@ -138,10 +141,20 @@ static inline void lis_opencl_cache_put_impl(lis_opencl_state *s,int enabled,int
         if(!lis_opencl_idle_recycle_take(&remaining,&s->recycle))
             lis_opencl_recycle_cache_release(&s->cl,&s->recycle);
         if(save && !lis_opencl_idle_payload_take(&remaining,bytes,0,0))save=0;
+        /* Debit a valid exact decision key before considering SELL. */
+        if(s->precon_choice.key && (!policy || (strcmp(policy,"tns-cache") &&
+            strcmp(policy,"tns-revalidate") && strcmp(policy,"isai-cache") &&
+            strcmp(policy,"parilut-cache") && strcmp(policy,"fsai-cache") &&
+            strcmp(policy,"multi-cache")) || !s->precon_choice.ready || !s->precon_choice.certified ||
+            s->precon_choice.age<0 || s->precon_choice.age>=8 ||
+            s->precon_choice.iterations<=0 || s->disabled || s->precon_choice.bytes>LIS_OPENCL_PRECON_KEY_MAX ||
+            !lis_opencl_idle_payload_take(&remaining,s->precon_choice.bytes,0,0)))
+            lis_opencl_precon_snapshot_free(&s->precon_choice);
         if(!lis_opencl_idle_payload_take(&remaining,s->sell_cache.bytes,0,0))
             lis_opencl_sell_cache_release(&s->cl,&s->sell_cache);
     }
     if(!lis_opencl_cache_lock())return;
+    c.precon_choice=s->precon_choice;memset(&s->precon_choice,0,sizeof(s->precon_choice));
     if(save) {
         c.tune.valid=1;c.tune.key_mode=save_tune;c.tune.fused=s->tune_cached_fused;
         c.tune.subgroup=s->subgroup_policy;c.tune.mode=s->tune_cached_mode;
@@ -165,6 +178,10 @@ static inline void lis_opencl_cache_put_impl(lis_opencl_state *s,int enabled,int
     lis_opencl_cache_unlock();
     lis_opencl_idle_release(&old);
     if(lis_opencl_verbose()) fprintf(stderr,"LIS OpenCL: context cache stored\n");
+}
+static inline void lis_opencl_cache_put_impl(lis_opencl_state *s,int enabled,int save_tune)
+{
+    lis_opencl_cache_put_policy(s,enabled,save_tune,getenv("LIS_OPENCL_PRECON_AUTO"));
 }
 static inline void lis_opencl_cache_put(lis_opencl_state *s)
 {
@@ -515,6 +532,7 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
     for (i = 0; i < 3; ++i) free(s->shadow[i]);
     free(s->result);
     lis_opencl_tune_snapshot_free(&s->prior_tune);
+    lis_opencl_precon_snapshot_free(&s->precon_choice);
     lis_cl_unload(&s->cl);
     if(s->profile.enabled) {
         double end=lis_opencl_profile_now(&s->profile);
