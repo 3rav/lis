@@ -148,8 +148,8 @@ test_PROGRAMS = testesubspaceretry$(EXEEXT) etest1$(EXEEXT) \
 	benchautojacobirefresh$(EXEEXT) testabi$(EXEEXT) \
 	testgesolvepair$(EXEEXT) testrcoalloc$(EXEEXT) \
 	testilutp$(EXEEXT) testilutequil$(EXEEXT) benchilutp$(EXEEXT) \
-	benchilutpequil$(EXEEXT) $(am__EXEEXT_2) $(am__EXEEXT_3) \
-	$(am__EXEEXT_4) $(am__EXEEXT_5) testfgcrodrblocked$(EXEEXT) \
+	benchilutpequil$(EXEEXT) $(am__EXEEXT_4) $(am__EXEEXT_5) \
+	$(am__EXEEXT_6) $(am__EXEEXT_7) testfgcrodrblocked$(EXEEXT) \
 	testfgcrodrtransport$(EXEEXT) test_krylov_modes$(EXEEXT) \
 	test_krylov_sparse$(EXEEXT) test_krylov_regression$(EXEEXT) \
 	test_krylov_lis$(EXEEXT) test_krylov_semidefinite$(EXEEXT) \
@@ -179,7 +179,7 @@ test_PROGRAMS = testesubspaceretry$(EXEEXT) etest1$(EXEEXT) \
 	testusereigenrqiguard$(EXEEXT) testusereigenstatus$(EXEEXT) \
 	testusercomplexadjoint$(EXEEXT) \
 	testuserserialcontract$(EXEEXT) testbicgstablinit$(EXEEXT) \
-	$(am__EXEEXT_6) $(am__EXEEXT_7) $(am__EXEEXT_8)
+	$(am__EXEEXT_8) $(am__EXEEXT_9) $(am__EXEEXT_10)
 @ENABLE_HALF_REAL_DOUBLE_TRUE@am__append_1 = testhalfstorage testhalfprobe testhalfdispatch testhalfilukmemory testhalfiluksimd testhalfilut
 @ENABLE_FORTRAN_TRUE@am__append_2 = etest1f etest4f test1f test4f test7f
 @ENABLE_F90_TRUE@am__append_3 = test2f test6f 
@@ -199,15 +199,12 @@ F77LINK = $(LIBTOOL) $(AM_V_lt) --tag=F77 $(AM_LIBTOOLFLAGS) \
 @ENABLE_HALF_REAL_DOUBLE_TRUE@         testhalfilukmemory$(EXEEXT) testhalfiluksimd$(EXEEXT) \
 @ENABLE_HALF_REAL_DOUBLE_TRUE@         testhalfilut$(EXEEXT)
 
-@ENABLE_OOM_TESTS_TRUE@check_PROGRAMS = testoomalloc$(EXEEXT) \
-@ENABLE_OOM_TESTS_TRUE@	testoomilu$(EXEEXT) \
-@ENABLE_OOM_TESTS_TRUE@	testoomdiag$(EXEEXT) \
-@ENABLE_OOM_TESTS_TRUE@	testoomiluc$(EXEEXT) \
-@ENABLE_OOM_TESTS_TRUE@	testoomsnapshot$(EXEEXT) \
-@ENABLE_OOM_TESTS_TRUE@	testoomrco$(EXEEXT) \
-@ENABLE_OOM_TESTS_TRUE@	testcsrtransposeoom$(EXEEXT) \
-@ENABLE_OOM_TESTS_TRUE@	testuserrowoom$(EXEEXT) $(am__EXEEXT_1)
-@ENABLE_OOM_TESTS_TRUE@am__append_6 = testoomalloc$(EXEEXT) \
+check_PROGRAMS = $(am__EXEEXT_1) $(am__EXEEXT_2) $(am__EXEEXT_3)
+@ENABLE_OOM_TESTS_TRUE@am__append_6 = testoomalloc testoomilu \
+@ENABLE_OOM_TESTS_TRUE@	testoomdiag testoomiluc testoomsnapshot \
+@ENABLE_OOM_TESTS_TRUE@	testoomrco testcsrtransposeoom \
+@ENABLE_OOM_TESTS_TRUE@	testuserrowoom
+@ENABLE_OOM_TESTS_TRUE@am__append_7 = testoomalloc$(EXEEXT) \
 @ENABLE_OOM_TESTS_TRUE@	testoomilu$(EXEEXT) \
 @ENABLE_OOM_TESTS_TRUE@	testoomdiag$(EXEEXT) \
 @ENABLE_OOM_TESTS_TRUE@	testoomiluc$(EXEEXT) \
@@ -215,18 +212,25 @@ F77LINK = $(LIBTOOL) $(AM_V_lt) --tag=F77 $(AM_LIBTOOLFLAGS) \
 @ENABLE_OOM_TESTS_TRUE@	testoomrco$(EXEEXT) \
 @ENABLE_OOM_TESTS_TRUE@	testcsrtransposeoom$(EXEEXT) \
 @ENABLE_OOM_TESTS_TRUE@	testuserrowoom$(EXEEXT)
-@ENABLE_MPI_TRUE@@ENABLE_OOM_TESTS_TRUE@am__append_7 = testoommpiscale
-@ENABLE_MPI_TRUE@@ENABLE_OOM_TESTS_TRUE@am__append_8 = testoommpiscale$(EXEEXT)
+@ENABLE_MPI_TRUE@@ENABLE_OOM_TESTS_TRUE@am__append_8 = testoommpiscale
+@ENABLE_MPI_TRUE@@ENABLE_OOM_TESTS_TRUE@am__append_9 = testoommpiscale$(EXEEXT)
 
 # Opt-in GPU correctness and matrix-residency regression; 77 means SKIP.
-@ENABLE_OPENCL_TRUE@am__append_9 = test_opencl_csr test_opencl_cg \
+@ENABLE_OPENCL_TRUE@am__append_10 = test_opencl_csr test_opencl_cg \
 @ENABLE_OPENCL_TRUE@	bench_opencl_native test_opencl_fp32
-@ENABLE_OPENCL_TRUE@am__append_10 = test_opencl_csr$(EXEEXT) \
+@ENABLE_OPENCL_TRUE@am__append_11 = test_opencl_csr$(EXEEXT) \
 @ENABLE_OPENCL_TRUE@	test_opencl_cg$(EXEEXT) \
 @ENABLE_OPENCL_TRUE@	test_opencl_fp32$(EXEEXT)
-@ENABLE_MPI_TRUE@@ENABLE_OPENCL_TRUE@am__append_11 = test_opencl_mpi \
+@ENABLE_MPI_TRUE@@ENABLE_OPENCL_TRUE@am__append_12 = test_opencl_mpi \
 @ENABLE_MPI_TRUE@@ENABLE_OPENCL_TRUE@	test_opencl_fp32_mpi
-@ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@am__append_12 = test_opencl_fp32_krylov_native test_opencl_fp32_precon_native
+@ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@am__append_13 = test_opencl_fp32_krylov_native test_opencl_fp32_precon_native
+@ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@am__append_14 = test_opencl_block_pencil test_opencl_isai_ls test_opencl_native_precon \
+@ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@                    test_opencl_partition test_opencl_recycle_precon test_opencl_recycle_composite \
+@ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@                    test_opencl_adaptive
+
+@ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@am__append_15 = check_opencl_extended.sh
+@ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@am__append_16 = EXEEXT=$(EXEEXT)
+@ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@am__append_17 = check_opencl_extended.sh
 subdir = test
 ACLOCAL_M4 = $(top_srcdir)/aclocal.m4
 am__aclocal_m4_deps = $(top_srcdir)/m4/libtool.m4 \
@@ -242,26 +246,41 @@ CONFIG_CLEAN_FILES =
 CONFIG_CLEAN_VPATH_FILES =
 am__installdirs = "$(DESTDIR)$(bindir)" "$(DESTDIR)$(testdir)" \
 	"$(DESTDIR)$(testdir)" "$(DESTDIR)$(testdir)"
-@ENABLE_MPI_TRUE@@ENABLE_OOM_TESTS_TRUE@am__EXEEXT_1 = testoommpiscale$(EXEEXT)
-@ENABLE_HALF_REAL_DOUBLE_TRUE@am__EXEEXT_2 = testhalfstorage$(EXEEXT) \
+@ENABLE_OOM_TESTS_TRUE@am__EXEEXT_1 = testoomalloc$(EXEEXT) \
+@ENABLE_OOM_TESTS_TRUE@	testoomilu$(EXEEXT) \
+@ENABLE_OOM_TESTS_TRUE@	testoomdiag$(EXEEXT) \
+@ENABLE_OOM_TESTS_TRUE@	testoomiluc$(EXEEXT) \
+@ENABLE_OOM_TESTS_TRUE@	testoomsnapshot$(EXEEXT) \
+@ENABLE_OOM_TESTS_TRUE@	testoomrco$(EXEEXT) \
+@ENABLE_OOM_TESTS_TRUE@	testcsrtransposeoom$(EXEEXT) \
+@ENABLE_OOM_TESTS_TRUE@	testuserrowoom$(EXEEXT)
+@ENABLE_MPI_TRUE@@ENABLE_OOM_TESTS_TRUE@am__EXEEXT_2 = testoommpiscale$(EXEEXT)
+@ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@am__EXEEXT_3 = test_opencl_block_pencil$(EXEEXT) \
+@ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@	test_opencl_isai_ls$(EXEEXT) \
+@ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@	test_opencl_native_precon$(EXEEXT) \
+@ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@	test_opencl_partition$(EXEEXT) \
+@ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@	test_opencl_recycle_precon$(EXEEXT) \
+@ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@	test_opencl_recycle_composite$(EXEEXT) \
+@ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@	test_opencl_adaptive$(EXEEXT)
+@ENABLE_HALF_REAL_DOUBLE_TRUE@am__EXEEXT_4 = testhalfstorage$(EXEEXT) \
 @ENABLE_HALF_REAL_DOUBLE_TRUE@	testhalfprobe$(EXEEXT) \
 @ENABLE_HALF_REAL_DOUBLE_TRUE@	testhalfdispatch$(EXEEXT) \
 @ENABLE_HALF_REAL_DOUBLE_TRUE@	testhalfilukmemory$(EXEEXT) \
 @ENABLE_HALF_REAL_DOUBLE_TRUE@	testhalfiluksimd$(EXEEXT) \
 @ENABLE_HALF_REAL_DOUBLE_TRUE@	testhalfilut$(EXEEXT)
-@ENABLE_FORTRAN_TRUE@am__EXEEXT_3 = etest1f$(EXEEXT) etest4f$(EXEEXT) \
+@ENABLE_FORTRAN_TRUE@am__EXEEXT_5 = etest1f$(EXEEXT) etest4f$(EXEEXT) \
 @ENABLE_FORTRAN_TRUE@	test1f$(EXEEXT) test4f$(EXEEXT) \
 @ENABLE_FORTRAN_TRUE@	test7f$(EXEEXT)
-@ENABLE_F90_TRUE@am__EXEEXT_4 = test2f$(EXEEXT) test6f$(EXEEXT)
-@ENABLE_F90_TRUE@@ENABLE_MPI_TRUE@@ENABLE_SAAMG_TRUE@am__EXEEXT_5 = test8f$(EXEEXT)
-@ENABLE_OPENCL_TRUE@am__EXEEXT_6 = test_opencl_csr$(EXEEXT) \
+@ENABLE_F90_TRUE@am__EXEEXT_6 = test2f$(EXEEXT) test6f$(EXEEXT)
+@ENABLE_F90_TRUE@@ENABLE_MPI_TRUE@@ENABLE_SAAMG_TRUE@am__EXEEXT_7 = test8f$(EXEEXT)
+@ENABLE_OPENCL_TRUE@am__EXEEXT_8 = test_opencl_csr$(EXEEXT) \
 @ENABLE_OPENCL_TRUE@	test_opencl_cg$(EXEEXT) \
 @ENABLE_OPENCL_TRUE@	bench_opencl_native$(EXEEXT) \
 @ENABLE_OPENCL_TRUE@	test_opencl_fp32$(EXEEXT)
-@ENABLE_MPI_TRUE@@ENABLE_OPENCL_TRUE@am__EXEEXT_7 =  \
+@ENABLE_MPI_TRUE@@ENABLE_OPENCL_TRUE@am__EXEEXT_9 =  \
 @ENABLE_MPI_TRUE@@ENABLE_OPENCL_TRUE@	test_opencl_mpi$(EXEEXT) \
 @ENABLE_MPI_TRUE@@ENABLE_OPENCL_TRUE@	test_opencl_fp32_mpi$(EXEEXT)
-@ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@am__EXEEXT_8 = test_opencl_fp32_krylov_native$(EXEEXT) \
+@ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@am__EXEEXT_10 = test_opencl_fp32_krylov_native$(EXEEXT) \
 @ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@	test_opencl_fp32_precon_native$(EXEEXT)
 PROGRAMS = $(bin_PROGRAMS) $(test_PROGRAMS)
 am__bench_opencl_native_SOURCES_DIST = bench_opencl_native.c
@@ -555,6 +574,18 @@ am_test_krylov_workspace_OBJECTS = test_krylov_workspace.$(OBJEXT)
 test_krylov_workspace_OBJECTS = $(am_test_krylov_workspace_OBJECTS)
 test_krylov_workspace_LDADD = $(LDADD)
 test_krylov_workspace_DEPENDENCIES =
+am__test_opencl_adaptive_SOURCES_DIST = test_opencl_adaptive.c
+@ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@am_test_opencl_adaptive_OBJECTS = test_opencl_adaptive.$(OBJEXT)
+test_opencl_adaptive_OBJECTS = $(am_test_opencl_adaptive_OBJECTS)
+test_opencl_adaptive_LDADD = $(LDADD)
+test_opencl_adaptive_DEPENDENCIES =
+am__test_opencl_block_pencil_SOURCES_DIST =  \
+	test_opencl_block_pencil.c
+@ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@am_test_opencl_block_pencil_OBJECTS = test_opencl_block_pencil.$(OBJEXT)
+test_opencl_block_pencil_OBJECTS =  \
+	$(am_test_opencl_block_pencil_OBJECTS)
+test_opencl_block_pencil_LDADD = $(LDADD)
+test_opencl_block_pencil_DEPENDENCIES =
 am__test_opencl_cg_SOURCES_DIST = test_opencl_cg.c
 @ENABLE_OPENCL_TRUE@am_test_opencl_cg_OBJECTS =  \
 @ENABLE_OPENCL_TRUE@	test_opencl_cg.$(OBJEXT)
@@ -589,11 +620,41 @@ test_opencl_fp32_precon_native_OBJECTS =  \
 	$(am_test_opencl_fp32_precon_native_OBJECTS)
 test_opencl_fp32_precon_native_LDADD = $(LDADD)
 test_opencl_fp32_precon_native_DEPENDENCIES =
+am__test_opencl_isai_ls_SOURCES_DIST = test_opencl_isai_ls.c
+@ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@am_test_opencl_isai_ls_OBJECTS = test_opencl_isai_ls-test_opencl_isai_ls.$(OBJEXT)
+test_opencl_isai_ls_OBJECTS = $(am_test_opencl_isai_ls_OBJECTS)
+test_opencl_isai_ls_DEPENDENCIES =
 am__test_opencl_mpi_SOURCES_DIST = test_opencl_mpi.c
 @ENABLE_MPI_TRUE@@ENABLE_OPENCL_TRUE@am_test_opencl_mpi_OBJECTS = test_opencl_mpi.$(OBJEXT)
 test_opencl_mpi_OBJECTS = $(am_test_opencl_mpi_OBJECTS)
 test_opencl_mpi_LDADD = $(LDADD)
 test_opencl_mpi_DEPENDENCIES =
+am__test_opencl_native_precon_SOURCES_DIST =  \
+	test_opencl_native_precon.c
+@ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@am_test_opencl_native_precon_OBJECTS = test_opencl_native_precon.$(OBJEXT)
+test_opencl_native_precon_OBJECTS =  \
+	$(am_test_opencl_native_precon_OBJECTS)
+test_opencl_native_precon_LDADD = $(LDADD)
+test_opencl_native_precon_DEPENDENCIES =
+am__test_opencl_partition_SOURCES_DIST = test_opencl_partition.c
+@ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@am_test_opencl_partition_OBJECTS = test_opencl_partition-test_opencl_partition.$(OBJEXT)
+test_opencl_partition_OBJECTS = $(am_test_opencl_partition_OBJECTS)
+test_opencl_partition_LDADD = $(LDADD)
+test_opencl_partition_DEPENDENCIES =
+am__test_opencl_recycle_composite_SOURCES_DIST =  \
+	test_opencl_recycle_composite.c
+@ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@am_test_opencl_recycle_composite_OBJECTS = test_opencl_recycle_composite.$(OBJEXT)
+test_opencl_recycle_composite_OBJECTS =  \
+	$(am_test_opencl_recycle_composite_OBJECTS)
+test_opencl_recycle_composite_LDADD = $(LDADD)
+test_opencl_recycle_composite_DEPENDENCIES =
+am__test_opencl_recycle_precon_SOURCES_DIST =  \
+	test_opencl_recycle_precon.c
+@ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@am_test_opencl_recycle_precon_OBJECTS = test_opencl_recycle_precon.$(OBJEXT)
+test_opencl_recycle_precon_OBJECTS =  \
+	$(am_test_opencl_recycle_precon_OBJECTS)
+test_opencl_recycle_precon_LDADD = $(LDADD)
+test_opencl_recycle_precon_DEPENDENCIES =
 am_testabi_OBJECTS = testabi.$(OBJEXT)
 testabi_OBJECTS = $(am_testabi_OBJECTS)
 testabi_LDADD = $(LDADD)
@@ -1230,14 +1291,22 @@ am__depfiles_remade = ./$(DEPDIR)/bench_opencl_native.Po \
 	./$(DEPDIR)/test_krylov_unified.Po \
 	./$(DEPDIR)/test_krylov_window.Po \
 	./$(DEPDIR)/test_krylov_workspace.Po \
+	./$(DEPDIR)/test_opencl_adaptive.Po \
+	./$(DEPDIR)/test_opencl_block_pencil.Po \
 	./$(DEPDIR)/test_opencl_cg.Po \
 	./$(DEPDIR)/test_opencl_csr-test_opencl_csr.Po \
 	./$(DEPDIR)/test_opencl_fp32-test_opencl_fp32.Po \
 	./$(DEPDIR)/test_opencl_fp32_krylov_native.Po \
 	./$(DEPDIR)/test_opencl_fp32_mpi.Po \
 	./$(DEPDIR)/test_opencl_fp32_precon_native.Po \
-	./$(DEPDIR)/test_opencl_mpi.Po ./$(DEPDIR)/testabi.Po \
-	./$(DEPDIR)/testbicgstablinit.Po ./$(DEPDIR)/testblockgram.Po \
+	./$(DEPDIR)/test_opencl_isai_ls-test_opencl_isai_ls.Po \
+	./$(DEPDIR)/test_opencl_mpi.Po \
+	./$(DEPDIR)/test_opencl_native_precon.Po \
+	./$(DEPDIR)/test_opencl_partition-test_opencl_partition.Po \
+	./$(DEPDIR)/test_opencl_recycle_composite.Po \
+	./$(DEPDIR)/test_opencl_recycle_precon.Po \
+	./$(DEPDIR)/testabi.Po ./$(DEPDIR)/testbicgstablinit.Po \
+	./$(DEPDIR)/testblockgram.Po \
 	./$(DEPDIR)/testblockorthogonal.Po \
 	./$(DEPDIR)/testblockrank.Po ./$(DEPDIR)/testbreakretry.Po \
 	./$(DEPDIR)/testcapabilities.Po \
@@ -1414,12 +1483,18 @@ SOURCES = $(bench_opencl_native_SOURCES) \
 	$(test_krylov_semidefinite_SOURCES) \
 	$(test_krylov_sparse_SOURCES) $(test_krylov_stress_SOURCES) \
 	$(test_krylov_unified_SOURCES) $(test_krylov_window_SOURCES) \
-	$(test_krylov_workspace_SOURCES) $(test_opencl_cg_SOURCES) \
+	$(test_krylov_workspace_SOURCES) \
+	$(test_opencl_adaptive_SOURCES) \
+	$(test_opencl_block_pencil_SOURCES) $(test_opencl_cg_SOURCES) \
 	$(test_opencl_csr_SOURCES) $(test_opencl_fp32_SOURCES) \
 	$(test_opencl_fp32_krylov_native_SOURCES) \
 	$(test_opencl_fp32_mpi_SOURCES) \
 	$(test_opencl_fp32_precon_native_SOURCES) \
-	$(test_opencl_mpi_SOURCES) $(testabi_SOURCES) \
+	$(test_opencl_isai_ls_SOURCES) $(test_opencl_mpi_SOURCES) \
+	$(test_opencl_native_precon_SOURCES) \
+	$(test_opencl_partition_SOURCES) \
+	$(test_opencl_recycle_composite_SOURCES) \
+	$(test_opencl_recycle_precon_SOURCES) $(testabi_SOURCES) \
 	$(testbicgstablinit_SOURCES) $(testblockgram_SOURCES) \
 	$(testblockorthogonal_SOURCES) $(testblockrank_SOURCES) \
 	$(testbreakretry_SOURCES) $(testcapabilities_SOURCES) \
@@ -1531,18 +1606,26 @@ DIST_SOURCES = $(am__bench_opencl_native_SOURCES_DIST) \
 	$(test_krylov_sparse_SOURCES) $(test_krylov_stress_SOURCES) \
 	$(test_krylov_unified_SOURCES) $(test_krylov_window_SOURCES) \
 	$(test_krylov_workspace_SOURCES) \
+	$(am__test_opencl_adaptive_SOURCES_DIST) \
+	$(am__test_opencl_block_pencil_SOURCES_DIST) \
 	$(am__test_opencl_cg_SOURCES_DIST) \
 	$(am__test_opencl_csr_SOURCES_DIST) \
 	$(am__test_opencl_fp32_SOURCES_DIST) \
 	$(am__test_opencl_fp32_krylov_native_SOURCES_DIST) \
 	$(am__test_opencl_fp32_mpi_SOURCES_DIST) \
 	$(am__test_opencl_fp32_precon_native_SOURCES_DIST) \
-	$(am__test_opencl_mpi_SOURCES_DIST) $(testabi_SOURCES) \
-	$(testbicgstablinit_SOURCES) $(testblockgram_SOURCES) \
-	$(testblockorthogonal_SOURCES) $(testblockrank_SOURCES) \
-	$(testbreakretry_SOURCES) $(testcapabilities_SOURCES) \
-	$(testchangingsystem_SOURCES) $(testcoarseapply_SOURCES) \
-	$(testcoarsesetup_SOURCES) $(testcomponentnullspace_SOURCES) \
+	$(am__test_opencl_isai_ls_SOURCES_DIST) \
+	$(am__test_opencl_mpi_SOURCES_DIST) \
+	$(am__test_opencl_native_precon_SOURCES_DIST) \
+	$(am__test_opencl_partition_SOURCES_DIST) \
+	$(am__test_opencl_recycle_composite_SOURCES_DIST) \
+	$(am__test_opencl_recycle_precon_SOURCES_DIST) \
+	$(testabi_SOURCES) $(testbicgstablinit_SOURCES) \
+	$(testblockgram_SOURCES) $(testblockorthogonal_SOURCES) \
+	$(testblockrank_SOURCES) $(testbreakretry_SOURCES) \
+	$(testcapabilities_SOURCES) $(testchangingsystem_SOURCES) \
+	$(testcoarseapply_SOURCES) $(testcoarsesetup_SOURCES) \
+	$(testcomponentnullspace_SOURCES) \
 	$(testcomposite_core_SOURCES) $(testcondense_core_SOURCES) \
 	$(testcondense_lis_SOURCES) $(testcondense_oom_SOURCES) \
 	$(am__testcsrtransposeoom_SOURCES_DIST) \
@@ -1995,13 +2078,13 @@ EXTRA_DIST = gen_ilutp_fullfill_case.py gen_stokes_saddle.py \
 	test_opencl_block_pencil.c test_opencl_isai_ls.c \
 	test_opencl_native_precon.c test_opencl_partition.c \
 	test_opencl_recycle_precon.c test_opencl_recycle_composite.c \
-	test_opencl_adaptive.c \
-	testca_mfamg_ilutp.sh testca_mfamg_profiles.sh \
-	testcondense_differential.sh \
+	test_opencl_adaptive.c testca_mfamg_ilutp.sh \
+	testca_mfamg_profiles.sh testcondense_differential.sh \
 	../examples/fea_quickstart/test_block_pcg.c \
 	../examples/fea_quickstart/test_kkt_dense.c \
 	../examples/fea_quickstart/fea_dof_scale.h \
-	../examples/fea_quickstart/test_ilutp_tri_levels.c
+	../examples/fea_quickstart/test_ilutp_tri_levels.c \
+	$(am__append_17)
 testdir = ${prefix}/share/examples/lis
 test_DATA = testmat.mtx testmat2.mtx testmat3.mtx testmat4.mtx testmat0.mtx testvec0.mtx
 test_SCRIPTS = defs test.sh
@@ -2170,17 +2253,12 @@ CLEANFILES = *.il test_block_pcg$(EXEEXT) test_kkt_dense$(EXEEXT) \
 	test_block_pcg.$(OBJEXT) test_kkt_dense.$(OBJEXT) \
 	test_ilutp_tri_levels$(EXEEXT) test_ilutp_tri_levels.$(OBJEXT)
 TESTS_ENVIRONMENT = top_builddir=$(top_builddir) testdir=$(testdir) \
-                    enable_f90=$(enable_f90) \
-                    enable_fortran=$(enable_fortran) \
-                    enable_mpi=$(enable_mpi) \
-                    enable_omp=$(enable_omp) \
-                    enable_quad=$(enable_quad) \
-                    enable_half=$(enable_half) \
-                    enable_longdouble=$(enable_longdouble) \
-                    enable_complex=$(enable_complex) \
-                    enable_saamg=$(enable_saamg) \
-                    MPIRUN=$(MPIRUN) MPINP=$(MPINP)
-
+	enable_f90=$(enable_f90) enable_fortran=$(enable_fortran) \
+	enable_mpi=$(enable_mpi) enable_omp=$(enable_omp) \
+	enable_quad=$(enable_quad) enable_half=$(enable_half) \
+	enable_longdouble=$(enable_longdouble) \
+	enable_complex=$(enable_complex) enable_saamg=$(enable_saamg) \
+	MPIRUN=$(MPIRUN) MPINP=$(MPINP) $(am__append_16)
 
 # Explicitly run all new regression binaries under make check.
 TESTS = testsnapshot$(EXEEXT) test.sh testuserrow$(EXEEXT) \
@@ -2239,7 +2317,7 @@ TESTS = testsnapshot$(EXEEXT) test.sh testuserrow$(EXEEXT) \
 	test_krylov_residual_reuse$(EXEEXT) \
 	test_krylov_both_ends$(EXEEXT) \
 	test_krylov_be_lock_order$(EXEEXT) testilucbsrsmoke$(EXEEXT) \
-	$(am__append_6) $(am__append_8) testusercsrbounds$(EXEEXT) \
+	$(am__append_7) $(am__append_9) testusercsrbounds$(EXEEXT) \
 	testusermpiduplicate$(EXEEXT) testuserbicgerrors$(EXEEXT) \
 	testuserbicgadjoint$(EXEEXT) testuserbicgsafe$(EXEEXT) \
 	testuserminreserrors$(EXEEXT) testusercgerrors$(EXEEXT) \
@@ -2259,7 +2337,7 @@ TESTS = testsnapshot$(EXEEXT) test.sh testuserrow$(EXEEXT) \
 	testusereigenrqiguard$(EXEEXT) testusereigenstatus$(EXEEXT) \
 	testusercomplexadjoint$(EXEEXT) \
 	testuserserialcontract$(EXEEXT) testbicgstablinit$(EXEEXT) \
-	$(am__append_10)
+	$(am__append_11) $(am__append_15)
 testthreads_SOURCES = testthreads.c
 testfgcrodr_SOURCES = testfgcrodr.c
 testfgcrodrmaxiter_SOURCES = testfgcrodrmaxiter.c
@@ -2371,6 +2449,16 @@ testbicgstablinit_LDADD = $(LDADD) -lm
 @ENABLE_MPI_TRUE@@ENABLE_OPENCL_TRUE@test_opencl_fp32_mpi_SOURCES = test_opencl_fp32_mpi.c
 @ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@test_opencl_fp32_krylov_native_SOURCES = test_opencl_fp32_krylov_native.c
 @ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@test_opencl_fp32_precon_native_SOURCES = test_opencl_fp32_precon_native.c
+@ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@test_opencl_block_pencil_SOURCES = test_opencl_block_pencil.c
+@ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@test_opencl_isai_ls_SOURCES = test_opencl_isai_ls.c
+@ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@test_opencl_isai_ls_CPPFLAGS = $(AM_CPPFLAGS) -I$(top_srcdir)/src/matvec/opencl_headers
+@ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@test_opencl_isai_ls_LDADD = 
+@ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@test_opencl_native_precon_SOURCES = test_opencl_native_precon.c
+@ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@test_opencl_partition_SOURCES = test_opencl_partition.c
+@ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@test_opencl_partition_CPPFLAGS = $(AM_CPPFLAGS) -I$(top_srcdir)/src/matvec/opencl_headers
+@ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@test_opencl_recycle_precon_SOURCES = test_opencl_recycle_precon.c
+@ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@test_opencl_recycle_composite_SOURCES = test_opencl_recycle_composite.c
+@ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@test_opencl_adaptive_SOURCES = test_opencl_adaptive.c
 all: all-am
 
 .SUFFIXES:
@@ -2765,6 +2853,14 @@ test_krylov_workspace$(EXEEXT): $(test_krylov_workspace_OBJECTS) $(test_krylov_w
 	@rm -f test_krylov_workspace$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(test_krylov_workspace_OBJECTS) $(test_krylov_workspace_LDADD) $(LIBS)
 
+test_opencl_adaptive$(EXEEXT): $(test_opencl_adaptive_OBJECTS) $(test_opencl_adaptive_DEPENDENCIES) $(EXTRA_test_opencl_adaptive_DEPENDENCIES) 
+	@rm -f test_opencl_adaptive$(EXEEXT)
+	$(AM_V_CCLD)$(LINK) $(test_opencl_adaptive_OBJECTS) $(test_opencl_adaptive_LDADD) $(LIBS)
+
+test_opencl_block_pencil$(EXEEXT): $(test_opencl_block_pencil_OBJECTS) $(test_opencl_block_pencil_DEPENDENCIES) $(EXTRA_test_opencl_block_pencil_DEPENDENCIES) 
+	@rm -f test_opencl_block_pencil$(EXEEXT)
+	$(AM_V_CCLD)$(LINK) $(test_opencl_block_pencil_OBJECTS) $(test_opencl_block_pencil_LDADD) $(LIBS)
+
 test_opencl_cg$(EXEEXT): $(test_opencl_cg_OBJECTS) $(test_opencl_cg_DEPENDENCIES) $(EXTRA_test_opencl_cg_DEPENDENCIES) 
 	@rm -f test_opencl_cg$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(test_opencl_cg_OBJECTS) $(test_opencl_cg_LDADD) $(LIBS)
@@ -2789,9 +2885,29 @@ test_opencl_fp32_precon_native$(EXEEXT): $(test_opencl_fp32_precon_native_OBJECT
 	@rm -f test_opencl_fp32_precon_native$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(test_opencl_fp32_precon_native_OBJECTS) $(test_opencl_fp32_precon_native_LDADD) $(LIBS)
 
+test_opencl_isai_ls$(EXEEXT): $(test_opencl_isai_ls_OBJECTS) $(test_opencl_isai_ls_DEPENDENCIES) $(EXTRA_test_opencl_isai_ls_DEPENDENCIES) 
+	@rm -f test_opencl_isai_ls$(EXEEXT)
+	$(AM_V_CCLD)$(LINK) $(test_opencl_isai_ls_OBJECTS) $(test_opencl_isai_ls_LDADD) $(LIBS)
+
 test_opencl_mpi$(EXEEXT): $(test_opencl_mpi_OBJECTS) $(test_opencl_mpi_DEPENDENCIES) $(EXTRA_test_opencl_mpi_DEPENDENCIES) 
 	@rm -f test_opencl_mpi$(EXEEXT)
 	$(AM_V_CCLD)$(LINK) $(test_opencl_mpi_OBJECTS) $(test_opencl_mpi_LDADD) $(LIBS)
+
+test_opencl_native_precon$(EXEEXT): $(test_opencl_native_precon_OBJECTS) $(test_opencl_native_precon_DEPENDENCIES) $(EXTRA_test_opencl_native_precon_DEPENDENCIES) 
+	@rm -f test_opencl_native_precon$(EXEEXT)
+	$(AM_V_CCLD)$(LINK) $(test_opencl_native_precon_OBJECTS) $(test_opencl_native_precon_LDADD) $(LIBS)
+
+test_opencl_partition$(EXEEXT): $(test_opencl_partition_OBJECTS) $(test_opencl_partition_DEPENDENCIES) $(EXTRA_test_opencl_partition_DEPENDENCIES) 
+	@rm -f test_opencl_partition$(EXEEXT)
+	$(AM_V_CCLD)$(LINK) $(test_opencl_partition_OBJECTS) $(test_opencl_partition_LDADD) $(LIBS)
+
+test_opencl_recycle_composite$(EXEEXT): $(test_opencl_recycle_composite_OBJECTS) $(test_opencl_recycle_composite_DEPENDENCIES) $(EXTRA_test_opencl_recycle_composite_DEPENDENCIES) 
+	@rm -f test_opencl_recycle_composite$(EXEEXT)
+	$(AM_V_CCLD)$(LINK) $(test_opencl_recycle_composite_OBJECTS) $(test_opencl_recycle_composite_LDADD) $(LIBS)
+
+test_opencl_recycle_precon$(EXEEXT): $(test_opencl_recycle_precon_OBJECTS) $(test_opencl_recycle_precon_DEPENDENCIES) $(EXTRA_test_opencl_recycle_precon_DEPENDENCIES) 
+	@rm -f test_opencl_recycle_precon$(EXEEXT)
+	$(AM_V_CCLD)$(LINK) $(test_opencl_recycle_precon_OBJECTS) $(test_opencl_recycle_precon_LDADD) $(LIBS)
 
 testabi$(EXEEXT): $(testabi_OBJECTS) $(testabi_DEPENDENCIES) $(EXTRA_testabi_DEPENDENCIES) 
 	@rm -f testabi$(EXEEXT)
@@ -3446,13 +3562,20 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_krylov_unified.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_krylov_window.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_krylov_workspace.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_opencl_adaptive.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_opencl_block_pencil.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_opencl_cg.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_opencl_csr-test_opencl_csr.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_opencl_fp32-test_opencl_fp32.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_opencl_fp32_krylov_native.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_opencl_fp32_mpi.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_opencl_fp32_precon_native.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_opencl_isai_ls-test_opencl_isai_ls.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_opencl_mpi.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_opencl_native_precon.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_opencl_partition-test_opencl_partition.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_opencl_recycle_composite.Po@am__quote@ # am--include-marker
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_opencl_recycle_precon.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testabi.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testbicgstablinit.Po@am__quote@ # am--include-marker
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testblockgram.Po@am__quote@ # am--include-marker
@@ -3668,6 +3791,34 @@ test_opencl_fp32-test_opencl_fp32.obj: test_opencl_fp32.c
 @AMDEP_TRUE@@am__fastdepCC_FALSE@	$(AM_V_CC)source='test_opencl_fp32.c' object='test_opencl_fp32-test_opencl_fp32.obj' libtool=no @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCC_FALSE@	DEPDIR=$(DEPDIR) $(CCDEPMODE) $(depcomp) @AMDEPBACKSLASH@
 @am__fastdepCC_FALSE@	$(AM_V_CC@am__nodep@)$(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(test_opencl_fp32_CPPFLAGS) $(CPPFLAGS) $(AM_CFLAGS) $(CFLAGS) -c -o test_opencl_fp32-test_opencl_fp32.obj `if test -f 'test_opencl_fp32.c'; then $(CYGPATH_W) 'test_opencl_fp32.c'; else $(CYGPATH_W) '$(srcdir)/test_opencl_fp32.c'; fi`
+
+test_opencl_isai_ls-test_opencl_isai_ls.o: test_opencl_isai_ls.c
+@am__fastdepCC_TRUE@	$(AM_V_CC)$(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(test_opencl_isai_ls_CPPFLAGS) $(CPPFLAGS) $(AM_CFLAGS) $(CFLAGS) -MT test_opencl_isai_ls-test_opencl_isai_ls.o -MD -MP -MF $(DEPDIR)/test_opencl_isai_ls-test_opencl_isai_ls.Tpo -c -o test_opencl_isai_ls-test_opencl_isai_ls.o `test -f 'test_opencl_isai_ls.c' || echo '$(srcdir)/'`test_opencl_isai_ls.c
+@am__fastdepCC_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/test_opencl_isai_ls-test_opencl_isai_ls.Tpo $(DEPDIR)/test_opencl_isai_ls-test_opencl_isai_ls.Po
+@AMDEP_TRUE@@am__fastdepCC_FALSE@	$(AM_V_CC)source='test_opencl_isai_ls.c' object='test_opencl_isai_ls-test_opencl_isai_ls.o' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCC_FALSE@	DEPDIR=$(DEPDIR) $(CCDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCC_FALSE@	$(AM_V_CC@am__nodep@)$(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(test_opencl_isai_ls_CPPFLAGS) $(CPPFLAGS) $(AM_CFLAGS) $(CFLAGS) -c -o test_opencl_isai_ls-test_opencl_isai_ls.o `test -f 'test_opencl_isai_ls.c' || echo '$(srcdir)/'`test_opencl_isai_ls.c
+
+test_opencl_isai_ls-test_opencl_isai_ls.obj: test_opencl_isai_ls.c
+@am__fastdepCC_TRUE@	$(AM_V_CC)$(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(test_opencl_isai_ls_CPPFLAGS) $(CPPFLAGS) $(AM_CFLAGS) $(CFLAGS) -MT test_opencl_isai_ls-test_opencl_isai_ls.obj -MD -MP -MF $(DEPDIR)/test_opencl_isai_ls-test_opencl_isai_ls.Tpo -c -o test_opencl_isai_ls-test_opencl_isai_ls.obj `if test -f 'test_opencl_isai_ls.c'; then $(CYGPATH_W) 'test_opencl_isai_ls.c'; else $(CYGPATH_W) '$(srcdir)/test_opencl_isai_ls.c'; fi`
+@am__fastdepCC_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/test_opencl_isai_ls-test_opencl_isai_ls.Tpo $(DEPDIR)/test_opencl_isai_ls-test_opencl_isai_ls.Po
+@AMDEP_TRUE@@am__fastdepCC_FALSE@	$(AM_V_CC)source='test_opencl_isai_ls.c' object='test_opencl_isai_ls-test_opencl_isai_ls.obj' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCC_FALSE@	DEPDIR=$(DEPDIR) $(CCDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCC_FALSE@	$(AM_V_CC@am__nodep@)$(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(test_opencl_isai_ls_CPPFLAGS) $(CPPFLAGS) $(AM_CFLAGS) $(CFLAGS) -c -o test_opencl_isai_ls-test_opencl_isai_ls.obj `if test -f 'test_opencl_isai_ls.c'; then $(CYGPATH_W) 'test_opencl_isai_ls.c'; else $(CYGPATH_W) '$(srcdir)/test_opencl_isai_ls.c'; fi`
+
+test_opencl_partition-test_opencl_partition.o: test_opencl_partition.c
+@am__fastdepCC_TRUE@	$(AM_V_CC)$(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(test_opencl_partition_CPPFLAGS) $(CPPFLAGS) $(AM_CFLAGS) $(CFLAGS) -MT test_opencl_partition-test_opencl_partition.o -MD -MP -MF $(DEPDIR)/test_opencl_partition-test_opencl_partition.Tpo -c -o test_opencl_partition-test_opencl_partition.o `test -f 'test_opencl_partition.c' || echo '$(srcdir)/'`test_opencl_partition.c
+@am__fastdepCC_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/test_opencl_partition-test_opencl_partition.Tpo $(DEPDIR)/test_opencl_partition-test_opencl_partition.Po
+@AMDEP_TRUE@@am__fastdepCC_FALSE@	$(AM_V_CC)source='test_opencl_partition.c' object='test_opencl_partition-test_opencl_partition.o' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCC_FALSE@	DEPDIR=$(DEPDIR) $(CCDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCC_FALSE@	$(AM_V_CC@am__nodep@)$(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(test_opencl_partition_CPPFLAGS) $(CPPFLAGS) $(AM_CFLAGS) $(CFLAGS) -c -o test_opencl_partition-test_opencl_partition.o `test -f 'test_opencl_partition.c' || echo '$(srcdir)/'`test_opencl_partition.c
+
+test_opencl_partition-test_opencl_partition.obj: test_opencl_partition.c
+@am__fastdepCC_TRUE@	$(AM_V_CC)$(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(test_opencl_partition_CPPFLAGS) $(CPPFLAGS) $(AM_CFLAGS) $(CFLAGS) -MT test_opencl_partition-test_opencl_partition.obj -MD -MP -MF $(DEPDIR)/test_opencl_partition-test_opencl_partition.Tpo -c -o test_opencl_partition-test_opencl_partition.obj `if test -f 'test_opencl_partition.c'; then $(CYGPATH_W) 'test_opencl_partition.c'; else $(CYGPATH_W) '$(srcdir)/test_opencl_partition.c'; fi`
+@am__fastdepCC_TRUE@	$(AM_V_at)$(am__mv) $(DEPDIR)/test_opencl_partition-test_opencl_partition.Tpo $(DEPDIR)/test_opencl_partition-test_opencl_partition.Po
+@AMDEP_TRUE@@am__fastdepCC_FALSE@	$(AM_V_CC)source='test_opencl_partition.c' object='test_opencl_partition-test_opencl_partition.obj' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCC_FALSE@	DEPDIR=$(DEPDIR) $(CCDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCC_FALSE@	$(AM_V_CC@am__nodep@)$(CC) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(test_opencl_partition_CPPFLAGS) $(CPPFLAGS) $(AM_CFLAGS) $(CFLAGS) -c -o test_opencl_partition-test_opencl_partition.obj `if test -f 'test_opencl_partition.c'; then $(CYGPATH_W) 'test_opencl_partition.c'; else $(CYGPATH_W) '$(srcdir)/test_opencl_partition.c'; fi`
 
 mostlyclean-libtool:
 	-rm -f *.lo
@@ -5006,6 +5157,13 @@ test_opencl_fp32.log: test_opencl_fp32$(EXEEXT)
 	--log-file $$b.log --trs-file $$b.trs \
 	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
 	"$$tst" $(AM_TESTS_FD_REDIRECT)
+check_opencl_extended.sh.log: check_opencl_extended.sh
+	@p='check_opencl_extended.sh'; \
+	b='check_opencl_extended.sh'; \
+	$(am__check_pre) $(LOG_DRIVER) --test-name "$$f" \
+	--log-file $$b.log --trs-file $$b.trs \
+	$(am__common_driver_flags) $(AM_LOG_DRIVER_FLAGS) $(LOG_DRIVER_FLAGS) -- $(LOG_COMPILE) \
+	"$$tst" $(AM_TESTS_FD_REDIRECT)
 .test.log:
 	@p='$<'; \
 	$(am__set_b); \
@@ -5153,13 +5311,20 @@ distclean: distclean-am
 	-rm -f ./$(DEPDIR)/test_krylov_unified.Po
 	-rm -f ./$(DEPDIR)/test_krylov_window.Po
 	-rm -f ./$(DEPDIR)/test_krylov_workspace.Po
+	-rm -f ./$(DEPDIR)/test_opencl_adaptive.Po
+	-rm -f ./$(DEPDIR)/test_opencl_block_pencil.Po
 	-rm -f ./$(DEPDIR)/test_opencl_cg.Po
 	-rm -f ./$(DEPDIR)/test_opencl_csr-test_opencl_csr.Po
 	-rm -f ./$(DEPDIR)/test_opencl_fp32-test_opencl_fp32.Po
 	-rm -f ./$(DEPDIR)/test_opencl_fp32_krylov_native.Po
 	-rm -f ./$(DEPDIR)/test_opencl_fp32_mpi.Po
 	-rm -f ./$(DEPDIR)/test_opencl_fp32_precon_native.Po
+	-rm -f ./$(DEPDIR)/test_opencl_isai_ls-test_opencl_isai_ls.Po
 	-rm -f ./$(DEPDIR)/test_opencl_mpi.Po
+	-rm -f ./$(DEPDIR)/test_opencl_native_precon.Po
+	-rm -f ./$(DEPDIR)/test_opencl_partition-test_opencl_partition.Po
+	-rm -f ./$(DEPDIR)/test_opencl_recycle_composite.Po
+	-rm -f ./$(DEPDIR)/test_opencl_recycle_precon.Po
 	-rm -f ./$(DEPDIR)/testabi.Po
 	-rm -f ./$(DEPDIR)/testbicgstablinit.Po
 	-rm -f ./$(DEPDIR)/testblockgram.Po
@@ -5398,13 +5563,20 @@ maintainer-clean: maintainer-clean-am
 	-rm -f ./$(DEPDIR)/test_krylov_unified.Po
 	-rm -f ./$(DEPDIR)/test_krylov_window.Po
 	-rm -f ./$(DEPDIR)/test_krylov_workspace.Po
+	-rm -f ./$(DEPDIR)/test_opencl_adaptive.Po
+	-rm -f ./$(DEPDIR)/test_opencl_block_pencil.Po
 	-rm -f ./$(DEPDIR)/test_opencl_cg.Po
 	-rm -f ./$(DEPDIR)/test_opencl_csr-test_opencl_csr.Po
 	-rm -f ./$(DEPDIR)/test_opencl_fp32-test_opencl_fp32.Po
 	-rm -f ./$(DEPDIR)/test_opencl_fp32_krylov_native.Po
 	-rm -f ./$(DEPDIR)/test_opencl_fp32_mpi.Po
 	-rm -f ./$(DEPDIR)/test_opencl_fp32_precon_native.Po
+	-rm -f ./$(DEPDIR)/test_opencl_isai_ls-test_opencl_isai_ls.Po
 	-rm -f ./$(DEPDIR)/test_opencl_mpi.Po
+	-rm -f ./$(DEPDIR)/test_opencl_native_precon.Po
+	-rm -f ./$(DEPDIR)/test_opencl_partition-test_opencl_partition.Po
+	-rm -f ./$(DEPDIR)/test_opencl_recycle_composite.Po
+	-rm -f ./$(DEPDIR)/test_opencl_recycle_precon.Po
 	-rm -f ./$(DEPDIR)/testabi.Po
 	-rm -f ./$(DEPDIR)/testbicgstablinit.Po
 	-rm -f ./$(DEPDIR)/testblockgram.Po
@@ -5621,6 +5793,7 @@ check-fea-ilutp: test_ilutp_tri_levels$(EXEEXT)
 test_ilutp_tri_levels$(EXEEXT):
 	$(COMPILE) -c $(srcdir)/../examples/fea_quickstart/test_ilutp_tri_levels.c -o test_ilutp_tri_levels.$(OBJEXT)
 	$(LINK) test_ilutp_tri_levels.$(OBJEXT) $(LDADD) $(LIBS)
+@ENABLE_MPI_FALSE@@ENABLE_OPENCL_TRUE@  # Host and CPU regression modes only; strict GPU/MPI tests are separate.
 
 # Tell versions [3.59,3.63) of GNU make to not export all variables.
 # Otherwise a system limit (for SysV at least) may be exceeded.

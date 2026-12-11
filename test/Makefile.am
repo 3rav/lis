@@ -338,8 +338,9 @@ TESTS += testilucbsrsmoke$(EXEEXT)
 
 
 # Opt-in native OOM regressions; build and run against the actual LIS library.
+check_PROGRAMS =
 if ENABLE_OOM_TESTS
-check_PROGRAMS = testoomalloc testoomilu testoomdiag testoomiluc testoomsnapshot testoomrco testcsrtransposeoom
+check_PROGRAMS += testoomalloc testoomilu testoomdiag testoomiluc testoomsnapshot testoomrco testcsrtransposeoom
 TESTS += testoomalloc$(EXEEXT) testoomilu$(EXEEXT) testoomdiag$(EXEEXT) testoomiluc$(EXEEXT) testoomsnapshot$(EXEEXT) testoomrco$(EXEEXT) testcsrtransposeoom$(EXEEXT)
 testoomalloc_SOURCES = testoomalloc.c
 testoomilu_SOURCES = testoomilu.c
@@ -591,6 +592,23 @@ else
   test_PROGRAMS += test_opencl_fp32_krylov_native test_opencl_fp32_precon_native
   test_opencl_fp32_krylov_native_SOURCES = test_opencl_fp32_krylov_native.c
   test_opencl_fp32_precon_native_SOURCES = test_opencl_fp32_precon_native.c
+  # Host and CPU regression modes only; strict GPU/MPI tests are separate.
+  check_PROGRAMS += test_opencl_block_pencil test_opencl_isai_ls test_opencl_native_precon \
+                    test_opencl_partition test_opencl_recycle_precon test_opencl_recycle_composite \
+                    test_opencl_adaptive
+  test_opencl_block_pencil_SOURCES = test_opencl_block_pencil.c
+  test_opencl_isai_ls_SOURCES = test_opencl_isai_ls.c
+  test_opencl_isai_ls_CPPFLAGS = $(AM_CPPFLAGS) -I$(top_srcdir)/src/matvec/opencl_headers
+  test_opencl_isai_ls_LDADD =
+  test_opencl_native_precon_SOURCES = test_opencl_native_precon.c
+  test_opencl_partition_SOURCES = test_opencl_partition.c
+  test_opencl_partition_CPPFLAGS = $(AM_CPPFLAGS) -I$(top_srcdir)/src/matvec/opencl_headers
+  test_opencl_recycle_precon_SOURCES = test_opencl_recycle_precon.c
+  test_opencl_recycle_composite_SOURCES = test_opencl_recycle_composite.c
+  test_opencl_adaptive_SOURCES = test_opencl_adaptive.c
+  TESTS += check_opencl_extended.sh
+  TESTS_ENVIRONMENT += EXEEXT=$(EXEEXT)
+  EXTRA_DIST += check_opencl_extended.sh
 endif
 endif
 
