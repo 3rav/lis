@@ -985,6 +985,7 @@ struct LIS_MATRIX_AUTO_SESSION_STRUCT
     uint64_t precon_structure_stamp,precon_value_stamp;
     uint64_t precon_csr_epoch;
     LIS_INT paired;
+    LIS_VECTOR array_b, array_x; /* owned by the session */
 };
 
 #undef __FUNC__
@@ -1245,6 +1246,79 @@ fail:
     session->source=NULL;
     if(reset_err) return reset_err;
     return err;
+}
+
+#undef __FUNC__
+#define __FUNC__ "lis_matrix_auto_session_solve_real64"
+LIS_INT
+lis_matrix_auto_session_solve_real64(
+    LIS_MATRIX_AUTO_SESSION session,LIS_MATRIX source,
+    const double *rhs,double *solution,LIS_INT length,
+    LIS_INT *policy,LIS_INT *action)
+{
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
+    (void)session; (void)source; (void)rhs; (void)solution;
+    (void)length; (void)policy; (void)action;
+    return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_VECTOR b=NULL,x=NULL;
+    LIS_INT err,status,chosen_policy,chosen_action;
+    LIS_SOLVER solver;
+
+    if(!session || !session->solver || !source || !rhs || !solution ||
+       source->label!=LIS_LABEL_MATRIX || length<=0 ||
+       source->n!=length || source->gn!=length)
+        return LIS_ERR_ILL_ARG;
+    solver=session->solver;
+    if(sizeof(LIS_SCALAR)!=sizeof(double) || source->nprocs!=1 ||
+       source->is_scaled || solver->setup ||
+       solver->options[LIS_OPTIONS_SCALE]!=LIS_SCALE_NONE ||
+       solver->options[LIS_OPTIONS_PRECISION]!=LIS_PRECISION_DEFAULT)
+        return LIS_ERR_NOT_IMPLEMENTED;
+
+    /* Allocate replacements before retiring the old borrowed references. */
+    if(!session->array_b || !session->array_x ||
+       session->array_b->n!=length || session->array_x->n!=length)
+    {
+        err=lis_vector_duplicate(source,&b);
+        if(err) goto fail;
+        err=lis_vector_duplicate(source,&x);
+        if(err) goto fail;
+        if(session->array_b || session->array_x)
+        {
+            err=lis_matrix_auto_session_reset(session);
+            if(err) goto fail;
+        }
+        if(session->array_b) lis_vector_destroy(session->array_b);
+        if(session->array_x) lis_vector_destroy(session->array_x);
+        session->array_b=b;
+        session->array_x=x;
+        b=x=NULL;
+    }
+
+    /* Copy the entire RHS before writing any application output. */
+    err=lis_vector_import_real64(session->array_b,rhs,length,1);
+    if(err) return err;
+    err=lis_vector_set_all((LIS_SCALAR)0,session->array_x);
+    if(err) return err;
+    err=lis_matrix_auto_session_solve(session,source,
+        session->array_b,session->array_x,&chosen_policy,&chosen_action);
+    if(err) return err;
+    err=lis_solver_get_status(solver,&status);
+    if(err) return err;
+    if(status!=LIS_SUCCESS) return status;
+    err=lis_vector_export_real64(session->array_x,solution,length,1,
+        LIS_VECTOR_REAL64_REJECT_LOSS);
+    if(err) return err;
+    if(policy) *policy=chosen_policy;
+    if(action) *action=chosen_action;
+    return LIS_SUCCESS;
+
+fail:
+    if(b) lis_vector_destroy(b);
+    if(x) lis_vector_destroy(x);
+    return err;
+#endif
 }
 
 #undef __FUNC__
@@ -1587,6 +1661,8 @@ lis_matrix_auto_session_destroy(LIS_MATRIX_AUTO_SESSION session)
     /* Always destroy solver/preconditioner state before cache-owned CSR. */
     if(session->solver)
         lis_solver_destroy(session->solver);
+    if(session->array_b) lis_vector_destroy(session->array_b);
+    if(session->array_x) lis_vector_destroy(session->array_x);
     lis_matrix_csr_cache_destroy(session->cache);
     lis_matrix_csr_cache_destroy(session->precon_cache);
     memset(session,0,sizeof(*session));

@@ -243,6 +243,74 @@ done:
     return failed;
 }
 
+/* Application arrays: aliasing, repeated solves, invalid data and resize. */
+static int check_real64_arrays(void)
+{
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
+    return 0;
+#else
+    LIS_MATRIX A=NULL,B=NULL;
+    LIS_MATRIX_AUTO_SESSION session=NULL;
+    LIS_SOLVER solver=NULL;
+    double rhs[3]={2,6,12}, x[3]={-7,-7,-7}, bad[3]={2,NAN,12};
+    double inplace[3]={4,9,16}, small[2]={6,8};
+    double saved[3], saved_rhs[3];
+    LIS_INT p=123,a=456,i,rc;
+    int failed=1;
+    char opts[]="-i gmres -p jacobi -restart 5 -maxiter 30 -tol 1e-11 -scale none";
+    char limited[]="-i gmres -p none -restart 2 -maxiter 1 -tol 1e-14 -scale none";
+#define ARRAY_CHECK(e) do { if(!(e)) { fprintf(stderr,"real64 arrays line %d: %s\n",__LINE__,#e); goto done; } } while(0)
+    if(sizeof(LIS_SCALAR)!=sizeof(double)) return 0;
+    ARRAY_CHECK(!lis_matrix_create(LIS_COMM_WORLD,&A));
+    ARRAY_CHECK(!lis_matrix_set_size(A,0,3));
+    for(i=0;i<3;i++)
+        ARRAY_CHECK(!lis_matrix_set_value(LIS_INS_VALUE,i,i,(LIS_SCALAR)(i+2),A));
+    ARRAY_CHECK(!lis_matrix_set_type(A,LIS_MATRIX_CSR));
+    ARRAY_CHECK(!lis_matrix_assemble(A));
+    ARRAY_CHECK(!recovery_matrix(&B,2,4));
+    ARRAY_CHECK(!lis_matrix_auto_session_create(&session));
+    ARRAY_CHECK(!lis_matrix_auto_session_get_solver(session,&solver));
+    ARRAY_CHECK(!lis_solver_set_option_replace(opts,solver));
+
+    memcpy(saved_rhs,rhs,sizeof(rhs));
+    ARRAY_CHECK(!lis_matrix_auto_session_solve_real64(session,A,rhs,x,3,&p,&a));
+    ARRAY_CHECK(!memcmp(rhs,saved_rhs,sizeof(rhs)));
+    ARRAY_CHECK(p==LIS_MATRIX_POLICY_DIRECT && a==LIS_MATRIX_POLICY_ACTION_DIRECT);
+    for(i=0;i<3;i++) ARRAY_CHECK(fabs(x[i]-(double)(i+1))<1e-8);
+    ARRAY_CHECK(!lis_matrix_auto_session_solve_real64(session,A,inplace,inplace,3,NULL,NULL));
+    for(i=0;i<3;i++) ARRAY_CHECK(fabs(inplace[i]-(double)(i+2))<1e-8);
+
+    memcpy(saved,x,sizeof(x));p=123;a=456;
+    ARRAY_CHECK(lis_matrix_auto_session_solve_real64(session,A,bad,x,3,&p,&a)==LIS_ERR_ILL_ARG);
+    ARRAY_CHECK(!memcmp(x,saved,sizeof(x)) && p==123 && a==456);
+    ARRAY_CHECK(lis_matrix_auto_session_solve_real64(session,A,rhs,x,2,&p,&a)==LIS_ERR_ILL_ARG);
+    ARRAY_CHECK(!memcmp(x,saved,sizeof(x)) && p==123 && a==456);
+
+    ARRAY_CHECK(!lis_solver_set_option_replace(limited,solver));
+    rc=lis_matrix_auto_session_solve_real64(session,A,rhs,x,3,&p,&a);
+    ARRAY_CHECK(rc!=LIS_SUCCESS);
+    ARRAY_CHECK(!memcmp(x,saved,sizeof(x)) && p==123 && a==456);
+    memcpy(saved,inplace,sizeof(inplace));
+    rc=lis_matrix_auto_session_solve_real64(session,A,inplace,inplace,3,&p,&a);
+    ARRAY_CHECK(rc!=LIS_SUCCESS && !memcmp(inplace,saved,sizeof(inplace)));
+
+    ARRAY_CHECK(!lis_solver_set_option_replace(opts,solver));
+    ARRAY_CHECK(!lis_matrix_auto_session_solve_real64(session,B,small,small,2,NULL,NULL));
+    ARRAY_CHECK(fabs(small[0]-3)<1e-8 && fabs(small[1]-2)<1e-8);
+    ARRAY_CHECK(!lis_matrix_auto_session_reset(session));
+    ARRAY_CHECK(!lis_matrix_auto_session_solve_real64(session,A,rhs,x,3,NULL,NULL));
+    for(i=0;i<3;i++) ARRAY_CHECK(fabs(x[i]-(double)(i+1))<1e-8);
+    failed=0;
+done:
+    lis_matrix_auto_session_destroy(session);
+    if(B) lis_matrix_destroy(B);
+    if(A) lis_matrix_destroy(A);
+    printf("AUTO_SESSION_REAL64_ARRAYS %s\n",failed?"FAIL":"PASS");
+    return failed;
+#undef ARRAY_CHECK
+#endif
+}
+
 int main(int argc,char **argv)
 {
     TEST_CONTEXT ctx={1.0,0,-1,NULL,0},ctx2={2.0,0,-1,NULL,0};
@@ -259,7 +327,7 @@ int main(int argc,char **argv)
 
     err=lis_initialize(&argc,&argv);
     if(err) return 1;
-    if(check_final_recovery_status())goto done;
+    if(check_final_recovery_status() || check_real64_arrays())goto done;
 
     err=test_make_user(&ctx,&A);if(err)goto done;
     err=test_make_user(&ctx2,&B);if(err)goto done;
