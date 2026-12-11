@@ -1,6 +1,6 @@
 # LIS OpenCL / CalculiX — stan projektu i instrukcja wznowienia
 
-**Aktualizacja: 2026-12-10, 19:59 CET.** Repozytorium: [3rav/lis](https://github.com/3rav/lis). Ten dokument jest trwałym punktem wznowienia; nie polega na pamięci konkretnego chatu. Zaktualizować po każdym istotnym commicie, przebiegu CI, walidacji sprzętowej i pomiarze. Nie oznaczać planów jako wykonanych. Zachowywać surowe dowody, sumy SHA-256, polecenia, wyniki negatywne i granice zakresu testów.
+**Aktualizacja: 2026-12-11.** **Najnowszy punkt wznowienia: [sekcja 93 — rzeczywisty benchmark CCX bez kontaktu](#93-real-end-to-end-ccx-qualification-nonlinear-no-contact-cpu-mfamg-vs-gpu-ilut-and-pardiso--2026-12-11).** Repozytorium: [3rav/lis](https://github.com/3rav/lis). Ten dokument jest trwałym punktem wznowienia; nie polega na pamięci konkretnego chatu. Zaktualizować po każdym istotnym commicie, przebiegu CI, walidacji sprzętowej i pomiarze. Nie oznaczać planów jako wykonanych. Zachowywać surowe dowody, sumy SHA-256, polecenia, wyniki negatywne i granice zakresu testów.
 
 ## 1. Nienaruszalne referencje
 
@@ -940,7 +940,7 @@ P1: MFAMG hierarchy/transfer structure reuse and guarded numeric refresh across 
 
 ### 93.6 Evidence manifest and limitations
 
-Local attachment filename pattern Wklejony tekst(20261211-HHMMSS).txt. SHA256 recomputed from all 12 available raw logs on this turn, not from copied text. These are owner-side/chat artifacts; raw files and executable/patch/model are NOT uploaded to public fork by this update. Keep originals locally for repeatable forensic verification. PARDISO log and early GPU excerpts were inline owner messages, no separately mounted complete PARDISO or full hybrid GPU log/hash. No FRD comparisons, no memory measurements, no repeated PARDISO measurements, no full model GPU MFAMG qualification.
+Local attachment filename pattern Wklejony tekst(20261211-HHMMSS).txt. SHA256 recomputed from all 13 available raw logs on this turn, not from copied text. These are owner-side/chat artifacts; raw files and executable/patch/model are NOT uploaded to public fork by this update. Keep originals locally for repeatable forensic verification. PARDISO log and early GPU excerpts were inline owner messages, no separately mounted complete PARDISO or full hybrid GPU log/hash. No FRD comparisons, no memory measurements, no repeated PARDISO measurements, no full model GPU MFAMG qualification.
 
 | Suffix | Scope | SHA256 |
 |---|---|---|
