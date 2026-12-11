@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Integrated qualification after the MPI gate; preserve exact pinned Autotools output.
 set -euo pipefail
-prior=20b25e9647770bd81f412a717c574c0cd536a03f
+prior=b789936880fc9d24363595b2a177e2534c815b6b
 ev=${RUNNER_TEMP:?}/lis-integrated-mpi-evidence
 mkdir -p "$ev"
 root=$(pwd -P)
@@ -154,9 +154,22 @@ if [[ ${1:-} == --abi ]]; then
     LIS_OPENCL=0 ./bench test/testmat0.mtx test/testvec0.mtx fgmres ilut 1e-8 > "$ev/benchmark-cpu-smoke.csv" 2> "$ev/benchmark-cpu-smoke.log"
     python3 - "$ev/benchmark-cpu-smoke.csv" <<'PY'
 import csv,math,sys
-rows=list(csv.DictReader(open(sys.argv[1])))
-assert len(rows)==1 and rows[0]['requested']=='cpu' and int(rows[0]['status'])==0
-r=float(rows[0]['independent_relative_residual']);assert math.isfinite(r) and 0<=r<=1e-8
+from pathlib import Path
+lines=Path(sys.argv[1]).read_text().splitlines()
+header='requested,solver,precon,rows,nnz,status,iterations,relative_residual,independent_relative_residual,wall_s,lis_s,iteration_s,precon_s'
+indices=[i for i,line in enumerate(lines) if line==header]
+assert len(indices)==1, indices
+i=indices[0]
+assert len(lines[i+1:])==1, lines[i+1:]
+rows=list(csv.DictReader(lines[i:i+2]))
+assert len(rows)==1
+r=rows[0]
+assert (r['requested'],r['solver'],r['precon'])==('cpu','fgmres','ilut')
+assert (int(r['rows']),int(r['nnz']),int(r['status']))==(100,460,0)
+assert int(r['iterations'])>0
+for field in ('relative_residual','independent_relative_residual'):
+    value=float(r[field]);assert math.isfinite(value) and 0<=value<=1e-8,(field,value)
+print('PASS: public benchmark CSV and independent residual')
 PY
     echo 'ALL INTEGRATED ABI CHECKS PASS'
     exit 0
