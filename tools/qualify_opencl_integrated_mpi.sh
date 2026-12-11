@@ -1,96 +1,190 @@
 #!/usr/bin/env bash
+# Stage 2 of the integration qualification. Stage 1 (MPI) remains at 3edf6cae.
+# The workflow entrypoint and evidence directory are reused; no MPI rerun is claimed.
 set -euo pipefail
-base=9f7ae59da22f6a95644751d8b471a8ef2c0cc654
-tree=5accaebc307d28433f2e4951e049e73d912e883f
-work=$(pwd -P)
+prior=3edf6caed34011841494d3e37b1c4b6823f04d4d
 ev=${RUNNER_TEMP:?}/lis-integrated-mpi-evidence
 mkdir -p "$ev"
 trap 'rc=$?; printf "EXIT=%s\n" "$rc" > "$ev/result.txt"' EXIT
 [[ $(uname -s) == Linux && $(id -u) != 0 ]]
-[[ $(git cat-file -p HEAD | sed -n 's/^parent //p') == "$base" ]]
-[[ $(git cat-file -p "$base" | sed -n '1s/^tree //p') == "$tree" ]]
+[[ $(git cat-file -p HEAD | sed -n 's/^parent //p') == "$prior" ]]
+[[ $(git diff --name-only "$prior" HEAD) == tools/qualify_opencl_integrated_mpi.sh ]]
 [[ -z $(git status --porcelain) ]]
-git diff --full-index --binary --no-renames "$base" HEAD -- . ':(exclude).github/workflows/opencl-integrated-mpi-qualification.yml' ':(exclude)tools/qualify_opencl_integrated_mpi.sh' > "$ev/combined-before.patch"
-printf '%s  %s\n' fcce146b20e6d293d868e8f8bddf54fd31a386fd674f877bf421d1fe0191833d "$ev/combined-before.patch" | sha256sum -c -
-git diff "$base" HEAD --check
-{ git log -2 --format=fuller; uname -a; mpirun --version; mpicc --showme; gcc --version; } > "$ev/environment.txt"
-mpirun --version | grep -qi 'Open MPI'
-[[ -f /etc/OpenCL/vendors/pocl.icd ]]
+[[ $(git hash-object test/Makefile.am) == a5bd4b13ba4b5337d8872a00be91a04783bba033 ]]
+git log -2 --format=fuller > "$ev/qualification-head.txt"
+echo 'STAGE 2: proposed make check registration, pinned regeneration and archive validation'
+# Disposable CI checkout only. Preserve the exact candidate patch for review;
+# do not commit generated files from an Actions runner.
+python3 - <<'PY'
+from pathlib import Path
+p=Path('test/Makefile.am')
+s=p.read_text()
+def replace(a,b):
+    global s
+    assert s.count(a)==1, a
+    s=s.replace(a,b)
+replace('if ENABLE_OOM_TESTS\ncheck_PROGRAMS = ',
+        'check_PROGRAMS =\nif ENABLE_OOM_TESTS\ncheck_PROGRAMS += ')
+anchor='  test_opencl_fp32_precon_native_SOURCES = test_opencl_fp32_precon_native.c\n'
+replace(anchor,anchor+'''  # Host and CPU regression modes only; strict GPU/MPI tests are separate.
+  check_PROGRAMS += test_opencl_block_pencil test_opencl_isai_ls test_opencl_native_precon \\
+                    test_opencl_partition test_opencl_recycle_precon test_opencl_recycle_composite \\
+                    test_opencl_adaptive
+  test_opencl_block_pencil_SOURCES = test_opencl_block_pencil.c
+  test_opencl_isai_ls_SOURCES = test_opencl_isai_ls.c
+  test_opencl_isai_ls_CPPFLAGS = $(AM_CPPFLAGS) -I$(top_srcdir)/src/matvec/opencl_headers
+  test_opencl_isai_ls_LDADD =
+  test_opencl_native_precon_SOURCES = test_opencl_native_precon.c
+  test_opencl_partition_SOURCES = test_opencl_partition.c
+  test_opencl_partition_CPPFLAGS = $(AM_CPPFLAGS) -I$(top_srcdir)/src/matvec/opencl_headers
+  test_opencl_recycle_precon_SOURCES = test_opencl_recycle_precon.c
+  test_opencl_recycle_composite_SOURCES = test_opencl_recycle_composite.c
+  test_opencl_adaptive_SOURCES = test_opencl_adaptive.c
+  TESTS += check_opencl_extended.sh
+  TESTS_ENVIRONMENT += EXEEXT=$(EXEEXT)
+  EXTRA_DIST += check_opencl_extended.sh
+''')
+p.write_text(s)
+q=Path('test/check_opencl_extended.sh')
+assert not q.exists()
+q.write_text(r'''#!/bin/sh
+# Deterministic host and CPU reference checks, independent of user GPU policy.
+set -eu
+for name in $(env | sed -n 's/^\(LIS_[A-Za-z0-9_]*\)=.*/\1/p'); do
+    unset "$name"
+done
+export LIS_OPENCL=0 LIS_OPENCL_ADAPTIVE=0 LIS_OPENCL_GMRES=1 LIS_OPENCL_TRIAL_MAXITER=0
+export OMP_NUM_THREADS=1 OMP_DYNAMIC=FALSE
+e=${EXEEXT:-}
+count=0
+run() {
+    printf 'RUN: %s\n' "$*"
+    "$@"
+    count=$((count+1))
+    printf 'PASS: extended case %s\n' "$count"
+}
+run "./test_opencl_csr$e" --policy-only
+for mode in block-spmm pencil pencil-iterative; do
+    run "./test_opencl_block_pencil$e" --"$mode"
+done
+run "./test_opencl_isai_ls$e"
+run "./test_opencl_partition$e" --host-only
+for mode in isai tns parilut fsai cache refresh auto-refresh fsai-cache fsai-refresh; do
+    run "./test_opencl_native_precon$e" --"$mode" --cpu
+done
+for bs in 3 6; do
+    for spec in block-jacobi: block-jacobi-local:-local block-lu:-lu block-ilu0:-ilu0; do
+        run env LIS_OPENCL_PRECON_AUTO="block$bs${spec#*:}" "./test_opencl_native_precon$e" --"${spec%:*}" --cpu
+    done
+done
+for mode in quality cache revalidate grid grid-reject isai parilut isai-cache parilut-cache execution-key multi-cache multi-cost fsai fsai-cache; do
+    run "./test_opencl_adaptive$e" --"$mode"
+done
+export LIS_MFAMG_SPARSE_TERMINAL=1 LIS_MFAMG_SPARSE_TERMINAL_PASSES=8
+for mode in recycle recycle-factors recycle-cache recycle-mfamg recycle-fp32 recycle-mixed; do
+    run "./test_opencl_cg$e" --"$mode"
+done
+for mode in isai tns fsai; do
+    run "./test_opencl_recycle_precon$e" --"$mode"
+done
+for mode in ordinary recycle; do
+    run "./test_opencl_recycle_composite$e" --"$mode"
+done
+test "$count" -eq 48
+printf 'PASS: extended OpenCL host/CPU suite: %s cases\n' "$count"
+''')
+q.chmod(0o755)
+PY
+git add -N test/check_opencl_extended.sh
+sh -n test/check_opencl_extended.sh
+git diff --check
+git diff --binary --full-index HEAD > "$ev/proposed-registration.patch"
+sh tools/install_opencl_autotools.sh "$RUNNER_TEMP/lis-autotools" > "$ev/autotools-install.log" 2>&1 || { tail -n 100 "$ev/autotools-install.log"; exit 1; }
+export PATH="$RUNNER_TEMP/lis-autotools/bin:$PATH"
+{ autoconf --version; automake --version; } > "$ev/autotools-versions.txt"
+rc=0
+sh tools/regenerate_opencl_autotools.sh > "$ev/regeneration.log" 2>&1 || rc=$?
+rm -rf autom4te.cache
+git status --porcelain=v1 --untracked-files=all > "$ev/regeneration.status"
+git diff --binary --full-index HEAD > "$ev/candidate.patch"
+git diff --stat HEAD > "$ev/candidate.stat"
+cat "$ev/candidate.stat"
+test "$rc" -eq 0 || { tail -n 100 "$ev/regeneration.log"; exit 1; }
+git diff --check
+python3 - <<'PY'
+import subprocess
+paths=set(subprocess.check_output(['git','diff','--name-only','HEAD'],text=True).splitlines())
+expected={'test/Makefile.am','test/Makefile.in','test/check_opencl_extended.sh'}
+assert paths==expected, ('unexpected regeneration changes', paths, expected)
+assert not subprocess.check_output(['git','ls-files','--others','--exclude-standard'])
+PY
+sha256sum "$ev/candidate.patch" > "$ev/candidate.sha256"
+echo 'PASS: pinned regeneration; only expected registration files differ'
+# Require idempotent regeneration before proceeding.
+sh tools/regenerate_opencl_autotools.sh > "$ev/regeneration-repeat.log" 2>&1
+rm -rf autom4te.cache
+git diff --binary --full-index HEAD > "$ev/candidate-repeat.patch"
+cmp "$ev/candidate.patch" "$ev/candidate-repeat.patch"
+echo 'PASS: repeat pinned regeneration byte-identical'
 for v in ${!LIS_@}; do unset "$v"; done
 unset TARGET CPPFLAGS CFLAGS CXXFLAGS LDFLAGS LIBS
 export OMP_NUM_THREADS=1 OMP_DYNAMIC=FALSE POCL_MAX_PTHREAD_COUNT=2
 export OCL_ICD_VENDORS=/etc/OpenCL/vendors/pocl.icd
-export ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1
-flags='-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all'
-CC=mpicc CPPFLAGS=-DLIS_OPENCL_TEST_CPU_DEVICE CFLAGS="$flags" LDFLAGS='-fsanitize=address,undefined' \
- ./configure --enable-opencl --enable-option-checking=fatal --enable-mpi --disable-shared --enable-static --disable-fortran --disable-f90 --disable-saamg --disable-maintainer-mode \
- > "$ev/configure.log" 2>&1 || { tail -n 80 "$ev/configure.log"; exit 1; }
-make -C src -j2 > "$ev/build.log" 2>&1 || { tail -n 80 "$ev/build.log"; exit 1; }
-# Match the upstream sanitized MPI test configuration. No adaptive fault macro.
-mpicc -std=c11 $flags -no-pie -Iinclude -DHAVE_CONFIG_H test/test_opencl_mpi.c src/.libs/liblis.a -ldl -lm -o "$work/mpi-fixture" > "$ev/test-compile.log" 2>&1 || { cat "$ev/test-compile.log"; exit 1; }
-sha256sum "$work/mpi-fixture" src/.libs/liblis.a > "$ev/binary-hashes.txt"
-cat > "$work/rank-env" <<'EOF'
-#!/usr/bin/env bash
-set -euo pipefail
-case "${OMPI_COMM_WORLD_RANK:-}" in 0) value=$2;; 1) value=$3;; *) exit 2;; esac
-export "$1=$value"
-printf 'MPI_RANK_ENV rank=%s %s=%s\n' "$OMPI_COMM_WORLD_RANK" "$1" "$value" >&2
-exec "$4" "$5"
-EOF
-chmod +x "$work/rank-env"
-python3 - "$ev" "$work" <<'PY'
-import collections,hashlib,json,math,os,re,subprocess,sys
+[[ -f "$OCL_ICD_VENDORS" ]]
+opts=(--disable-maintainer-mode --enable-opencl --enable-option-checking=fatal --enable-test --enable-omp --disable-shared --disable-mpi --disable-fortran --disable-f90 --disable-saamg)
+blocked=(ACLOCAL=false AUTOCONF=false AUTOHEADER=false AUTOMAKE=false)
+./configure "${opts[@]}" > "$ev/dist-configure.log" 2>&1 || { tail -n 80 "$ev/dist-configure.log"; exit 1; }
+make dist "${blocked[@]}" > "$ev/dist.log" 2>&1 || { tail -n 100 "$ev/dist.log"; exit 1; }
+git diff --binary --full-index HEAD > "$ev/candidate-after-dist.patch"
+cmp "$ev/candidate.patch" "$ev/candidate-after-dist.patch"
+python3 - "$ev" <<'PY'
+import hashlib,subprocess,sys,tarfile
 from pathlib import Path
-p,w=map(Path,sys.argv[1:]);exe=str(w/'mpi-fixture');wrapper=str(w/'rank-env')
-env={k:v for k,v in os.environ.items() if not k.startswith('LIS_')}
-env.update(LIS_OPENCL='1',LIS_OPENCL_RECYCLE='1',LIS_OPENCL_MPI_RECYCLE='1',LIS_OPENCL_DEVICE='0',LIS_OPENCL_VERBOSE='1',LIS_OPENCL_PRECISION='fp64')
-seq=[(0,0),(1,1),(0,1),(1,2),(0,2),(1,3),(0,3),(1,4)]
-tols={'fp64':1e-12,'fp32':1e-5,'mixed':1e-10}
-summary={'status':'FAIL','cases':[],'runtime':'PoCL software OpenCL; not physical GPU','sanitizers':'ASan/UBSan, MPI/ICD leak detection disabled'}
-def run(name,precision='fp64',overlap='0',cpu=False,inject=None):
-    mode='--recycle' if precision=='fp64' else '--recycle-'+precision
-    e=dict(env,LIS_OPENCL_PRECISION=precision,LIS_OPENCL_MPI_OVERLAP=overlap,LIS_OPENCL='0' if cpu else '1')
-    args=[exe,mode] if inject is None else [wrapper,*inject,exe,mode]
-    cmd=['timeout','--kill-after=10s','180s','mpirun','--oversubscribe','-n','2',*args]
-    row={'name':name,'precision':precision,'overlap':overlap,'inject':inject,'cpu':cpu,'status':'FAIL','command':cmd,'env':{k:v for k,v in e.items() if k.startswith(('LIS_','OMP_','POCL_','ASAN_','UBSAN_','OCL_'))}}
-    summary['cases'].append(row);log=p/(name+'.log');print('RUN',name,flush=True)
-    with log.open('wb') as f: r=subprocess.run(cmd,env=e,cwd=w,stdout=f,stderr=subprocess.STDOUT)
-    row['exit']=r.returncode;data=log.read_bytes();row['sha256']=hashlib.sha256(data).hexdigest();s=data.decode(errors='replace')
-    def need(ok,why):
-        if not ok: raise RuntimeError(f'{name}: {why}; see {log}')
-    need(r.returncode==0,'nonzero exit, timeout or rank failure')
-    need(not re.search(r'ERROR: AddressSanitizer|runtime error:|UndefinedBehaviorSanitizer|LeakSanitizer',s),'sanitizer diagnostic')
-    need(s.count('PASS: MPI GCRO-DR/FGCRO-DR recycle sequence')==1,'missing sequence certificate')
-    rs=re.findall(r'MPI_RECYCLE_ORACLE step=(\d+) updates=(\d+) residual=(\S+) tol=(\S+)',s)
-    need([(int(a),int(b)) for a,b,_,_ in rs]==seq,'wrong independent oracle sequence')
-    values=[]
-    for _,_,v,t in rs:
-        v,t=float(v),float(t);need(t==tols[precision] and math.isfinite(v) and 0<=v<=t,'independent residual failed');values.append(v)
-    certs=collections.Counter(re.findall(r'MPI resident (GCRO-DR|FGCRO-DR) certified',s))
-    if not cpu and inject is None:
-        need(certs=={'GCRO-DR':8,'FGCRO-DR':8},f'wrong resident count {certs}')
-    else:
-        need(not re.search(r'MPI resident .* certified',s),'unexpected resident certification')
-    if inject is not None:
-        for rank,value in enumerate(inject[1:]):
-            need(f'MPI_RANK_ENV rank={rank} {inject[0]}={value}' in s,'missing rank-local injection')
-    row.update(status='PASS',solves=8,max_independent_residual=max(values),resident_rank_certificates=dict(certs));print('PASS',name,flush=True)
-try:
-    run('cpu-fp64',cpu=True)
-    for precision in tols:
-        for overlap in ('0','1'):run(f'{precision}-overlap-{overlap}',precision,overlap)
-        run(f'{precision}-rank-failure',precision,'1',inject=('LIS_OPENCL_TEST_MPI_FAIL_ITER','0','2'))
-    run('mismatched-opt-in',inject=('LIS_OPENCL_MPI_RECYCLE','1','0'))
-    run('mismatched-isai',inject=('LIS_OPENCL_ILU_NATIVE_ISAI','1','0'))
-    run('mismatched-precision','mixed',inject=('LIS_OPENCL_PRECISION','fp32','mixed'))
-    assert len(summary['cases'])==13
-    summary['status']='PASS';summary['solves']=104
-finally:
-    (p/'summary.json').write_text(json.dumps(summary,indent=2,allow_nan=False)+'\n')
+ev=Path(sys.argv[1])
+archives=list(Path('.').glob('lis-*.tar.gz'))
+assert len(archives)==1, archives
+tracked=subprocess.check_output(['git','ls-files','-z']).decode().split('\0')
+explicit={'config/depcomp','configure-opencl.sh','OPENCL.md','OPENCL_AUDIT_FOLLOWUP.md','tools/calculix_matrixstorage_to_mtx.py','tools/benchmark_spmv_policy.py','tools/benchmark_spmv_tune.py'}
+# The qualification-only CI entrypoint is not a distributable library tool.
+expected={p for p in tracked if p in explicit or (p.startswith(('src/matvec/','test/','tools/','doc/')) and 'opencl' in p.lower() and p!='tools/qualify_opencl_integrated_mpi.sh')}
+generated=sorted(p for p in tracked if Path(p).name=='Makefile.in' or p in {'configure','aclocal.m4','include/lis_config.h.in','config/ltmain.sh'})
+with tarfile.open(archives[0],'r:gz') as archive:
+    members={m.name.split('/',1)[1]:m for m in archive if m.isfile() and '/' in m.name}
+    assert not expected-members.keys(), sorted(expected-members.keys())
+    with (ev/'generated.sha256').open('w') as manifest:
+        for path in generated+['test/Makefile.am','test/check_opencl_extended.sh']:
+            original=Path(path).read_bytes()
+            assert path in members and archive.extractfile(members[path]).read()==original,path
+            print(f'{hashlib.sha256(original).hexdigest()}  {path}',file=manifest)
+print(f'PASS: {len(expected)} distributed OpenCL paths; generated templates match candidate')
+(ev/'archive-name.txt').write_text(str(archives[0])+'\n')
 PY
-
-git diff --full-index --binary --no-renames "$base" HEAD -- . ':(exclude).github/workflows/opencl-integrated-mpi-qualification.yml' ':(exclude)tools/qualify_opencl_integrated_mpi.sh' > "$ev/combined-after.patch"
-cmp "$ev/combined-before.patch" "$ev/combined-after.patch"
-git diff --exit-code HEAD --
-sha256sum -c "$ev/binary-hashes.txt"
-echo 'ALL INTEGRATED MPI RECYCLE TESTS PASS: 13 scenarios, 104 solutions (software OpenCL)'
+mkdir "$RUNNER_TEMP/lis-extended-dist"
+tar -xzf "$(cat "$ev/archive-name.txt")" -C "$RUNNER_TEMP/lis-extended-dist" --strip-components=1
+cd "$RUNNER_TEMP/lis-extended-dist"
+CPPFLAGS=-DLIS_OPENCL_TEST_CPU_DEVICE ./configure "${opts[@]}" > "$ev/archive-configure.log" 2>&1 || { tail -n 80 "$ev/archive-configure.log"; exit 1; }
+make -C src -j2 "${blocked[@]}" > "$ev/archive-build.log" 2>&1 || { tail -n 80 "$ev/archive-build.log"; exit 1; }
+# Full default make check, including the new explicit CPU-only test wrapper.
+# Preserve failures separately from the already passed MPI gate.
+rc=0
+LIS_OPENCL=0 timeout --kill-after=20s 1500s make -j2 check "${blocked[@]}" > "$ev/make-check.log" 2>&1 || rc=$?
+for name in test-suite.log check_opencl_extended.log check_opencl_extended.trs; do
+    if [[ -f test/$name ]]; then cp "test/$name" "$ev/$name"; fi
+done
+printf 'make_check_exit=%s\n' "$rc" > "$ev/make-check-status.txt"
+test "$rc" -eq 0 || { tail -n 120 "$ev/make-check.log"; exit 1; }
+grep -Fxq 'PASS: extended OpenCL host/CPU suite: 48 cases' "$ev/check_opencl_extended.log"
+grep -q '^:test-result: PASS' "$ev/check_opencl_extended.trs"
+sha256sum -c "$ev/generated.sha256" > "$ev/archive-generated-verification.txt"
+python3 test/test_opencl_tools.py -v > "$ev/python.log" 2>&1
+grep -q 'Ran 16 tests' "$ev/python.log"
+if readelf -d test/test_opencl_csr test/test_opencl_fp32 test/test_opencl_fp32_krylov_native | grep -i 'NEEDED.*OpenCL'; then exit 1; fi
+export LIS_OPENCL=1 LIS_OPENCL_DEVICE=0 LIS_OPENCL_CG=1 LIS_OPENCL_BICGSTAB=1 LIS_OPENCL_GMRES=1 LIS_OPENCL_VERBOSE=1
+test/test_opencl_csr --sell-only > "$ev/archive-sell.log" 2>&1
+grep -Fq 'PASS: actual SELL SpMV' "$ev/archive-sell.log"
+test/test_opencl_fp32 --require-device > "$ev/archive-fp32.log" 2>&1
+for precision in fp64 fp32 mixed; do
+    LIS_OPENCL_PRECISION=$precision test/test_opencl_fp32_krylov_native --require-resident > "$ev/archive-$precision-native.log" 2>&1
+done
+sha256sum -c "$ev/generated.sha256" >> "$ev/archive-generated-verification.txt"
+echo 'ALL INTEGRATED EXTENDED CHECKS PASS: pinned regeneration, archive, make check, 48 host/CPU cases, software OpenCL'
