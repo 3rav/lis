@@ -812,3 +812,150 @@ Candidate opt-in experimental profiles, not production defaults or existing opti
 Start with static SPD, thermal and genuine independent multi-RHS. Candidate public SuiteSparse matrices: Botonakis/FEM_3D_thermal2, Wissgott/parabolic_fem, GHS_psdef/audikw_1, Schmid/thermal2, Janna/Serena. Names are a proposed shortlist, not newly verified downloads or qualification. Before execution verify exact collection metadata, licensing, dimensions, hashes, symmetry/definiteness, RHS provenance and memory footprint; do not infer a full modal/buckling or transient problem from a standalone stiffness matrix. For dynamic and eigenvalue profiles obtain appropriate companion operators/sequences and independent problem-specific reference checks. Clearly distinguish manufactured RHS from real load vectors; verify independent block directions and rank.
 
 Possible comparison on existing Radeon RX 9060 XT and CPU: FP64 CPU 1/4/8 threads, GPU FP64 CSR/SELL, FP32 SELL, mixed precision, adaptive, block/recycling where supported and appropriate. Establish matching baseline, cold/warm timing, setup, iterations, independent original-system residual and relevant forward/eigen residual, actual backend/certification, fallback, transfer and accounted memory evidence; distinguish accounted payload from actual measured memory. Keep existing solver tolerance/defaults/caps; report failed and fallback cases separately, no speedup claim without comparable certified runs. Use small bounded pilot and scale only after evidence. No claim that proposed profiles are implemented or that GPU will be faster. No private inputs published. Resume only if owner requests; current implementation and contact qualification remain concluded.
+
+
+## 93. Real end-to-end CCX qualification: NONLINEAR-NO-CONTACT, CPU MFAMG vs GPU ILUT and PARDISO — 2026-12-11
+
+### 93.1 Scope, resume point and provenance
+
+Owner explicitly confirmed that ALL runs in this section are for the same **nonlinear model WITHOUT CONTACT**, not the earlier contact snapshot campaign in sections82–88. A single solid cube, 132651 nodes, 125000 elements, 3 DOF/node, one integration point/element, 10404 SPCs, one material with plastic data, geometric and material nonlinearity, one connected component. CCX reports 387549 equations and 14866286 nonzero lower triangular entries (estimated full symmetric CSR 30120121 entries if reported count excludes diagonal). Symmetric linear systems, two increments of 0.5, 4+5 Newton solves for all successful complete runs below, no cutbacks. CCX 2.24, Windows MSYS2 UCRT64 / BConverged CMD BAT, eight CCX CPU threads; GPU AMD Radeon RX 9060 XT, OpenCL device gfx1200, driver 3686.0 (PAL,LC), API2.0/compiler CL2.0 FP64. CPU model and measured peak RAM/VRAM not recorded. No model input deck or FRD fields in this entry; do not infer contact behavior from these results.
+
+Build context: integrated source candidate ab50bca42bd2a7b36a1a47508365ae04ca9180d5 (review/opencl-integrated-candidate), previous qualification e017518634ef5b43f07ff4dfd1d0c145b2ca6756. PR315–322 status remains as last verified in sec91, not re-queried for this entry. Initial Windows build lacked OpenCL; attempting to apply overlapping PR patches independently failed. Replacement PKGBUILD pins integrated candidate and enables OpenCL rather than stacking overlapping patches; regenerates autotools and checks native symbols. Owner rebuilt CCX, executable reports 2026-12-11 19:35:11. Physical GPU resident certified runs verify working backend, not a byte-for-byte proof of source commit. Current binary ccx(1).exe 57471355 bytes SHA256 339728c72a3bd95db2e5959b72db5840d6633c3f9a26fdf129eec547a963aebe; old ccx.exe 56419073 bytes SHA256 8b7e8cabcd9267978ace819245123c4af6c40a13892d4d6d6161a7086c370761. Both hashes rechecked from owner uploads. Replacement PKGBUILD 3755 bytes SHA256 4c4de9c36b76a6ce71edff5a7c97d82654f7e9094356e88ecbf5c11223473120 (local artifact, not committed to LIS). Earlier adapter v2.17 OPENCL patch 411066 bytes SHA256 a5c46f9b65d64707a4bdbe462e8b86f30aba830754458ab1cac67854b1e1a382; v2.16 EIGEN original 394006 bytes SHA256 9d14e9fcd1ca3bce19b04458f9d3e9caf613794db1a9c7a2648b05ef312fea0d. v2.17 retains 43 patch files, modifies seven sections, adds native opt-in dynboun block FGMRES and frequency block inverse pencil with fallback/compatibility guards. Patch parsing and standalone/mock tests previously passed; clean CCX git apply/build qualification was not independently performed then. Owner's real executable and successful CCX runs are later evidence, not proof of every adapter path. Keep future production improvements native in LIS, avoid growing CCX adapter. No new PR/source change in this section.
+
+### 93.2 Complete-run results (seconds, directly parsed from supplied full logs unless noted)
+
+All CPU rows except legacy ILUT use projected_relative=1; R48, K8, intra=1, scale none, nonlinear tol1e-5. AGG is mfamg_fine_agg_factor, S is mfamg_vcycle_smooth_steps, MFAMG block_size=1, six geometric RBM, OMP8 means eight LIS threads (CCX always eight). KSP and PC apply are reported profile sums, not independent exhaustive accounting; remainder = solve wall minus both, not measured setup time. All full LIS logs have precon_create_seconds=0; this is an instrumentation limitation, not evidence that setup costs zero. Wall timings include diagnostics enabled for MFAMG.
+
+| Configuration | CCX total s | Sum LIS wall s | Krylov iterations | KSP s | PC apply s | Max reported relative residual | Evidence |
+|---|---:|---:|---:|---:|---:|---:|---|
+| CPU ILUT legacy OMP1 | 251.353110 | 223.712 | 697 | 25.285 | 65.494 | 2.764992486e-6 | 200126 |
+| CPU ILUT relative OMP1 | 221.834926 | 193.817 | 460 | 16.319 | 42.801 | 9.963712156e-6 | 201219 |
+| GPU exact cooperative hybrid ILUT OMP1 | 275.7 | unknown | unknown | unknown | unknown | unknown full run | owner-reported total; first solve certified, full log not supplied |
+| GPU TNS2 then CPU legacy OMP1 | 454.307032 | 427.418 | 697 CPU | 232.100 | 63.888 | 2.764992486e-6 CPU | 202339; 0/9 GPU certified |
+| CPU MFAMG AGG2 S1 OMP1 | 194.469161 | 167.717 | 758 | 28.050 | 81.924 | 9.941039218e-6 | 203654 |
+| CPU MFAMG AGG2 S1 OMP8 | 134.261469 | 108.437 | 752 | 14.968 | 35.930 | 9.813941960e-6 | 204635 |
+| CPU MFAMG AGG3 S1 OMP8 | 124.639062 | 99.348 | 831 | 16.308 | 33.888 | 9.856224877e-6 | 205117 |
+| CPU MFAMG AGG4 S1 OMP8 run1 | 121.955514 | 96.937 | 896 | 17.327 | 33.811 | 9.912169010e-6 | 205505 |
+| CPU MFAMG AGG4 S2 OMP8 | 128.476427 | 102.917 | 643 | 12.343 | 44.801 | 9.703840543e-6 | 205919 |
+| CPU MFAMG AGG3 S2 OMP8 | 126.885229 | 102.748 | 601 | 10.365 | 44.735 | 9.670206048e-6 | 210455 |
+| CPU MFAMG AGG2 S2 OMP8 | 140.433953 | 115.615 | 553 | 10.061 | 48.992 | 9.926851731e-6 | 210812 |
+| PARDISO symmetric OMP8 | 141.590882 | not measured | direct | not measured | not measured | not reported | complete pasted log, nine factor/solve calls, 22:09:04.68–22:11:26.29 CET |
+| CPU MFAMG AGG4 S1 OMP8 run2 | 117.590388 | 93.202 | 896 | 15.775 | 32.435 | 9.912169010e-6 | 211530 |
+
+All complete MFAMG runs and CPU ILUT runs: job finished, status0 for nine LIS solves. PARDISO likewise job finished, same two increments and Newton 4+5, eight threads, same reported final average force 38.381228, time avg force30.918580, max residual force0.000467, max increment displacement4.898616e-02. PARDISO final max correction2.130895e-06; AGG4 S1 both runs2.134270e-06. These are aggregate/log comparisons, not full-field equivalence. No measured memory comparison, no identical linear residual criterion for direct PARDISO vs iterative LIS. GPU exact full-run certification count not known; do not present 275.7 as nine certified solves.
+
+Best repeatable reference: AGG4 S1 OMP8 mean119.772951 s (two observations, min117.590388 max121.955514; second 3.58% faster). PARDISO one run141.590882 s: mean LIS speedup1.182x, 15.41% lower CCX wall. Best single LIS run ~1.204x, 16.95% lower time. All six AGG2/3/4 x S1/2 configurations OMP8 completed; each S1 faster than S2, AGG4 S1 fastest observed. AGG2 S2 smallest iterations but slowest of these six. Do not claim general superiority to PARDISO or statistical significance on one model. AGG4 S1 repeat identical 9 Krylov counts and reported residuals, not proof bitwise identical fields. AGG4 vs AGG3 difference in single timings comparable to repeat variation. Keep PARDISO baseline also for independent contact campaign.
+
+Per-Newton ordered arrays (increment1 Newton1–4, increment2 Newton1–5); columns counts and wall seconds:
+- ILUT CPU legacy: [87,79,57,34,114,99,93,87,47]; [21.910,20.652,18.140,14.929,32.357,32.070,30.248,29.378,24.028].
+- ILUT CPU relative: [33,49,42,40,89,45,52,58,52]; [15.424,17.299,16.574,16.192,29.081,23.695,25.047,25.604,24.901].
+- MFAMG AGG2 S1 OMP1: [43,73,55,55,135,103,108,101,85]; [7.288,12.625,10.740,10.795,35.007,22.820,24.288,23.467,20.687].
+- MFAMG AGG2 S1 OMP8: [43,70,60,54,135,97,105,103,85]; [5.385,8.344,7.701,7.488,21.730,14.263,15.100,14.942,13.484].
+- MFAMG AGG3 S1 OMP8: [47,78,63,58,146,108,121,111,99]; [4.716,7.884,7.209,6.957,19.592,12.622,13.959,13.332,13.077].
+- MFAMG AGG4 S1 OMP8 run1: [48,81,67,62,155,123,129,120,111]; [4.924,7.679,6.926,6.595,18.090,13.256,13.293,13.423,12.751].
+- MFAMG AGG4 S1 OMP8 run2: same counts; [4.825,7.601,6.884,6.599,17.305,12.233,13.055,12.512,12.188]. Both residuals [9.461838345e-6,8.765689936e-6,9.186309626e-6,9.673462227e-6,9.912169010e-6,9.410405037e-6,9.610987751e-6,9.710511830e-6,9.408740832e-6].
+- MFAMG AGG4 S2 OMP8: [35,55,50,42,113,90,94,86,78]; [4.992,8.141,7.634,6.851,19.384,13.663,14.530,14.147,13.575].
+- MFAMG AGG3 S2 OMP8: [34,58,46,43,107,78,85,81,69]; [5.015,8.402,7.374,7.088,20.562,13.151,14.380,13.982,12.794].
+- MFAMG AGG2 S2 OMP8: [31,53,42,40,100,77,77,72,61]; [5.413,8.840,7.710,7.597,23.437,15.974,16.239,15.760,14.645].
+
+### 93.3 GPU experiments and actual blockers
+
+First nonlinear solve (unless specified) on same no-contact model, one LIS CPU thread for exact GPU ILU/ILUT eligibility:
+- GCRO-DR ILU2 R120 K8: recycle workspace budget exceeded, CPU fallback 20.131 s, 26 iterations residual9.457406428e-6. Native serial workspace check in src/matvec/lis_opencl_gmres.h estimates CSR + (2*restart+7*k+32)*n*sizeof(double) with hard 1GiB cap; MPI variant uses 10*k; restart ceiling128. Not real VRAM consumption. R48 K8: certified GPU 26 iterations same residual, wall32.607 s KSP18.621, L/U each5441 levels, 369988 direct level launches in34 applies, 35 SpMV, values490678920 bytes each factor.
+- FGCRO-DR ILUT drop0.005 rate2, R48 K8 intra1: direct exact GPU 33 iterations residual9.621888622e-6, first wall21.454 s KSP10.013, second49 iterations residual8.721562736e-6 wall25.152. First L6426/U6380 levels, 422598 direct launches/33 applies, scalar SpMV42, factor values L232693032 U235324640 bytes. GPU context cache hit second Newton is not proof of reuse of device Krylov basis or factor schedule.
+- Auto batch tuning selected cooperative mode3, measured direct0.2456543 s, batch0.2413382, hybrid0.2402174, cooperative0.2114896, 16 probes, overhead3.8610132; certified33 iterations, wall24.109 s KSP12.794. Forced hybrid cooperative1 without tuner: same33 iterations/residual, wall19.796 KSP8.854, 429 direct level launches plus6732 cooperative batch launches covering422169 levels; 7161 total vs422598 direct (~59x fewer launches), only ~7.7% wall reduction vs direct in single first-solve comparison. Owner-reported full run275.7 s (missing raw full log). This is still slower than tuned CPU baseline. Do not equate launch reduction with total time acceleration.
+- One attempted TNS setting was accidentally cleared by a later BAT set command; one run had invalid LIS_OPENCL_SPMV=csr and silently used CPU (22.342s first solve87 iterations1.005561081e-11). Valid SpMV policies scalar/group/auto/sell; use scalar baseline. CMD syntax set "NAME=value", clear with set "NAME=", diagnostics AFTER all assignments.
+- TNS2 actual selected; trial max256, 256 applies and1536 launches per rejected trial, 9/9 rejected then successful CPU legacy; total454.307032 s vs251.353110 CPU legacy, +202.953922 s. TNS8 max128 trial first rejected,128 applies2304 launches, wall55.122 s (vs TNS2 first45.278). No full TNS8 run. Trial rejection cause not explicitly logged; exhaustion consistent with application count, not proven exact reason. Adaptive=0 explicitly disables adaptive selection.
+- ISAI capL/U8, target20, FP64, lanes1, build threads8 (actual8), explicit recycle ISAI, TNS and batch disabled. Both first and second Newton rejected during lower inverse construction: native ISAI factor upper=0 cap=8 nnz=0 visits=200000000 status=rejected. No upper factor or certified GPU solve. First22.935 s second20.843 s CPU fallback. Re-run with proposed but unimplemented env names still stopped exactly at200000000, first22.473 s. Hard limits in lis_opencl_ilu.h: LIS_NATIVE_ISAI_CAP64, WORK200000000, BYTES256MiB. This is setup-budget rejection, not observed ISAI convergence or device OOM. No FSAI qualification on this model.
+- CPU legacy projected residual behavior over-solves compared to relative option. Native CPU option -fgcrodr_projected_relative 1 normalizes projected residual using solver->bnrm; original residual checked at final success. First two CPU relative iteration counts/residuals match GPU exact to reported rounding (33/49). Native resident FGCRO-DR eligibility excludes projected_relative=1, so do not simply add option to GPU config. Need common semantics and tests rather than disabling guards.
+- GPU MFAMG first attempted with scalar block1 S1 and default aggregation, OpenCL=1, recycle enabled, no relative option. No device initialization or certification in log: CPU first solve112 iterations residual1.42014782e-11 wall16.093 s. Adapter supplies six global geometric RBM (not exact modes), exact0 near3 left0. Native GPU FGCRODR guard excludes monitor, convergence hook, exact/left/near nullspace. near_nullspace_dim is a plausible direct blocker; preserve semantics and verify all guards/export requirements. Do not remove RBM simply to force GPU. Default aggregate size2 gives L1=385075/387549 (0.64% reduction), second Newton no reduction (coarse_n=387549), BREAKDOWN multivector tentative space does not coarsen matrix, CCX cutback0.5 to0.125. Test interrupted, no full GPU MFAMG result.
+- CPU MFAMG with -mfamg_fine_agg_factor 2 and relative option fixed coarsening, full run194.469161s at one thread. In this implementation accepted fine aggregation factors are 0,2,3,4 ONLY. AGG5 attempted at22:01:03 and rejected by lis_solver.c(5997) option parser before first solve, ILL_ARG, CCX printed ERROR despite process Exit code0. Do not treat exit code alone as success or propose AGG5 on current build.
+- First Newton fine/coarse n: AGG2 387549->97998 (74.71% reduction); AGG3 ->65921 (82.99%); AGG4 ->50005 (87.10%); target aggregate size 12/18/24 for six vectors. AGG4 hierarchy first solve 20 transfer levels plus terminal37 (21 levels total); at L8 242->222 ratio0.9174, L9 222->209 ratio0.9414, L10 209->189 ratio0.9043 and L13 149->143 ratio0.9597 flagged poor_coarsening=1. Fine grid reduction good but inefficient tail; early terminal solve candidate, not implemented. Hardest second increment first Newton AGG4 L1=77042 vs50005, many local ranks4+, 155 Krylov iterations. Hierarchy diagnostics repeat at every Newton even if sequence solver=reuse; seq_precon_rebuilds=0 does not establish that hierarchy or its numeric operators are retained.
+- AGG4 S1 repeat2 reported KSP15.775, apply32.435, unallocated LIS remainder44.992, outside LIS24.388 s. Major opportunity is setup/aggregation/transfer/Galerkin/recycling instrumentation and validated reuse; cannot assign all remainder to one phase. GPU acceleration alone cannot be assumed to remove CPU setup cost.
+
+### 93.4 Reproducible BAT settings and exact next experiment
+
+Best CPU reference (replace corresponding lines in existing ccx.bat; keep CCX input *STATIC,SOLVER=LIS and current model unchanged; echo diagnostics after settings):
+    
+    set "OMP_NUM_THREADS=8"
+    set "CCX_LIS_VERBOSE=1"
+    set "CCX_LIS_PROFILE=1"
+    set "CCX_LIS_FEA_PROFILE=off"
+    set "CCX_LIS_NL_TOL=1e-5"
+    set "CCX_LIS_NL_CONTACT_OPTIONS="
+    set "LIS_OPENCL=0"
+    set "CCX_LIS_NL_OPTIONS=-i fgcrodr -restart 48 -fgcrodr_k 8 -fgcrodr_intra 1 -fgcrodr_projected_relative 1 -p mfamg -mfamg_block_size 1 -mfamg_fine_agg_factor 4 -mfamg_vcycle_smooth_steps 1 -scale none -maxiter 20000 -omp_num_threads 8"
+    set "LIS_MFAMG_DIAG=1"
+
+Immediate next test: change ONLY set "LIS_MFAMG_DIAG=0" (if necessary unset variable after checking parser, inspect actual absence of diagnostic lines). Compare full CCX time, all9 counts/residuals, final values, no errors/cutbacks. No result yet. Repeat PARDISO and reference LIS under matching workload/CPU conditions, ideally >=3 each, record RAM/VRAM and FRD field differences with tolerances. PARDISO uses *STATIC,SOLVER=PARDISO; log confirms actual symmetric PARDISO and eight threads, not LIS despite printed environment. Then separate CONTACT campaign using own model and reference; do not pool timing from this section with contact snapshots. Prior contact qualified CPU symbolic reuse evidence remains distinct.
+
+Best observed certified GPU exact ILUT first-solve configuration (not faster overall; one LIS thread; no relative option):
+    
+    set "OMP_NUM_THREADS=8"
+    set "CCX_LIS_FEA_PROFILE=off"
+    set "CCX_LIS_NL_TOL=1e-5"
+    set "CCX_LIS_NL_CONTACT_OPTIONS="
+    set "CCX_LIS_NL_OPTIONS=-i fgcrodr -restart 48 -fgcrodr_k 8 -fgcrodr_intra 1 -p ilut -ilut_drop 0.005 -ilut_rate 2 -scale none -maxiter 20000 -omp_num_threads 1"
+    set "LIS_OPENCL=1"
+    set "LIS_OPENCL_DEVICE=auto"
+    set "LIS_OPENCL_DEVICES="
+    set "LIS_OPENCL_PRECISION=fp64"
+    set "LIS_OPENCL_MIN_VERSION=auto"
+    set "LIS_OPENCL_VERBOSE=1"
+    set "LIS_OPENCL_PROFILE=1"
+    set "LIS_OPENCL_TRIAL_MAXITER=256"
+    set "LIS_OPENCL_CG=1"
+    set "LIS_OPENCL_BICGSTAB=1"
+    set "LIS_OPENCL_GMRES=1"
+    set "LIS_OPENCL_RECYCLE=1"
+    set "LIS_OPENCL_CONTEXT_CACHE=1"
+    set "LIS_OPENCL_RECYCLE_CACHE=1"
+    set "LIS_OPENCL_SPMV=scalar"
+    set "LIS_OPENCL_REDUCE=portable"
+    set "LIS_OPENCL_GENERIC_SPMV=0"
+    set "LIS_OPENCL_ADAPTIVE=0"
+    set "LIS_OPENCL_PRECON_AUTO="
+    set "LIS_OPENCL_COMMAND_BUFFER=0"
+    set "LIS_OPENCL_RECYCLE_TNS="
+    set "LIS_OPENCL_ILU_TNS_DEGREE="
+    set "LIS_OPENCL_ILU_NATIVE_ISAI="
+    set "LIS_OPENCL_RECYCLE_ISAI="
+    set "LIS_OPENCL_FSAI_CAP="
+    set "LIS_OPENCL_RECYCLE_FSAI="
+    set "LIS_OPENCL_PARILUT_FILL="
+    set "LIS_OPENCL_RECYCLE_MFAMG_ISAI="
+    set "LIS_OPENCL_MFAMG_COMPOSITE_ISAI="
+    set "LIS_OPENCL_MFAMG_PARTITION_ISAI="
+    set "LIS_OPENCL_ILU_BATCH_LEVELS=hybrid"
+    set "LIS_OPENCL_ILU_COOPERATIVE=1"
+    set "LIS_OPENCL_ILU_TUNE_MAX_SECONDS="
+    echo LIS OPTIONS: [%CCX_LIS_NL_OPTIONS%]
+    set LIS_OPENCL
+
+### 93.5 Native LIS development backlog (PROPOSED ONLY; no branches/PRs/implementation authorized or started by this documentation update)
+
+P0: (1) allow MFAMG RBM/near-nullspace resident recycling where semantically safe; distinguish exact/left nullspaces, preserve true residual/projector behavior and hooks, audit export and terminal level bounds, regression tests with six real RBM and near3, actual physical GPU cert/fallback. (2) common CPU/GPU FGCRODR projected-relative stopping semantics with compatibility opt-in/default preservation and certified residual. (3) explicit eligibility/rejection reason logs and detailed setup/apply/transfer/aggregation/QR/Galerkin/terminal/recycling timers; fix accounting before performance claims. (4) safe sequence negative cache and bounded early rejection for failed candidate, exact cooperative GPU recovery before CPU where eligible; requalification when matrix/policy changes; respect adaptive=0. (5) configurable dynamic recycling workspace and ISAI work/memory/time bounds with overflow, actual device allocation limits, total memory including factors, validation/fallback and legacy defaults. Proposed env names LIS_OPENCL_RECYCLE_WORKSPACE_MB=2048, LIS_OPENCL_ISAI_WORK_LIMIT=2000000000, LIS_OPENCL_ISAI_MEMORY_MB=512, LIS_OPENCL_ISAI_BUILD_MAX_SECONDS=10 are NOT implemented and must not be presented as working options.
+
+P1: MFAMG hierarchy/transfer structure reuse and guarded numeric refresh across Newton, preserve RBM accuracy and changed contact graph invalidation; efficient coarse stopping when reduction poor and terminal solver safe; adaptive aggregation sizes and smoothing, extend AGG range only after source bounds/tests. Persistent GPU hierarchy, factor schedules and buffers, parallel setup/Galerkin updates, scaled sparse ParILU numeric construction/refresh inspired by Chow–Patel/ViennaCL (no whole ViennaCL dependency, no confirmed direct port). Existing GPU bounded ParILUT has strict sorted duplicate-free input, n<=8192, max16 strict entries per side/row, fill1–4; not a scalable solution to 387549 equations. Existing ILU/TNS/ISAI/cooperative scheduling, CSR/SELL and partial fused operations are functional analogues, not proof of ViennaCL port. Mixed precision with certified FP64 residual; no unconditional CG on indefinite/nonsymmetric operators. P2: pipelined recycling Krylov, scalable block3/6 smoothers/ILU after verifying ordering, SpMV layout tuning. Do not widen adapter except genuine integration necessities. Keep upstream PRs315–322 unchanged until explicitly authorized. Distinct test profiles STATIC-LINEAR, NONLINEAR-NO-CONTACT, CONTACT-FRICTIONLESS, CONTACT-FRICTIONAL, CONTACT-LARGE-SLIDING in addition to sec92 concepts; not implemented profiles.
+
+### 93.6 Evidence manifest and limitations
+
+Local attachment filename pattern Wklejony tekst(20261211-HHMMSS).txt. SHA256 recomputed from all 12 available raw logs on this turn, not from copied text. These are owner-side/chat artifacts; raw files and executable/patch/model are NOT uploaded to public fork by this update. Keep originals locally for repeatable forensic verification. PARDISO log and early GPU excerpts were inline owner messages, no separately mounted complete PARDISO or full hybrid GPU log/hash. No FRD comparisons, no memory measurements, no repeated PARDISO measurements, no full model GPU MFAMG qualification.
+
+| Suffix | Scope | SHA256 |
+|---|---|---|
+| 200126 | CPU legacy ILUT | 8dbd74b5a2c88e10cf2e33dc8f260501f889d52634312a663d43b60c44a8236a |
+| 201219 | CPU relative ILUT | 469edeec9384d792fb4691eeca2e447319f8dc768ccb23f969938867d15ebf19 |
+| 202339 | TNS2 failed GPU + CPU | b4547b70ca840beeaf649848ff8eeac84b3416e65f5d757b22a451648f6ab664 |
+| 203211 | MFAMG default aggregation breakdown, partial | 75db7350ebf83eb5f44172bd6aa2e9bb4f7228c7c67605c857d14010be05db84 |
+| 203345 | MFAMG AGG2 S1 OMP1 partial | 15e7a93d3d96706ff9b63795471534d4945642958077b9b8bb58dec760449fbb |
+| 203654 | MFAMG AGG2 S1 OMP1 full | d588f6795443800dbc4fdad10ac66921662c544e959d5b38252be306ca7408f0 |
+| 204635 | MFAMG AGG2 S1 OMP8 | 75e127a655ba3e561d9c7b74942e6bdae8fda0f529169226d231cfca31a419f6 |
+| 205117 | MFAMG AGG3 S1 OMP8 | bd6b32396b558a4eae88c10bec05fbf4ed0116f3cc4c0e90662014ac5917a623 |
+| 205505 | MFAMG AGG4 S1 run1 | 01ebef13a92a088a70c098578ce2e4c06ff90b409333d6570ba9398b31d62099 |
+| 205919 | MFAMG AGG4 S2 | 6805cb476b92219e577eea5fd572bbc9a9c60c20feab097e905bda9593b9c204 |
+| 210455 | MFAMG AGG3 S2 | 2b1a7338a77644f5f321d018e4a80a9765488a9e5f5f1f5536fa0a8ab9b8484c |
+| 210812 | MFAMG AGG2 S2 | 40578d1e41c566e4c6c80eda07ea59ec92db33d36ba37b4fd90f065ce67e0ec0 |
+| 211530 | MFAMG AGG4 S1 run2 | a0461bcd6f3b919064b197a7267716699a5b5dbc0d0369d0abf44e04a977f18c |
+
+Resume in new chat: read sec93 first, sec91 for last verified upstream PR status, sec92 for future profile idea; do not repeat already executed runs except deliberate repeatability/diagnostic-overhead tests. Current baseline 119.772951s CPU MFAMG mean2 vs PARDISO141.590882s single, NONLINEAR-NO-CONTACT only. Next outstanding test DIAG off, then controlled PARDISO repeats/full-field and contact comparison. No source, adapter, upstream PR or CI changes in this documentation commit. 
