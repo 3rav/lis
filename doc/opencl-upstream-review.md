@@ -118,8 +118,10 @@ and enabled). Exact CSR row pointers and column indices, device/runtime
 identity and C/sigma are checked before reuse. Coefficient changes refresh
 values; structural/layout changes rebuild. Failed or uncertified solves do
 not publish a reusable mirror. The SELL payload has a 64 MiB retention cap;
-combined SELL and tuning snapshots have a 128 MiB idle payload cap (not a
-limit on total process or device memory).
+the single 128 MiB accounted idle payload budget covers ISAI, FSAI,
+recycling, tuning, adaptive decision and SELL snapshots in that retention
+priority order. Over-budget snapshots are dropped whole. This is not a
+limit on total process or device memory.
 
 `LIS_OPENCL_SPMV=sell-tune` is an explicit single-device, non-MPI policy.
 It measures scalar/group/vector CSR and supported SELL layouts against a
