@@ -217,7 +217,8 @@ static int test_block_ilut_oom(size_t base)
     LIS_INT *ptr=NULL,*ind=NULL,rc;
     LIS_SCALAR *val=NULL;
     size_t i,j,k,held,calls;
-    const char *opts[]={"-p ilut -scale none","-p ilut-ras -scale none -ilutras_budget 0.5"};
+    const char *opts[]={"-p ilut -scale none","-p ilut-ras -scale none -ilutras_budget 0.5",
+        "-p ilut -scale none -ilut_rcm 1 -ilut_row_scale 1 -ilut_equil 1 -ilutp 1 -ilutp_threshold 1"};
 #ifdef _OPENMP
     int previous=omp_get_max_threads();
     omp_set_num_threads(2);
@@ -236,7 +237,7 @@ static int test_block_ilut_oom(size_t base)
     CHECK(lis_matrix_assemble(A)==LIS_SUCCESS);
     CHECK(lis_solver_create(&s)==LIS_SUCCESS);
     CHECK(lis_solver_set_matrix(A,s)==LIS_SUCCESS);
-    for(k=0;k<2;k++) {
+    for(k=0;k<sizeof(opts)/sizeof(opts[0]);k++) {
         CHECK(lis_solver_set_option((char *)opts[k],s)==LIS_SUCCESS);
         held=lis_test_oom_live();
         lis_test_oom_begin(0);
@@ -256,7 +257,7 @@ static int test_block_ilut_oom(size_t base)
         CHECK(lis_precon_create(s,&pc)==LIS_SUCCESS && pc);
         lis_precon_destroy(pc); pc=NULL;
         CHECK(lis_test_oom_live()==held);
-        printf("Block ILUT%s: %zu tracked allocation failures and retry PASS\n",k?"RAS":"",calls);
+        printf("Block ILUT%s: %zu tracked allocation failures and retry PASS\n",k==1?"RAS":k==2?" explicit switches":"",calls);
     }
     lis_solver_destroy(s); lis_matrix_destroy(A);
 #ifdef _OPENMP

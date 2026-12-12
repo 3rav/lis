@@ -25,3 +25,5 @@ No upstream PR has been opened or merged. Keep one cumulative upstream submissio
 - Retain default automatic local ordering from #325; explicit positive pivot tolerance preserves its natural-order contract for plain ILUT. Explicit RCM uses the new graph algorithm.
 - Match upstream serial fill rounding; keep OpenMP truncation. Prevent device upload of block factors built with multiple logical blocks through the serial path.
 - Candidate is isolated pending qualification; PR #325 remains at the previously qualified squash.
+
+Extended regression coverage: seven switch profiles against independent exact nonsymmetric block solves; setup with two logical blocks and apply with 1/3/4 workers; explicit QUAD RCM; full tracked OOM sweep for combined RCM+row scale+equil+ILUTP.

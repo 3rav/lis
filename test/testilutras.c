@@ -550,6 +550,81 @@ static void test_quad(const char *prec)
 }
 #endif
 
+/* Independent exact block solves with nonsymmetric, nonuniform scaling,
+ * column pivoting and all explicit switches. No off-block entries. */
+static void test_explicit_switches(void)
+{
+    static const double mat[4][4]={{1,6,0,0},{2,8,1,0},{0,1,5,1},{0,0,2,4}};
+    static const char *profiles[]={
+        "-ilut_rcm 1",
+        "-ilut_row_scale 1",
+        "-ilut_equil 1",
+        "-ilutp 1 -ilutp_threshold 1",
+        "-ilut_rcm 1 -ilut_row_scale 1",
+        "-ilut_row_scale 1 -ilut_equil 1 -ilutp 1 -ilutp_threshold 1",
+        "-ilut_rcm 1 -ilut_row_scale 1 -ilut_equil 1 -ilutp 1 -ilutp_threshold 1"
+    };
+    LIS_MATRIX A=NULL;
+    LIS_VECTOR b=NULL,bt=NULL,x=NULL,h=NULL;
+    LIS_SOLVER s=NULL;
+    LIS_PRECON p=NULL;
+    LIS_INT i,j,d,n,nb;
+    int cfg=-1,k,ok=1;
+    char opt[256];
+    double truth[8],aij;
+#ifdef _OPENMP
+    int previous=omp_get_max_threads(),dynamic=omp_get_dynamic();
+    int workers[]={1,3,4};
+    omp_set_dynamic(0);omp_set_num_threads(2);
+#endif
+    nb=nthreads();n=4*nb;
+    if(nb>2 || lis_matrix_create(LIS_COMM_WORLD,&A) ||
+       lis_matrix_set_size(A,0,n)) {ok=0;goto done;}
+    for(i=0;i<n;i++) truth[i]=1.0+0.19*i;
+    for(d=0;d<nb;d++) for(i=0;i<4;i++) for(j=0;j<4;j++) {
+        aij=mat[i][j]*(1.0+3*i)*(1.0+2*j);
+        if(aij!=0.0 && lis_matrix_set_value(LIS_INS_VALUE,4*d+i,4*d+j,aij,A)) {ok=0;goto done;}
+    }
+    if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
+       lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&bt) ||
+       lis_vector_duplicate(A,&x) || lis_vector_duplicate(A,&h)) {ok=0;goto done;}
+    for(i=0;i<n;i++) {
+        b->value[i]=bt->value[i]=0.0;
+        d=i/4;
+        for(j=0;j<4;j++) {
+            b->value[i]+=mat[i%4][j]*(1.0+3*(i%4))*(1.0+2*j)*truth[4*d+j];
+            bt->value[i]+=mat[j][i%4]*(1.0+3*j)*(1.0+2*(i%4))*truth[4*d+j];
+        }
+    }
+    for(cfg=0;cfg<(int)(sizeof(profiles)/sizeof(profiles[0]));cfg++) {
+#ifdef _OPENMP
+        omp_set_num_threads(2);
+#endif
+        snprintf(opt,sizeof(opt),"-p ilut -scale none -ilut_drop 0 -ilut_rate 100 %s",profiles[cfg]);
+        if(make_precon(A,opt,&s,&p) || !p->bptr || !p->ilut_perm || !p->ilut_row_scale ||
+           p->L->factor_blocks!=nb || p->U->factor_blocks!=nb) {ok=0;goto done;}
+        if(cfg==3 && (!p->ilutp_colperm || p->ilutp_swap_count<=0)) {ok=0;goto done;}
+        for(k=0;k<3;k++) {
+#ifdef _OPENMP
+            omp_set_num_threads(workers[k]);
+#endif
+            if(lis_psolve(s,b,x) || lis_psolveh(s,bt,h)) {ok=0;goto done;}
+            for(i=0;i<n;i++) if(!(fabs(x->value[i]-truth[i])<=1e-10) ||
+                                !(fabs(h->value[i]-truth[i])<=1e-10)) {ok=0;goto done;}
+        }
+        free_precon(s,p);s=NULL;p=NULL;
+    }
+done:
+    if(!ok) fprintf(stderr,"ILUT explicit switch failure: profile %d\n",cfg);
+#ifdef _OPENMP
+    omp_set_num_threads(previous);omp_set_dynamic(dynamic);
+#endif
+    free_precon(s,p);lis_vector_destroy(b);lis_vector_destroy(bt);
+    lis_vector_destroy(x);lis_vector_destroy(h);lis_matrix_destroy(A);
+    CHECK(ok,"ILUT explicit switch exact forward/adjoint regression");
+    if(ok) puts("ILUT explicit switches: seven profiles, setup blocks and changed worker counts PASS");
+}
+
 int main(int argc,char **argv)
 {
     static const char *precs[] = {"ilut","ilut-ras"};
@@ -575,6 +650,14 @@ int main(int argc,char **argv)
         test_quad(precs[k]);
 #endif
     }
+    test_explicit_switches();
+#ifdef _OPENMP
+    test_logical_blocks("ilut -ilut_rcm 1",LIS_PRECISION_DEFAULT);
+    test_logical_blocks("ilut -ilut_rcm 1 -ilut_row_scale 1 -ilut_equil 1 -ilutp 1",LIS_PRECISION_DEFAULT);
+#ifdef USE_QUAD_PRECISION
+    test_logical_blocks("ilut -ilut_rcm 1",LIS_PRECISION_QUAD);
+#endif
+#endif
     test_structure(1);
     test_structure(4);
     test_fill_cap();
