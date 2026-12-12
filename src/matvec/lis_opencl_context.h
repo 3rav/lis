@@ -435,6 +435,8 @@ static int lis_opencl_state_init_ordinal_impl(lis_opencl_state *s,long requested
     {
         const char *policy=getenv("LIS_OPENCL_SPMV");
         const char *reduce=getenv("LIS_OPENCL_REDUCE");
+        s->sell_order_request=lis_sell_order_policy(getenv("LIS_OPENCL_SELL_ORDER"));
+        s->sell_column_order=s->sell_order_request==LIS_SELL_ORDER_COLUMN;
         s->subgroup_policy=0;
         if(reduce && (!strcmp(reduce,"subgroup") || !strcmp(reduce,"auto"))) s->subgroup_policy=1;
         else if(reduce && strcmp(reduce,"portable")) {

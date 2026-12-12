@@ -2,6 +2,11 @@ name: OpenCL native validation
 on:
   push:
     branches: [feature/opencl-gpu-develop, opencl-upstream-integration, opencl-review-r2-04-advanced-fp64, opencl-upstream-v2.1.27-advanced-fp64-reviewed, opencl-upstream-v2.1.27-fp32-reviewed, opencl-upstream-v2.1.27-dist-reviewed, upstream/sell-fp64-opt-in, upstream/opencl-block-spmm-opt-in, upstream/opencl-native-tns-opt-in, upstream/opencl-native-isai-fp64, upstream/opencl-native-fsai-fp64, upstream/opencl-native-recycle-fp64, upstream/opencl-weighted-fp64-partition]
+  pull_request:
+    paths:
+      - '.github/workflows/opencl-native.yml'
+      - 'src/matvec/lis_opencl_*.h'
+      - 'test/test_opencl_csr.c'
   workflow_dispatch:
     inputs:
       build_spirv:
@@ -83,6 +88,10 @@ jobs:
           grep -q '^Resident SELL certifications: 2/2$' /tmp/sell.log
           test "$(grep -Ec 'SELL launches=[1-9][0-9]* builds=1 refreshes=0 fallback=0 ' /tmp/sell.log)" = 2
           /tmp/opencl-csr --spmm-only
+          LIS_OPENCL_BLOCK_SELL=1 LIS_OPENCL_SPMV=sell LIS_OPENCL_SELL_ORDER=column /tmp/opencl-csr --block-sell-only >/tmp/block-column.log 2>&1 || { cat /tmp/block-column.log; exit 1; }
+          cat /tmp/block-column.log
+          grep -q '^PASS: column-local Block SELL SpMM' /tmp/block-column.log
+          grep -q 'FP64 SELL column order prepared' /tmp/block-column.log
           LIS_OPENCL_BLOCK_SPMM=1 /tmp/opencl-cg --block-spmm >/tmp/block-spmm.log 2>&1 || { cat /tmp/block-spmm.log; exit 1; }
           cat /tmp/block-spmm.log
           test "$(grep -c 'LIS OpenCL: block SpMM completed rows=7 rhs=5 tile=4' /tmp/block-spmm.log)" = 1

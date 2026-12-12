@@ -3219,6 +3219,8 @@ static int test_block_sell(void)
     }
     lis_opencl_block_sell_budget(&s,UINT64_C(128)*1024*1024+1);
     if(s.block_sell_allowed)goto done;
+    if(s.sell_column_order!=(lis_sell_order_policy(getenv("LIS_OPENCL_SELL_ORDER"))==LIS_SELL_ORDER_COLUMN))goto done;
+    if(s.sell_column_order)puts("PASS: column-local Block SELL SpMM");
     puts("PASS: actual Block SELL SpMM rhs=2,3,6,8,32 tail, refresh, rebuild and padding fallback");
     ok=1;
 done:

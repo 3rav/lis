@@ -132,9 +132,10 @@ static int lis_opencl_sell_prepare(lis_opencl_state *s,int n)
     s->sell_attempted=1;
     if(nnz>INT_MAX || s->sizes[1]%sizeof(int) ||
        nnz>SIZE_MAX/sizeof(double) || s->sizes[2]!=nnz*sizeof(double)) return 0;
-    if(!lis_sell_pack(&m,n,(int)nnz,(const int *)s->shadow[0],
+    if(!lis_sell_pack_ordered(&m,n,(int)nnz,(const int *)s->shadow[0],
                       (const int *)s->shadow[1],(const double *)s->shadow[2],
-                      s->sell_c,s->sell_sigma)) return 0;
+                      s->sell_c,s->sell_sigma,s->sell_column_order)) return 0;
+    if(s->sell_column_order && lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: FP64 SELL column order prepared C=%d sigma=%d\n",s->sell_c,s->sell_sigma);
     if(!s->sell_kernel) {
         s->sell_kernel=lis_opencl_optional_kernel(s,"lis_sell_spmv",&err);
         if(err!=CL_SUCCESS || !s->sell_kernel) {
