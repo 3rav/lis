@@ -133,7 +133,7 @@ static inline int lis_opencl_sell_cache_restore(lis_opencl_state *s,int n,size_t
     size_t j;int i;
     if(!c->bytes)return 0;
     if(!lis_opencl_sell_cache_requested(s) || c->n!=n || c->c!=s->sell_c ||
-       c->sigma!=s->sell_sigma || !c->map || !c->values || c->slots<=0)goto miss;
+       c->sigma!=s->sell_sigma || c->column_order!=s->sell_column_order || !c->map || !c->values || c->slots<=0)goto miss;
     for(i=0;i<2;++i)if(!c->key[i] || c->sizes[i]!=s->sizes[i] ||
        memcmp(c->key[i],s->shadow[i],c->sizes[i]))goto miss;
     for(i=0;i<4;++i)if(!c->buffers[i])goto miss;
@@ -180,9 +180,10 @@ static int lis_opencl_sell_prepare(lis_opencl_state *s,int n)
         return 1;
     }
     s->sell_attempted=1;
-    if(!lis_sell_pack(&m,n,(int)nnz,(const int *)s->shadow[0],
+    if(!lis_sell_pack_ordered(&m,n,(int)nnz,(const int *)s->shadow[0],
                       (const int *)s->shadow[1],(const double *)s->shadow[2],
-                      s->sell_c,s->sell_sigma)) return 0;
+                      s->sell_c,s->sell_sigma,s->sell_column_order)) return 0;
+    if(s->sell_column_order && lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: FP64 SELL column order prepared C=%d sigma=%d\n",s->sell_c,s->sell_sigma);
     if(!lis_opencl_sell_kernel_prepare(s))goto fail;
     bytes[0]=((size_t)m.nslices+1)*sizeof(int);
     bytes[1]=(size_t)n*sizeof(int);
@@ -437,7 +438,7 @@ static inline int lis_opencl_sell_tune_restore(lis_opencl_state *s,int n)
     int mode=t->mode;
     if(!on || strcmp(on,"1") || s->sell_tune_done ||
        !lis_opencl_tune_snapshot_match(s,0,3) ||
-       t->sell_explicit!=s->sell_tune_explicit ||
+       t->sell_explicit!=s->sell_tune_explicit || t->sell_column_order!=s->sell_column_order ||
        t->sell_request_c!=s->sell_tune_requested_c || t->sell_request_sigma!=s->sell_tune_requested_sigma ||
        (mode!=0 && mode!=1 && mode!=3 && mode!=4))return 0;
     if(mode==4 && ((t->sell_c!=16 && t->sell_c!=32 && t->sell_c!=64) ||

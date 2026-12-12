@@ -140,6 +140,31 @@ without measured, certified CPU/GPU timings.
 
 `LIS_OPENCL_SPMV=sell` selects an explicit additional FP64 SpMV representation. The default CSR policy and existing auto tuner are unchanged. `LIS_OPENCL_SELL_C=16|32|64` (default 32) and `LIS_OPENCL_SELL_SIGMA` (default 256, multiple of C in C..4096) control deterministic local row-length sorting. Rows are written in original order; CSR remains authoritative and individual row accumulation order is preserved. The additional packing/mirror estimate is limited to 128 MiB and padding to 50% of nnz. Identical CSR bytes reuse the mirror; changed values scatter through an owned map and update only the SELL value buffer, structural changes repack. Preparation failure uses scalar CSR; failed enqueue rejects the trial. Fused scalar SpMV is disabled for this policy. No cross-solve mirror retention, API/ABI change, automatic SELL selection, FP32 SELL, or physical GPU speedup claim. The first qualification targets serial real FP64/int32; special halo and preconditioner kernels remain CSR. The strict test runs device SpMV/refresh/fallback and certified CG/FGMRES with original-CSR residuals. Use PoCL only for correctness, physical GPUs for timings.
 
+### Experimental column-local SELL order
+
+Set `LIS_OPENCL_SELL_ORDER=column` with FP64 `LIS_OPENCL_SPMV=sell` or
+FP32 `LIS_OPENCL_FP32_SPMV=sell` (including mixed-precision inner solves).
+The corresponding `sell-tune` policies measure the requested order against
+their existing CSR candidates; they do not yet search both row orders in
+one solve. Unset, `row`, or unrecognized values preserve the legacy order.
+
+Within each sigma window, equal-length rows are ordered by mean column
+index, then original row index. This can improve gathered x locality across
+lanes/slices on AMD, Intel, NVIDIA and other OpenCL devices. The row length
+sequence, padding, CSR-to-SELL refresh map semantics, within-row summation
+order and original output indices are preserved. No additional packing
+allocation, hardware cache reservation, global vector permutation or
+kernel ABI change is introduced. Packing adds an opt-in column scan and
+local sort. The policy is captured at state initialization, included in
+persistent SELL layout and SELL tuning keys, and does not change CPU
+fallback or independent residual certification.
+
+Compare `row` versus `column` with identical C, sigma, precision, solver,
+preconditioner, device and matrix. Use physical-device timings, record setup
+and certified solve times, and test actual FEA matrices. The mean-column
+heuristic may worsen scattered writes or fail to improve locality; hardware
+LLC benefit is not guaranteed. Leave the default unchanged until qualified.
+
 ## Experimental block CSR SpMM (FP64)
 
 `LIS_OPENCL_BLOCK_SPMM=1` with `LIS_OPENCL=1` explicitly permits the existing `lis_matvec_block` API to use one row-major device product for 2–32 RHS in real-double, serial 32-bit-index CSR. Up to four RHS per work-item share coefficient/index loads within each tile; additional tiles reread CSR, and the final tile may have unused lanes. The transaction stages output and publishes only finite results after successful completion. Aliased input/output vectors, unsupported formats, USER operators, MPI, mixed/FP32 policies, device failure and the 256 MiB estimated payload cap retain the original scalar path. No default, ABI, block solver recurrence, or cross-solve workspace change; this is a staged operator only. The public block API creates and destroys a temporary OpenCL state per call, with setup, CSR upload and block packing overhead; no speedup is implied for small or repeated problems. PoCL tests cover tail widths, empty rows, event rejection and the public sequential alias contract. Physical GPU timings are not yet available.

@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <limits.h>
+#include <string.h>
 
 typedef struct {
     int n,c,nslices,slots,nnz;
@@ -11,6 +12,9 @@ typedef struct {
     double *value;
 } lis_sell;
 typedef struct { int row,len; } lis_sell_row;
+/* Read once per OpenCL state. Unknown settings preserve the legacy order. */
+static inline int lis_sell_column_order(const char *order)
+{ return order && !strcmp(order,"column"); }
 static inline void lis_sell_free(lis_sell *m)
 {
     free(m->offset); free(m->row); free(m->col); free(m->value);
@@ -23,10 +27,35 @@ static inline int lis_sell_compare(const void *pa,const void *pb)
     if(a->len!=b->len) return a->len>b->len?-1:1;
     return (a->row>b->row)-(a->row<b->row);
 }
+/* Within an already length-sorted sigma window, reorder only equal-length
+ * runs by mean column (descending), breaking ties by original row. Reuse
+ * the length field as scratch; restore it before the padding pass. The
+ * column sum fits uint64_t: at most INT_MAX entries of at most INT_MAX.
+ * No column sorting, vector permutation, extra allocation or padding change.
+ * A mean is a locality heuristic, not a hardware cache-size or hit-rate model. */
+static inline void lis_sell_order_columns(lis_sell_row *rows,int count,
+    const int *ptr,const int *idx)
+{
+    int first=0,last,i,j,len;
+    while(first<count){
+        len=rows[first].len;last=first+1;
+        while(last<count && rows[last].len==len)++last;
+        if(len && last-first>1){
+            for(i=first;i<last;++i){
+                uint64_t sum=0;int row=rows[i].row;
+                for(j=ptr[row];j<ptr[row+1];++j)sum+=(uint64_t)idx[j];
+                rows[i].len=(int)(sum/(uint64_t)len);
+            }
+            qsort(rows+first,(size_t)(last-first),sizeof(*rows),lis_sell_compare);
+            for(i=first;i<last;++i)rows[i].len=len;
+        }
+        first=last;
+    }
+}
 /* out must be zero initialized; failure leaves it empty. Input CSR remains
  * authoritative. Limit padding to 50% of nnz before allocating payload. */
-static inline int lis_sell_pack_layout(lis_sell *out,int n,int nnz,const int *ptr,
-    const int *idx,int c,int sigma)
+static inline int lis_sell_pack_layout_ordered(lis_sell *out,int n,int nnz,const int *ptr,
+    const int *idx,int c,int sigma,int column_order)
 {
     lis_sell m={0}; lis_sell_row *rows=NULL;
     int i,j,b,s,maxlen,old; size_t k,slots=0,limit;
@@ -53,6 +82,7 @@ static inline int lis_sell_pack_layout(lis_sell *out,int n,int nnz,const int *pt
     for(b=0;b<n;b+=j) {
         j=n-b<sigma?n-b:sigma;
         qsort(rows+b,(size_t)j,sizeof(*rows),lis_sell_compare);
+        if(column_order)lis_sell_order_columns(rows+b,j,ptr,idx);
     }
     limit=(size_t)nnz+(size_t)nnz/2;
     if(limit>INT_MAX) limit=INT_MAX;
@@ -84,18 +114,24 @@ static inline int lis_sell_pack_layout(lis_sell *out,int n,int nnz,const int *pt
 fail:
     free(rows); lis_sell_free(&m); return 0;
 }
+static inline int lis_sell_pack_layout(lis_sell *out,int n,int nnz,const int *ptr,
+    const int *idx,int c,int sigma)
+{ return lis_sell_pack_layout_ordered(out,n,nnz,ptr,idx,c,sigma,0); }
 /* The layout retains the conservative FP64 payload cap for both precisions.
  * Typed values are allocated only after the common layout succeeds. */
-static inline int lis_sell_pack(lis_sell *out,int n,int nnz,const int *ptr,
-    const int *idx,const double *val,int c,int sigma)
+static inline int lis_sell_pack_ordered(lis_sell *out,int n,int nnz,const int *ptr,
+    const int *idx,const double *val,int c,int sigma,int column_order)
 {
     int j;
-    if(!val || !lis_sell_pack_layout(out,n,nnz,ptr,idx,c,sigma))return 0;
+    if(!val || !lis_sell_pack_layout_ordered(out,n,nnz,ptr,idx,c,sigma,column_order))return 0;
     out->value=calloc((size_t)out->slots,sizeof(double));
     if(!out->value){lis_sell_free(out);return 0;}
     for(j=0;j<nnz;++j)out->value[out->csr_to_sell[j]]=val[j];
     return 1;
 }
+static inline int lis_sell_pack(lis_sell *out,int n,int nnz,const int *ptr,
+    const int *idx,const double *val,int c,int sigma)
+{ return lis_sell_pack_ordered(out,n,nnz,ptr,idx,val,c,sigma,0); }
 /* Refresh only after exact CSR row-pointer and column-index equality.
  * The packer owns the immutable, injective map; padding is initialized
  * once and never touched. Values may be zero or nonfinite, just as CSR.

@@ -100,6 +100,7 @@ static inline void lis_opencl_cache_put_impl(lis_opencl_state *s,int enabled,int
             c.tune.sell_explicit=s->sell_tune_explicit;
             c.tune.sell_request_c=s->sell_tune_requested_c;c.tune.sell_request_sigma=s->sell_tune_requested_sigma;
             c.tune.sell_c=s->sell_tune_c;c.tune.sell_sigma=s->sell_tune_sigma;
+            c.tune.sell_column_order=s->sell_column_order;
         }
         for(i=0;i<3;++i) c.tune.sizes[i]=s->sizes[i];
         for(i=0;i<slots;++i) {
@@ -304,6 +305,7 @@ static inline void lis_opencl_sell_cache_publish(lis_opencl_state *s,int finishe
         memcpy(c->key[i],s->shadow[i],s->sizes[i]);c->sizes[i]=s->sizes[i];
     }
     c->n=(int)rows;c->c=s->sell_c;c->sigma=s->sell_sigma;c->slots=s->sell_slots;c->bytes=(size_t)bytes;
+    c->column_order=s->sell_column_order;
     for(i=0;i<4;++i){c->buffers[i]=s->sell_buffers[i];s->sell_buffers[i]=NULL;}
     c->map=s->sell_csr_to_slot;s->sell_csr_to_slot=NULL;
     c->values=s->sell_host_values;s->sell_host_values=NULL;
@@ -500,6 +502,7 @@ static int lis_opencl_state_init_ordinal_impl(lis_opencl_state *s,long requested
     {
         const char *policy=getenv("LIS_OPENCL_SPMV");
         const char *reduce=getenv("LIS_OPENCL_REDUCE");
+        s->sell_column_order=lis_sell_column_order(getenv("LIS_OPENCL_SELL_ORDER"));
         s->subgroup_policy=0;
         if(reduce && (!strcmp(reduce,"subgroup") || !strcmp(reduce,"auto"))) s->subgroup_policy=1;
         else if(reduce && strcmp(reduce,"portable")) {

@@ -2542,6 +2542,7 @@ static int test_context_cache(void)
     c.subgroup_policy=0;c.spmv_policy=5;c.sell_tune_done=c.sell_tune_valid=1;
     c.sell_tune_mode=4;c.sell_tune_c=16;c.sell_tune_sigma=64;
     c.sell_tune_explicit=1;c.sell_tune_requested_c=16;c.sell_tune_requested_sigma=64;
+    c.sell_column_order=1;
     c.sell_tune_uploads=c.matrix_uploads;c.profile.accepted=0;
     lis_opencl_cache_put_impl(&c,1,3);
     if(!c.context || lis_opencl_idle.context)goto done;
@@ -2549,7 +2550,7 @@ static int test_context_cache(void)
     lis_opencl_cache_put_impl(&c,1,3);
     if(c.context || !lis_opencl_idle.tune.valid || lis_opencl_idle.tune.key_mode!=3 ||
        lis_opencl_idle.tune.mode!=4 || lis_opencl_idle.tune.sell_c!=16 ||
-       lis_opencl_idle.tune.sell_sigma!=64 || !lis_opencl_idle.tune.shadow[2])goto done;
+       lis_opencl_idle.tune.sell_sigma!=64 || lis_opencl_idle.tune.sell_column_order!=1 || !lis_opencl_idle.tune.shadow[2])goto done;
     b.device=(cl_device_id)(uintptr_t)5;b.api_version=c.api_version;b.c_version=c.c_version;
     if(lis_opencl_cache_take_impl(&b,1) || !lis_opencl_idle.context)goto done;
     b.device=c.device;b.api_version=c.api_version+1;
@@ -2729,7 +2730,7 @@ done:
 static int test_sell_host_refresh(void)
 {
     enum { N=258, NP=N+2, MAXNNZ=N*12 };
-    int ptr[N+1],col[MAXNNZ],nnz=0,c,sigma,i,j,pass,slot,ok=0;
+    int ptr[N+1],col[MAXNNZ],nnz=0,c,sigma,i,j,pass,slot,order,ok=0;
     double value[MAXNNZ],x[NP],reference[N],actual[N];
     lis_sell m={0}, fresh={0};
     for(i=0;i<NP;++i) x[i]=(i%13-6)*0.25;
@@ -2742,13 +2743,13 @@ static int test_sell_host_refresh(void)
         }
     }
     ptr[N]=nnz;
-    for(c=16;c<=64;c*=2) for(sigma=128;sigma<=512;sigma*=2) {
-        if(!lis_sell_pack(&m,N,nnz,ptr,col,value,c,sigma)) goto done;
+    for(order=0;order<2;++order) for(c=16;c<=64;c*=2) for(sigma=128;sigma<=512;sigma*=2) {
+        if(!lis_sell_pack_ordered(&m,N,nnz,ptr,col,value,c,sigma,order)) goto done;
         if(m.nnz!=nnz) goto done;
         for(pass=0;pass<6;++pass) {
             for(j=0;j<nnz;++j) value[j]=(j+pass)%5?((j%17)-8)*0.25*(pass+1):-0.0;
             lis_sell_refresh_values(nnz,m.csr_to_sell,value,m.value);
-            if(!lis_sell_pack(&fresh,N,nnz,ptr,col,value,c,sigma)) goto done;
+            if(!lis_sell_pack_ordered(&fresh,N,nnz,ptr,col,value,c,sigma,order)) goto done;
             if(m.slots!=fresh.slots || m.nslices!=fresh.nslices ||
                memcmp(m.offset,fresh.offset,((size_t)m.nslices+1)*sizeof(int)) ||
                memcmp(m.row,fresh.row,(size_t)N*sizeof(int)) ||
@@ -2789,6 +2790,64 @@ static int test_sell_host_refresh(void)
     ok=1;
 done:
     lis_sell_free(&fresh);lis_sell_free(&m);
+    return ok;
+}
+
+/* Equal-length rows with alternating distant column clusters. The
+ * column order should group the two clusters without changing padding
+ * or any row's accumulation order. Unsorted columns, tail and empty rows
+ * are intentional; use both the typed and layout-only interfaces. */
+static int test_sell_column_locality(void)
+{
+    enum { N=67, NP=1024, CAP=N*4 };
+    lis_sell legacy={0},m={0},layout={0};
+    int ptr[N+1],idx[CAP],i,j,nnz=0,c,sigma,ok=0;
+    double val[CAP],x[NP];
+    if(lis_sell_column_order(NULL) || lis_sell_column_order("row") ||
+       lis_sell_column_order("COLUMN") || !lis_sell_column_order("column"))return 0;
+    for(i=0;i<NP;++i)x[i]=(double)(i%31-15);
+    for(i=0;i<N;++i){
+        int base=(i%2)*512;
+        ptr[i]=nnz;
+        if(i==N-1)continue;
+        for(j=0;j<4;++j){idx[nnz]=base+3-j;val[nnz]=(double)(j-2);++nnz;}
+    }
+    ptr[N]=nnz;
+    for(c=16;c<=64;c*=2)for(sigma=c;sigma<=128;sigma*=2){
+        if(!lis_sell_pack(&legacy,N,nnz,ptr,idx,val,c,sigma) ||
+           !lis_sell_pack_ordered(&m,N,nnz,ptr,idx,val,c,sigma,1) ||
+           !lis_sell_pack_layout_ordered(&layout,N,nnz,ptr,idx,c,sigma,1))goto done;
+        if(m.slots!=legacy.slots || m.nslices!=legacy.nslices ||
+           memcmp(m.offset,legacy.offset,((size_t)m.nslices+1)*sizeof(int)) ||
+           m.slots!=layout.slots || memcmp(m.row,layout.row,(size_t)N*sizeof(int)) ||
+           memcmp(m.col,layout.col,(size_t)m.slots*sizeof(int)) ||
+           memcmp(m.csr_to_sell,layout.csr_to_sell,(size_t)nnz*sizeof(int)))goto done;
+        for(i=0;i<N;++i){
+            int row=m.row[i],k=m.offset[i/c]+i%c;
+            double sum=0.,ref=0.;
+            if(row<0 || row>=N || row/sigma!=i/sigma ||
+               ptr[row+1]-ptr[row]!=ptr[legacy.row[i]+1]-ptr[legacy.row[i]])goto done;
+            for(j=ptr[row];j<ptr[row+1];++j,k+=c){
+                if(m.csr_to_sell[j]!=k || m.col[k]!=idx[j] || m.value[k]!=val[j])goto done;
+                sum+=m.value[k]*x[m.col[k]];ref+=val[j]*x[idx[j]];
+            }
+            if(sum!=ref)goto done;
+        }
+        if(sigma>=2*c && c<=32){
+            /* First slice is exclusively high-column rows; the legacy
+             * layout alternates clusters, so touches both in that slice. */
+            for(i=0;i<c;++i)if(m.row[i]%2!=1)goto done;
+        }
+        lis_sell_free(&legacy);lis_sell_free(&m);lis_sell_free(&layout);
+    }
+    /* Maximum supported column index exercises the bounded integer key. */
+    idx[0]=INT_MAX;
+    if(!lis_sell_pack_layout_ordered(&layout,N,nnz,ptr,idx,16,32,1))goto done;
+    lis_sell_free(&layout);idx[0]=-1;
+    if(lis_sell_pack_layout_ordered(&layout,N,nnz,ptr,idx,16,32,1))goto done;
+    ok=1;
+done:
+    lis_sell_free(&legacy);lis_sell_free(&m);lis_sell_free(&layout);
     return ok;
 }
 
@@ -3500,6 +3559,7 @@ int main(int argc, char **argv)
     CHECK(test_sell_tune_evidence());
     puts("PASS: FP64 SELL tuning scale, cancellation, zero and nonfinite evidence");
     CHECK(test_sell_host_refresh());
+    CHECK(test_sell_column_locality());
     puts("PASS: host SELL numeric refresh equals fresh packing (54 updates)");
     CHECK(test_isai_rows());
     CHECK(test_command_policy());

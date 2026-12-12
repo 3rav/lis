@@ -59,7 +59,7 @@ typedef struct {
     cl_mem sell_buffers[4];
     int *sell_map;
     float *sell_values;
-    int sell_c,sell_sigma,sell_slots,sell_attempted,sell_dirty;
+    int sell_c,sell_sigma,sell_slots,sell_attempted,sell_dirty,sell_column_order;
     size_t sell_builds,sell_refreshes,sell_calls,sell_fallbacks,sell_cache_hits;
     int sell_cache_pending;
     int sell_tune_done,sell_tune_choice,sell_tune_c,sell_tune_sigma;
@@ -152,7 +152,7 @@ typedef struct {
     cl_mem sell_buffers[4];
     int *sell_map;
     float *sell_values;
-    int sell_c,sell_sigma,sell_slots;
+    int sell_c,sell_sigma,sell_slots,sell_column_order;
     int tune_valid,tune_choice,tune_c,tune_sigma,tune_request_c,tune_request_sigma;
 } lis_fp32_idle_entry;
 static lis_fp32_idle_entry lis_fp32_idle;
@@ -236,7 +236,7 @@ static inline int lis_fp32_cache_take(lis_opencl_state *s)
             free(e.shadow[i]);
         }
     }
-    if(lis_fp32_tune_cache_requested() && e.tune_valid && s->valid[0] && s->valid[1] && s->valid[2]){
+    if(lis_fp32_tune_cache_requested() && e.tune_valid && e.sell_column_order==s->sell_column_order && s->valid[0] && s->valid[1] && s->valid[2]){
         int c,sigma;
         if(lis_fp32_tune_request(&c,&sigma) && c==e.tune_request_c && sigma==e.tune_request_sigma){
             s->sell_tune_done=s->sell_tune_valid=s->sell_tune_pending=1;
@@ -244,7 +244,7 @@ static inline int lis_fp32_cache_take(lis_opencl_state *s)
             s->sell_tune_request_c=c;s->sell_tune_request_sigma=sigma;
         }
     }
-    if(lis_fp32_sell_cache_requested() && s->valid[0] && s->valid[1] && s->valid[2] &&
+    if(lis_fp32_sell_cache_requested() && e.sell_column_order==s->sell_column_order && s->valid[0] && s->valid[1] && s->valid[2] &&
        e.sell_buffers[0] && e.sell_buffers[1] && e.sell_buffers[2] && e.sell_buffers[3] &&
        e.sell_map && e.sell_values && e.sell_slots>0){
         memcpy(s->sell_buffers,e.sell_buffers,sizeof(s->sell_buffers));
@@ -298,7 +298,7 @@ static inline void lis_fp32_cache_put(lis_opencl_state *s,int finished)
     }
     if(!lis_fp32_lock())return; /* normal destructor retains ownership */
     e.cl=s->cl;e.context=s->context;e.program=s->program;e.device=s->device;
-    e.api_version=s->api_version;e.c_version=s->c_version;
+    e.api_version=s->api_version;e.c_version=s->c_version;e.sell_column_order=s->sell_column_order;
     if(csr)for(i=0;i<3;++i){
         e.buffers[i]=s->buffers[i];e.sizes[i]=s->sizes[i];e.shadow[i]=s->shadow[i];
         s->buffers[i]=NULL;s->shadow[i]=NULL;
@@ -429,6 +429,7 @@ static int lis_opencl_state_init_precision_ordinal(lis_opencl_state *s,int fp32,
     const char *option;
     if (s->disabled) return 0;
     if (s->context) return s->fp32==fp32 && s->queue && s->program && s->kernel;
+    s->sell_column_order=lis_sell_column_order(getenv("LIS_OPENCL_SELL_ORDER"));
     if (!lis_cl_load(&s->cl)) {
         if (lis_opencl_verbose()) fprintf(stderr, "LIS OpenCL: runtime unavailable\n");
         return 0;
@@ -675,8 +676,9 @@ static inline int lis_fp32_sell_prepare_layout(lis_opencl_state *s,int n,int c,i
         s->sell_dirty=0;++s->sell_refreshes;return 1;
     }
     s->sell_attempted=1;
-    if(!lis_sell_pack_layout(&m,n,(int)nnz,(const int *)s->shadow[0],
-            (const int *)s->shadow[1],c,sigma))return 0;
+    if(!lis_sell_pack_layout_ordered(&m,n,(int)nnz,(const int *)s->shadow[0],
+            (const int *)s->shadow[1],c,sigma,s->sell_column_order))return 0;
+    if(s->sell_column_order && lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: FP32 SELL column order prepared C=%d sigma=%d\n",c,sigma);
     values=calloc((size_t)m.slots,sizeof(float));if(!values)goto fail;
     for(j=0;j<nnz;++j)values[m.csr_to_sell[j]]=((const float *)s->shadow[2])[j];
     if(!lis_fp32_sell_kernel_ready(s))goto fail;
