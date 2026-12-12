@@ -1666,7 +1666,7 @@ done:
 }
 static int check_many_direct_domains(void)
 {
-    enum { N=67,D=32 };
+    enum { ROWS=67,DOMAINS=32 };
     LIS_MATRIX A=NULL;
     LIS_SOLVER s=NULL;
     LIS_PRECON pc=NULL;
@@ -1676,12 +1676,12 @@ static int check_many_direct_domains(void)
     int fail=1;
     char opt[256];
     if(sizeof(LIS_SCALAR)!=sizeof(double))return 0;
-    if(lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,N))
+    if(lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,ROWS))
         goto done;
-    for(i=0;i<N;i++) {
+    for(i=0;i<ROWS;i++) {
         if(lis_matrix_set_value(LIS_INS_VALUE,i,i,4.0,A))goto done;
         if(i>0 && lis_matrix_set_value(LIS_INS_VALUE,i,i-1,-1.0,A))goto done;
-        if(i+1<N && lis_matrix_set_value(LIS_INS_VALUE,i,i+1,-0.5,A))goto done;
+        if(i+1<ROWS && lis_matrix_set_value(LIS_INS_VALUE,i,i+1,-0.5,A))goto done;
     }
     if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
        lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x) ||
@@ -1690,15 +1690,15 @@ static int check_many_direct_domains(void)
         if(lis_solver_create(&s) || lis_solver_set_matrix(A,s)) goto done;
         snprintf(opt,sizeof(opt),"-i fgmres -p ilut -scale none -ilutp 1 "
             "-ilutp_full 1 -ilutp_threshold 1 -ilut_ras_domains %d "
-            "-ilut_ras_overlap %d -ilut_ras_view 1",D,(int)overlap);
+            "-ilut_ras_overlap %d -ilut_ras_view 1",DOMAINS,(int)overlap);
         if(lis_solver_set_option(opt,s) || lis_precon_create(s,&pc))goto done;
         s->precon=pc;
-        for(d=0;d<D;d++) {
-            LIS_INT start=d*N/D,end=(d+1)*N/D;
+        for(d=0;d<DOMAINS;d++) {
+            LIS_INT start=d*ROWS/DOMAINS,end=(d+1)*ROWS/DOMAINS;
             LIS_INT lo=start>overlap?start-overlap:0;
-            LIS_INT hi=end+overlap<N?end+overlap:N;
+            LIS_INT hi=end+overlap<ROWS?end+overlap:ROWS;
             if(lis_ilutp_ras_export_domain(s,d,&v) || !v.direct ||
-               v.domains!=D || v.core_begin!=start || v.core_end!=end ||
+               v.domains!=DOMAINS || v.core_begin!=start || v.core_end!=end ||
                v.n!=hi-lo) goto done;
             for(i=0;i<v.n;i++) if(v.global[i]!=lo+i)goto done;
             lis_ilutp_ras_export_destroy(&v);
