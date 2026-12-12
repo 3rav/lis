@@ -33,7 +33,7 @@ def witness(log, order, precision, count, vendor, name):
         raise ValueError("missing or ambiguous device identity")
     kind, actual_vendor, actual_name, driver = next(iter(unique))
     if (kind != "GPU" or not driver or driver == "unknown" or
-            not actual_vendor or not actual_name or
+            actual_vendor in ("","unknown") or actual_name in ("","unknown") or
             vendor.casefold() not in actual_vendor.casefold() or
             name.casefold() not in actual_name.casefold()):
         raise ValueError("unexpected physical GPU identity")
@@ -115,6 +115,7 @@ def main(argv=None):
                     LIS_OPENCL_BENCH_REUSE_REPEATS=str(a.repeats), OMP_NUM_THREADS=str(a.threads),
                     OMP_DYNAMIC="FALSE")
     env.update(settings)
+    settings = {k:v for k,v in env.items() if k.startswith(("LIS_OPENCL","LIS_MFAMG","OMP_"))}
     command = [str(files["binary"]), str(files["matrix"]), str(files.get("rhs","known")),
                a.solver, a.precon, format(a.tol,".17g")]
     report = dict(schema=1, args=args, command=command, settings=settings,

@@ -1,5 +1,6 @@
 """Dependency-free tests of the optional offline tools; no GPU required."""
 import importlib.util
+import json
 from pathlib import Path
 import tempfile
 import sys
@@ -114,6 +115,46 @@ class OfflineTools(unittest.TestCase):
         self.assertEqual(sell_order.describe([1.,2.,3.,4.])["median"],2.5)
         with self.assertRaises(ValueError):
             sell_order.schedule(3)
+
+    def test_native_sell_order_end_to_end_fixture(self):
+        # The executable is Python and the input file is a fixture program.
+        # This exercises the real parser/process orchestration, not a GPU.
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            fixture=root/"fixture.py"
+            fixture.write_text(
+                "import os,sys\n"
+                "order=os.environ['LIS_OPENCL_SELL_ORDER']\n"
+                "precision=os.environ['LIS_OPENCL_PRECISION']\n"
+                "repeats=int(os.environ['LIS_OPENCL_BENCH_REUSE_REPEATS'])\n"
+                "cache=os.environ['LIS_OPENCL_CONTEXT_CACHE']=='1'\n"
+                "solver,precon=sys.argv[2:4]\n"
+                "label={'fp64':'','fp32':' (FP32)','mixed':' (mixed)'}[precision]\n"
+                "tag='fp64' if precision=='fp64' else 'fp32'\n"
+                "for i in range(repeats):\n"
+                " print('LIS OpenCL: device type=GPU vendor=test name=GPU driver=test',file=sys.stderr)\n"
+                " if i and cache: print('LIS OpenCL: '+('' if tag=='fp64' else 'FP32 ')+'context cache hit',file=sys.stderr)\n"
+                " print('LIS OpenCL: resident CG certified in 3 iterations'+label,file=sys.stderr)\n"
+                " if tag=='fp64': print('LIS OpenCL: profile status=accepted total_s=0.1',file=sys.stderr)\n"
+                " print('LIS OpenCL: SELL order witness precision='+tag+' order='+order+' launches=3 fallback=0',file=sys.stderr)\n"
+                " print('requested,solver,precon,rows,nnz,status,iterations,relative_residual,independent_relative_residual,wall_s')\n"
+                " print('opencl,'+solver+','+precon+',3,7,0,3,1e-14,2e-14,'+('2' if order=='row' else '1'))\n",
+                encoding="utf-8")
+            args=[sys.executable,str(fixture),"--expect-vendor","test","--expect-device-name","GPU",
+                  "--rounds","2","--repeats","5"]
+            for precision in ("fp64","fp32","mixed"):
+                out=root/precision
+                self.assertEqual(sell_order.main(args+["--precision",precision,"--out",str(out)]),0)
+                data=json.loads((out/"sell-order.json").read_text())
+                self.assertEqual(data["summary"]["strict_iteration_ratio"]["median"],2.0)
+                self.assertEqual(data["summary"]["control_wall_ratio"],1.0)
+                self.assertFalse(data["hardware_cache_hits_measured"])
+                self.assertEqual(len(data["pairs"]),3)
+            out=root/"wrong-device"
+            self.assertEqual(sell_order.main(args+["--expect-device-name","wrong","--out",str(out)]),1)
+            data=json.loads((out/"sell-order.json").read_text())
+            self.assertIsNone(data["summary"])
+            self.assertTrue(data["errors"])
 
     def test_structure_cache_sequence(self):
         def case(i, hit):

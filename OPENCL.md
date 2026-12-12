@@ -979,12 +979,13 @@ order, balanced AB/BA process pairs and an A/A control. Example:
 
 ```sh
 python3 tools/benchmark_opencl_sell_order.py ./test/bench_opencl_native K.mtx \
-  --expect-vendor AMD --expect-device-name '9060 XT' --llc-mib 32 \
+  --expect-vendor 'Advanced Micro Devices' --expect-device-name '9060 XT' --llc-mib 32 \
   --cache 1 --rounds 4 --repeats 10 --out sell-rx9060
 ```
 
 Set `--rhs` for a real RHS, `--precision mixed` or `fp32` and an
-appropriate tolerance for those paths. Device-name matching is a
+appropriate tolerance for those paths. Use the actual reported vendor/name (the driver may use a chip identifier
+rather than the marketing name). Device-name matching is a
 case-insensitive substring, and the complete reported vendor/name/driver
 must agree across sessions. A native binary must emit an actual explicit
 SELL-order witness for every certified solve; CSR fallback or missing
