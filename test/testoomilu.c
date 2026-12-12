@@ -109,6 +109,42 @@ static int test_arena(size_t base)
     return 0;
 }
 
+
+#if !defined(_COMPLEX) && !defined(USE_COMPLEX)
+static int test_factor_export(size_t base)
+{
+    LIS_MATRIX_ILU A=NULL;
+    LIS_ILU_ARENA_CURSOR cursor={0};
+    LIS_ILU_CSR_EXPORT v={0};
+    size_t i,held;
+    LIS_INT rc;
+    CHECK(lis_matrix_ilu_create(5,1,&A)==LIS_SUCCESS);
+    CHECK(lis_matrix_ilu_setCR(A)==LIS_SUCCESS);
+    cursor.target=3;
+    CHECK(lis_matrix_ilu_arena_row(A,&cursor,0,2)==LIS_SUCCESS);
+    CHECK(lis_matrix_ilu_arena_row(A,&cursor,1,1)==LIS_SUCCESS);
+    A->index[0][0]=4;A->index[0][1]=2;A->index[1][0]=3;
+    A->value[0][0]=1.25;A->value[0][1]=-2.5;A->value[1][0]=3.0;
+    held=lis_test_oom_live();
+    for(i=1;i<=3;i++) {
+        lis_test_oom_begin(i);
+        rc=lis_matrix_ilu_export_csr(A,1,&v);
+        lis_test_oom_end();
+        CHECK(rc==LIS_OUT_OF_MEMORY && !v.n && !v.ptr && !v.index && !v.value);
+        CHECK(lis_test_oom_live()==held);
+    }
+    CHECK(lis_matrix_ilu_export_csr(A,1,&v)==LIS_SUCCESS);
+    CHECK(v.n==5 && v.nnz==3 && v.ptr[0]==0 && v.ptr[1]==2 && v.ptr[5]==3);
+    CHECK(v.index[0]==4 && v.index[1]==2 && v.value[1]==-2.5);
+    CHECK(lis_matrix_ilu_destroy(A)==LIS_SUCCESS);
+    CHECK(v.index[2]==3 && v.value[0]==1.25);
+    lis_matrix_ilu_export_destroy(&v);
+    CHECK(lis_test_oom_live()==base);
+    puts("ILU compact factor export: failure and independent ownership passed");
+    return 0;
+}
+#endif
+
 int main(int argc,char **argv)
 {
     size_t base;
@@ -117,6 +153,9 @@ int main(int argc,char **argv)
     if( test_create(base)!=0 ) return 1;
     if( test_vr(base)!=0 ) return 1;
     if( test_arena(base)!=0 ) return 1;
+#if !defined(_COMPLEX) && !defined(USE_COMPLEX)
+    if( test_factor_export(base)!=0 ) return 1;
+#endif
     puts("NATIVE_ILU_OOM_TESTS_PASSED");
     return lis_finalize()!=LIS_SUCCESS;
 }
