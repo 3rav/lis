@@ -646,22 +646,24 @@ LIS_INT lis_symbolic_fact_csr(LIS_SOLVER solver, LIS_PRECON precon)
 	levfill = solver->options[LIS_OPTIONS_FILL];
 	nprocs = omp_get_max_threads();
 
-	L      = NULL;
-	U      = NULL;
+	L = U = NULL;
+	D = NULL;
+	ulvl = NULL;
+	levls = jbuf = iw = NULL;
 
 
 	err = lis_matrix_ilu_create(n,1,&L);
-	if( err ) return err;
+	if( err ) goto setup_fail;
 	err = lis_matrix_ilu_create(n,1,&U);
-	if( err ) return err;
+	if( err ) goto setup_fail;
 	err = lis_matrix_ilu_setCR(L);
-	if( err ) return err;
+	if( err ) goto setup_fail;
 	err = lis_matrix_ilu_setCR(U);
-	if( err ) return err;
+	if( err ) goto setup_fail;
 	err = lis_vector_duplicate(A,&D);
 	if( err )
 	{
-		return err;
+		goto setup_fail;
 	}
 
 
@@ -669,7 +671,7 @@ LIS_INT lis_symbolic_fact_csr(LIS_SOLVER solver, LIS_PRECON precon)
 	if( ulvl==NULL )
 	{
 		LIS_SETERR_MEM(n*sizeof(LIS_INT));
-		return LIS_OUT_OF_MEMORY;
+		{ err=LIS_OUT_OF_MEMORY; goto setup_fail; }
 	}
 	memset(
 		ulvl,
@@ -682,19 +684,19 @@ LIS_INT lis_symbolic_fact_csr(LIS_SOLVER solver, LIS_PRECON precon)
 	if( levls==NULL )
 	{
 		LIS_SETERR_MEM(n*sizeof(LIS_INT));
-		return LIS_OUT_OF_MEMORY;
+		{ err=LIS_OUT_OF_MEMORY; goto setup_fail; }
 	}
 	jbuf   = (LIS_INT *)lis_malloc(n*sizeof(LIS_INT),"lis_symbolic_fact_csr::jbuf");
 	if( jbuf==NULL )
 	{
 		LIS_SETERR_MEM(n*sizeof(LIS_INT));
-		return LIS_OUT_OF_MEMORY;
+		{ err=LIS_OUT_OF_MEMORY; goto setup_fail; }
 	}
 	iw   = (LIS_INT *)lis_malloc(n*sizeof(LIS_INT),"lis_symbolic_fact_csr::iw");
 	if( iw==NULL )
 	{
 		LIS_SETERR_MEM(n*sizeof(LIS_INT));
-		return LIS_OUT_OF_MEMORY;
+		{ err=LIS_OUT_OF_MEMORY; goto setup_fail; }
 	}
 
 	rows =
@@ -758,6 +760,14 @@ LIS_INT lis_symbolic_fact_csr(LIS_SOLVER solver, LIS_PRECON precon)
 
 	#pragma omp parallel private(i,j,k,is,ie,my_rank,incl,incu,col,jpiv,it,ip,kmin,jmin,get_err,row)
 	{
+		get_err = LIS_SUCCESS;
+		if(omp_get_num_threads()!=nprocs)
+		{
+			#pragma omp single
+			row_err = LIS_ERR_NOT_IMPLEMENTED;
+		}
+		else
+		{
 		my_rank  = omp_get_thread_num();
 		row = &rows[my_rank];
 		LIS_GET_ISIE(my_rank,nprocs,n,is,ie);
@@ -780,13 +790,6 @@ LIS_INT lis_symbolic_fact_csr(LIS_SOLVER solver, LIS_PRECON precon)
 							row,
 							i);
 
-					if(
-						get_err
-						&&
-						row_err==LIS_SUCCESS)
-					{
-						row_err = get_err;
-					}
 				}
 			}
 			else
@@ -825,6 +828,7 @@ LIS_INT lis_symbolic_fact_csr(LIS_SOLVER solver, LIS_PRECON precon)
 					continue;
 				}
 
+				if(col!=i && iw[col]!=-1) { get_err=LIS_ERR_ILL_ARG; break; }
 				if( col<i )
 				{
 					jbuf[is+incl] = col;
@@ -840,6 +844,7 @@ LIS_INT lis_symbolic_fact_csr(LIS_SOLVER solver, LIS_PRECON precon)
 			}
 
 
+			if(get_err) break;
 			jpiv = -1;
 			while( ++jpiv < incl )
 			{
@@ -902,6 +907,7 @@ LIS_INT lis_symbolic_fact_csr(LIS_SOLVER solver, LIS_PRECON precon)
 			{
 				L->index[i] = (LIS_INT *)malloc(incl*sizeof(LIS_INT));
 				L->value[i] = (LIS_SCALAR *)malloc(incl*sizeof(LIS_SCALAR));
+				if(!L->index[i] || !L->value[i]) { get_err=LIS_OUT_OF_MEMORY; break; }
 				memcpy(L->index[i],&jbuf[is],incl*sizeof(LIS_INT));
 			}
 
@@ -912,9 +918,16 @@ LIS_INT lis_symbolic_fact_csr(LIS_SOLVER solver, LIS_PRECON precon)
 				U->index[i] = (LIS_INT *)malloc(k*sizeof(LIS_INT));
 				U->value[i] = (LIS_SCALAR *)malloc(k*sizeof(LIS_SCALAR));
 				ulvl[i] = (LIS_INT *)malloc(k*sizeof(LIS_INT));
+				if(!U->index[i] || !U->value[i] || !ulvl[i]) { get_err=LIS_OUT_OF_MEMORY; break; }
 				memcpy(U->index[i],&jbuf[i],k*sizeof(LIS_INT));
 				memcpy(ulvl[i],&levls[i],k*sizeof(LIS_INT));
 			}
+		}
+		if(get_err)
+		{
+			#pragma omp critical(lis_precon_row_error)
+			if(row_err==LIS_SUCCESS) row_err=get_err;
+		}
 		}
 	}
 
@@ -964,6 +977,14 @@ LIS_INT lis_symbolic_fact_csr(LIS_SOLVER solver, LIS_PRECON precon)
 
 	LIS_DEBUG_FUNC_OUT;
 	return LIS_SUCCESS;
+setup_fail:
+	if(ulvl) for(i=0;i<n;i++) free(ulvl[i]);
+	lis_free(ulvl);
+	lis_free2(3,levls,jbuf,iw);
+	lis_matrix_ilu_destroy(L);
+	lis_matrix_ilu_destroy(U);
+	lis_vector_destroy(D);
+	return err;
 #else
 	LIS_INT err,get_err;
 	LIS_INT	i,j,k;
@@ -2152,7 +2173,7 @@ LIS_INT lis_psolveh_iluk_csr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 LIS_INT lis_symbolic_fact_bsr(LIS_SOLVER solver, LIS_PRECON precon)
 {
 #ifdef _OPENMP
-	LIS_INT	err;
+	LIS_INT	err,row_err,get_err;
 	LIS_INT	i,j,k,bnr,bs;
 	LIS_INT	n,nr,levfill;
 	LIS_INT	col,ip,it,jpiv,incl,incu,jmin,kmin;
@@ -2173,22 +2194,24 @@ LIS_INT lis_symbolic_fact_bsr(LIS_SOLVER solver, LIS_PRECON precon)
 	levfill = solver->options[LIS_OPTIONS_FILL];
 	nprocs = omp_get_max_threads();
 
-	L      = NULL;
-	U      = NULL;
+	L = U = NULL;
+	D = NULL;
+	ulvl = NULL;
+	levls = jbuf = iw = NULL;
 
 
 	err = lis_matrix_ilu_create(nr,bnr,&L);
-	if( err ) return err;
+	if( err ) goto setup_fail;
 	err = lis_matrix_ilu_create(nr,bnr,&U);
-	if( err ) return err;
+	if( err ) goto setup_fail;
 	err = lis_matrix_ilu_setCR(L);
-	if( err ) return err;
+	if( err ) goto setup_fail;
 	err = lis_matrix_ilu_setCR(U);
-	if( err ) return err;
+	if( err ) goto setup_fail;
 	err = lis_matrix_diag_duplicateM(A,&D);
 	if( err )
 	{
-		return err;
+		goto setup_fail;
 	}
 
 
@@ -2196,30 +2219,40 @@ LIS_INT lis_symbolic_fact_bsr(LIS_SOLVER solver, LIS_PRECON precon)
 	if( ulvl==NULL )
 	{
 		LIS_SETERR_MEM(n*sizeof(LIS_INT));
-		return LIS_OUT_OF_MEMORY;
+		{ err=LIS_OUT_OF_MEMORY; goto setup_fail; }
 	}
+	memset(ulvl,0,(size_t)nr*sizeof(*ulvl));
 	/* Scratch positions are local to the block-row interval. */
 	levls   = (LIS_INT *)lis_malloc(nr*sizeof(LIS_INT),"lis_symbolic_fact_bsr::levls");
 	if( levls==NULL )
 	{
 		LIS_SETERR_MEM(n*sizeof(LIS_INT));
-		return LIS_OUT_OF_MEMORY;
+		{ err=LIS_OUT_OF_MEMORY; goto setup_fail; }
 	}
 	jbuf   = (LIS_INT *)lis_malloc(nr*sizeof(LIS_INT),"lis_symbolic_fact_bsr::jbuf");
 	if( jbuf==NULL )
 	{
 		LIS_SETERR_MEM(n*sizeof(LIS_INT));
-		return LIS_OUT_OF_MEMORY;
+		{ err=LIS_OUT_OF_MEMORY; goto setup_fail; }
 	}
 	iw   = (LIS_INT *)lis_malloc(nr*sizeof(LIS_INT),"lis_symbolic_fact_bsr::iw");
 	if( iw==NULL )
 	{
 		LIS_SETERR_MEM(n*sizeof(LIS_INT));
-		return LIS_OUT_OF_MEMORY;
+		{ err=LIS_OUT_OF_MEMORY; goto setup_fail; }
 	}
 
-	#pragma omp parallel private(i,j,k,is,ie,my_rank,incl,incu,col,jpiv,it,ip,kmin,jmin)
+	row_err = LIS_SUCCESS;
+	#pragma omp parallel private(i,j,k,is,ie,my_rank,incl,incu,col,jpiv,it,ip,kmin,jmin,get_err)
 	{
+		get_err = LIS_SUCCESS;
+		if(omp_get_num_threads()!=nprocs)
+		{
+			#pragma omp single
+			row_err = LIS_ERR_NOT_IMPLEMENTED;
+		}
+		else
+		{
 		my_rank  = omp_get_thread_num();
 		LIS_GET_ISIE(my_rank,nprocs,nr,is,ie);
 
@@ -2238,6 +2271,7 @@ LIS_INT lis_symbolic_fact_bsr(LIS_SOLVER solver, LIS_PRECON precon)
 				#endif
 				if( col>=is && col<ie )
 				{
+					if(col!=i && iw[col]!=-1) { get_err=LIS_ERR_ILL_ARG; break; }
 					if( col < i )
 					{
 						jbuf[is+incl] = col;
@@ -2253,6 +2287,7 @@ LIS_INT lis_symbolic_fact_bsr(LIS_SOLVER solver, LIS_PRECON precon)
 				}
 			}
 
+			if(get_err) break;
 			jpiv = -1;
 			while( ++jpiv < incl )
 			{
@@ -2315,6 +2350,7 @@ LIS_INT lis_symbolic_fact_bsr(LIS_SOLVER solver, LIS_PRECON precon)
 			{
 				L->index[i] = (LIS_INT *)malloc(incl*sizeof(LIS_INT));
 				L->value[i] = (LIS_SCALAR *)malloc(bs*incl*sizeof(LIS_SCALAR));
+				if(!L->index[i] || !L->value[i]) { get_err=LIS_OUT_OF_MEMORY; break; }
 				memcpy(L->index[i],&jbuf[is],incl*sizeof(LIS_INT));
 			}
 
@@ -2325,12 +2361,20 @@ LIS_INT lis_symbolic_fact_bsr(LIS_SOLVER solver, LIS_PRECON precon)
 				U->index[i] = (LIS_INT *)malloc(k*sizeof(LIS_INT));
 				U->value[i] = (LIS_SCALAR *)malloc(bs*k*sizeof(LIS_SCALAR));
 				ulvl[i] = (LIS_INT *)malloc(k*sizeof(LIS_INT));
+				if(!U->index[i] || !U->value[i] || !ulvl[i]) { get_err=LIS_OUT_OF_MEMORY; break; }
 				memcpy(U->index[i],&jbuf[i],k*sizeof(LIS_INT));
 				memcpy(ulvl[i],&levls[i],k*sizeof(LIS_INT));
 			}
 		}
+		if(get_err)
+		{
+			#pragma omp critical(lis_precon_row_error)
+			if(row_err==LIS_SUCCESS) row_err=get_err;
+		}
+		}
 	}
 
+	if(row_err) { err=row_err; goto setup_fail; }
 	precon->L  = L;
 	precon->U  = U;
 	precon->WD  = D;
@@ -2344,6 +2388,14 @@ LIS_INT lis_symbolic_fact_bsr(LIS_SOLVER solver, LIS_PRECON precon)
 
 	LIS_DEBUG_FUNC_OUT;
 	return LIS_SUCCESS;
+setup_fail:
+	if(ulvl) for(i=0;i<nr;i++) free(ulvl[i]);
+	lis_free(ulvl);
+	lis_free2(3,levls,jbuf,iw);
+	lis_matrix_ilu_destroy(L);
+	lis_matrix_ilu_destroy(U);
+	lis_matrix_diag_destroy(D);
+	return err;
 #else
 	LIS_INT	err;
 	LIS_INT	i,j,k,bnr,bs;
