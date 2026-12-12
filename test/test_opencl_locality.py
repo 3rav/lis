@@ -62,6 +62,32 @@ class LocalityTests(unittest.TestCase):
             self.assertEqual(len(set(mapping.values())), 5)
             self.assertEqual({(mapping[i],mapping[j]):v for (i,j),v in matrix(src)[3].items()}, matrix(dst)[3])
 
+    def test_device_signature_and_paired_ratios(self):
+        import copy
+        gpu = "LIS OpenCL: device type=GPU vendor=test name=GPU driver=test"
+        cpu = gpu.replace("type=GPU", "type=CPU")
+        self.assertEqual(locality.device_signature(gpu+"\n"+gpu), [gpu])
+        for bad in ("", cpu, gpu+"\n"+cpu):
+            with self.assertRaises(ValueError):
+                locality.device_signature(bad)
+        def summary(t):
+            return dict(binary_sha256="hash", settings={"LIS_OPENCL":"1"},
+                        device_signatures={"cache-0":[gpu], "cache-1":[gpu]},
+                        cases={mode: dict(warm_median_s=t, samples=[{"rows":"5", "nnz":"9"}])
+                               for mode in ("cpu","cache-0","cache-1")})
+        old, new = summary(2.0), summary(1.0)
+        self.assertEqual(locality.paired_ratios(old,new,5,9), {"cpu":2.0,"cache-0":2.0,"cache-1":2.0})
+        for key in ("binary_sha256", "settings", "device_signatures"):
+            bad = copy.deepcopy(new)
+            bad[key] = None
+            with self.assertRaises(ValueError):
+                locality.paired_ratios(old,bad,5,9)
+        for t in (0.0, -1.0, float("inf"), float("nan")):
+            with self.assertRaises(ValueError):
+                locality.paired_ratios(old,summary(t),5,9)
+        with self.assertRaises(ValueError):
+            locality.paired_ratios(old,new,5,10)
+
     def test_reject_invalid(self):
         import io
         head = "%%MatrixMarket matrix coordinate real symmetric\n"

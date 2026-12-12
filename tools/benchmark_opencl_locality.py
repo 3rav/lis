@@ -9,6 +9,7 @@ from pathlib import Path
 import random
 import subprocess
 import sys
+import time
 
 from benchmark_opencl import digest
 
@@ -128,6 +129,35 @@ def synthetic(path, n, width, seed):
                 f.write(f"{max(a,b)+1} {min(a,b)+1} -1\n")
 
 
+def device_signature(log):
+    """Match reported GPU/driver identities, not hardware cache occupancy."""
+    prefix = "LIS OpenCL: device type="
+    devices = {line for line in log.splitlines() if line.startswith(prefix)}
+    if not devices or any(not line.startswith(prefix+"GPU ") for line in devices):
+        raise ValueError("missing or non-GPU device identity")
+    return sorted(devices)
+
+
+def paired_ratios(old, new, rows, nnz):
+    if old["binary_sha256"] != new["binary_sha256"] or old["settings"] != new["settings"]:
+        raise ValueError("benchmark configuration changed")
+    if old["device_signatures"] != new["device_signatures"]:
+        raise ValueError("reported device/driver identity changed")
+    result = {}
+    for mode in ("cpu", "cache-0", "cache-1"):
+        lhs, rhs = old["cases"][mode], new["cases"][mode]
+        if {(r["rows"], r["nnz"]) for r in lhs["samples"]+rhs["samples"]} != {(str(rows), str(nnz))}:
+            raise ValueError("benchmark matrix dimensions or entry counts differ")
+        a, b = lhs["warm_median_s"], rhs["warm_median_s"]
+        if not (math.isfinite(a) and math.isfinite(b) and a > 0 and b > 0):
+            raise ValueError("invalid warm solve time")
+        ratio = a/b
+        if not math.isfinite(ratio) or ratio <= 0:
+            raise ValueError("invalid solve-time ratio")
+        result[mode] = ratio
+    return result
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     source = p.add_mutually_exclusive_group(required=True)
@@ -164,7 +194,9 @@ def main():
     try:
         if a.matrix is None:
             synthetic(original, a.synthetic_rows, a.width, a.seed)
+        start = time.perf_counter()
         report.update(reorder(original, candidate, a.out/"permutation.csv", a.max_rows, a.max_entries))
+        report["offline_reorder_wall_s"] = time.perf_counter()-start
         report.update(original=str(original.resolve()), reordered=str(candidate.resolve()),
                       synthetic_seed=a.seed if a.matrix is None else None, precision=a.precision)
         if a.binary:
@@ -183,17 +215,16 @@ def main():
                 expected = report["source_sha256" if name == "original" else "reordered_sha256"]
                 if run.returncode or data["errors"] or data["matrix_sha256"] != expected or digest(matrix) != expected or data["software_allowed"]:
                     raise ValueError(f"{name}: uncertified or changed benchmark input")
+                data["device_signatures"] = {mode: device_signature((dest/(mode+".log")).read_text(errors="replace"))
+                                             for mode in ("cache-0", "cache-1")}
+                if data["device_signatures"]["cache-0"] != data["device_signatures"]["cache-1"]:
+                    raise ValueError(f"{name}: device identity changed between cache modes")
                 report["measurements"][name] = data
             old, new = (report["measurements"][k] for k in ("original", "rcm"))
-            if old["binary_sha256"] != new["binary_sha256"] or old["settings"] != new["settings"]:
-                raise ValueError("benchmark configuration changed")
-            for mode in ("cpu", "cache-0", "cache-1"):
-                lhs, rhs = old["cases"][mode], new["cases"][mode]
-                if {(r["rows"], r["nnz"]) for r in lhs["samples"]+rhs["samples"]} != {(str(report["rows"]), str(report["expanded_entries"]))}:
-                    raise ValueError("benchmark matrix dimensions or entry counts differ")
+            if digest(original) != report["source_sha256"] or digest(candidate) != report["reordered_sha256"]:
+                raise ValueError("matrix changed during paired benchmark")
             # These are solve-time ratios, not cache-hit rates or kernel bandwidth.
-            report["ratio"] = {mode: old["cases"][mode]["warm_median_s"]/new["cases"][mode]["warm_median_s"]
-                               for mode in ("cpu", "cache-0", "cache-1")}
+            report["ratio"] = paired_ratios(old, new, report["rows"], report["expanded_entries"])
     except (OSError, ValueError, KeyError, TypeError, ZeroDivisionError) as exc:
         report["errors"].append(str(exc))
     (a.out/"locality.json").write_text(json.dumps(report, indent=2, allow_nan=False)+"\n", encoding="utf-8")

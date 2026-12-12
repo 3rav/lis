@@ -41,13 +41,16 @@ general or lower-triangular symmetric Matrix Market files are accepted.
 ## Interpretation
 
 locality.json records hashes, bandwidth, mean absolute row-column distance,
-estimated CSR bytes (32-bit indices, FP32/FP64 values), and, when requested,
+estimated CSR bytes (32-bit indices, FP32/FP64 values), offline reorder wall time,
+and, when requested,
 the existing benchmark_opencl_reuse.py's certified CPU and GPU samples for both
 orderings, with LIS software cache disabled and enabled. The ratio is original
 warm median solve time divided by reordered warm median solve time. The first
 solve and subsequent solves are reported separately by that helper; they are
 not controlled hardware cold/warm-cache experiments. Failed, fallback,
-software-device or inconsistent runs do not yield a ratio.
+software-device or inconsistent runs do not yield a ratio. The comparison also
+requires matching reported GPU/driver identity across both orderings and cache
+modes; identical reported names alone cannot distinguish identical physical GPUs.
 
 Use several estimated payload sizes below and above the device cache size,
 and real FEA matrices. The estimate excludes vectors, padding, preconditioners,
