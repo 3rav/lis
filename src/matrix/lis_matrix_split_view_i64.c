@@ -70,7 +70,9 @@ static LIS_INT
 lis_matrix_split_topology_retain(
     LIS_MATRIX_SPLIT_TRIANGULAR_TOPOLOGY topology)
 {
-    if(topology==NULL || topology->refs<=0)
+    if(topology==NULL || topology->refs<=0 ||
+       (uintmax_t)topology->refs >= (sizeof(LIS_INT)==4 ?
+          (uintmax_t)INT_MAX : (uintmax_t)LLONG_MAX))
         return LIS_ERR_ILL_ARG;
 
     topology->refs++;
@@ -777,6 +779,47 @@ lis_matrix_split_triangular_shared_view_set_values_real64(
 {
     return lis_matrix_split_triangular_shared_view_set_values_impl(
         view,diag,lower_values,upper_values,LIS_TRUE);
+}
+
+#undef __FUNC__
+#define __FUNC__ "lis_matrix_split_triangular_shared_view_rebind_real64"
+LIS_INT
+lis_matrix_split_triangular_shared_view_rebind_real64(
+    LIS_MATRIX_SPLIT_TRIANGULAR_SHARED_VIEW view,
+    LIS_MATRIX_SPLIT_TRIANGULAR_TOPOLOGY topology,
+    const double diag[],const double lower_values[],
+    const double upper_values[])
+{
+    LIS_MATRIX_SPLIT_TRIANGULAR_TOPOLOGY old;
+    LIS_INT err;
+    LIS_UNSIGNED_INT sg,vg;
+
+    if(!view || !view->A || !view->real64 || !view->topology ||
+       !topology || topology->refs<=0 ||
+       topology->n!=view->topology->n || !diag ||
+       (topology->nnz>0 && !lower_values))
+        return LIS_ERR_ILL_ARG;
+    err=lis_matrix_get_generation(view->A,&sg,&vg);
+    if(err) return err;
+    if(sg==(LIS_UNSIGNED_INT)-1 || vg==(LIS_UNSIGNED_INT)-1)
+        return LIS_ERR_ILL_ARG;
+
+    err=lis_matrix_split_topology_retain(topology);
+    if(err) return err;
+    err=lis_matrix_mark_structure_changed(view->A);
+    if(err)
+    {
+        lis_matrix_split_triangular_topology_destroy(topology);
+        return err;
+    }
+    old=view->topology;
+    view->topology=topology;
+    view->symmetric=upper_values==NULL;
+    view->diag64=diag;
+    view->lower64=lower_values;
+    view->upper64=upper_values;
+    lis_matrix_split_triangular_topology_destroy(old);
+    return LIS_SUCCESS;
 }
 
 void
