@@ -81,6 +81,7 @@ static int check_typed_krylov_buckling(void)
     double seed[6]={1,2,1,2,1,2},values[2]={-99,-99},resid[2];
     double vectors[14],saved[14];
     LIS_INT i,available,nev;
+    double metric_dot,metric_norm[2];
     int failed=1;
     if(sizeof(LIS_SCALAR)!=sizeof(double))return 0;
     if(lis_matrix_create(LIS_COMM_WORLD,&K) || lis_matrix_create(LIS_COMM_WORLD,&G) ||
@@ -109,7 +110,36 @@ static int check_typed_krylov_buckling(void)
        available!=2 || fabs(values[0]-2)>1e-5 || fabs(values[1]-4)>1e-5 ||
        resid[0]>1e-6 || resid[1]>1e-6 || vectors[6]!=99 || vectors[13]!=99)
         goto done;
+    if(lis_gesolve_matrix_session_export_metric_real64(s,K,G,2,6,7,
+          LIS_GESOLVE_EXPORT_POSITIVE|LIS_GESOLVE_EXPORT_ASCENDING,1e-6,0,
+          LIS_GESOLVE_METRIC_A,1e-6,1,values,vectors,resid,&available))
+        goto done;
+    metric_dot=metric_norm[0]=metric_norm[1]=0;
+    for(i=0;i<6;i++)
+    {
+        metric_dot+=(i+2)*vectors[i]*vectors[7+i];
+        metric_norm[0]+=(i+2)*vectors[i]*vectors[i];
+        metric_norm[1]+=(i+2)*vectors[7+i]*vectors[7+i];
+    }
+    if(fabs(metric_dot)>1e-6 || fabs(metric_norm[0]-1)>1e-6 ||
+       fabs(metric_norm[1]-1)>1e-6 || vectors[6]!=99 || vectors[13]!=99)
+        goto done;
     memcpy(saved,vectors,sizeof(saved));
+    /* Force duplicate committed modes. Both individual residuals pass
+     * but the metric check must reject without publishing any output. */
+    {
+        LIS_SCALAR saved_lambda=e->evalue[1];
+        LIS_SCALAR saved_vector[6];
+        memcpy(saved_vector,e->evector[1]->value,sizeof(saved_vector));
+        e->evalue[1]=e->evalue[0];
+        memcpy(e->evector[1]->value,e->evector[0]->value,sizeof(saved_vector));
+        i=lis_gesolve_matrix_session_export_metric_real64(s,K,G,2,6,7,
+            LIS_GESOLVE_EXPORT_POSITIVE,1e-6,0,LIS_GESOLVE_METRIC_A,1e-6,1,
+            values,vectors,resid,&available);
+        e->evalue[1]=saved_lambda;
+        memcpy(e->evector[1]->value,saved_vector,sizeof(saved_vector));
+        if(i!=LIS_BREAKDOWN || memcmp(saved,vectors,sizeof(saved)))goto done;
+    }
     /* Mutate the explicitly supplied physical operator: stored results
      * must not pass re-certification of the changed pencil. */
     for(i=0;i<6;i++)K->value[i]*=2;

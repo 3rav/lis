@@ -2083,6 +2083,21 @@ extern LIS_INT lis_gesolve_matrix_session_export_certified_real64(
     LIS_INT requested,LIS_INT length,size_t ld,LIS_INT flags,
     double tolerance,double residual_scale,double *eigenvalues,
     double *eigenvectors,double *residuals,LIS_INT *available);
+/* Explicit metric validation of the selected modes. Metric B is used for
+ * frequency (positive definite on returned vectors), metric A for
+ * buckling. Reject nonpositive metric norms and nonorthogonal selected
+ * pairs; optionally normalize every vector to unit metric norm.
+ * This checks the selected set, not completeness of the spectrum.
+ * No eigenvalue/vector/residual arrays are modified on failure.
+ */
+#define LIS_GESOLVE_METRIC_A 1
+#define LIS_GESOLVE_METRIC_B 2
+extern LIS_INT lis_gesolve_matrix_session_export_metric_real64(
+    LIS_GESOLVE_MATRIX_SESSION session,LIS_MATRIX A,LIS_MATRIX B,
+    LIS_INT requested,LIS_INT length,size_t ld,LIS_INT flags,
+    double tolerance,double residual_scale,LIS_INT metric,
+    double orthogonality_tolerance,LIS_INT normalize,
+    double *eigenvalues,double *eigenvectors,double *residuals,LIS_INT *available);
 extern LIS_INT lis_gesolve_matrix_session_reset(
     LIS_GESOLVE_MATRIX_SESSION session);
 extern void lis_gesolve_matrix_session_destroy(

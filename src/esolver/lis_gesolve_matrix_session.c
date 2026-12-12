@@ -571,6 +571,7 @@ fail:
 typedef struct {
     LIS_VECTOR vector;
     double eigenvalue,residual;
+    long double norm;
 } lis_certified_eigenpair;
 
 static LIS_INT gesolve_physical_residual(LIS_MATRIX A,LIS_MATRIX B,
@@ -602,20 +603,24 @@ static LIS_INT gesolve_physical_residual(LIS_MATRIX A,LIS_MATRIX B,
 }
 #endif
 
-LIS_INT lis_gesolve_matrix_session_export_certified_real64(
+static LIS_INT gesolve_export_checked(
     LIS_GESOLVE_MATRIX_SESSION s,LIS_MATRIX A,LIS_MATRIX B,
     LIS_INT requested,LIS_INT length,size_t ld,LIS_INT flags,
     double tolerance,double residual_scale,double *eigenvalues,
-    double *eigenvectors,double *residuals,LIS_INT *available)
+    double *eigenvectors,double *residuals,LIS_INT *available,
+    LIS_INT metric,double orth_tol,LIS_INT normalize)
 {
 #if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
     (void)s;(void)A;(void)B;(void)requested;(void)length;(void)ld;(void)flags;
     (void)tolerance;(void)residual_scale;(void)eigenvalues;(void)eigenvectors;
-    (void)residuals;(void)available;return LIS_ERR_NOT_IMPLEMENTED;
+    (void)residuals;(void)available;(void)metric;(void)orth_tol;(void)normalize;
+    return LIS_ERR_NOT_IMPLEMENTED;
 #else
     LIS_VECTOR src,ax=NULL,bx=NULL;
     lis_certified_eigenpair *pairs=NULL,tmp;
     LIS_INT i,j,k,accepted=0,err=LIS_ERR_ILL_ARG;
+    LIS_MATRIX M=NULL;
+    long double dot,den,norm,scaled;
     double lambda,relative;
     size_t max=SIZE_MAX/sizeof(double);
     if(sizeof(LIS_SCALAR)!=sizeof(double))return LIS_ERR_NOT_IMPLEMENTED;
@@ -627,6 +632,9 @@ LIS_INT lis_gesolve_matrix_session_export_certified_real64(
        (flags&~(LIS_GESOLVE_EXPORT_POSITIVE|LIS_GESOLVE_EXPORT_ASCENDING)) ||
        !isfinite(tolerance) || tolerance<=0 ||
        !isfinite(residual_scale) || residual_scale<0 ||
+       (metric!=0 && metric!=LIS_GESOLVE_METRIC_A && metric!=LIS_GESOLVE_METRIC_B) ||
+       (metric && (!isfinite(orth_tol) || orth_tol<=0 || orth_tol>=1)) ||
+       (normalize!=0 && normalize!=1) || (normalize && !metric) ||
        (uintmax_t)length>max || (uintmax_t)requested>max ||
        ld<(size_t)length ||
        (requested>1 && ld>(max-(size_t)length)/(size_t)(requested-1)) ||
@@ -674,13 +682,70 @@ LIS_INT lis_gesolve_matrix_session_export_certified_real64(
             pairs[i]=tmp;
         }
     }
+    if(metric)
+    {
+        M=metric==LIS_GESOLVE_METRIC_A?A:B;
+        for(i=0;i<requested;i++)
+        {
+            src=pairs[i].vector;
+            err=lis_matvec(M,src,ax);
+            if(err)goto done;
+            dot=0;
+            for(k=0;k<length;k++)
+                dot+=(long double)src->value[k]*(long double)ax->value[k];
+            if(!isfinite(dot) || dot<=0)
+            {
+                err=LIS_BREAKDOWN;
+                goto done;
+            }
+            norm=sqrtl(dot);
+            if(!isfinite(norm) || norm<=0)
+            {
+                err=LIS_BREAKDOWN;
+                goto done;
+            }
+            pairs[i].norm=norm;
+            for(j=0;j<i;j++)
+            {
+                dot=0;
+                for(k=0;k<length;k++)
+                    dot+=(long double)pairs[j].vector->value[k]*(long double)ax->value[k];
+                /* Divide in stages to avoid overflowing the norm product. */
+                den=(dot/norm)/pairs[j].norm;
+                if(!isfinite(den) || fabsl(den)>orth_tol)
+                {
+                    err=LIS_BREAKDOWN;
+                    goto done;
+                }
+            }
+            if(normalize)
+            {
+                for(k=0;k<length;k++)
+                {
+                    scaled=(long double)src->value[k]/norm;
+                    if(!isfinite(scaled) || !isfinite((double)scaled))
+                    {
+                        err=LIS_BREAKDOWN;
+                        goto done;
+                    }
+                }
+            }
+        }
+    }
     /* Every output element has been validated; no failing work remains. */
     for(i=0;i<requested;i++)
     {
         eigenvalues[i]=pairs[i].eigenvalue;
         residuals[i]=pairs[i].residual;
-        memcpy(eigenvectors+(size_t)i*ld,pairs[i].vector->value,
-               (size_t)length*sizeof(double));
+        if(normalize)
+        {
+            for(k=0;k<length;k++)
+                eigenvectors[(size_t)i*ld+k]=(double)(
+                    (long double)pairs[i].vector->value[k]/pairs[i].norm);
+        }
+        else
+            memcpy(eigenvectors+(size_t)i*ld,pairs[i].vector->value,
+                   (size_t)length*sizeof(double));
     }
     *available=accepted;err=LIS_SUCCESS;
 done:
@@ -689,4 +754,28 @@ done:
     lis_free(pairs);
     return err;
 #endif
+}
+
+LIS_INT lis_gesolve_matrix_session_export_certified_real64(
+    LIS_GESOLVE_MATRIX_SESSION s,LIS_MATRIX A,LIS_MATRIX B,
+    LIS_INT requested,LIS_INT length,size_t ld,LIS_INT flags,
+    double tolerance,double residual_scale,double *eigenvalues,
+    double *eigenvectors,double *residuals,LIS_INT *available)
+{
+    return gesolve_export_checked(s,A,B,requested,length,ld,flags,tolerance,
+        residual_scale,eigenvalues,eigenvectors,residuals,available,0,0,0);
+}
+
+LIS_INT lis_gesolve_matrix_session_export_metric_real64(
+    LIS_GESOLVE_MATRIX_SESSION s,LIS_MATRIX A,LIS_MATRIX B,
+    LIS_INT requested,LIS_INT length,size_t ld,LIS_INT flags,
+    double tolerance,double residual_scale,LIS_INT metric,
+    double orthogonality_tolerance,LIS_INT normalize,
+    double *eigenvalues,double *eigenvectors,double *residuals,LIS_INT *available)
+{
+    if(metric!=LIS_GESOLVE_METRIC_A && metric!=LIS_GESOLVE_METRIC_B)
+        return LIS_ERR_ILL_ARG;
+    return gesolve_export_checked(s,A,B,requested,length,ld,flags,tolerance,
+        residual_scale,eigenvalues,eigenvectors,residuals,available,metric,
+        orthogonality_tolerance,normalize);
 }
