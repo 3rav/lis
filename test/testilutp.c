@@ -244,8 +244,10 @@ static int run_one(LIS_INT rcm, LIS_INT scale, LIS_INT equil, LIS_INT full, LIS_
     if(!rcm && !scale && pc->ilutp_swap_count<=0)
         goto cleanup;
 
+    if(mode==1 && (!pc->L->chunk || !pc->U->chunk))goto cleanup;
     if(mode==2)
     {
+        if(pc->L->chunk || pc->U->chunk)goto cleanup;
         if(!pc->ilutp_fp32_l || !pc->ilutp_fp32_u)goto cleanup;
         for(i=0;i<N;i++)
             if(pc->L->value[i] || pc->U->value[i])goto cleanup;
