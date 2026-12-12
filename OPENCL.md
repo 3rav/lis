@@ -1023,3 +1023,12 @@ cache locality. An attempted enqueue or failed completion rejects the
 trial; partially computed results are not published or retried as CSR.
 Inspect `SELL tiles precision=... tiled_calls=... tile_launches=...`
 for actual use. No speedup or hardware cache-hit rate is claimed.
+
+To isolate tile dispatches from row ordering, use the same physical-GPU
+qualification script with `--tile-budget 8192 --tile-order column`
+(or `--tile-budget auto`). Baseline and candidate use the same ordering,
+geometry and matrix. Every candidate SELL product must report multiple
+completed tiles; a missing witness or unchanged monolithic execution
+rejects the comparison. Ratios above one favor the candidate. A/A control
+uses monolithic SELL. The ordinary row/column comparison explicitly
+disables tiling.

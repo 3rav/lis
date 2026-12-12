@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Paired physical-GPU qualification for explicit native SELL row/column order."""
+"""Paired physical-GPU qualification for explicit native SELL order or tiling."""
 import argparse
 import json
 import math
@@ -15,14 +15,14 @@ from benchmark_opencl import digest
 from benchmark_opencl_reuse import samples
 
 
-def schedule(rounds):
+def schedule(rounds, tiling=False):
     """Balanced AB/BA pairs and a separate A/A noise control."""
     if rounds < 2 or rounds > 10 or rounds % 2:
         raise ValueError("rounds must be even, in 2..10")
+    a, b = ("monolithic", "tiled") if tiling else ("row", "column")
     pairs = [("ab" if i % 2 == 0 else "ba",
-              ("row", "column") if i % 2 == 0 else ("column", "row"))
-             for i in range(rounds)]
-    pairs.insert(rounds // 2, ("aa", ("row", "row")))
+              (a, b) if i % 2 == 0 else (b, a)) for i in range(rounds)]
+    pairs.insert(rounds // 2, ("aa", (a, a)))
     return pairs
 
 
@@ -43,6 +43,28 @@ def witness(log, order, precision, count, vendor, name):
                                      for p, o, n, f in records)):
         raise ValueError("missing actual SELL order, unexpected precision or CSR fallback")
     return dict(vendor=actual_vendor, name=actual_name, driver=driver), [int(n) for _, _, n, _ in records]
+
+
+def tile_witness(log, precision, launches, request):
+    records = re.findall(r"^LIS OpenCL: SELL tiles precision=(fp64|fp32) budget_bytes=(\d+) tiled_calls=(\d+) tile_launches=(\d+)$", log, re.M)
+    if request == "0":
+        if records:
+            raise ValueError("unexpected tile policy in monolithic session")
+        return []
+    expected = "fp64" if precision == "fp64" else "fp32"
+    if len(records) != len(launches):
+        raise ValueError("missing tiled SELL witness")
+    result = []
+    for (p, budget, calls, tiles), total in zip(records, launches):
+        budget, calls, tiles = int(budget), int(calls), int(tiles)
+        if (p != expected or budget <= 0 or calls != total or
+                not 2*calls <= tiles <= 64*calls or
+                (request != "auto" and budget != int(request)*1024)):
+            raise ValueError("tiled SELL not used for every witnessed product")
+        result.append(dict(budget_bytes=budget, tiled_calls=calls, tile_launches=tiles))
+    if len({r["budget_bytes"] for r in result}) != 1:
+        raise ValueError("tile budget changed within session")
+    return result
 
 
 def describe(values):
@@ -80,10 +102,16 @@ def main(argv=None):
     p.add_argument("--sigma", type=int, default=256)
     p.add_argument("--timeout", type=float, default=600)
     p.add_argument("--llc-mib", type=float, help="declared capacity, not queried or reserved")
+    p.add_argument("--tile-budget", help="compare monolithic vs tiled with this KiB budget or auto")
+    p.add_argument("--tile-order", choices=("row","column"), default="column",
+                   help="fixed order when comparing tiled vs monolithic")
     p.add_argument("--out", type=Path, required=True)
     a = p.parse_args(argv)
     try:
-        pairs = schedule(a.rounds)
+        pairs = schedule(a.rounds, a.tile_budget is not None)
+        if a.tile_budget is not None and a.tile_budget != "auto":
+            if not re.fullmatch(r"[0-9]{1,6}",a.tile_budget) or not 1 <= int(a.tile_budget) <= 262144:
+                raise ValueError("tile budget must be auto or integer KiB in 1..262144")
     except ValueError as exc:
         p.error(str(exc))
     if (not 5 <= a.repeats <= 1000 or a.threads < 1 or a.device < 0 or
@@ -120,6 +148,7 @@ def main(argv=None):
                a.solver, a.precon, format(a.tol,".17g")]
     report = dict(schema=1, args=args, command=command, settings=settings,
                   host=platform.platform(), hardware_cache_hits_measured=False,
+                  comparison="tiling" if a.tile_budget is not None else "order",
                   errors=[], pairs=[], summary=None)
     rc = 0
     try:
@@ -127,13 +156,16 @@ def main(argv=None):
         report["sha256"] = hashes
         identity = None
         shape = None
+        selected_budget = None
         for index, (label, orders) in enumerate(pairs):
             pair = dict(kind=label, sessions=[])
             report["pairs"].append(pair)
-            for position, order in enumerate(orders):
-                stem = a.out / f"{index:02d}-{label}-{position}-{order}"
+            for position, variant in enumerate(orders):
+                order = a.tile_order if a.tile_budget is not None else variant
+                budget = a.tile_budget if variant == "tiled" else "0"
+                stem = a.out / f"{index:02d}-{label}-{position}-{variant}"
                 with stem.with_suffix(".csv").open("xb") as out, stem.with_suffix(".log").open("xb") as err:
-                    proc = subprocess.run(command, env=dict(env,LIS_OPENCL_SELL_ORDER=order),
+                    proc = subprocess.run(command, env=dict(env,LIS_OPENCL_SELL_ORDER=order,LIS_OPENCL_SELL_LLC_KIB=budget),
                                           stdout=out, stderr=err, timeout=a.timeout)
                 if proc.returncode:
                     raise ValueError(f"{stem.name}: native process returned {proc.returncode}")
@@ -141,6 +173,13 @@ def main(argv=None):
                 rows = samples(stem.with_suffix(".csv").read_text(errors="replace"),log,
                                a.solver,a.precon,a.tol,a.repeats,0,a.precision,True)
                 device, launches = witness(log,order,a.precision,a.repeats,a.expect_vendor,a.expect_device_name)
+                tiles = tile_witness(log,a.precision,launches,budget)
+                if tiles:
+                    observed = tiles[0]["budget_bytes"]
+                    if selected_budget is not None and selected_budget != observed:
+                        raise ValueError("tile budget changed between sessions")
+                    selected_budget = observed
+                    report["selected_tile_budget_bytes"] = observed
                 if identity is not None and identity != device:
                     raise ValueError("device identity changed between sessions")
                 identity = device
@@ -161,15 +200,16 @@ def main(argv=None):
                 iterations = [int(r["iterations"]) for r in rows]
                 warm = times[1:]
                 per = [t/i for t,i in zip(warm,iterations[1:])]
-                session = dict(order=order, logs=stem.name, cold_s=times[0],
+                session = dict(variant=variant, order=order, tile_budget_request=budget,
+                               tile_witnesses=tiles, logs=stem.name, cold_s=times[0],
                                wall=describe(warm), per_iteration=describe(per), samples=rows,
                                iterations=iterations, sell_launches=launches, context_hits=hits)
                 pair["sessions"].append(session)
             first, second = pair["sessions"]
-            row, col = (second,first) if label=="ba" else (first,second)
-            pair["wall_ratio"] = ratio(row["wall"]["median"],col["wall"]["median"])
-            pair["per_iteration_ratio"] = ratio(row["per_iteration"]["median"],col["per_iteration"]["median"])
-            pair["identical_warm_iterations"] = len(set(row["iterations"][1:]+col["iterations"][1:])) == 1
+            baseline, candidate = (second,first) if label=="ba" else (first,second)
+            pair["wall_ratio"] = ratio(baseline["wall"]["median"],candidate["wall"]["median"])
+            pair["per_iteration_ratio"] = ratio(baseline["per_iteration"]["median"],candidate["per_iteration"]["median"])
+            pair["identical_warm_iterations"] = len(set(baseline["iterations"][1:]+candidate["iterations"][1:])) == 1
         comparisons = [pair for pair in report["pairs"] if pair["kind"]!="aa"]
         control = next(pair for pair in report["pairs"] if pair["kind"]=="aa")
         wall = [x["wall_ratio"] for x in comparisons]

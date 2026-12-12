@@ -110,6 +110,13 @@ class OfflineTools(unittest.TestCase):
                     gpu.replace("type=GPU","type=CPU")+row*2):
             with self.assertRaises(ValueError):
                 sell_order.witness(log,"row","fp64",2,"test","GPU")
+        self.assertEqual(sell_order.schedule(2, True)[0],("ab",("monolithic","tiled")))
+        tiled = "LIS OpenCL: SELL tiles precision=fp64 budget_bytes=8192 tiled_calls=3 tile_launches=9\n"
+        self.assertEqual(sell_order.tile_witness(tiled*2,"fp64",[3,3],"8")[0]["tile_launches"],9)
+        self.assertEqual(sell_order.tile_witness("","fp64",[3],"0"),[])
+        for log, budget in ((tiled,"0"),("", "8"),(tiled,"4"),(tiled.replace("tiled_calls=3","tiled_calls=2"),"8")):
+            with self.assertRaises(ValueError):
+                sell_order.tile_witness(log,"fp64",[3],budget)
         plan=sell_order.schedule(4)
         self.assertEqual([x[0] for x in plan],["ab","ba","aa","ab","ba"])
         self.assertEqual(sell_order.describe([1.,2.,3.,4.])["median"],2.5)
@@ -125,6 +132,7 @@ class OfflineTools(unittest.TestCase):
             fixture.write_text(
                 "import os,sys\n"
                 "order=os.environ['LIS_OPENCL_SELL_ORDER']\n"
+                "budget=os.environ['LIS_OPENCL_SELL_LLC_KIB']\n"
                 "precision=os.environ['LIS_OPENCL_PRECISION']\n"
                 "repeats=int(os.environ['LIS_OPENCL_BENCH_REUSE_REPEATS'])\n"
                 "cache=os.environ['LIS_OPENCL_CONTEXT_CACHE']=='1'\n"
@@ -137,6 +145,7 @@ class OfflineTools(unittest.TestCase):
                 " print('LIS OpenCL: resident CG certified in 3 iterations'+label,file=sys.stderr)\n"
                 " if tag=='fp64': print('LIS OpenCL: profile status=accepted total_s=0.1',file=sys.stderr)\n"
                 " print('LIS OpenCL: SELL order witness precision='+tag+' order='+order+' launches=3 fallback=0',file=sys.stderr)\n"
+                " if budget!='0': print('LIS OpenCL: SELL tiles precision='+tag+' budget_bytes='+str(8192 if budget=='auto' else 1024*int(budget))+' tiled_calls=3 tile_launches=9',file=sys.stderr)\n"
                 " print('requested,solver,precon,rows,nnz,status,iterations,relative_residual,independent_relative_residual,wall_s')\n"
                 " print('opencl,'+solver+','+precon+',3,7,0,3,1e-14,2e-14,'+('2' if order=='row' else '1'))\n",
                 encoding="utf-8")
@@ -150,6 +159,13 @@ class OfflineTools(unittest.TestCase):
                 self.assertEqual(data["summary"]["control_wall_ratio"],1.0)
                 self.assertFalse(data["hardware_cache_hits_measured"])
                 self.assertEqual(len(data["pairs"]),3)
+            out=root/"tiles"
+            self.assertEqual(sell_order.main(args+["--tile-budget","8","--out",str(out)]),0)
+            data=json.loads((out/"sell-order.json").read_text())
+            self.assertEqual(data["comparison"],"tiling")
+            self.assertEqual(data["selected_tile_budget_bytes"],8192)
+            self.assertEqual(data["summary"]["strict_iteration_ratio"]["median"],1.0)
+            self.assertTrue(all(s["order"]=="column" for p in data["pairs"] for s in p["sessions"]))
             out=root/"wrong-device"
             self.assertEqual(sell_order.main(args+["--expect-device-name","wrong","--out",str(out)]),1)
             data=json.loads((out/"sell-order.json").read_text())
