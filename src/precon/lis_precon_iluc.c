@@ -387,7 +387,7 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 	LIS_INT	is,ie,my_rank,nprocs;
 	LIS_INT n,nnz,lfil,len,matrix_nnz;
 	LIS_INT	cz,cw;
-	LIS_INT	*iw,*iw2,*wc,*wl,*iz,*zc,*zl;
+	LIS_INT	*iw,*wc,*wl,*iz,*zc,*zl;
 	LIS_INT	*index,*ptr;
 	LIS_SCALAR val;
 	LIS_REAL t,tol,toldd,pivot_tol,row_scale,rt;
@@ -438,8 +438,7 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 		return err;
 	}
 
-	/* Factor scratch lists use disjoint [is,ie) slices.  The
-	 * transpose histogram below still has its original layout. */
+	/* Factor scratch lists use disjoint [is,ie) slices. */
 	tmp   = (LIS_SCALAR *)lis_malloc(n*sizeof(LIS_SCALAR),"lis_precon_create_iluc_csr::tmp");
 	if( tmp==NULL )
 	{
@@ -464,23 +463,6 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 	{
 		LIS_SETERR_MEM(n*sizeof(LIS_INT));
 		return LIS_OUT_OF_MEMORY;
-	}
-	iw2 = NULL;
-
-	if( (A->matrix_type!=LIS_MATRIX_USER && A->matrix_type!=LIS_MATRIX_OPERATOR) )
-	{
-		iw2 =
-			(LIS_INT *)lis_malloc(
-				nprocs*(n+1)*sizeof(LIS_INT),
-				"lis_precon_create_iluc_csr::iw2");
-
-		if( iw2==NULL )
-		{
-			LIS_SETERR_MEM(
-				nprocs*(n+1)*sizeof(LIS_INT));
-
-			return LIS_OUT_OF_MEMORY;
-		}
 	}
 	wc   = (LIS_INT *)lis_malloc(n*sizeof(LIS_INT),"lis_precon_create_iluc_csr::wc");
 	if( wc==NULL )
@@ -546,12 +528,11 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 				nprocs*sizeof(LIS_PRECON_ROW_SOURCE));
 
 			lis_free2(
-				13,
+				12,
 				tmp,
 				w,
 				z,
 				iw,
-				iw2,
 				wc,
 				wl,
 				iz,
@@ -586,12 +567,11 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 				lis_free(rows);
 
 				lis_free2(
-					13,
+					12,
 					tmp,
 					w,
 					z,
 					iw,
-					iw2,
 					wc,
 					wl,
 					iz,
@@ -639,79 +619,46 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 
 		if( (A->matrix_type!=LIS_MATRIX_USER && A->matrix_type!=LIS_MATRIX_OPERATOR) )
 		{
+			/* Only the lower-transpose entries within a factor block
+			 * are consumed below. Count and scatter by logical block:
+			 * each destination column has one owner, and source rows
+			 * are visited in ascending order. No T*n histogram. */
 			#pragma omp for
-			for(i=0;i<nprocs;i++)
-			{
-				memset( &iw2[i*n], 0, n*sizeof(LIS_INT) );
-			}
+			for(i=0;i<=n;i++) ptr[i] = 0;
+
 			#pragma omp for
-			for(i=0;i<=n;i++)
+			for(ii=0;ii<nprocs;ii++)
 			{
-				ptr[i] = 0;
-			}
-			#pragma omp for
-			for(i=0;i<n;i++)
-			{
-				for(j=A->L->ptr[i];j<A->L->ptr[i+1];j++)
-				{
-					jj           = A->L->index[j];
-	/*				if( jj>=is && jj<ie )*/
+				LIS_GET_ISIE(ii,nprocs,n,l,ll);
+				for(i=l;i<ll;i++)
+					for(j=A->L->ptr[i];j<A->L->ptr[i+1];j++)
 					{
-						iw2[my_rank*n + jj]++;
+						jj = A->L->index[j];
+						if(jj>=l && jj<ll) ptr[jj+1]++;
 					}
-				}
-			}
-			#pragma omp for
-			for(j=0;j<n;j++)
-			{
-				k = 0;
-				for(i=0;i<nprocs;i++)
-				{
-					k += iw2[i*n+j];
-				}
-				iw[j] = k;
 			}
 			#pragma omp single
-			for(j=0;j<n;j++)
-			{
-				ptr[j+1] = ptr[j] + iw[j];
-			}
-			#pragma omp for
-			for(j=0;j<n;j++)
-			{
-				k = ptr[j];
-				for(i=0;i<nprocs;i++)
-				{
-					l = iw2[i*n+j];
-					iw2[i*n+j] = k;
-					k = l + k;
-				}
-			}
-			#pragma omp for
-			for(i=0;i<n;i++)
-			{
-				for(j=ptr[i];j<ptr[i+1];j++)
-				{
-					value[j] = 0.0;
-					index[j] = 0;
-				}
-			}
-			#pragma omp for
-			for(i=0;i<n;i++)
-			{
-				for(j=A->L->ptr[i];j<A->L->ptr[i+1];j++)
-				{
-					k        = A->L->index[j];
-	/*				if( k>=is && k<ie )*/
-					{
-						l        = iw2[my_rank*n+k];
-						value[l] = A->L->value[j];
-						index[l] = i;
-						iw2[my_rank*n+k]++;
-					}
-				}
-			}
+			for(j=0;j<n;j++) ptr[j+1] += ptr[j];
 
+			#pragma omp for
+			for(j=0;j<n;j++) iw[j] = ptr[j];
+
+			#pragma omp for
+			for(ii=0;ii<nprocs;ii++)
+			{
+				LIS_GET_ISIE(ii,nprocs,n,l,ll);
+				for(i=l;i<ll;i++)
+					for(j=A->L->ptr[i];j<A->L->ptr[i+1];j++)
+					{
+						jj = A->L->index[j];
+						if(jj>=l && jj<ll)
+						{
+							k = iw[jj]++;
+							value[k] = A->L->value[j];
+							index[k] = i;
+						}
+					}
+			}
 
 		}
 
@@ -1019,12 +966,11 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 		if( row_err )
 		{
 			lis_free2(
-				13,
+				12,
 				tmp,
 				w,
 				z,
 				iw,
-				iw2,
 				wc,
 				wl,
 				iz,
@@ -1046,7 +992,7 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 	precon->U  = U;
 	precon->D  = D;
 
-	lis_free2(13,tmp,w,z,iw,iw2,wc,wl,iz,zc,zl,ptr,index,value);
+	lis_free2(12,tmp,w,z,iw,wc,wl,iz,zc,zl,ptr,index,value);
 
 	LIS_DEBUG_FUNC_OUT;
 	return LIS_SUCCESS;
