@@ -1465,6 +1465,7 @@ static int check_ras_domain_export(int view,int scaled,int full)
     LIS_SOLVER solver=NULL;
     LIS_PRECON pc=NULL;
     LIS_ILUTP_BLOCK_EXPORT v={0},reference[3]={{0}};
+    LIS_ILUTP_DISJOINT_EXPORT block_factor={0};
     LIS_INT *ptr=NULL,*ind=NULL;
     LIS_SCALAR *val=NULL;
     double mat[M][M],dense[M][M+1],work[M],expected[M],packed[M],tmp;
@@ -1584,6 +1585,27 @@ static int check_ras_domain_export(int view,int scaled,int full)
                (full && (!isfinite(expected[i]) || fabs(expected[i]-(double)x->value[i])>1e-10)) ||
                fabs(packed[i]-(double)x->value[i])>1e-12)
                 goto done;
+        if(expect_direct && overlap==0) {
+            if(lis_ilutp_ras_export_disjoint(solver,&block_factor) ||
+               block_factor.n!=M || block_factor.factor_epoch!=epoch)goto done;
+            for(i=0;i<M;i++)
+                work[i]=(double)b->value[block_factor.perm[i]]*block_factor.row_scale[i];
+            for(i=0;i<M;i++)for(j=0;j<block_factor.L->nnz[i];j++)
+                work[i]-=block_factor.L->value[i][j]*work[block_factor.L->index[i][j]];
+            for(i=M;i-->0;) {
+                for(j=0;j<block_factor.U->nnz[i];j++)
+                    work[i]-=block_factor.U->value[i][j]*work[block_factor.U->index[i][j]];
+                work[i]*=block_factor.diag[i];
+            }
+            for(i=0;i<M;i++) {
+                q=block_factor.colperm[i];
+                g=block_factor.perm[q];
+                if(fabs(work[i]*block_factor.col_scale[q]-(double)x->value[g])>1e-12)
+                    goto done;
+            }
+            lis_ilutp_ras_export_disjoint_destroy(&block_factor);
+        } else if(lis_ilutp_ras_export_disjoint(solver,&block_factor)!=LIS_ERR_NOT_IMPLEMENTED)
+            goto done;
         if(expect_direct) {
             /* Explicit transpose of the actual forward action, not an
              * independently repeated implementation of the adjoint kernel. */
@@ -1626,6 +1648,7 @@ static int check_ras_domain_export(int view,int scaled,int full)
 done:
     lis_ilutp_ras_export_destroy(&v);
     for(d=0;d<3;d++) lis_ilutp_ras_export_destroy(&reference[d]);
+    lis_ilutp_ras_export_disjoint_destroy(&block_factor);
     if(solver) solver->precon=NULL;
     if(pc) lis_precon_destroy(pc);
     if(solver) lis_solver_destroy(solver);
