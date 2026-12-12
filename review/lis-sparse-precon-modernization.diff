@@ -1,0 +1,2201 @@
+diff --git a/include/lis.h b/include/lis.h
+--- a/include/lis.h
++++ b/include/lis.h
+@@ -916,6 +916,7 @@ struct LIS_MATRIX_ILU_STRUCT
+ 	LIS_INT **index;
+ 	LIS_SCALAR **value;
+ 	LIS_SCALAR ***values;
++	void *chunk;
+ };
+ typedef struct LIS_MATRIX_ILU_STRUCT *LIS_MATRIX_ILU;
+ 
+diff --git a/include/lis_matrix.h b/include/lis_matrix.h
+--- a/include/lis_matrix.h
++++ b/include/lis_matrix.h
+@@ -341,6 +341,26 @@ extern LIS_MATRIX_USER_GET_ROWS_BATCH lis_matrix_user_batch_lookup(LIS_MATRIX A)
+ /* ILU             */
+ /*******************/
+ 
++	/* Internal append-only scalar-factor allocator. Each cursor is owned
++	 * by one factor-building thread; do not mix arena and per-row storage.
++	 * The factor owns all chunks immediately, including on setup failure. */
++	typedef struct {
++		size_t target,capacity,used;
++		LIS_SCALAR *values;
++		LIS_INT *indices;
++	} LIS_ILU_ARENA_CURSOR;
++	extern LIS_INT lis_matrix_ilu_arena_row(LIS_MATRIX_ILU A,
++	    LIS_ILU_ARENA_CURSOR *cursor,LIS_INT row,LIS_INT count);
++	/* Owned compact snapshot; row order is preserved, not re-sorted.
++	 * Output must be zero initialized; use destroy on every successful export. */
++	typedef struct {
++		LIS_INT n,nnz;
++		LIS_INT *ptr,*index;
++		LIS_SCALAR *value;
++	} LIS_ILU_CSR_EXPORT;
++	extern LIS_INT lis_matrix_ilu_export_csr(LIS_MATRIX_ILU A,int upper,
++	    LIS_ILU_CSR_EXPORT *out);
++	extern void lis_matrix_ilu_export_destroy(LIS_ILU_CSR_EXPORT *out);
+ 	extern LIS_INT lis_matrix_ilu_create(LIS_INT n, LIS_INT bs, LIS_MATRIX_ILU *A);
+ 	extern LIS_INT lis_matrix_ilu_setCR(LIS_MATRIX_ILU A);
+ 	extern LIS_INT lis_matrix_ilu_setVR(LIS_MATRIX_ILU A);
+diff --git a/include/lis_precon.h b/include/lis_precon.h
+--- a/include/lis_precon.h
++++ b/include/lis_precon.h
+@@ -28,6 +28,7 @@
+ #ifndef __LIS_PRECON_H__
+ #include <stddef.h>
+ #define __LIS_PRECON_H__
++#include "lis_matrix.h"
+ 
+ 
+ 
+@@ -241,6 +242,22 @@ extern void lis_precon_operator_row_source_destroy(
+ 	extern LIS_INT lis_psolve_ilut_csr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X);
+ 	extern LIS_INT lis_psolveh_ilut_csr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X);
+ 	extern LIS_INT lis_precon_create_ilut_ras(LIS_SOLVER solver, LIS_PRECON precon);
++	extern LIS_INT lis_precon_create_ilutp_view(LIS_SOLVER solver, LIS_PRECON precon,
++	    const LIS_INT *map,LIS_INT n);
++	/* Private owned RAS domain snapshot for CPU or device adapters.
++	 * Permutations and scales are in factor order. The global map is
++	 * local-domain order. Only core rows are published by RAS.
++	 * No Schur correction, half or packed FP32 factors. */
++	typedef struct {
++		LIS_INT n,global_n,core_begin,core_end,domains,domain,overlap,direct;
++		LIS_UNSIGNED_INT structure_generation,value_generation;
++		LIS_ILU_CSR_EXPORT L,U;
++		LIS_INT *global,*row_perm,*col_perm;
++		LIS_SCALAR *diag,*row_scale,*col_scale;
++	} LIS_ILUTP_BLOCK_EXPORT;
++	extern LIS_INT lis_ilutp_ras_export_domain(LIS_SOLVER solver,LIS_INT domain,
++	    LIS_ILUTP_BLOCK_EXPORT *out);
++	extern void lis_ilutp_ras_export_destroy(LIS_ILUTP_BLOCK_EXPORT *out);
+ 	extern LIS_INT lis_psolve_ilut_ras(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X);
+ 	extern void lis_precon_ilut_ras_destroy(struct LIS_ILUT_RAS_STRUCT *ras);
+ 
+diff --git a/src/matrix/lis_matrix_ilu.c b/src/matrix/lis_matrix_ilu.c
+--- a/src/matrix/lis_matrix_ilu.c
++++ b/src/matrix/lis_matrix_ilu.c
+@@ -39,6 +39,8 @@
+ #endif
+ #include <string.h>
+ #include <stdarg.h>
++#include <stdint.h>
++#include <math.h>
+ #ifdef _OPENMP
+ 	#include <omp.h>
+ #endif
+@@ -171,6 +173,7 @@ LIS_INT lis_matrix_ilu_setVR(LIS_MATRIX_ILU A)
+ LIS_INT lis_matrix_ilu_destroy(LIS_MATRIX_ILU A)
+ {
+ 	LIS_INT i,j;
++	void *c,*next;
+ 
+ 	LIS_DEBUG_FUNC_IN;
+ 
+@@ -189,6 +192,15 @@ LIS_INT lis_matrix_ilu_destroy(LIS_MATRIX_ILU A)
+ 			}
+ 			lis_free2(5,A->bsz,A->nnz,A->index,A->values,A->nnz_ma);
+ 		}
++		else if( A->chunk )
++		{
++			for(c=A->chunk;c!=NULL;c=next)
++			{
++				next = *(void **)c;
++				lis_free(c);
++			}
++			lis_free2(4,A->nnz,A->index,A->value,A->nnz_ma);
++		}
+ 		else
+ 		{
+ 			for(i=0;i<A->n;i++)
+@@ -208,6 +220,132 @@ LIS_INT lis_matrix_ilu_destroy(LIS_MATRIX_ILU A)
+ 	return LIS_SUCCESS;
+ }
+ 
++/* The first member is compatible with the factor chunk-chain destructor.
++ * Union alignment also covers long-double and wide-index configurations. */
++typedef union {
++    void *next;
++    LIS_SCALAR scalar_alignment;
++    LIS_INT index_alignment;
++} LIS_ILU_ARENA_HEADER;
++
++#undef __FUNC__
++#define __FUNC__ "lis_matrix_ilu_arena_row"
++LIS_INT lis_matrix_ilu_arena_row(LIS_MATRIX_ILU A,
++    LIS_ILU_ARENA_CURSOR *cursor,LIS_INT row,LIS_INT count)
++{
++    size_t slots,offset,pad,bytes,used;
++    LIS_ILU_ARENA_HEADER *chunk;
++    char *raw;
++
++    if(!A || !cursor || A->bs!=1 || A->bsz || A->nnz_ma ||
++       !A->nnz || !A->index || !A->value || row<0 || row>=A->n ||
++       count<0 || count>A->n || A->nnz[row] || A->index[row] ||
++       A->value[row] || cursor->used>cursor->capacity)
++        return LIS_ERR_ILL_ARG;
++    if(count==0) return LIS_SUCCESS;
++
++    if(!cursor->values || (size_t)count>cursor->capacity-cursor->used)
++    {
++        slots=cursor->target?cursor->target:4096;
++        if(slots<(size_t)count) slots=(size_t)count;
++        if(slots>(SIZE_MAX-sizeof(*chunk))/sizeof(LIS_SCALAR))
++            return LIS_OUT_OF_MEMORY;
++        offset=sizeof(*chunk)+slots*sizeof(LIS_SCALAR);
++        pad=(sizeof(LIS_INT)-offset%sizeof(LIS_INT))%sizeof(LIS_INT);
++        if(offset>SIZE_MAX-pad) return LIS_OUT_OF_MEMORY;
++        offset+=pad;
++        if(slots>(SIZE_MAX-offset)/sizeof(LIS_INT))
++            return LIS_OUT_OF_MEMORY;
++        bytes=offset+slots*sizeof(LIS_INT);
++        chunk=(LIS_ILU_ARENA_HEADER *)lis_malloc(bytes,"ILU scalar factor arena");
++        if(!chunk) {
++            LIS_SETERR_MEM(bytes);
++            return LIS_OUT_OF_MEMORY;
++        }
++        raw=(char *)chunk;
++        chunk->next=A->chunk;
++        A->chunk=chunk;
++        cursor->values=(LIS_SCALAR *)(raw+sizeof(*chunk));
++        cursor->indices=(LIS_INT *)(raw+offset);
++        cursor->capacity=slots;
++        cursor->used=0;
++    }
++    used=cursor->used;
++    A->index[row]=cursor->indices+used;
++    A->value[row]=cursor->values+used;
++    A->nnz[row]=count;
++    cursor->used+=(size_t)count;
++    return LIS_SUCCESS;
++}
++
++
++void lis_matrix_ilu_export_destroy(LIS_ILU_CSR_EXPORT *out)
++{
++    if(!out) return;
++    lis_free(out->ptr);
++    lis_free(out->index);
++    lis_free(out->value);
++    memset(out,0,sizeof(*out));
++}
++
++#undef __FUNC__
++#define __FUNC__ "lis_matrix_ilu_export_csr"
++LIS_INT lis_matrix_ilu_export_csr(LIS_MATRIX_ILU A,int upper,
++    LIS_ILU_CSR_EXPORT *out)
++{
++#if defined(_COMPLEX) || defined(USE_COMPLEX)
++    (void)A; (void)upper; (void)out;
++    return LIS_ERR_NOT_IMPLEMENTED;
++#else
++    LIS_ILU_CSR_EXPORT p={0};
++    LIS_INT i,j,col,rc=LIS_ERR_ILL_ARG;
++    size_t total=0,pos=0;
++    uint64_t imax=sizeof(LIS_INT)==4?INT32_MAX:INT64_MAX;
++    if(!out || out->n || out->ptr || out->index || out->value ||
++       !A || A->n<=0 || A->bs!=1 || !A->nnz || !A->index || !A->value ||
++       (upper!=0 && upper!=1) ||
++       (size_t)A->n>SIZE_MAX/sizeof(LIS_INT)-1)
++        return LIS_ERR_ILL_ARG;
++    for(i=0;i<A->n;i++) {
++        if(A->nnz[i]<0 || A->nnz[i]>=A->n ||
++           (A->nnz[i] && (!A->index[i] || !A->value[i])) ||
++           (uint64_t)A->nnz[i]>imax-total ||
++           (size_t)A->nnz[i]>SIZE_MAX-total)
++            return LIS_ERR_ILL_ARG;
++        total+=(size_t)A->nnz[i];
++        for(j=0;j<A->nnz[i];j++) {
++            col=A->index[i][j];
++            if(col<0 || col>=A->n || (upper?col<=i:col>=i) ||
++               !isfinite((double)A->value[i][j]))
++                return LIS_ERR_ILL_ARG;
++        }
++    }
++    if(total>SIZE_MAX/sizeof(LIS_INT) || total>SIZE_MAX/sizeof(LIS_SCALAR))
++        return LIS_OUT_OF_MEMORY;
++    p.n=A->n;
++    p.nnz=(LIS_INT)total;
++    p.ptr=(LIS_INT *)lis_malloc(((size_t)p.n+1)*sizeof(LIS_INT),"ILU export row offsets");
++    p.index=(LIS_INT *)lis_malloc((total?total:1)*sizeof(LIS_INT),"ILU export indices");
++    p.value=(LIS_SCALAR *)lis_malloc((total?total:1)*sizeof(LIS_SCALAR),"ILU export values");
++    if(!p.ptr || !p.index || !p.value) { rc=LIS_OUT_OF_MEMORY; goto done; }
++    p.ptr[0]=0;
++    for(i=0;i<A->n;i++) {
++        if(A->nnz[i]) {
++            memcpy(p.index+pos,A->index[i],(size_t)A->nnz[i]*sizeof(LIS_INT));
++            memcpy(p.value+pos,A->value[i],(size_t)A->nnz[i]*sizeof(LIS_SCALAR));
++        }
++        pos+=(size_t)A->nnz[i];
++        p.ptr[i+1]=(LIS_INT)pos;
++    }
++    *out=p;
++    return LIS_SUCCESS;
++done:
++    lis_matrix_ilu_export_destroy(&p);
++    return rc;
++#endif
++}
++
++
+ #undef __FUNC__
+ #define __FUNC__ "lis_matrix_ilu_create"
+ LIS_INT lis_matrix_ilu_premalloc(LIS_INT nnzrow, LIS_MATRIX_ILU A)
+@@ -217,6 +355,7 @@ LIS_INT lis_matrix_ilu_premalloc(LIS_INT nnzrow, LIS_MATRIX_ILU A)
+ 
+ 	LIS_DEBUG_FUNC_IN;
+ 
++	if( A->chunk ) return LIS_ERR_NOT_IMPLEMENTED;
+ 	n = A->n;
+ 
+ 	nnz_ma = (LIS_INT *)lis_malloc( n*sizeof(LIS_INT),"lis_matrix_ilu_premalloc::nnz_ma" );
+@@ -263,6 +402,7 @@ LIS_INT lis_matrix_ilu_realloc(LIS_INT row, LIS_INT nnz, LIS_MATRIX_ILU A)
+ 	LIS_DEBUG_FUNC_IN;
+ 
+ 
++	if( A->chunk ) return LIS_ERR_NOT_IMPLEMENTED;
+ 	A->index[row] = (LIS_INT *)realloc(A->index[row],nnz*sizeof(LIS_INT));
+ 	if( A->index[row]==NULL )
+ 	{
+diff --git a/src/precon/lis_precon_iluc.c b/src/precon/lis_precon_iluc.c
+--- a/src/precon/lis_precon_iluc.c
++++ b/src/precon/lis_precon_iluc.c
+@@ -387,7 +387,7 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
+ 	LIS_INT	is,ie,my_rank,nprocs;
+ 	LIS_INT n,nnz,lfil,len,matrix_nnz;
+ 	LIS_INT	cz,cw;
+-	LIS_INT	*iw,*iw2,*wc,*wl,*iz,*zc,*zl;
++	LIS_INT	*iw,*wc,*wl,*iz,*zc,*zl;
+ 	LIS_INT	*index,*ptr;
+ 	LIS_SCALAR val;
+ 	LIS_REAL t,tol,toldd,pivot_tol,row_scale,rt;
+@@ -438,7 +438,8 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
+ 		return err;
+ 	}
+ 
+-	tmp   = (LIS_SCALAR *)lis_malloc(nprocs*n*sizeof(LIS_SCALAR),"lis_precon_create_iluc_csr::tmp");
++	/* Factor scratch lists use disjoint [is,ie) slices. */
++	tmp   = (LIS_SCALAR *)lis_malloc(n*sizeof(LIS_SCALAR),"lis_precon_create_iluc_csr::tmp");
+ 	if( tmp==NULL )
+ 	{
+ 		LIS_SETERR_MEM(n*sizeof(LIS_SCALAR));
+@@ -457,29 +458,12 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
+ 		return LIS_OUT_OF_MEMORY;
+ 	}
+ 
+-	iw   = (LIS_INT *)lis_malloc(nprocs*n*sizeof(LIS_INT),"lis_precon_create_iluc_csr::iw");
++	iw   = (LIS_INT *)lis_malloc(n*sizeof(LIS_INT),"lis_precon_create_iluc_csr::iw");
+ 	if( iw==NULL )
+ 	{
+-		LIS_SETERR_MEM(nprocs*n*sizeof(LIS_INT));
++		LIS_SETERR_MEM(n*sizeof(LIS_INT));
+ 		return LIS_OUT_OF_MEMORY;
+ 	}
+-	iw2 = NULL;
+-
+-	if( (A->matrix_type!=LIS_MATRIX_USER && A->matrix_type!=LIS_MATRIX_OPERATOR) )
+-	{
+-		iw2 =
+-			(LIS_INT *)lis_malloc(
+-				nprocs*(n+1)*sizeof(LIS_INT),
+-				"lis_precon_create_iluc_csr::iw2");
+-
+-		if( iw2==NULL )
+-		{
+-			LIS_SETERR_MEM(
+-				nprocs*(n+1)*sizeof(LIS_INT));
+-
+-			return LIS_OUT_OF_MEMORY;
+-		}
+-	}
+ 	wc   = (LIS_INT *)lis_malloc(n*sizeof(LIS_INT),"lis_precon_create_iluc_csr::wc");
+ 	if( wc==NULL )
+ 	{
+@@ -492,8 +476,8 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
+ 		LIS_SETERR_MEM(n*sizeof(LIS_INT));
+ 		return LIS_OUT_OF_MEMORY;
+ 	}
+-	iz   = (LIS_INT *)lis_malloc(nprocs*n*sizeof(LIS_INT),"lis_precon_create_iluc_csr::iz");
+-	if( iw==NULL )
++	iz   = (LIS_INT *)lis_malloc(n*sizeof(LIS_INT),"lis_precon_create_iluc_csr::iz");
++	if( iz==NULL )
+ 	{
+ 		LIS_SETERR_MEM(n*sizeof(LIS_INT));
+ 		return LIS_OUT_OF_MEMORY;
+@@ -544,12 +528,11 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
+ 				nprocs*sizeof(LIS_PRECON_ROW_SOURCE));
+ 
+ 			lis_free2(
+-				13,
++				12,
+ 				tmp,
+ 				w,
+ 				z,
+ 				iw,
+-				iw2,
+ 				wc,
+ 				wl,
+ 				iz,
+@@ -584,12 +567,11 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
+ 				lis_free(rows);
+ 
+ 				lis_free2(
+-					13,
++					12,
+ 					tmp,
+ 					w,
+ 					z,
+ 					iw,
+-					iw2,
+ 					wc,
+ 					wl,
+ 					iz,
+@@ -628,7 +610,7 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
+ 	}
+ 
+ 
+-	#pragma omp parallel private(i,ii,j,jj,k,kk,l,ll,is,ie,my_rank,cz,cw,toldd,t,nnz,len,get_err,row,row_scale,rt)
++	#pragma omp parallel private(i,ii,j,jj,k,kk,l,ll,is,ie,my_rank,cz,cw,toldd,t,nnz,len,get_err,row,row_scale,rt,val)
+ 	{
+ 		my_rank  = omp_get_thread_num();
+ 		if( (A->matrix_type==LIS_MATRIX_USER || A->matrix_type==LIS_MATRIX_OPERATOR) ) row = &rows[my_rank];
+@@ -637,80 +619,47 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
+ 
+ 		if( (A->matrix_type!=LIS_MATRIX_USER && A->matrix_type!=LIS_MATRIX_OPERATOR) )
+ 		{
++			/* Only the lower-transpose entries within a factor block
++			 * are consumed below. Count and scatter by logical block:
++			 * each destination column has one owner, and source rows
++			 * are visited in ascending order. No T*n histogram. */
+ 			#pragma omp for
+-			for(i=0;i<nprocs;i++)
+-			{
+-				memset( &iw2[i*n], 0, n*sizeof(LIS_INT) );
+-			}
+-			#pragma omp for
+-			for(i=0;i<=n;i++)
+-			{
+-				ptr[i] = 0;
+-			}
++			for(i=0;i<=n;i++) ptr[i] = 0;
++
+ 			#pragma omp for
+-			for(i=0;i<n;i++)
++			for(ii=0;ii<nprocs;ii++)
+ 			{
+-				for(j=A->L->ptr[i];j<A->L->ptr[i+1];j++)
+-				{
+-					jj           = A->L->index[j];
+-	/*				if( jj>=is && jj<ie )*/
++				LIS_GET_ISIE(ii,nprocs,n,l,ll);
++				for(i=l;i<ll;i++)
++					for(j=A->L->ptr[i];j<A->L->ptr[i+1];j++)
+ 					{
+-						iw2[my_rank*n + jj]++;
++						jj = A->L->index[j];
++						if(jj>=l && jj<ll) ptr[jj+1]++;
+ 					}
+-				}
+-			}
+-			#pragma omp for
+-			for(j=0;j<n;j++)
+-			{
+-				k = 0;
+-				for(i=0;i<nprocs;i++)
+-				{
+-					k += iw2[i*n+j];
+-				}
+-				iw[j] = k;
+ 			}
+ 			#pragma omp single
+-			for(j=0;j<n;j++)
+-			{
+-				ptr[j+1] = ptr[j] + iw[j];
+-			}
+-			#pragma omp for
+-			for(j=0;j<n;j++)
+-			{
+-				k = ptr[j];
+-				for(i=0;i<nprocs;i++)
+-				{
+-					l = iw2[i*n+j];
+-					iw2[i*n+j] = k;
+-					k = l + k;
+-				}
+-			}
++			for(j=0;j<n;j++) ptr[j+1] += ptr[j];
++
+ 			#pragma omp for
+-			for(i=0;i<n;i++)
+-			{
+-				for(j=ptr[i];j<ptr[i+1];j++)
+-				{
+-					value[j] = 0.0;
+-					index[j] = 0;
+-				}
+-			}
++			for(j=0;j<n;j++) iw[j] = ptr[j];
++
+ 			#pragma omp for
+-			for(i=0;i<n;i++)
++			for(ii=0;ii<nprocs;ii++)
+ 			{
+-				for(j=A->L->ptr[i];j<A->L->ptr[i+1];j++)
+-				{
+-					k        = A->L->index[j];
+-	/*				if( k>=is && k<ie )*/
++				LIS_GET_ISIE(ii,nprocs,n,l,ll);
++				for(i=l;i<ll;i++)
++					for(j=A->L->ptr[i];j<A->L->ptr[i+1];j++)
+ 					{
+-						l        = iw2[my_rank*n+k];
+-						value[l] = A->L->value[j];
+-						index[l] = i;
+-						iw2[my_rank*n+k]++;
++						jj = A->L->index[j];
++						if(jj>=l && jj<ll)
++						{
++							k = iw[jj]++;
++							value[k] = A->L->value[j];
++							index[k] = i;
++						}
+ 					}
+-				}
+ 			}
+ 
+-
+ 		}
+ 
+ 		for(i=is;i<ie;i++)
+@@ -777,7 +726,7 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
+ 				z[jj] =
+ 					row->value[j];
+ 
+-				iz[my_rank*n+cz++] = jj;
++				iz[is+cz++] = jj;
+ 				zc[jj] = 1;
+ 			}
+ 		}
+@@ -796,7 +745,7 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
+ 				z[jj] =
+ 					A->U->value[j];
+ 
+-				iz[my_rank*n+cz++] = jj;
++				iz[is+cz++] = jj;
+ 				zc[jj] = 1;
+ 			}
+ 		}
+@@ -807,7 +756,7 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
+ 			jj       = index[j];
+ 			if( jj<is || jj>=ie ) continue;
+ 			w[jj]    = value[j];
+-			iw[my_rank*n+cw++] = jj;
++			iw[is+cw++] = jj;
+ 			wc[jj]   = 1;
+ 		}
+ 
+@@ -829,7 +778,7 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
+ 				else
+ 				{
+ 					z[jj]    = -val*U->value[i][j];
+-					iz[my_rank*n+cz++] = jj;
++					iz[is+cz++] = jj;
+ 					zc[jj]   = 1;
+ 				}
+ 			}
+@@ -866,7 +815,7 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
+ 				else
+ 				{
+ 					w[jj]    = -val*L->value[i][j];
+-					iw[my_rank*n+cw++] = jj;
++					iw[is+cw++] = jj;
+ 					wc[jj]   = 1;
+ 				}
+ 			}
+@@ -901,7 +850,7 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
+ 		{
+ 			for(j=0;j<cz;j++)
+ 			{
+-				jj = iz[my_rank*n+j];
++				jj = iz[is+j];
+ 				if( wc[jj] )
+ 				{
+ 					D->value[jj] -= z[jj]*w[jj]*t;
+@@ -912,7 +861,7 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
+ 		{
+ 			for(j=0;j<cw;j++)
+ 			{
+-				jj = iw[my_rank*n+j];
++				jj = iw[is+j];
+ 				if( zc[jj] )
+ 				{
+ 					D->value[jj] -= z[jj]*w[jj]*t;
+@@ -923,10 +872,10 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
+ 		nnz = 0;
+ 		for(j=0;j<cz;j++)
+ 		{
+-			jj = iz[my_rank*n+j];
++			jj = iz[is+j];
+ 			if( fabs(z[jj])>toldd )
+ 			{
+-				iz[my_rank*n+nnz++] = jj;
++				iz[is+nnz++] = jj;
+ 			}
+ 			else
+ 			{
+@@ -935,9 +884,9 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
+ 			}
+ 		}
+ 		len = _min(lfil,nnz);
+-		for(j=0;j<nnz;j++) tmp[my_rank*n+j] = -fabs(z[iz[my_rank*n+j]]);
+-		lis_sort_di(0,nnz-1,&tmp[my_rank*n],&iz[my_rank*n]);
+-		lis_sort_i(0,len-1,&iz[my_rank*n]);
++		for(j=0;j<nnz;j++) tmp[is+j] = -fabs(z[iz[is+j]]);
++		lis_sort_di(0,nnz-1,&tmp[is],&iz[is]);
++		lis_sort_i(0,len-1,&iz[is]);
+ 		U->nnz[k] = len;
+ 		if( len>0 )
+ 		{
+@@ -946,7 +895,7 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
+ 		}
+ 		for(j=0;j<len;j++)
+ 		{
+-			jj = iz[my_rank*n+j];
++			jj = iz[is+j];
+ 			U->index[k][j] = jj;
+ 			U->value[k][j] = z[jj];
+ 		}
+@@ -956,20 +905,20 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
+ 		nnz = 0;
+ 		for(j=0;j<cw;j++)
+ 		{
+-			jj = iw[my_rank*n+j];
++			jj = iw[is+j];
+ 			if( fabs(w[jj])>toldd )
+ 			{
+-				iw[my_rank*n+nnz++] = jj;
++				iw[is+nnz++] = jj;
+ 			}
+ 			else
+ 			{
+ 				wc[jj] = 0;
+ 			}
+ 		}
+ 		len = _min(lfil,nnz);
+-		for(j=0;j<nnz;j++) tmp[my_rank*n+j] = -fabs(w[iw[my_rank*n+j]]);
+-		lis_sort_di(0,nnz-1,&tmp[my_rank*n],&iw[my_rank*n]);
+-		lis_sort_i(0,len-1,&iw[my_rank*n]);
++		for(j=0;j<nnz;j++) tmp[is+j] = -fabs(w[iw[is+j]]);
++		lis_sort_di(0,nnz-1,&tmp[is],&iw[is]);
++		lis_sort_i(0,len-1,&iw[is]);
+ 		L->nnz[k] = len;
+ 		if( len>0 )
+ 		{
+@@ -978,25 +927,25 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
+ 		}
+ 		for(j=0;j<len;j++)
+ 		{
+-			jj = iw[my_rank*n+j];
++			jj = iw[is+j];
+ 			L->index[k][j] = jj;
+ 			L->value[k][j] = w[jj]*t;
+ 		}
+ 		cw = nnz;
+ 
+ 		/**/
+-		for(j=0;j<cz;j++) zc[iz[my_rank*n+j]] = 0;
+-		for(j=0;j<cw;j++) wc[iw[my_rank*n+j]] = 0;
++		for(j=0;j<cz;j++) zc[iz[is+j]] = 0;
++		for(j=0;j<cw;j++) wc[iw[is+j]] = 0;
+ 		if(U->nnz[k]>0)
+ 		{
+-			jj     = iz[my_rank*n+0];
++			jj     = iz[is+0];
+ 			zc[k]  = 0;
+ 			zl[k]  = zl[jj];
+ 			zl[jj] = k;
+ 		}
+ 		if(L->nnz[k]>0)
+ 		{
+-			jj     = iw[my_rank*n+0];
++			jj     = iw[is+0];
+ 			wc[k]  = 0;
+ 			wl[k]  = wl[jj];
+ 			wl[jj] = k;
+@@ -1017,12 +966,11 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
+ 		if( row_err )
+ 		{
+ 			lis_free2(
+-				13,
++				12,
+ 				tmp,
+ 				w,
+ 				z,
+ 				iw,
+-				iw2,
+ 				wc,
+ 				wl,
+ 				iz,
+@@ -1044,7 +992,7 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
+ 	precon->U  = U;
+ 	precon->D  = D;
+ 
+-	lis_free2(13,tmp,w,z,iw,iw2,wc,wl,iz,zc,zl,ptr,index,value);
++	lis_free2(12,tmp,w,z,iw,wc,wl,iz,zc,zl,ptr,index,value);
+ 
+ 	LIS_DEBUG_FUNC_OUT;
+ 	return LIS_SUCCESS;
+diff --git a/src/precon/lis_precon_iluk.c b/src/precon/lis_precon_iluk.c
+--- a/src/precon/lis_precon_iluk.c
++++ b/src/precon/lis_precon_iluk.c
+@@ -676,13 +676,15 @@ LIS_INT lis_symbolic_fact_csr(LIS_SOLVER solver, LIS_PRECON precon)
+ 		0,
+ 		n*sizeof(LIS_INT *));
+ 
+-	levls   = (LIS_INT *)lis_malloc(nprocs*n*sizeof(LIS_INT),"lis_symbolic_fact_csr::levls");
++	/* Each block owns [is,ie) in both work arrays.  Lower/upper
++	 * positions are block-local, but factor column indices stay global. */
++	levls   = (LIS_INT *)lis_malloc(n*sizeof(LIS_INT),"lis_symbolic_fact_csr::levls");
+ 	if( levls==NULL )
+ 	{
+ 		LIS_SETERR_MEM(n*sizeof(LIS_INT));
+ 		return LIS_OUT_OF_MEMORY;
+ 	}
+-	jbuf   = (LIS_INT *)lis_malloc(nprocs*n*sizeof(LIS_INT),"lis_symbolic_fact_csr::jbuf");
++	jbuf   = (LIS_INT *)lis_malloc(n*sizeof(LIS_INT),"lis_symbolic_fact_csr::jbuf");
+ 	if( jbuf==NULL )
+ 	{
+ 		LIS_SETERR_MEM(n*sizeof(LIS_INT));
+@@ -765,7 +767,7 @@ LIS_INT lis_symbolic_fact_csr(LIS_SOLVER solver, LIS_PRECON precon)
+ 		for(i=is;i<ie;i++)
+ 		{
+ 			incl = 0;
+-			incu = i;
++			incu = i-is;
+ 
+ 			get_err = LIS_SUCCESS;
+ 
+@@ -825,14 +827,14 @@ LIS_INT lis_symbolic_fact_csr(LIS_SOLVER solver, LIS_PRECON precon)
+ 
+ 				if( col<i )
+ 				{
+-					jbuf[my_rank*n+incl] = col;
+-					levls[my_rank*n+incl] = 0;
++					jbuf[is+incl] = col;
++					levls[is+incl] = 0;
+ 					iw[col] = incl++;
+ 				}
+ 				else if( col>i )
+ 				{
+-					jbuf[my_rank*n+incu] = col;
+-					levls[my_rank*n+incu] = 0;
++					jbuf[is+incu] = col;
++					levls[is+incu] = 0;
+ 					iw[col] = incu++;
+ 				}
+ 			}
+@@ -841,77 +843,77 @@ LIS_INT lis_symbolic_fact_csr(LIS_SOLVER solver, LIS_PRECON precon)
+ 			jpiv = -1;
+ 			while( ++jpiv < incl )
+ 			{
+-				k = jbuf[my_rank*n+jpiv];
++				k = jbuf[is+jpiv];
+ 				kmin = k;
+ 				jmin = jpiv;
+ 				for(j=jpiv+1;j<incl;j++)
+ 				{
+-					if( jbuf[my_rank*n+j]<kmin )
++					if( jbuf[is+j]<kmin )
+ 					{
+-						kmin = jbuf[my_rank*n+j];
++						kmin = jbuf[is+j];
+ 						jmin = j;
+ 					}
+ 				}
+ 
+ 				if( jmin!=jpiv )
+ 				{
+-					jbuf[my_rank*n+jpiv] = kmin;
+-					jbuf[my_rank*n+jmin] = k;
++					jbuf[is+jpiv] = kmin;
++					jbuf[is+jmin] = k;
+ 					iw[kmin] = jpiv;
+ 					iw[k] = jmin;
+-					j = levls[my_rank*n+jpiv];
+-					levls[my_rank*n+jpiv] = levls[my_rank*n+jmin];
+-					levls[my_rank*n+jmin] = j;
++					j = levls[is+jpiv];
++					levls[is+jpiv] = levls[is+jmin];
++					levls[is+jmin] = j;
+ 					k = kmin;
+ 				}
+ 
+ 				for(j=0;j<U->nnz[k];j++)
+ 				{
+ 					col = U->index[k][j];
+-					it = ulvl[k][j] + levls[my_rank*n+jpiv]+1;
++					it = ulvl[k][j] + levls[is+jpiv]+1;
+ 					if( it > levfill ) continue;
+ 					ip = iw[col];
+ 					if( ip==-1 )
+ 					{
+ 						if( col < i )
+ 						{
+-							jbuf[my_rank*n+incl] = col;
+-							levls[my_rank*n+incl] = it;
++							jbuf[is+incl] = col;
++							levls[is+incl] = it;
+ 							iw[col] = incl++;
+ 						}
+ 						else if( col > i )
+ 						{
+-							jbuf[my_rank*n+incu] = col;
+-							levls[my_rank*n+incu] = it;
++							jbuf[is+incu] = col;
++							levls[is+incu] = it;
+ 							iw[col] = incu++;
+ 						}
+ 					}
+ 					else
+ 					{
+-						levls[my_rank*n+ip] = _min(levls[my_rank*n+ip],it);
++						levls[is+ip] = _min(levls[is+ip],it);
+ 					}
+ 				}
+ 			}
+-			for(j=0;j<incl;j++) iw[jbuf[my_rank*n+j]] = -1;
+-			for(j=i;j<incu;j++) iw[jbuf[my_rank*n+j]] = -1;
++			for(j=0;j<incl;j++) iw[jbuf[is+j]] = -1;
++			for(j=i-is;j<incu;j++) iw[jbuf[is+j]] = -1;
+ 
+ 			L->nnz[i] = incl;
+ 			if( incl > 0 )
+ 			{
+ 				L->index[i] = (LIS_INT *)malloc(incl*sizeof(LIS_INT));
+ 				L->value[i] = (LIS_SCALAR *)malloc(incl*sizeof(LIS_SCALAR));
+-				memcpy(L->index[i],&jbuf[my_rank*n],incl*sizeof(LIS_INT));
++				memcpy(L->index[i],&jbuf[is],incl*sizeof(LIS_INT));
+ 			}
+ 
+-			k = incu-i;
++			k = incu-(i-is);
+ 			U->nnz[i] = k;
+ 			if( k > 0 )
+ 			{
+ 				U->index[i] = (LIS_INT *)malloc(k*sizeof(LIS_INT));
+ 				U->value[i] = (LIS_SCALAR *)malloc(k*sizeof(LIS_SCALAR));
+ 				ulvl[i] = (LIS_INT *)malloc(k*sizeof(LIS_INT));
+-				memcpy(U->index[i],&jbuf[my_rank*n+i],k*sizeof(LIS_INT));
+-				memcpy(ulvl[i],&levls[my_rank*n+i],k*sizeof(LIS_INT));
++				memcpy(U->index[i],&jbuf[i],k*sizeof(LIS_INT));
++				memcpy(ulvl[i],&levls[i],k*sizeof(LIS_INT));
+ 			}
+ 		}
+ 	}
+@@ -2196,13 +2198,14 @@ LIS_INT lis_symbolic_fact_bsr(LIS_SOLVER solver, LIS_PRECON precon)
+ 		LIS_SETERR_MEM(n*sizeof(LIS_INT));
+ 		return LIS_OUT_OF_MEMORY;
+ 	}
+-	levls   = (LIS_INT *)lis_malloc(nprocs*nr*sizeof(LIS_INT),"lis_symbolic_fact_bsr::levls");
++	/* Scratch positions are local to the block-row interval. */
++	levls   = (LIS_INT *)lis_malloc(nr*sizeof(LIS_INT),"lis_symbolic_fact_bsr::levls");
+ 	if( levls==NULL )
+ 	{
+ 		LIS_SETERR_MEM(n*sizeof(LIS_INT));
+ 		return LIS_OUT_OF_MEMORY;
+ 	}
+-	jbuf   = (LIS_INT *)lis_malloc(nprocs*nr*sizeof(LIS_INT),"lis_symbolic_fact_bsr::jbuf");
++	jbuf   = (LIS_INT *)lis_malloc(nr*sizeof(LIS_INT),"lis_symbolic_fact_bsr::jbuf");
+ 	if( jbuf==NULL )
+ 	{
+ 		LIS_SETERR_MEM(n*sizeof(LIS_INT));
+@@ -2225,7 +2228,7 @@ LIS_INT lis_symbolic_fact_bsr(LIS_SOLVER solver, LIS_PRECON precon)
+ 		for(i=is;i<ie;i++)
+ 		{
+ 			incl = 0;
+-			incu = i;
++			incu = i-is;
+ 
+ 			for(j=A->bptr[i];j<A->bptr[i+1];j++)
+ 			{
+@@ -2237,14 +2240,14 @@ LIS_INT lis_symbolic_fact_bsr(LIS_SOLVER solver, LIS_PRECON precon)
+ 				{
+ 					if( col < i )
+ 					{
+-						jbuf[my_rank*nr+incl] = col;
+-						levls[my_rank*nr+incl] = 0;
++						jbuf[is+incl] = col;
++						levls[is+incl] = 0;
+ 						iw[col] = incl++;
+ 					}
+ 					else if( col > i )
+ 					{
+-						jbuf[my_rank*nr+incu] = col;
+-						levls[my_rank*nr+incu] = 0;
++						jbuf[is+incu] = col;
++						levls[is+incu] = 0;
+ 						iw[col] = incu++;
+ 					}
+ 				}
+@@ -2253,77 +2256,77 @@ LIS_INT lis_symbolic_fact_bsr(LIS_SOLVER solver, LIS_PRECON precon)
+ 			jpiv = -1;
+ 			while( ++jpiv < incl )
+ 			{
+-				k = jbuf[my_rank*nr+jpiv];
++				k = jbuf[is+jpiv];
+ 				kmin = k;
+ 				jmin = jpiv;
+ 				for(j=jpiv+1;j<incl;j++)
+ 				{
+-					if( jbuf[my_rank*nr+j]<kmin )
++					if( jbuf[is+j]<kmin )
+ 					{
+-						kmin = jbuf[my_rank*nr+j];
++						kmin = jbuf[is+j];
+ 						jmin = j;
+ 					}
+ 				}
+ 
+ 				if( jmin!=jpiv )
+ 				{
+-					jbuf[my_rank*nr+jpiv] = kmin;
+-					jbuf[my_rank*nr+jmin] = k;
++					jbuf[is+jpiv] = kmin;
++					jbuf[is+jmin] = k;
+ 					iw[kmin] = jpiv;
+ 					iw[k] = jmin;
+-					j = levls[my_rank*nr+jpiv];
+-					levls[my_rank*nr+jpiv] = levls[my_rank*nr+jmin];
+-					levls[my_rank*nr+jmin] = j;
++					j = levls[is+jpiv];
++					levls[is+jpiv] = levls[is+jmin];
++					levls[is+jmin] = j;
+ 					k = kmin;
+ 				}
+ 
+ 				for(j=0;j<U->nnz[k];j++)
+ 				{
+ 					col = U->index[k][j];
+-					it = ulvl[k][j] + levls[my_rank*nr+jpiv]+1;
++					it = ulvl[k][j] + levls[is+jpiv]+1;
+ 					if( it > levfill ) continue;
+ 					ip = iw[col];
+ 					if( ip==-1 )
+ 					{
+ 						if( col < i )
+ 						{
+-							jbuf[my_rank*nr+incl] = col;
+-							levls[my_rank*nr+incl] = it;
++							jbuf[is+incl] = col;
++							levls[is+incl] = it;
+ 							iw[col] = incl++;
+ 						}
+ 						else if( col > i )
+ 						{
+-							jbuf[my_rank*nr+incu] = col;
+-							levls[my_rank*nr+incu] = it;
++							jbuf[is+incu] = col;
++							levls[is+incu] = it;
+ 							iw[col] = incu++;
+ 						}
+ 					}
+ 					else
+ 					{
+-						levls[my_rank*nr+ip] = _min(levls[my_rank*nr+ip],it);
++						levls[is+ip] = _min(levls[is+ip],it);
+ 					}
+ 				}
+ 			}
+-			for(j=0;j<incl;j++) iw[jbuf[my_rank*nr+j]] = -1;
+-			for(j=i;j<incu;j++) iw[jbuf[my_rank*nr+j]] = -1;
++			for(j=0;j<incl;j++) iw[jbuf[is+j]] = -1;
++			for(j=i-is;j<incu;j++) iw[jbuf[is+j]] = -1;
+ 
+ 			L->nnz[i] = incl;
+ 			if( incl > 0 )
+ 			{
+ 				L->index[i] = (LIS_INT *)malloc(incl*sizeof(LIS_INT));
+ 				L->value[i] = (LIS_SCALAR *)malloc(bs*incl*sizeof(LIS_SCALAR));
+-				memcpy(L->index[i],&jbuf[my_rank*nr],incl*sizeof(LIS_INT));
++				memcpy(L->index[i],&jbuf[is],incl*sizeof(LIS_INT));
+ 			}
+ 
+-			k = incu-i;
++			k = incu-(i-is);
+ 			U->nnz[i] = k;
+ 			if( k > 0 )
+ 			{
+ 				U->index[i] = (LIS_INT *)malloc(k*sizeof(LIS_INT));
+ 				U->value[i] = (LIS_SCALAR *)malloc(bs*k*sizeof(LIS_SCALAR));
+ 				ulvl[i] = (LIS_INT *)malloc(k*sizeof(LIS_INT));
+-				memcpy(U->index[i],&jbuf[my_rank*nr+i],k*sizeof(LIS_INT));
+-				memcpy(ulvl[i],&levls[my_rank*nr+i],k*sizeof(LIS_INT));
++				memcpy(U->index[i],&jbuf[i],k*sizeof(LIS_INT));
++				memcpy(ulvl[i],&levls[i],k*sizeof(LIS_INT));
+ 			}
+ 		}
+ 	}
+diff --git a/src/precon/lis_precon_ilut.c b/src/precon/lis_precon_ilut.c
+--- a/src/precon/lis_precon_ilut.c
++++ b/src/precon/lis_precon_ilut.c
+@@ -144,7 +144,7 @@ static LIS_INT lis_ilutp_pack_fp32(LIS_PRECON pc)
+     for(f=0;f<2;f++)
+     {
+         LIS_MATRIX_ILU a=factors[f];
+-        if(!a || !a->nnz || !a->index || !a->value ||
++        if(!a || a->chunk || !a->nnz || !a->index || !a->value ||
+            a->n!=pc->D->n){err=LIS_ERR_ILL_ARG;goto fail;}
+         for(i=0;i<a->n;i++)
+         {
+@@ -303,7 +303,8 @@ lis_precon_refresh_half_ilut(
+ 		precon->U==NULL ||
+ 		precon->D==NULL ||
+ 		precon->L->bs!=1 ||
+-		precon->U->bs!=1 )
++		precon->U->bs!=1 ||
++		precon->L->chunk || precon->U->chunk )
+ 	{
+ 		return LIS_SUCCESS;
+ 	}
+diff --git a/src/precon/lis_precon_ilut_ras.c b/src/precon/lis_precon_ilut_ras.c
+--- a/src/precon/lis_precon_ilut_ras.c
++++ b/src/precon/lis_precon_ilut_ras.c
+@@ -11,11 +11,27 @@
+ #include <math.h>
+ #include <stdint.h>
+ #include <string.h>
++#include <stdlib.h>
+ #ifdef _OPENMP
+ #include <omp.h>
+ #endif
+ #include "lislib.h"
+ 
++
++void lis_ilutp_ras_export_destroy(LIS_ILUTP_BLOCK_EXPORT *out)
++{
++    if(!out) return;
++    lis_matrix_ilu_export_destroy(&out->L);
++    lis_matrix_ilu_export_destroy(&out->U);
++    lis_free(out->global);
++    lis_free(out->row_perm);
++    lis_free(out->col_perm);
++    lis_free(out->diag);
++    lis_free(out->row_scale);
++    lis_free(out->col_scale);
++    memset(out,0,sizeof(*out));
++}
++
+ #define __FUNC__ "lis_precon_ilut_ras"
+ #if defined(_COMPLEX) || defined(USE_COMPLEX)
+ /* Explicitly unsupported: never drop imaginary parts in contact-Schur math. */
+@@ -33,6 +49,12 @@ void lis_precon_ilut_ras_destroy(struct LIS_ILUT_RAS_STRUCT *s)
+ {
+     (void)s;
+ }
++LIS_INT lis_ilutp_ras_export_domain(LIS_SOLVER solver,LIS_INT domain,
++    LIS_ILUTP_BLOCK_EXPORT *out)
++{
++    (void)solver; (void)domain; (void)out;
++    return LIS_ERR_NOT_IMPLEMENTED;
++}
+ #else
+ #define LIS_ILUT_RAS_SCHUR_LIMIT 256
+ 
+@@ -43,12 +65,15 @@ struct LIS_ILUT_RAS_PART {
+     LIS_SOLVER solver;
+     LIS_PRECON pc;
+     LIS_VECTOR b,x;
++    LIS_SCALAR *direct_work; /* local factor-order scratch */
+     LIS_INT parallel_error; /* one writer per domain, read after OMP barrier */
+ };
+ 
+ struct LIS_ILUT_RAS_STRUCT {
+     LIS_MATRIX A;            /* borrowed outer serial CSR */
+     LIS_INT n,ndomains,overlap;
++    LIS_UNSIGNED_INT structure_generation,value_generation;
++    int direct_view;
+     struct LIS_ILUT_RAS_PART *parts;
+     LIS_INT *owner;
+     LIS_INT *gamma,*gamma_of,*pivots;
+@@ -75,6 +100,7 @@ void lis_precon_ilut_ras_destroy(struct LIS_ILUT_RAS_STRUCT *s)
+         if(p->x) lis_vector_destroy(p->x);
+         if(p->A) lis_matrix_destroy(p->A);
+         lis_free(p->global);
++        lis_free(p->direct_work);
+     }
+     lis_free(s->parts);
+     lis_free(s->owner);
+@@ -98,9 +124,17 @@ lis_ilut_ras_make_subdomain(LIS_SOLVER outer, struct LIS_ILUT_RAS_STRUCT *s,
+     LIS_INT *selected=NULL,*local=NULL;
+     LIS_INT new_start=p->start,new_end=p->end;
+ 
++    if(s->direct_view && s->overlap==0) {
++        /* No whole-matrix selection/lookup arrays for a contiguous core. */
++        p->nlocal=new_end-new_start;
++        p->global=(LIS_INT *)lis_malloc((size_t)p->nlocal*sizeof(LIS_INT),"RAS direct core map");
++        if(!p->global) { err=LIS_OUT_OF_MEMORY; goto done; }
++        for(i=0;i<p->nlocal;i++) p->global[i]=new_start+i;
++    } else {
+     selected=(LIS_INT *)lis_malloc((size_t)n*sizeof(LIS_INT),"RAS selection");
+-    local=(LIS_INT *)lis_malloc((size_t)n*sizeof(LIS_INT),"RAS global lookup");
+-    if(!selected || !local) { err=LIS_OUT_OF_MEMORY; goto done; }
++    if(!s->direct_view)
++        local=(LIS_INT *)lis_malloc((size_t)n*sizeof(LIS_INT),"RAS global lookup");
++    if(!selected || (!s->direct_view && !local)) { err=LIS_OUT_OF_MEMORY; goto done; }
+     memset(selected,0,(size_t)n*sizeof(LIS_INT));
+     for(i=new_start;i<new_end;i++) selected[i]=1;
+     for(depth=1;depth<=s->overlap;depth++)
+@@ -122,8 +156,23 @@ lis_ilut_ras_make_subdomain(LIS_SOLVER outer, struct LIS_ILUT_RAS_STRUCT *s,
+     count=0;
+     for(i=0;i<n;i++)
+     {
+-        local[i]=-1;
+-        if(selected[i]) { local[i]=count; p->global[count++]=i; }
++        if(local) local[i]=-1;
++        if(selected[i]) { if(local) local[i]=count; p->global[count++]=i; }
++    }
++
++    }
++
++    if(s->direct_view) {
++        p->pc=(LIS_PRECON)lis_malloc(sizeof(*p->pc),"RAS direct factor state");
++        if(!p->pc) { err=LIS_OUT_OF_MEMORY; goto done; }
++        lis_precon_init(p->pc);
++        p->pc->precon_type=LIS_PRECON_TYPE_ILUT;
++        err=lis_precon_create_ilutp_view(outer,p->pc,p->global,p->nlocal);
++        if(err) goto done;
++        p->direct_work=(LIS_SCALAR *)lis_malloc(
++            (size_t)p->nlocal*sizeof(LIS_SCALAR),"RAS direct apply workspace");
++        if(!p->direct_work) { err=LIS_OUT_OF_MEMORY; goto done; }
++        goto done;
+     }
+ 
+     err=lis_matrix_create(LIS_COMM_WORLD,&p->A);
+@@ -411,6 +460,37 @@ lis_precon_create_ilut_ras(LIS_SOLVER solver, LIS_PRECON precon)
+     precon->ilut_ras=s; /* generic preconditioner destruction owns cleanup */
+     s->A=A; s->n=n; s->ndomains=solver->ilut_ras_domains;
+     s->overlap=solver->ilut_ras_overlap;
++    err=lis_matrix_get_generation(A,&s->structure_generation,&s->value_generation);
++    if(err) return err;
++#if !defined(USE_MPI)
++    /* Experimental opt-in, not a change to the established RAS policy. */
++    {
++        const char *view=getenv("LIS_ILUTP_RAS_VIEW");
++        s->direct_view=view && !strcmp(view,"1") &&
++            solver->ilutp_enabled==LIS_ILUTP_FP64 &&
++            (solver->ilutp_full || solver->ilutp_threshold>0.0) &&
++            !solver->ilut_rcm && !solver->ilut_row_scale && !solver->ilut_equil &&
++            !solver->ilutp_symbolic && !solver->ilutp_md && !solver->ilutp_reuse &&
++            !solver->ilut_schur && solver->precon_half_mode==LIS_PRECON_HALF_OFF;
++    }
++#endif
++    if(s->direct_view) {
++        /* Validate once before graph expansion workers read the outer CSR. */
++        if(A->nnz<0 || A->ptr[0]!=0 || A->ptr[n]!=A->nnz ||
++           (size_t)n>SIZE_MAX/sizeof(LIS_INT) ||
++           (size_t)n>SIZE_MAX/sizeof(LIS_SCALAR)) return LIS_ERR_ILL_ARG;
++        for(i=0;i<n;i++) {
++            LIS_INT prev=-1;
++            if(A->ptr[i]<0 || A->ptr[i+1]<A->ptr[i] ||
++               A->ptr[i+1]>A->nnz) return LIS_ERR_ILL_ARG;
++            for(k=A->ptr[i];k<A->ptr[i+1];k++) {
++                LIS_INT col=A->index[k];
++                if(col<=prev || col>=n || !isfinite((double)A->value[k]))
++                    return LIS_ERR_ILL_ARG;
++                prev=col;
++            }
++        }
++    }
+     s->owner=(LIS_INT *)lis_malloc((size_t)n*sizeof(LIS_INT),"RAS owners");
+     s->parts=(struct LIS_ILUT_RAS_PART *)lis_malloc(
+         (size_t)s->ndomains*sizeof(*s->parts),"RAS subdomains");
+@@ -481,6 +561,33 @@ lis_precon_create_ilut_ras(LIS_SOLVER solver, LIS_PRECON precon)
+     return LIS_SUCCESS;
+ }
+ 
++/* Apply A_D Q ~= LU without child solver, CSR copy or local vectors.
++ * The column permutation maps factor-space output back to domain rows. */
++static LIS_INT lis_ilut_ras_apply_direct(struct LIS_ILUT_RAS_PART *p,
++    LIS_VECTOR B,LIS_VECTOR X)
++{
++    LIS_INT i,j,g,n=p->nlocal;
++    LIS_SCALAR *w=p->direct_work;
++    LIS_PRECON pc=p->pc;
++    LIS_MATRIX_ILU L=pc->L,U=pc->U;
++    for(i=0;i<n;i++) w[i]=B->value[p->global[i]];
++    for(i=0;i<n;i++)
++        for(j=0;j<L->nnz[i];j++)
++            w[i]-=L->value[i][j]*w[L->index[i][j]];
++    for(i=n;i-->0;) {
++        for(j=0;j<U->nnz[i];j++)
++            w[i]-=U->value[i][j]*w[U->index[i][j]];
++        w[i]*=pc->D->value[i];
++    }
++    for(i=0;i<n;i++)
++        if(!isfinite((double)w[i])) return LIS_BREAKDOWN;
++    for(i=0;i<n;i++) {
++        g=p->global[pc->ilutp_colperm[i]];
++        if(g>=p->start && g<p->end) X->value[g]=w[i];
++    }
++    return LIS_SUCCESS;
++}
++
+ LIS_INT
+ lis_psolve_ilut_ras(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
+ {
+@@ -492,6 +599,9 @@ lis_psolve_ilut_ras(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
+ #endif
+     if(!s || !B || !X || B->n!=s->n || X->n!=s->n)
+         return LIS_ERR_ILL_ARG;
++    if(s->direct_view && (B->precision!=LIS_PRECISION_DEFAULT ||
++       X->precision!=LIS_PRECISION_DEFAULT)) return LIS_ERR_NOT_IMPLEMENTED;
++    if(s->direct_view && (B==X || B->value==X->value)) return LIS_ERR_ILL_ARG;
+     err=lis_vector_set_all((LIS_SCALAR)0.0,X);
+     if(err) return err;
+     /* The owner cores are disjoint, so each worker writes a separate
+@@ -509,6 +619,13 @@ lis_psolve_ilut_ras(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
+         int previous_threads=omp_get_max_threads();
+         omp_set_num_threads(1);
+ #endif
++        if(p->direct_work) {
++            p->parallel_error=lis_ilut_ras_apply_direct(p,B,X);
++#ifdef _OPENMP
++            omp_set_num_threads(previous_threads);
++#endif
++            continue;
++        }
+         for(i=0;i<p->nlocal;i++)
+             p->b->value[i]=B->value[p->global[i]];
+         err=lis_psolve(p->solver,p->b,p->x);
+@@ -569,4 +686,92 @@ lis_psolve_ilut_ras(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
+     return LIS_SUCCESS;
+ }
+ 
++
++/* Export the actual local operator rather than refactorizing a copied
++ * matrix. Snapshot rows may be unsorted; keep their evaluation order.
++ * Matrix generation is checked at export; consumers must invalidate their
++ * own retained snapshots on later matrix/preconditioner changes. */
++LIS_INT lis_ilutp_ras_export_domain(LIS_SOLVER solver,LIS_INT domain,
++    LIS_ILUTP_BLOCK_EXPORT *out)
++{
++    LIS_ILUTP_BLOCK_EXPORT v={0};
++    struct LIS_ILUT_RAS_STRUCT *s;
++    struct LIS_ILUT_RAS_PART *p;
++    LIS_PRECON pc;
++    LIS_UNSIGNED_INT sg,vg;
++    LIS_INT i,a,b,g,core=0,rc=LIS_ERR_ILL_ARG;
++    unsigned char *seen=NULL;
++    size_t n;
++
++    if(!out || out->n || out->global || out->row_perm || out->col_perm ||
++       out->diag || out->row_scale || out->col_scale || out->L.ptr || out->U.ptr ||
++       !solver || !solver->precon ||
++       solver->options[LIS_OPTIONS_PRECISION]!=LIS_PRECISION_DOUBLE ||
++       !(s=solver->precon->ilut_ras) || s->A!=solver->A ||
++       !s->parts || domain<0 || domain>=s->ndomains ||
++       s->ngamma || solver->ilut_schur ||
++       sizeof(LIS_SCALAR)!=sizeof(double))
++        return LIS_ERR_NOT_IMPLEMENTED;
++    if(lis_matrix_get_generation(s->A,&sg,&vg) ||
++       sg!=s->structure_generation || vg!=s->value_generation)
++        return LIS_ERR_ILL_ARG;
++    p=&s->parts[domain];
++    pc=p->pc;
++    if(!pc || !p->global || p->nlocal<1 || p->start<0 ||
++       p->end<=p->start || p->end>s->n ||
++       pc->precon_type!=LIS_PRECON_TYPE_ILUT || pc->half ||
++       pc->ilutp_fp32_l || pc->ilutp_fp32_u || pc->ilutp_symbolic_factor ||
++       !pc->L || !pc->U || !pc->D || !pc->D->value || !pc->ilutp_colperm ||
++       pc->L->n!=p->nlocal || pc->U->n!=p->nlocal || pc->D->n!=p->nlocal ||
++       (!p->direct_work && (!pc->ilut_perm || !pc->ilut_row_scale)))
++        return LIS_ERR_NOT_IMPLEMENTED;
++    n=(size_t)p->nlocal;
++    if(n>SIZE_MAX/sizeof(LIS_INT) || n>SIZE_MAX/sizeof(LIS_SCALAR))
++        return LIS_OUT_OF_MEMORY;
++    v.n=p->nlocal; v.global_n=s->n; v.core_begin=p->start; v.core_end=p->end;
++    v.domains=s->ndomains; v.domain=domain; v.overlap=s->overlap;
++    v.direct=p->direct_work!=NULL;
++    v.structure_generation=sg; v.value_generation=vg;
++    v.global=(LIS_INT *)lis_malloc(n*sizeof(LIS_INT),"RAS export global map");
++    v.row_perm=(LIS_INT *)lis_malloc(n*sizeof(LIS_INT),"RAS export row permutation");
++    v.col_perm=(LIS_INT *)lis_malloc(n*sizeof(LIS_INT),"RAS export column permutation");
++    v.diag=(LIS_SCALAR *)lis_malloc(n*sizeof(LIS_SCALAR),"RAS export inverse diagonal");
++    v.row_scale=(LIS_SCALAR *)lis_malloc(n*sizeof(LIS_SCALAR),"RAS export row scale");
++    v.col_scale=(LIS_SCALAR *)lis_malloc(n*sizeof(LIS_SCALAR),"RAS export column scale");
++    seen=(unsigned char *)lis_malloc(n,"RAS export permutation validation");
++    if(!v.global || !v.row_perm || !v.col_perm || !v.diag ||
++       !v.row_scale || !v.col_scale || !seen) { rc=LIS_OUT_OF_MEMORY; goto done; }
++    memset(seen,0,n);
++    for(i=0;i<v.n;i++) {
++        g=p->global[i];
++        a=pc->ilut_perm?pc->ilut_perm[i]:i;
++        b=pc->ilutp_colperm[i];
++        if(g<0 || g>=s->n || (i && p->global[i-1]>=g) ||
++           a<0 || a>=v.n || b<0 || b>=v.n || (seen[a]&1) || (seen[b]&2))
++            goto done;
++        seen[a]|=1; seen[b]|=2;
++        if(g>=p->start && g<p->end) core++;
++        v.global[i]=g;
++        v.row_perm[i]=a; v.col_perm[i]=b;
++        v.diag[i]=pc->D->value[i];
++        v.row_scale[i]=pc->ilut_row_scale?pc->ilut_row_scale[i]:(LIS_SCALAR)1;
++        v.col_scale[i]=pc->ilut_col_scale?pc->ilut_col_scale[i]:(LIS_SCALAR)1;
++        if(!isfinite((double)v.diag[i]) || v.diag[i]==0 ||
++           !isfinite((double)v.row_scale[i]) || v.row_scale[i]==0 ||
++           !isfinite((double)v.col_scale[i]) || v.col_scale[i]==0)
++            goto done;
++    }
++    if(core!=p->end-p->start) goto done;
++    rc=lis_matrix_ilu_export_csr(pc->L,0,&v.L);
++    if(rc) goto done;
++    rc=lis_matrix_ilu_export_csr(pc->U,1,&v.U);
++    if(rc) goto done;
++    *out=v;
++    memset(&v,0,sizeof(v));
++done:
++    lis_free(seen);
++    lis_ilutp_ras_export_destroy(&v);
++    return rc;
++}
++
+ #endif /* real-valued ILUT RAS implementation */
+diff --git a/src/precon/lis_precon_ilutp.inc b/src/precon/lis_precon_ilutp.inc
+--- a/src/precon/lis_precon_ilutp.inc
++++ b/src/precon/lis_precon_ilutp.inc
+@@ -312,24 +312,42 @@ static LIS_INT lis_ilutp_full_symbolic(LIS_MATRIX A,LIS_PRECON precon,uint64_t l
+ 
+ #undef __FUNC__
+ #define __FUNC__ "lis_precon_create_ilutp_csr"
++/* The domain map is sorted by original row number. */
++static LIS_INT lis_ilutp_view_find(const LIS_INT *map,LIS_INT n,LIS_INT col)
++{
++    LIS_INT lo=0,hi=n;
++    while(lo<hi) {
++        LIS_INT mid=lo+(hi-lo)/2;
++        if(map[mid]<col) lo=mid+1;
++        else hi=mid;
++    }
++    return lo<n && map[lo]==col ? lo : -1;
++}
++
+ static LIS_INT
+-lis_precon_create_ilutp_csr(LIS_SOLVER solver,LIS_PRECON precon)
++lis_precon_create_ilutp_csr_core(LIS_SOLVER solver,LIS_PRECON precon,
++    const LIS_INT *map,LIS_INT view_n,LIS_INT view_nnz)
+ {
+ #if defined(_COMPLEX) || defined(USE_COMPLEX)
+-    (void)solver; (void)precon;
++    (void)solver; (void)precon; (void)map; (void)view_n; (void)view_nnz;
+     return LIS_ERR_NOT_IMPLEMENTED;
+ #else
+     LIS_MATRIX A=solver->A;
+     LIS_MATRIX_ILU L=NULL,U=NULL;
+     LIS_VECTOR D=NULL;
+-    LIS_INT n=A->n,i,j,k,orig,stamp,nlo,nup,processed;
++    LIS_INT n=map?view_n:A->n,i,j,k,orig,stamp,nlo,nup,processed;
++    LIS_INT source_row,matrix_nnz=map?view_nnz:A->nnz;
+     LIS_INT best,t,col,cap,nnz,m,err=LIS_SUCCESS,kept;
+     LIS_INT *perm=NULL,*inv=NULL,*seen=NULL,*lower=NULL,*finished=NULL,*upper=NULL;
+     LIS_SCALAR *w=NULL,fact,delta,pivot,swapval;
+     LIS_ILUTP_ENTRY *entries=NULL;
+     LIS_REAL drop,rate,tau,pivot_tol,rowmax,rowsum,tolnorm,maxval,v;
+     LIS_INT swapcol,swaps=0;
+     LIS_INT full=solver->ilutp_full;
++    /* FP32 compression releases individual numerical rows; keep that
++     * path on legacy storage. Fixed-pattern symbolic factors are separate. */
++    const int arena_enabled=solver->ilutp_enabled==LIS_ILUTP_FP64;
++    LIS_ILU_ARENA_CURSOR lower_arena={0},upper_arena={0};
+     uint64_t fill_used=0,fill_limit=0;
+ #ifdef _OPENMP
+     /* Existing ILU triangular kernels partition factors by OpenMP rank. */
+@@ -357,7 +375,7 @@ lis_precon_create_ilutp_csr(LIS_SOLVER solver,LIS_PRECON precon)
+         LIS_SETERR(LIS_ERR_ILL_ARG,"ILUTP temporary allocation size overflow");
+         return LIS_ERR_ILL_ARG;
+     }
+-    if(A->ptr[0]!=0 || A->ptr[n]!=A->nnz)
++    if(A->ptr[0]!=0 || A->ptr[A->n]!=A->nnz)
+     {
+         LIS_SETERR(LIS_ERR_ILL_ARG,"ILUTP CSR row pointers are inconsistent");
+         return LIS_ERR_ILL_ARG;
+@@ -378,7 +396,7 @@ lis_precon_create_ilutp_csr(LIS_SOLVER solver,LIS_PRECON precon)
+         return LIS_ERR_ILL_ARG;
+     }
+     {
+-        double budget=((double)A->nnz/(2.0*(double)n))*rate;
++        double budget=((double)matrix_nnz/(2.0*(double)n))*rate;
+         cap=(budget>=(double)(n-1)) ? n-1 : (LIS_INT)budget;
+     }
+     if(full)
+@@ -389,7 +407,7 @@ lis_precon_create_ilutp_csr(LIS_SOLVER solver,LIS_PRECON precon)
+          * A*Q=L*U in exact arithmetic; Q is carried by LIS ILUTP.
+          * Factor nnz is bounded independently of sparse pivot fill. */
+         uint64_t imax=sizeof(LIS_INT)==4 ? INT32_MAX : INT64_MAX;
+-        uint64_t auto_limit=(uint64_t)A->nnz;
++        uint64_t auto_limit=(uint64_t)matrix_nnz;
+         if(auto_limit>imax/20) auto_limit=imax;
+         else auto_limit*=20;
+         if(auto_limit<(uint64_t)n*4) auto_limit=(uint64_t)n*4;
+@@ -412,6 +430,7 @@ lis_precon_create_ilutp_csr(LIS_SOLVER solver,LIS_PRECON precon)
+     }
+     if(full && tau==0.0 && solver->ilutp_symbolic)
+     {
++        if(map) return LIS_ERR_NOT_IMPLEMENTED;
+         err=lis_ilutp_full_symbolic(A,precon,fill_limit,solver->ilutp_enabled==LIS_ILUTP_FP32);
+         /* Explicit symbolic selection never silently falls back to dynamic LU. */
+         return err;
+@@ -425,6 +444,7 @@ lis_precon_create_ilutp_csr(LIS_SOLVER solver,LIS_PRECON precon)
+      * selection and floating-point evaluation order. */
+     if(tau==0.0 && !full)
+     {
++        if(map) return LIS_ERR_NOT_IMPLEMENTED;
+         err=lis_precon_create_ilut_csr(solver,precon);
+         if(err) return err;
+         perm=(LIS_INT *)lis_malloc((size_t)n*sizeof(LIS_INT),
+@@ -479,29 +499,39 @@ lis_precon_create_ilutp_csr(LIS_SOLVER solver,LIS_PRECON precon)
+     if(err) goto cleanup;
+     err=lis_matrix_ilu_setCR(U);
+     if(err) goto cleanup;
+-    err=lis_vector_duplicate(A,&D);
++    if(map) {
++        err=lis_vector_create(A->comm,&D);
++        if(!err) err=lis_vector_set_size(D,n,n);
++    } else err=lis_vector_duplicate(A,&D);
+     if(err) goto cleanup;
+ 
++    lower_arena.target=upper_arena.target=(size_t)(n<4096?n:4096);
+     for(i=0;i<n;i++)
+     {
+         stamp=i+1;
+         nlo=nup=processed=0;
+         rowmax=rowsum=0.0;
+-        nnz=A->ptr[i+1]-A->ptr[i];
++        source_row=map?map[i]:i;
++        nnz=0;
+         seen[i]=stamp;
+         w[i]=(LIS_SCALAR)0.0;
+ 
+-        for(k=A->ptr[i];k<A->ptr[i+1];k++)
++        for(k=A->ptr[source_row];k<A->ptr[source_row+1];k++)
+         {
+             orig=A->index[k];
+-            if(orig<0 || orig>=n ||
++            if(orig<0 || orig>=A->n ||
+                !isfinite((double)A->value[k]))
+             {
+                 LIS_SETERR(LIS_ERR_ILL_ARG,
+                     "ILUTP CSR contains invalid column indices or nonfinite values");
+                 err=LIS_ERR_ILL_ARG;
+                 goto cleanup;
+             }
++            if(map) {
++                orig=lis_ilutp_view_find(map,n,orig);
++                if(orig<0) continue;
++            }
++            nnz++;
+             col=inv[orig];
+             if(seen[col]!=stamp)
+             {
+@@ -652,15 +682,23 @@ lis_precon_create_ilutp_csr(LIS_SOLVER solver,LIS_PRECON precon)
+             m++;
+         }
+         kept=full ? m : lis_ilutp_keep_largest(entries,m,cap);
+-        L->nnz[i]=kept;
+         if(kept)
+         {
+-            L->index[i]=(LIS_INT *)malloc((size_t)kept*sizeof(LIS_INT));
+-            L->value[i]=(LIS_SCALAR *)malloc((size_t)kept*sizeof(LIS_SCALAR));
+-            if(!L->index[i] || !L->value[i])
++            if(arena_enabled)
+             {
+-                err=LIS_OUT_OF_MEMORY;
+-                goto cleanup;
++                err=lis_matrix_ilu_arena_row(L,&lower_arena,i,kept);
++                if(err) goto cleanup;
++            }
++            else
++            {
++                L->nnz[i]=kept;
++                L->index[i]=(LIS_INT *)malloc((size_t)kept*sizeof(LIS_INT));
++                L->value[i]=(LIS_SCALAR *)malloc((size_t)kept*sizeof(LIS_SCALAR));
++                if(!L->index[i] || !L->value[i])
++                {
++                    err=LIS_OUT_OF_MEMORY;
++                    goto cleanup;
++                }
+             }
+             for(t=0;t<kept;t++)
+             {
+@@ -681,15 +719,23 @@ lis_precon_create_ilutp_csr(LIS_SOLVER solver,LIS_PRECON precon)
+             m++;
+         }
+         kept=full ? m : lis_ilutp_keep_largest(entries,m,cap);
+-        U->nnz[i]=kept;
+         if(kept)
+         {
+-            U->index[i]=(LIS_INT *)malloc((size_t)kept*sizeof(LIS_INT));
+-            U->value[i]=(LIS_SCALAR *)malloc((size_t)kept*sizeof(LIS_SCALAR));
+-            if(!U->index[i] || !U->value[i])
++            if(arena_enabled)
+             {
+-                err=LIS_OUT_OF_MEMORY;
+-                goto cleanup;
++                err=lis_matrix_ilu_arena_row(U,&upper_arena,i,kept);
++                if(err) goto cleanup;
++            }
++            else
++            {
++                U->nnz[i]=kept;
++                U->index[i]=(LIS_INT *)malloc((size_t)kept*sizeof(LIS_INT));
++                U->value[i]=(LIS_SCALAR *)malloc((size_t)kept*sizeof(LIS_SCALAR));
++                if(!U->index[i] || !U->value[i])
++                {
++                    err=LIS_OUT_OF_MEMORY;
++                    goto cleanup;
++                }
+             }
+             for(t=0;t<kept;t++)
+             {
+@@ -734,3 +780,52 @@ cleanup:
+     return err;
+ #endif
+ }
++
++/* Normal CSR setup retains the original entry order and policies. */
++static LIS_INT
++lis_precon_create_ilutp_csr(LIS_SOLVER solver,LIS_PRECON precon)
++{
++    return lis_precon_create_ilutp_csr_core(solver,precon,NULL,0,0);
++}
++
++/* Private direct-domain entry point: only canonical real CSR and dynamic
++ * FP64 pivoted factors, without row/column scaling or reordering. */
++LIS_INT lis_precon_create_ilutp_view(LIS_SOLVER solver,LIS_PRECON precon,
++    const LIS_INT *map,LIS_INT n)
++{
++#if defined(_COMPLEX) || defined(USE_COMPLEX) || defined(USE_MPI)
++    (void)solver; (void)precon; (void)map; (void)n;
++    return LIS_ERR_NOT_IMPLEMENTED;
++#else
++    LIS_MATRIX A;
++    LIS_INT i,k,row,col,prev,count=0;
++    if(!solver || !precon || !map || n<=0 || !(A=solver->A) ||
++       solver->ilutp_enabled!=LIS_ILUTP_FP64 ||
++       solver->ilut_rcm || solver->ilut_row_scale || solver->ilut_equil ||
++       solver->ilutp_symbolic || solver->ilutp_md || solver->ilutp_reuse ||
++       solver->precon_half_mode!=LIS_PRECON_HALF_OFF ||
++       (!solver->ilutp_full && solver->ilutp_threshold==0.0) ||
++       A->nprocs!=1 || A->matrix_type!=LIS_MATRIX_CSR ||
++       !A->ptr || !A->index || !A->value || n>A->n || A->nnz<0 ||
++       A->ptr[0]!=0 || A->ptr[A->n]!=A->nnz)
++        return LIS_ERR_NOT_IMPLEMENTED;
++    for(i=0;i<n;i++) {
++        row=map[i];
++        if(row<0 || row>=A->n || (i && map[i-1]>=row) ||
++           A->ptr[row]<0 || A->ptr[row+1]<A->ptr[row] ||
++           A->ptr[row+1]>A->nnz) return LIS_ERR_ILL_ARG;
++        prev=-1;
++        for(k=A->ptr[row];k<A->ptr[row+1];k++) {
++            col=A->index[k];
++            if(col<=prev || col>=A->n || !isfinite((double)A->value[k]))
++                return LIS_ERR_ILL_ARG;
++            prev=col;
++            if(lis_ilutp_view_find(map,n,col)>=0) {
++                if(count>=A->nnz) return LIS_ERR_ILL_ARG;
++                count++;
++            }
++        }
++    }
++    return lis_precon_create_ilutp_csr_core(solver,precon,map,n,count);
++#endif
++}
+diff --git a/src/precon/lis_precon_mfamg.c b/src/precon/lis_precon_mfamg.c
+--- a/src/precon/lis_precon_mfamg.c
++++ b/src/precon/lis_precon_mfamg.c
+@@ -147,6 +147,22 @@ struct LIS_MFAMG_LEVEL
+ struct LIS_MFAMG_STAR_SOLVER;
+ static void lis_mfamg_star_destroy(struct LIS_MFAMG_STAR_SOLVER *);
+ 
++/* Solve/setup-local Galerkin scratch. The optional retained cache is
++ * bounded in requested payload, not process RSS. */
++struct LIS_MFAMG_GALERKIN_WORK {
++    LIS_INT *index;
++    LIS_SCALAR *acc;
++    size_t index_capacity,acc_capacity;
++};
++
++static void lis_mfamg_galerkin_work_free(struct LIS_MFAMG_GALERKIN_WORK *w)
++{
++    if(!w) return;
++    lis_free(w->index);
++    lis_free(w->acc);
++    memset(w,0,sizeof(*w));
++}
++
+ struct LIS_MFAMG_STRUCT
+ {
+     LIS_INT nlevels;
+@@ -175,6 +191,7 @@ struct LIS_MFAMG_STRUCT
+     LIS_INT *refresh_cols;
+     LIS_SCALAR *refresh_vals;
+     LIS_INT refresh_row_capacity;
++    struct LIS_MFAMG_GALERKIN_WORK galerkin_work;
+ 
+     LIS_SCALAR *coarse;
+     LIS_SCALAR *lu;
+@@ -581,6 +598,7 @@ lis_mfamg_state_free(
+ 
+     if(state->refresh_vals)
+         lis_free(state->refresh_vals);
++    lis_mfamg_galerkin_work_free(&state->galerkin_work);
+ 
+ 
+     if(state->coarse)
+@@ -7694,15 +7712,18 @@ lis_mfamg_create_coarse_csr(
+     LIS_INT max_row_nnz,
+     LIS_INT *cols,
+     LIS_SCALAR *vals,
+-    struct LIS_MFAMG_LEVEL *out)
++    struct LIS_MFAMG_LEVEL *out,
++    struct LIS_MFAMG_STRUCT *state)
+ {
+     LIS_INT nc,nagg,n,R;
+     LIS_INT a,i,j,k,q,qi,qj,r,ri,rj,aj,cj,row_i,row_j,base,nnz,err;
+     LIS_INT *agg_ptr,*agg_rows,*mark,*tl,*cnt,*ptr,*index,*pp,*pi_,*pv_;
+     LIS_SCALAR *acc,*value,*vv,pi,pj,v;
+     LIS_INT cap,nzc,*tmp_i;
+     LIS_SCALAR *tmp_v;
+-    size_t ws;
++    size_t ws,ni,parts[6],part;
++    LIS_INT *fillpos;
++    struct LIS_MFAMG_GALERKIN_WORK local={0},*work=&local;
+     LIS_MATRIX M;
+ 
+     if(
+@@ -7780,13 +7801,50 @@ lis_mfamg_create_coarse_csr(
+         return LIS_OUT_OF_MEMORY;
+     }
+ 
+-    agg_ptr = (LIS_INT *)lis_malloc(((size_t)nagg+1)*sizeof(LIS_INT),"lis_mfamg_create_coarse_csr::agg_ptr");
+-    agg_rows = (LIS_INT *)lis_malloc((size_t)n*sizeof(LIS_INT),"lis_mfamg_create_coarse_csr::agg_rows");
+-    mark = (LIS_INT *)lis_malloc(ws*sizeof(LIS_INT),"lis_mfamg_create_coarse_csr::mark");
+-    tl = (LIS_INT *)lis_malloc(ws*sizeof(LIS_INT),"lis_mfamg_create_coarse_csr::tl");
+-    cnt = (LIS_INT *)lis_malloc((size_t)R*sizeof(LIS_INT),"lis_mfamg_create_coarse_csr::cnt");
++    /* All integer scratch arrays have identical ownership/lifetime.
++     * Coalesce them, retaining capacity only under the opt-in budget. */
++    parts[0]=(size_t)nagg+1;
++    parts[1]=(size_t)n;
++    parts[2]=ws;
++    parts[3]=ws;
++    parts[4]=(size_t)R;
++    parts[5]=(size_t)nagg;
++    ni=0;
++    for(part=0;part<6;part++) {
++        if(parts[part]>((size_t)-1)/sizeof(LIS_INT)-ni)
++            return LIS_OUT_OF_MEMORY;
++        ni+=parts[part];
++    }
++    if(state) {
++        const size_t budget=(size_t)16*1024*1024;
++        const char *keep=getenv("LIS_MFAMG_GALERKIN_CACHE");
++        size_t ib=ni*sizeof(LIS_INT),ab=ws*sizeof(LIS_SCALAR);
++        if(keep && !strcmp(keep,"1") && ib<=budget && ab<=budget-ib)
++            work=&state->galerkin_work;
++        else
++            lis_mfamg_galerkin_work_free(&state->galerkin_work);
++    }
++    if(work->index_capacity<ni || work->acc_capacity<ws ||
++       !work->index || !work->acc) {
++        LIS_INT *new_i=(LIS_INT *)lis_malloc(ni*sizeof(LIS_INT),"MFAMG Galerkin integer workspace");
++        LIS_SCALAR *new_a=(LIS_SCALAR *)lis_malloc(ws*sizeof(LIS_SCALAR),"MFAMG Galerkin accumulator");
++        if(!new_i || !new_a) {
++            lis_free(new_i); lis_free(new_a);
++            err=LIS_OUT_OF_MEMORY;
++            goto done;
++        }
++        lis_mfamg_galerkin_work_free(work);
++        work->index=new_i; work->acc=new_a;
++        work->index_capacity=ni; work->acc_capacity=ws;
++    }
++    agg_ptr=work->index;
++    agg_rows=agg_ptr+parts[0];
++    mark=agg_rows+parts[1];
++    tl=mark+parts[2];
++    cnt=tl+parts[3];
++    fillpos=cnt+parts[4];
++    acc=work->acc;
+     ptr = (LIS_INT *)lis_malloc(((size_t)nc+1)*sizeof(LIS_INT),"lis_mfamg_create_coarse_csr::ptr");
+-    acc = (LIS_SCALAR *)lis_malloc(ws*sizeof(LIS_SCALAR),"lis_mfamg_create_coarse_csr::acc");
+ 
+     cap = nc;
+     if(cap<256) cap = 256;
+@@ -7811,14 +7869,8 @@ lis_mfamg_create_coarse_csr(
+         agg_ptr[a+1]++;
+     }
+     for(a=0;a<nagg;a++) agg_ptr[a+1] += agg_ptr[a];
+-    {
+-        LIS_INT *fillpos;
+-        fillpos = (LIS_INT *)lis_malloc((size_t)nagg*sizeof(LIS_INT),"lis_mfamg_create_coarse_csr::fillpos");
+-        if(fillpos==NULL) { LIS_SETERR_MEM((size_t)nagg*sizeof(LIS_INT)); err = LIS_OUT_OF_MEMORY; goto done; }
+-        for(a=0;a<nagg;a++) fillpos[a] = agg_ptr[a];
+-        for(i=0;i<n;i++) agg_rows[fillpos[level->aggregate[i]]++] = i;
+-        lis_free(fillpos);
+-    }
++    for(a=0;a<nagg;a++) fillpos[a] = agg_ptr[a];
++    for(i=0;i<n;i++) agg_rows[fillpos[level->aggregate[i]]++] = i;
+     memset(mark,0,ws*sizeof(LIS_INT));
+ 
+     nzc = 0;
+@@ -8013,13 +8065,8 @@ lis_mfamg_create_coarse_csr(
+     out->nc = 0;
+ 
+ done:
+-    if(agg_ptr) lis_free(agg_ptr);
+-    if(agg_rows) lis_free(agg_rows);
+-    if(mark) lis_free(mark);
+-    if(tl) lis_free(tl);
+-    if(cnt) lis_free(cnt);
++    lis_mfamg_galerkin_work_free(&local);
+     if(ptr) lis_free(ptr);
+-    if(acc) lis_free(acc);
+     if(index) lis_free(index);
+     if(value) lis_free(value);
+     return err;
+@@ -8456,7 +8503,7 @@ lis_precon_mfamg_build_serial_coarse_for_test(
+             max_row_nnz,
+             cols,
+             vals,
+-            &coarse_level);
++            &coarse_level,NULL);
+ 
+     if(err)
+         goto cleanup;
+@@ -9660,7 +9707,7 @@ lis_mfamg_extend_hierarchy_multivector(
+             /* sparse Galerkin product, no dense nc x nc workspace */
+             err = lis_mfamg_create_coarse_csr(
+                 level->A->comm, level->A, level, LIS_TRUE,
+-                max_row_nnz, cols, vals, next_level);
++                max_row_nnz, cols, vals, next_level,state);
+             if(err)
+                 goto fail;
+         }
+@@ -10089,7 +10136,7 @@ lis_mfamg_extend_hierarchy(
+             /* sparse Galerkin product, no dense nc x nc workspace */
+             err = lis_mfamg_create_coarse_csr(
+                 level->A->comm, level->A, level, LIS_FALSE,
+-                max_row_nnz, cols, vals, next_level);
++                max_row_nnz, cols, vals, next_level,state);
+             if(err)
+                 goto fail;
+         }
+@@ -14784,7 +14831,7 @@ lis_precon_create_mfamg_impl(
+                 max_row_nnz,
+                 cols,
+                 vals,
+-                coarse_level);
++                coarse_level,state);
+         lis_free(vals);
+         lis_free(cols);
+         if(err)
+@@ -15587,7 +15634,7 @@ lis_mfamg_refresh_serial_scalar_numeric(
+             level->A->comm, level->A, level, LIS_FALSE,
+             state->refresh_row_capacity,
+             state->refresh_cols, state->refresh_vals,
+-            &replacement);
++            &replacement,state);
+         if(err)
+             goto fail;
+ 
+diff --git a/test/testilutp.c b/test/testilutp.c
+--- a/test/testilutp.c
++++ b/test/testilutp.c
+@@ -244,8 +244,15 @@ static int run_one(LIS_INT rcm, LIS_INT scale, LIS_INT equil, LIS_INT full, LIS_
+     if(!rcm && !scale && pc->ilutp_swap_count<=0)
+         goto cleanup;
+ 
++    if(mode==1) {
++        LIS_INT ln=0,un=0;
++        for(i=0;i<N;i++){ln+=pc->L->nnz[i];un+=pc->U->nnz[i];}
++        if((ln>0)!=(pc->L->chunk!=NULL) || (un>0)!=(pc->U->chunk!=NULL))
++            goto cleanup;
++    }
+     if(mode==2)
+     {
++        if(pc->L->chunk || pc->U->chunk)goto cleanup;
+         if(!pc->ilutp_fp32_l || !pc->ilutp_fp32_u)goto cleanup;
+         for(i=0;i<N;i++)
+             if(pc->L->value[i] || pc->U->value[i])goto cleanup;
+@@ -1425,6 +1432,142 @@ static int check_singular_pivot_rejection(void)
+     return failed;
+ }
+ 
++
++#if !defined(USE_MPI)
++/* Compare both RAS architectures and the compact export against dense
++ * independent domain solves. Run again with LIS_ILUTP_RAS_VIEW=1. */
++static int check_ras_domain_export(void)
++{
++    enum { M=9 };
++    LIS_MATRIX A=NULL;
++    LIS_VECTOR b=NULL,x=NULL;
++    LIS_SOLVER solver=NULL;
++    LIS_PRECON pc=NULL;
++    LIS_ILUTP_BLOCK_EXPORT v={0};
++    LIS_INT *ptr=NULL,*ind=NULL;
++    LIS_SCALAR *val=NULL;
++    double mat[M][M],dense[M][M+1],work[M],expected[M],packed[M],tmp;
++    LIS_INT i,j,k,d,t,nz=0,pos=0,g,q,overlap,pivot;
++    int fail=1,expect_direct=0;
++    char options[256];
++    const char *opt=getenv("LIS_ILUTP_RAS_VIEW");
++#ifdef _OPENMP
++    int old_threads=omp_get_max_threads(),old_dynamic=omp_get_dynamic();
++    omp_set_dynamic(0);
++#endif
++    if(sizeof(LIS_SCALAR)!=sizeof(double)) { fail=0; goto done; }
++    expect_direct=opt && !strcmp(opt,"1");
++    for(i=0;i<M;i++) for(j=0;j<M;j++) {
++        mat[i][j]=(i==j)?(i==0?0.0:8.0+0.1*i):
++            (i==j+1 || j==i+1 ? -0.5-0.1*(i+j):0.0);
++    }
++    mat[0][1]=3.0; mat[1][0]=2.0;
++    for(i=0;i<M;i++) for(j=0;j<M;j++) if(mat[i][j]!=0.0) nz++;
++    if(lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,M) ||
++       lis_matrix_malloc_csr(M,nz,&ptr,&ind,&val)) goto done;
++    ptr[0]=0;
++    for(i=0;i<M;i++) {
++        for(j=0;j<M;j++) if(mat[i][j]!=0.0) {
++            ind[pos]=j;val[pos++]=(LIS_SCALAR)mat[i][j];
++        }
++        ptr[i+1]=pos;
++    }
++    if(lis_matrix_set_csr(nz,ptr,ind,val,A)) goto done;
++    ptr=NULL;ind=NULL;val=NULL;
++    if(lis_matrix_assemble(A) || lis_vector_duplicate(A,&b) ||
++       lis_vector_duplicate(A,&x)) goto done;
++    for(i=0;i<M;i++) b->value[i]=(LIS_SCALAR)(1.0+0.2*i);
++
++    for(overlap=0;overlap<=2;overlap++) {
++        if(lis_solver_create(&solver) || lis_solver_set_matrix(A,solver)) goto done;
++        snprintf(options,sizeof(options),
++            "-i fgmres -p ilut -ilutp 1 -ilutp_threshold 1 "
++            "-ilutp_full 1 -ilutp_full_limit 10000 -ilut_rcm 0 "
++            "-ilut_row_scale 0 -ilut_equil 0 -scale none "
++            "-ilut_ras_domains 3 -ilut_ras_overlap %d -ilut_schur 0",(int)overlap);
++        if(lis_solver_set_option(options,solver)) goto done;
++#ifdef _OPENMP
++        omp_set_num_threads(3);
++#endif
++        if(lis_precon_create(solver,&pc)) goto done;
++        solver->precon=pc;
++        if(lis_psolve_ilut_ras(solver,b,x)) goto done;
++        for(i=0;i<M;i++) expected[i]=packed[i]=NAN;
++        for(d=0;d<3;d++) {
++            if(lis_ilutp_ras_export_domain(solver,d,&v) ||
++               v.n<1 || v.n>M || v.direct!=expect_direct || v.overlap!=overlap)
++                goto done;
++            for(i=0;i<v.n;i++) {
++                for(j=0;j<v.n;j++) dense[i][j]=mat[v.global[i]][v.global[j]];
++                dense[i][v.n]=(double)b->value[v.global[i]];
++                work[i]=(double)b->value[v.global[v.row_perm[i]]]*v.row_scale[i];
++            }
++            /* Independent partial-pivoting dense Gaussian elimination. */
++            for(k=0;k<v.n;k++) {
++                pivot=k;
++                for(i=k+1;i<v.n;i++) if(fabs(dense[i][k])>fabs(dense[pivot][k])) pivot=i;
++                if(fabs(dense[pivot][k])<1e-14) goto done;
++                for(j=k;j<=v.n;j++) {
++                    tmp=dense[k][j];dense[k][j]=dense[pivot][j];dense[pivot][j]=tmp;
++                }
++                for(i=k+1;i<v.n;i++) {
++                    tmp=dense[i][k]/dense[k][k];
++                    for(j=k+1;j<=v.n;j++) dense[i][j]-=tmp*dense[k][j];
++                    dense[i][k]=0.0;
++                }
++            }
++            for(i=v.n;i-->0;) {
++                for(j=i+1;j<v.n;j++) dense[i][v.n]-=dense[i][j]*dense[j][v.n];
++                dense[i][v.n]/=dense[i][i];
++                g=v.global[i];
++                if(g>=v.core_begin && g<v.core_end) expected[g]=dense[i][v.n];
++            }
++            /* Packed triangular action in the precise exported order. */
++            for(i=0;i<v.n;i++) for(t=v.L.ptr[i];t<v.L.ptr[i+1];t++)
++                work[i]-=v.L.value[t]*work[v.L.index[t]];
++            for(i=v.n;i-->0;) {
++                for(t=v.U.ptr[i];t<v.U.ptr[i+1];t++)
++                    work[i]-=v.U.value[t]*work[v.U.index[t]];
++                work[i]*=v.diag[i];
++            }
++            for(i=0;i<v.n;i++) {
++                q=v.col_perm[i];g=v.global[v.row_perm[q]];
++                if(g>=v.core_begin && g<v.core_end) packed[g]=work[i]*v.col_scale[q];
++            }
++            lis_ilutp_ras_export_destroy(&v);
++        }
++        for(i=0;i<M;i++)
++            if(!isfinite(expected[i]) || !isfinite(packed[i]) ||
++               !isfinite((double)x->value[i]) ||
++               fabs(expected[i]-(double)x->value[i])>1e-10 ||
++               fabs(packed[i]-(double)x->value[i])>1e-12)
++                goto done;
++        /* Marking a different generation must prevent stale snapshot export. */
++        A->value_generation++;
++        if(lis_ilutp_ras_export_domain(solver,0,&v)!=LIS_ERR_ILL_ARG || v.n)
++            goto done;
++        solver->precon=NULL;
++        lis_precon_destroy(pc);pc=NULL;
++        lis_solver_destroy(solver);solver=NULL;
++    }
++    fail=0;
++done:
++    lis_ilutp_ras_export_destroy(&v);
++    if(solver) solver->precon=NULL;
++    if(pc) lis_precon_destroy(pc);
++    if(solver) lis_solver_destroy(solver);
++    if(x) lis_vector_destroy(x);
++    if(b) lis_vector_destroy(b);
++    if(A) lis_matrix_destroy(A);
++    lis_free(ptr);lis_free(ind);lis_free(val);
++#ifdef _OPENMP
++    omp_set_num_threads(old_threads);omp_set_dynamic(old_dynamic);
++#endif
++    printf("ILUTP RAS domain snapshot direct=%d %s\n",expect_direct,fail?"FAIL":"PASS");
++    return fail;
++}
++#endif
++
+ int main(int argc,char **argv)
+ {
+     int failed=0;
+@@ -1457,6 +1600,7 @@ int main(int argc,char **argv)
+     failed|=check_native_fp32();
+     failed|=check_fp32_range_and_guards();
+     failed|=check_direct_symbolic_layout();
++    failed|=check_ras_domain_export();
+ #endif
+     failed|=check_no_swap_kernel();
+     failed|=check_option_replace();
+diff --git a/test/testoomilu.c b/test/testoomilu.c
+--- a/test/testoomilu.c
++++ b/test/testoomilu.c
+@@ -66,13 +66,96 @@ static int test_vr(size_t base)
+     return 0;
+ }
+ 
++
++static int test_arena(size_t base)
++{
++    LIS_MATRIX_ILU A=NULL;
++    LIS_ILU_ARENA_CURSOR cursor={0};
++    LIS_INT rc,i;
++    size_t held;
++    CHECK(lis_matrix_ilu_create(7,1,&A)==LIS_SUCCESS);
++    CHECK(lis_matrix_ilu_setCR(A)==LIS_SUCCESS);
++    held=lis_test_oom_live();
++    cursor.target=3;
++    lis_test_oom_begin(1);
++    rc=lis_matrix_ilu_arena_row(A,&cursor,0,2);
++    lis_test_oom_end();
++    CHECK(rc==LIS_OUT_OF_MEMORY && A->chunk==NULL);
++    CHECK(!A->nnz[0] && !A->index[0] && !A->value[0]);
++    CHECK(lis_test_oom_live()==held);
++    CHECK(lis_matrix_ilu_arena_row(A,&cursor,0,2)==LIS_SUCCESS);
++    CHECK(lis_matrix_ilu_arena_row(A,&cursor,1,1)==LIS_SUCCESS);
++    CHECK(lis_test_oom_live()==held+1);
++    CHECK(A->index[1]==A->index[0]+2 && A->value[1]==A->value[0]+2);
++    A->index[0][0]=3; A->value[0][0]=(LIS_SCALAR)1.25;
++    lis_test_oom_begin(1);
++    rc=lis_matrix_ilu_arena_row(A,&cursor,2,4);
++    lis_test_oom_end();
++    CHECK(rc==LIS_OUT_OF_MEMORY && !A->nnz[2]);
++    CHECK(lis_test_oom_live()==held+1);
++    CHECK(A->index[0][0]==3 && A->value[0][0]==(LIS_SCALAR)1.25);
++    CHECK(lis_matrix_ilu_arena_row(A,&cursor,2,4)==LIS_SUCCESS);
++    for(i=0;i<4;i++) {
++        A->index[2][i]=i;
++        A->value[2][i]=(LIS_SCALAR)(2+i);
++    }
++    CHECK(lis_test_oom_live()==held+2);
++    CHECK(lis_matrix_ilu_realloc(2,5,A)==LIS_ERR_NOT_IMPLEMENTED);
++    CHECK(lis_matrix_ilu_premalloc(2,A)==LIS_ERR_NOT_IMPLEMENTED);
++    CHECK(A->index[0][0]==3 && A->value[0][0]==(LIS_SCALAR)1.25);
++    CHECK(lis_matrix_ilu_destroy(A)==LIS_SUCCESS);
++    CHECK(lis_test_oom_live()==base);
++    puts("ILU scalar arena: rollover, OOM, retry and destruction passed");
++    return 0;
++}
++
++
++#if !defined(_COMPLEX) && !defined(USE_COMPLEX)
++static int test_factor_export(size_t base)
++{
++    LIS_MATRIX_ILU A=NULL;
++    LIS_ILU_ARENA_CURSOR cursor={0};
++    LIS_ILU_CSR_EXPORT v={0};
++    size_t i,held;
++    LIS_INT rc;
++    CHECK(lis_matrix_ilu_create(5,1,&A)==LIS_SUCCESS);
++    CHECK(lis_matrix_ilu_setCR(A)==LIS_SUCCESS);
++    cursor.target=3;
++    CHECK(lis_matrix_ilu_arena_row(A,&cursor,0,2)==LIS_SUCCESS);
++    CHECK(lis_matrix_ilu_arena_row(A,&cursor,1,1)==LIS_SUCCESS);
++    A->index[0][0]=4;A->index[0][1]=2;A->index[1][0]=3;
++    A->value[0][0]=1.25;A->value[0][1]=-2.5;A->value[1][0]=3.0;
++    held=lis_test_oom_live();
++    for(i=1;i<=3;i++) {
++        lis_test_oom_begin(i);
++        rc=lis_matrix_ilu_export_csr(A,1,&v);
++        lis_test_oom_end();
++        CHECK(rc==LIS_OUT_OF_MEMORY && !v.n && !v.ptr && !v.index && !v.value);
++        CHECK(lis_test_oom_live()==held);
++    }
++    CHECK(lis_matrix_ilu_export_csr(A,1,&v)==LIS_SUCCESS);
++    CHECK(v.n==5 && v.nnz==3 && v.ptr[0]==0 && v.ptr[1]==2 && v.ptr[5]==3);
++    CHECK(v.index[0]==4 && v.index[1]==2 && v.value[1]==-2.5);
++    CHECK(lis_matrix_ilu_destroy(A)==LIS_SUCCESS);
++    CHECK(v.index[2]==3 && v.value[0]==1.25);
++    lis_matrix_ilu_export_destroy(&v);
++    CHECK(lis_test_oom_live()==base);
++    puts("ILU compact factor export: failure and independent ownership passed");
++    return 0;
++}
++#endif
++
+ int main(int argc,char **argv)
+ {
+     size_t base;
+     if( lis_initialize(&argc,&argv)!=LIS_SUCCESS ) return 1;
+     base=lis_test_oom_live();
+     if( test_create(base)!=0 ) return 1;
+     if( test_vr(base)!=0 ) return 1;
++    if( test_arena(base)!=0 ) return 1;
++#if !defined(_COMPLEX) && !defined(USE_COMPLEX)
++    if( test_factor_export(base)!=0 ) return 1;
++#endif
+     puts("NATIVE_ILU_OOM_TESTS_PASSED");
+     return lis_finalize()!=LIS_SUCCESS;
+ }
+diff --git a/test/testoperatorrowprecon.c b/test/testoperatorrowprecon.c
+--- a/test/testoperatorrowprecon.c
++++ b/test/testoperatorrowprecon.c
+@@ -3,6 +3,9 @@
+ #include "lis_esolver.h"
+ #include <math.h>
+ #include <stdio.h>
++#ifdef _OPENMP
++#include <omp.h>
++#endif
+ #ifdef _COMPLEX
+ #include <complex.h>
+ #endif
+@@ -298,6 +301,197 @@ static int check_csr_operator_paths(LIS_INT different_pattern)
+     return rc;
+ }
+ 
++
++#if defined(_OPENMP) && !defined(USE_MPI)
++/* Independent dense level-of-fill reference for irregular block boundaries.
++ * A star plus a path produces genuine symbolic fill within nontrivial blocks. */
++static int check_iluk_local_workspace(int bs)
++{
++    enum { N=11, INF=100 };
++    static const int teams[]={1,2,3,4,8,12};
++    LIS_MATRIX A=NULL,B=NULL;
++    LIS_SOLVER solver=NULL;
++    LIS_PRECON pc=NULL;
++    int pattern[N][N],level[N][N],seen[N];
++    int i,j,k,q,t,fill,block,is,ie,count,actual,rc=1;
++    int old_threads=omp_get_max_threads(),old_dynamic=omp_get_dynamic();
++
++    omp_set_dynamic(0);
++    if(lis_matrix_create(LIS_COMM_WORLD,&A) ||
++       lis_matrix_set_size(A,0,N*bs)) goto done;
++    for(i=0;i<N;i++) for(j=0;j<N;j++) {
++        pattern[i][j]=(i==j || i==0 || j==0 ||
++                       i==j+1 || j==i+1 ||
++                       (i%3==0 && j%3==0));
++        if(pattern[i][j]) for(q=0;q<bs;q++)
++            if(lis_matrix_set_value(LIS_INS_VALUE,i*bs+q,j*bs+q,
++                                  (LIS_SCALAR)(i==j?32.0:-1.0),A)) goto done;
++    }
++    if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A)) goto done;
++    if(bs>1 && (lis_matrix_duplicate(A,&B) ||
++                lis_matrix_set_blocksize(B,bs,bs,NULL,NULL) ||
++                lis_matrix_set_type(B,LIS_MATRIX_BSR) ||
++                lis_matrix_convert(A,B))) goto done;
++    if(lis_solver_create(&solver) ||
++       lis_solver_set_matrix(B?B:A,solver) ||
++       lis_solver_set_option(bs==1?"-i gmres -p ilu -scale none":
++           "-i gmres -p ilu -scale none -storage bsr -storage_block 2",solver))
++        goto done;
++
++    for(t=0;t<(int)(sizeof(teams)/sizeof(teams[0]));t++) {
++        omp_set_num_threads(teams[t]);
++        actual=0;
++        #pragma omp parallel
++        {
++            #pragma omp single
++            actual=omp_get_num_threads();
++        }
++        /* The existing ILU(k) partition contract requires a full team. */
++        if(actual!=teams[t]) {
++            if(t==0) goto done;
++            continue;
++        }
++        for(fill=0;fill<=2;fill++) {
++            solver->options[LIS_OPTIONS_FILL]=fill;
++            if((bs==1?lis_precon_psd_create(solver,&pc):lis_precon_create(solver,&pc)) ||
++               !pc || !pc->L || !pc->U)
++                goto done;
++            for(i=0;i<N;i++) for(j=0;j<N;j++) level[i][j]=INF;
++            for(block=0;block<actual;block++) {
++                /* Independent quotient/remainder partition, not LIS_GET_ISIE. */
++                is=block*(N/actual)+(block<N%actual?block:N%actual);
++                ie=is+N/actual+(block<N%actual);
++                for(i=is;i<ie;i++) for(j=is;j<ie;j++)
++                    if(pattern[i][j]) level[i][j]=0;
++                for(i=is;i<ie;i++)
++                    for(k=is;k<i;k++) if(level[i][k]<=fill)
++                        for(j=k+1;j<ie;j++) if(j!=i && level[k][j]<=fill) {
++                            int cand=level[i][k]+level[k][j]+1;
++                            if(cand<level[i][j]) level[i][j]=cand;
++                        }
++                for(i=is;i<ie;i++) {
++                    int which;
++                    for(which=0;which<2;which++) {
++                        LIS_MATRIX_ILU f=which?pc->U:pc->L;
++                        count=0;
++                        for(j=0;j<N;j++) seen[j]=0;
++                        for(j=0;j<f->nnz[i];j++) {
++                            LIS_INT col=f->index[i][j];
++                            if(col<is || col>=ie || seen[col] ||
++                               (which?col<=i:col>=i) || level[i][col]>fill)
++                                goto done;
++                            seen[col]=1;
++                        }
++                        for(j=is;j<ie;j++)
++                            if((which?j>i:j<i) && level[i][j]<=fill) {
++                                if(!seen[j]) goto done;
++                                count++;
++                            }
++                        if(count!=f->nnz[i]) goto done;
++                    }
++                }
++            }
++            lis_precon_destroy(pc); pc=NULL;
++        }
++    }
++    rc=0;
++done:
++    if(pc) lis_precon_destroy(pc);
++    if(solver) lis_solver_destroy(solver);
++    if(B) lis_matrix_destroy(B);
++    if(A) lis_matrix_destroy(A);
++    omp_set_num_threads(old_threads);
++    omp_set_dynamic(old_dynamic);
++    printf("ILU(k) local workspace symbolic reference bs=%d %s\n",bs,rc?"FAIL":"PASS");
++    return rc;
++}
++/* ILUC stores L by columns and U by rows. Full retained factors should
++ * agree with independent dense elimination on each diagonal block. */
++static int check_iluc_local_workspace(void)
++{
++    enum { N=11 };
++    static const int teams[]={1,2,3,4,8,12};
++    LIS_MATRIX A=NULL;
++    LIS_SOLVER solver=NULL;
++    LIS_PRECON pc=NULL;
++    double m[N][N],v,expected;
++    int i,j,k,t,block,is,ie,actual,rc=1;
++    int old_threads=omp_get_max_threads(),old_dynamic=omp_get_dynamic();
++
++    omp_set_dynamic(0);
++    for(t=0;t<(int)(sizeof(teams)/sizeof(teams[0]));t++) {
++        omp_set_num_threads(teams[t]);
++        actual=0;
++        #pragma omp parallel
++        {
++            #pragma omp single
++            actual=omp_get_num_threads();
++        }
++        if(actual!=teams[t]) {
++            if(t==0) goto done;
++            continue;
++        }
++        if(lis_matrix_create(LIS_COMM_WORLD,&A) ||
++           lis_matrix_set_size(A,0,N)) goto done;
++        for(i=0;i<N;i++) for(j=0;j<N;j++) {
++            v=i==j?32.0:
++                (i==0 || j==0 || i==j+1 || j==i+1 ||
++                 (i%3==0 && j%3==0) ? -0.25-0.01*(2*i+j):0.0);
++            m[i][j]=v;
++            if(v!=0.0 &&
++               lis_matrix_set_value(LIS_INS_VALUE,i,j,(LIS_SCALAR)v,A)) goto done;
++        }
++        if(lis_matrix_set_type(A,LIS_MATRIX_CSR) ||
++           lis_matrix_assemble(A) || lis_solver_create(&solver) ||
++           lis_solver_set_matrix(A,solver) ||
++           lis_solver_set_option("-i gmres -p iluc -iluc_drop 0 -iluc_rate 100 -scale none",solver) ||
++           lis_precon_create(solver,&pc) || !pc || !pc->L || !pc->U || !pc->D)
++            goto done;
++        for(block=0;block<actual;block++) {
++            is=block*(N/actual)+(block<N%actual?block:N%actual);
++            ie=is+N/actual+(block<N%actual);
++            for(k=is;k<ie;k++)
++                for(i=k+1;i<ie;i++) {
++                    m[i][k]/=m[k][k];
++                    for(j=k+1;j<ie;j++) m[i][j]-=m[i][k]*m[k][j];
++                }
++            for(i=is;i<ie;i++) {
++                if(!near_scalar(pc->D->value[i],(LIS_SCALAR)(1.0/m[i][i])))
++                    goto done;
++                for(k=0;k<2;k++) {
++                    LIS_MATRIX_ILU f=k?pc->U:pc->L;
++                    LIS_SCALAR got[N]={0};
++                    int seen[N]={0};
++                    for(j=0;j<f->nnz[i];j++) {
++                        LIS_INT col=f->index[i][j];
++                        if(col<=i || col>=ie || seen[col]) goto done;
++                        seen[col]=1;
++                        got[col]=f->value[i][j];
++                    }
++                    for(j=i+1;j<ie;j++) {
++                        expected=k?m[i][j]:m[j][i];
++                        if(!near_scalar(got[j],(LIS_SCALAR)expected)) goto done;
++                    }
++                }
++            }
++        }
++        lis_precon_destroy(pc); pc=NULL;
++        lis_solver_destroy(solver); solver=NULL;
++        lis_matrix_destroy(A); A=NULL;
++    }
++    rc=0;
++done:
++    if(pc) lis_precon_destroy(pc);
++    if(solver) lis_solver_destroy(solver);
++    if(A) lis_matrix_destroy(A);
++    omp_set_num_threads(old_threads);
++    omp_set_dynamic(old_dynamic);
++    printf("ILUC local workspace dense reference %s\n",rc?"FAIL":"PASS");
++    return rc;
++}
++
++#endif
++
+ int main(int argc,char **argv)
+ {
+     USER_CTX actx={0},bctx={1};
+@@ -329,6 +523,10 @@ int main(int argc,char **argv)
+ 
+     if(check_csr_operator_paths(0)) goto done;
+     if(check_csr_operator_paths(1)) goto done;
++#if defined(_OPENMP) && !defined(USE_MPI)
++    if(check_iluk_local_workspace(1) || check_iluk_local_workspace(2) ||
++       check_iluc_local_workspace()) goto done;
++#endif
+ 
+     printf("LIS_OPERATOR_ROW_PRECON PASSED\n");
+     rc=0;
