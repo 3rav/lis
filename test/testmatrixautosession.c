@@ -419,7 +419,7 @@ static int check_managed_split_arrays(void)
     const int32_t p[3]={1,2,2},j[1]={2};
     const int64_t p3[4]={0,0,0,0},p2[3]={0,0,0};
     const double d[2]={4,5},d2[2]={5,6},v[1]={-1};
-    const double d3[3]={2,3,4};
+    const double d3[3]={2,3,4},bad_diag[2]={NAN,5};
     double b[2]={2,9},b2[2]={3,11},b3[3]={2,6,12},bdiag[2]={5,12};
     char opts[]="-i gmres -p jacobi -scale none -tol 1e-11 -maxiter 30";
     int failed=1;
@@ -430,6 +430,7 @@ static int check_managed_split_arrays(void)
        lis_split_auto_session_bind_i32(s,2,1,p,j,1,d,v,NULL) ||
        lis_split_auto_session_solve(s,b,b,2) ||
        fabs(b[0]-1)>1e-8 || fabs(b[1]-2)>1e-8)goto done;
+    if(lis_split_auto_session_update(s,bad_diag,v,NULL)!=LIS_ERR_ILL_ARG)goto done;
     if(lis_split_auto_session_begin_trial(s) ||
        lis_split_auto_session_update(s,d2,v,NULL) ||
        lis_split_auto_session_solve(s,b2,b2,2) ||

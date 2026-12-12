@@ -574,12 +574,42 @@ typedef struct {
     long double norm;
 } lis_certified_eigenpair;
 
+/* Scaled sum of squares: no transcendental call per vector entry.
+ * Keep intermediate squares in [0,1] even where long double == double. */
+typedef struct { long double scale,ssq; } embedding_norm;
+static void embedding_norm_add(embedding_norm *n,long double value)
+{
+    long double a=fabsl(value),r;
+    if(!isfinite(a))
+    {
+        n->scale=a;
+        return;
+    }
+    if(!isfinite(n->scale) || a==0)return;
+    if(n->scale<a)
+    {
+        r=n->scale/a;
+        n->ssq=1+n->ssq*r*r;
+        n->scale=a;
+    }
+    else
+    {
+        r=a/n->scale;
+        n->ssq+=r*r;
+    }
+}
+static long double embedding_norm_value(const embedding_norm *n)
+{
+    return n->scale*sqrtl(n->ssq);
+}
+
 static LIS_INT gesolve_physical_residual(LIS_MATRIX A,LIS_MATRIX B,
     LIS_VECTOR x,double lambda,LIS_VECTOR ax,LIS_VECTOR bx,
     double scale,double *relative)
 {
     LIS_INT i,err;
-    long double rn=0,an=0,bn=0,xn=0,den,q;
+    embedding_norm rnorm={0,0},anorm={0,0},bnorm={0,0},xnorm={0,0};
+    long double rn,an,bn,xn,den,q;
     err=lis_matvec(A,x,ax);if(err)return err;
     err=lis_matvec(B,x,bx);if(err)return err;
     for(i=0;i<A->n;i++)
@@ -587,11 +617,15 @@ static LIS_INT gesolve_physical_residual(LIS_MATRIX A,LIS_MATRIX B,
         if(!isfinite((double)x->value[i]) ||
            !isfinite((double)ax->value[i]) || !isfinite((double)bx->value[i]))
             return LIS_BREAKDOWN;
-        rn=hypotl(rn,(long double)ax->value[i]-(long double)lambda*bx->value[i]);
-        an=hypotl(an,(long double)ax->value[i]);
-        bn=hypotl(bn,(long double)bx->value[i]);
-        xn=hypotl(xn,(long double)x->value[i]);
+        embedding_norm_add(&rnorm,(long double)ax->value[i]-(long double)lambda*bx->value[i]);
+        embedding_norm_add(&anorm,(long double)ax->value[i]);
+        embedding_norm_add(&bnorm,(long double)bx->value[i]);
+        embedding_norm_add(&xnorm,(long double)x->value[i]);
     }
+    rn=embedding_norm_value(&rnorm);
+    an=embedding_norm_value(&anorm);
+    bn=embedding_norm_value(&bnorm);
+    xn=embedding_norm_value(&xnorm);
     if(!isfinite(rn) || !isfinite(an) || !isfinite(bn) ||
        !isfinite(xn) || xn==0 || bn==0)return LIS_BREAKDOWN;
     den=fmaxl(an+fabsl((long double)lambda)*bn,(long double)scale*xn);

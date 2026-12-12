@@ -1968,13 +1968,21 @@ static LIS_INT auto_layout_compatible(LIS_SOLVER solver,LIS_INT n)
 }
 
 /* High-level split-storage session for embedding applications. */
+static int sparse_finite(const double *p,LIS_INT n)
+{
+    LIS_INT i;
+    if(n && !p)return 0;
+    for(i=0;i<n;i++)if(!isfinite(p[i]))return 0;
+    return 1;
+}
+
 struct LIS_SPLIT_AUTO_SESSION_STRUCT
 {
     LIS_MATRIX_AUTO_SESSION inner;
     LIS_MATRIX matrix;
     LIS_MATRIX_SPLIT_TRIANGULAR_TOPOLOGY topology;
     LIS_MATRIX_SPLIT_TRIANGULAR_SHARED_VIEW view;
-    LIS_INT symmetric;
+    LIS_INT symmetric,nnz;
 };
 
 LIS_INT lis_split_auto_session_create(LIS_SPLIT_AUTO_SESSION *out)
@@ -2012,14 +2020,16 @@ static void split_auto_drop_matrix(LIS_SPLIT_AUTO_SESSION s)
 }
 
 /* On success the session takes the caller's topology reference. */
-static LIS_INT split_auto_bind_topology(LIS_SPLIT_AUTO_SESSION s,LIS_INT n,
+static LIS_INT split_auto_bind_topology(LIS_SPLIT_AUTO_SESSION s,LIS_INT n,LIS_INT nnz,
     LIS_MATRIX_SPLIT_TRIANGULAR_TOPOLOGY topology,
     const double *diag,const double *lower,const double *upper)
 {
     LIS_MATRIX A=NULL;
     LIS_MATRIX_SPLIT_TRIANGULAR_SHARED_VIEW v=NULL;
     LIS_INT err;
-    if(!auto_layout_compatible(s->inner->solver,n))return LIS_ERR_ILL_ARG;
+    if(!auto_layout_compatible(s->inner->solver,n) || !sparse_finite(diag,n) ||
+       !sparse_finite(lower,nnz) || (upper && !sparse_finite(upper,nnz)))
+        return LIS_ERR_ILL_ARG;
     if(s->matrix && s->matrix->n==n)
     {
         err=lis_matrix_split_triangular_shared_view_rebind_real64(
@@ -2043,6 +2053,7 @@ static LIS_INT split_auto_bind_topology(LIS_SPLIT_AUTO_SESSION s,LIS_INT n,
         s->matrix=A;s->view=v;
     }
     s->topology=topology;
+    s->nnz=nnz;
     s->symmetric=upper==NULL;
     return LIS_SUCCESS;
 }
@@ -2056,7 +2067,7 @@ LIS_INT lis_split_auto_session_bind_i32(LIS_SPLIT_AUTO_SESSION s,
     if(!s)return LIS_ERR_ILL_ARG;
     err=lis_matrix_create_split_triangular_topology_i32(n,nnz,ptr,index,origin,&topology);
     if(err)return err;
-    err=split_auto_bind_topology(s,(LIS_INT)n,topology,diag,lower,upper);
+    err=split_auto_bind_topology(s,(LIS_INT)n,(LIS_INT)nnz,topology,diag,lower,upper);
     if(err)lis_matrix_split_triangular_topology_destroy(topology);
     return err;
 }
@@ -2070,7 +2081,7 @@ LIS_INT lis_split_auto_session_bind_i64(LIS_SPLIT_AUTO_SESSION s,
     if(!s)return LIS_ERR_ILL_ARG;
     err=lis_matrix_create_split_triangular_topology_i64(n,nnz,ptr,index,origin,&topology);
     if(err)return err;
-    err=split_auto_bind_topology(s,(LIS_INT)n,topology,diag,lower,upper);
+    err=split_auto_bind_topology(s,(LIS_INT)n,(LIS_INT)nnz,topology,diag,lower,upper);
     if(err)lis_matrix_split_triangular_topology_destroy(topology);
     return err;
 }
@@ -2080,7 +2091,9 @@ LIS_INT lis_split_auto_session_update(LIS_SPLIT_AUTO_SESSION s,
 {
     LIS_INT err;
     LIS_UNSIGNED_INT vg;
-    if(!s || !s->view)return LIS_ERR_ILL_ARG;
+    if(!s || !s->view || !sparse_finite(diag,s->matrix->n) ||
+       !sparse_finite(lower,s->nnz) || (upper && !sparse_finite(upper,s->nnz)))
+        return LIS_ERR_ILL_ARG;
     if(s->symmetric!=(upper==NULL))
     {
         err=lis_matrix_split_triangular_shared_view_rebind_real64(
@@ -2208,7 +2221,7 @@ static LIS_INT sparse_real64_row(void *data,LIS_INT row,LIS_INT *nnz,
     for(k=0;k<count;k++)
     {
         cols[k]=v->col[start+k];
-        vals[k]=(LIS_SCALAR)v->values[v->source[start+k]];
+        vals[k]=(LIS_SCALAR)v->values[v->source?v->source[start+k]:start+k];
     }
     *nnz=count;
     return LIS_SUCCESS;
@@ -2225,8 +2238,16 @@ static LIS_INT sparse_real64_matvec(void *data,const LIS_SCALAR *x,LIS_SCALAR *y
     for(i=0;i<v->n;i++)
     {
         LIS_SCALAR sum=0;
-        for(k=v->ptr[i];k<v->ptr[i+1];k++)
-            sum+=(LIS_SCALAR)v->values[v->source[k]]*x[v->col[k]];
+        if(v->source)
+        {
+            for(k=v->ptr[i];k<v->ptr[i+1];k++)
+                sum+=(LIS_SCALAR)v->values[v->source[k]]*x[v->col[k]];
+        }
+        else
+        {
+            for(k=v->ptr[i];k<v->ptr[i+1];k++)
+                sum+=(LIS_SCALAR)v->values[k]*x[v->col[k]];
+        }
         y[i]=sum;
     }
     return LIS_SUCCESS;
@@ -2241,7 +2262,7 @@ static LIS_INT sparse_real64_matvech(void *data,const LIS_SCALAR *x,LIS_SCALAR *
     for(i=0;i<v->n;i++)y[i]=0;
     for(i=0;i<v->n;i++)
         for(k=v->ptr[i];k<v->ptr[i+1];k++)
-            y[v->col[k]]+=(LIS_SCALAR)v->values[v->source[k]]*x[i];
+            y[v->col[k]]+=(LIS_SCALAR)v->values[v->source?v->source[k]:k]*x[i];
     return LIS_SUCCESS;
 }
 
@@ -2256,20 +2277,13 @@ static LIS_INT sparse_real64_diagonal(void *data,LIS_SCALAR *diag)
         for(k=v->ptr[i];k<v->ptr[i+1];k++)
             if(v->col[k]==i)
             {
-                diag[i]=(LIS_SCALAR)v->values[v->source[k]];
+                diag[i]=(LIS_SCALAR)v->values[v->source?v->source[k]:k];
                 break;
             }
     }
     return LIS_SUCCESS;
 }
 
-static int sparse_finite(const double *p,LIS_INT n)
-{
-    LIS_INT i;
-    if(n && !p)return 0;
-    for(i=0;i<n;i++)if(!isfinite(p[i]))return 0;
-    return 1;
-}
 
 void lis_sparse_real64_view_destroy(LIS_SPARSE_REAL64_VIEW v)
 {
@@ -2293,6 +2307,7 @@ LIS_INT lis_sparse_real64_view_create(const LIS_SPARSE_REAL64_DESC *d,
     LIS_MATRIX_SPLIT_TRIANGULAR_TOPOLOGY topology=NULL;
     lis_sparse_entry *e=NULL;
     LIS_INT i,k,start,end,n,nnz,err=LIS_ERR_ILL_ARG;
+    int identity=1;
     int64_t a,b,lo,hi,base;
     uintmax_t maxint=sizeof(LIS_INT)==4?(uintmax_t)INT_MAX:(uintmax_t)LLONG_MAX;
     if(sizeof(LIS_SCALAR)!=sizeof(double))return LIS_ERR_NOT_IMPLEMENTED;
@@ -2393,6 +2408,12 @@ LIS_INT lis_sparse_real64_view_create(const LIS_SPARSE_REAL64_DESC *d,
             v->ptr[e[k].row+1]++;
             v->col[k]=e[k].col;
             v->source[k]=e[k].source;
+            if(e[k].source!=k)identity=0;
+        }
+        if(identity)
+        {
+            lis_free(v->source);
+            v->source=NULL;
         }
         for(i=0;i<n;i++)v->ptr[i+1]+=v->ptr[i];
         err=lis_matrix_create(LIS_COMM_WORLD,&v->matrix);if(err)goto done;
@@ -2467,11 +2488,41 @@ LIS_INT lis_split_auto_session_configure_class(LIS_SPLIT_AUTO_SESSION s,
 }
 
 #if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX) && !defined(_LONG__DOUBLE)
+/* Scaled sum of squares: no transcendental call per vector entry.
+ * Keep intermediate squares in [0,1] even where long double == double. */
+typedef struct { long double scale,ssq; } embedding_norm;
+static void embedding_norm_add(embedding_norm *n,long double value)
+{
+    long double a=fabsl(value),r;
+    if(!isfinite(a))
+    {
+        n->scale=a;
+        return;
+    }
+    if(!isfinite(n->scale) || a==0)return;
+    if(n->scale<a)
+    {
+        r=n->scale/a;
+        n->ssq=1+n->ssq*r*r;
+        n->scale=a;
+    }
+    else
+    {
+        r=a/n->scale;
+        n->ssq+=r*r;
+    }
+}
+static long double embedding_norm_value(const embedding_norm *n)
+{
+    return n->scale*sqrtl(n->ssq);
+}
+
 static LIS_INT auto_certify_physical(LIS_MATRIX A,const double *rhs,
     LIS_VECTOR trial,LIS_VECTOR ax,LIS_REAL tol,LIS_REAL *relative)
 {
     LIS_INT i,err;
-    long double rn=0,bn=0,q;
+    embedding_norm rnorm={0,0},bnorm={0,0};
+    long double rn,bn,q;
     *relative=(LIS_REAL)HUGE_VAL;
     err=lis_matvec(A,trial,ax);if(err)return err;
     for(i=0;i<A->n;i++)
@@ -2479,9 +2530,11 @@ static LIS_INT auto_certify_physical(LIS_MATRIX A,const double *rhs,
         if(!isfinite((double)trial->value[i]) ||
            !isfinite((double)ax->value[i]) || !isfinite(rhs[i]))
             return LIS_BREAKDOWN;
-        rn=hypotl(rn,(long double)rhs[i]-(long double)ax->value[i]);
-        bn=hypotl(bn,(long double)rhs[i]);
+        embedding_norm_add(&rnorm,(long double)rhs[i]-(long double)ax->value[i]);
+        embedding_norm_add(&bnorm,(long double)rhs[i]);
     }
+    rn=embedding_norm_value(&rnorm);
+    bn=embedding_norm_value(&bnorm);
     if(!isfinite(rn) || !isfinite(bn))return LIS_BREAKDOWN;
     q=bn>0?rn/bn:rn;
     if(!isfinite(q) || !isfinite((double)q))return LIS_BREAKDOWN;
