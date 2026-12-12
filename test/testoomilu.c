@@ -145,6 +145,69 @@ static int test_factor_export(size_t base)
 }
 #endif
 
+#if !defined(_COMPLEX) && !defined(USE_COMPLEX) && !defined(USE_MPI)
+static int test_direct_ras_oom(size_t base)
+{
+    LIS_MATRIX A=NULL;
+    LIS_SOLVER s=NULL;
+    LIS_PRECON pc=NULL;
+    LIS_INT *ptr=NULL,*ind=NULL,rc;
+    LIS_SCALAR *val=NULL;
+    size_t held,calls,i;
+#ifdef _OPENMP
+    int previous=omp_get_max_threads();
+    omp_set_num_threads(1);
+#endif
+    if(sizeof(LIS_SCALAR)!=sizeof(double)) {
+#ifdef _OPENMP
+        omp_set_num_threads(previous);
+#endif
+        return 0;
+    }
+    CHECK(lis_matrix_create(LIS_COMM_WORLD,&A)==LIS_SUCCESS);
+    CHECK(lis_matrix_set_size(A,0,4)==LIS_SUCCESS);
+    CHECK(lis_matrix_malloc_csr(4,8,&ptr,&ind,&val)==LIS_SUCCESS);
+    for(i=0;i<4;i++) {
+        ptr[i]=2*i;
+        ind[2*i]=(i/2)*2; ind[2*i+1]=(i/2)*2+1;
+        val[2*i]=(i%2)?-1:4; val[2*i+1]=(i%2)?4:-1;
+    }
+    ptr[4]=8;
+    CHECK(lis_matrix_set_csr(8,ptr,ind,val,A)==LIS_SUCCESS);
+    CHECK(lis_matrix_assemble(A)==LIS_SUCCESS);
+    CHECK(lis_solver_create(&s)==LIS_SUCCESS);
+    CHECK(lis_solver_set_matrix(A,s)==LIS_SUCCESS);
+    CHECK(lis_solver_set_option("-i fgmres -p ilut -scale none -ilutp 1 "
+        "-ilutp_full 1 -ilutp_threshold 1 -ilut_ras_domains 2 "
+        "-ilut_ras_overlap 0 -ilut_ras_view 1 -ilut_schur 0",s)==LIS_SUCCESS);
+    held=lis_test_oom_live();
+    lis_test_oom_begin(0);
+    rc=lis_precon_create(s,&pc);
+    lis_test_oom_end();
+    calls=lis_test_oom_calls();
+    CHECK(rc==LIS_SUCCESS && pc && calls>0);
+    lis_precon_destroy(pc); pc=NULL;
+    CHECK(lis_test_oom_live()==held);
+    for(i=1;i<=calls;i++) {
+        lis_test_oom_begin(i);
+        rc=lis_precon_create(s,&pc);
+        lis_test_oom_end();
+        if(rc==LIS_SUCCESS) { CHECK(pc!=NULL); lis_precon_destroy(pc); }
+        else { CHECK(rc==LIS_OUT_OF_MEMORY && pc==NULL); }
+        pc=NULL;
+        CHECK(lis_test_oom_live()==held);
+    }
+    lis_solver_destroy(s);
+    lis_matrix_destroy(A);
+#ifdef _OPENMP
+    omp_set_num_threads(previous);
+#endif
+    CHECK(lis_test_oom_live()==base);
+    printf("Direct RAS: %zu tracked allocation failure cases passed\n",calls);
+    return 0;
+}
+#endif
+
 int main(int argc,char **argv)
 {
     size_t base;
@@ -155,6 +218,9 @@ int main(int argc,char **argv)
     if( test_arena(base)!=0 ) return 1;
 #if !defined(_COMPLEX) && !defined(USE_COMPLEX)
     if( test_factor_export(base)!=0 ) return 1;
+#endif
+#if !defined(_COMPLEX) && !defined(USE_COMPLEX) && !defined(USE_MPI)
+    if(test_direct_ras_oom(base)) return 1;
 #endif
     puts("NATIVE_ILU_OOM_TESTS_PASSED");
     return lis_finalize()!=LIS_SUCCESS;

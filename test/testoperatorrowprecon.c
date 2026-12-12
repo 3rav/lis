@@ -494,6 +494,51 @@ done:
 
 /* A nested call can request two ranks and receive one. It must fail
  * rather than publish factors for just the first logical block. */
+static int check_worker_count_apply(LIS_MATRIX A,const char *method)
+{
+    LIS_SOLVER solver=NULL;
+    LIS_PRECON pc=NULL;
+    LIS_VECTOR b=NULL,x=NULL,y=NULL;
+    LIS_INT i,err;
+    int adj,rc=1,actual=0;
+    int old_threads=omp_get_max_threads(),old_dynamic=omp_get_dynamic();
+    char opt[96];
+    omp_set_dynamic(0);
+    omp_set_num_threads(2);
+    #pragma omp parallel
+    {
+        #pragma omp single
+        actual=omp_get_num_threads();
+    }
+    if(actual!=2) { puts("SKIP two-worker apply reference"); rc=0; goto done; }
+    if(lis_solver_create(&solver) || lis_solver_set_matrix(A,solver) ||
+       lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x) ||
+       lis_vector_duplicate(A,&y)) goto done;
+    snprintf(opt,sizeof(opt),"-i gmres -p %s -scale none",method);
+    if(lis_solver_set_option(opt,solver) || lis_precon_create(solver,&pc)) goto done;
+    solver->precon=pc;
+    for(i=0;i<b->n;i++) b->value[i]=(LIS_SCALAR)(i+1);
+    for(adj=0;adj<2;adj++) {
+        omp_set_num_threads(2);
+        err=adj?lis_psolveh(solver,b,x):lis_psolve(solver,b,x);
+        if(err) goto done;
+        omp_set_num_threads(1);
+        err=adj?lis_psolveh(solver,b,y):lis_psolve(solver,b,y);
+        if(err) goto done;
+        for(i=0;i<b->n;i++) if(!near_scalar(x->value[i],y->value[i])) goto done;
+    }
+    rc=0;
+done:
+    if(solver) solver->precon=NULL;
+    if(pc) lis_precon_destroy(pc);
+    if(solver) lis_solver_destroy(solver);
+    if(b) lis_vector_destroy(b);
+    if(x) lis_vector_destroy(x);
+    if(y) lis_vector_destroy(y);
+    omp_set_num_threads(old_threads);
+    omp_set_dynamic(old_dynamic);
+    return rc;
+}
 static int check_short_omp_team(LIS_MATRIX A,const char *method)
 {
     LIS_SOLVER solver=NULL;
@@ -561,7 +606,8 @@ int main(int argc,char **argv)
 #if defined(_OPENMP) && !defined(USE_MPI)
     if(check_iluk_local_workspace(1) || check_iluk_local_workspace(2) ||
        check_iluc_local_workspace() || check_short_omp_team(C,"ilu") ||
-       check_short_omp_team(C,"iluc")) goto done;
+       check_short_omp_team(C,"iluc") || check_worker_count_apply(C,"ilu") ||
+       check_worker_count_apply(C,"iluc")) goto done;
 #endif
 
     printf("LIS_OPERATOR_ROW_PRECON PASSED\n");
