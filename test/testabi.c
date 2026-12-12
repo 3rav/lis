@@ -50,7 +50,8 @@ int main(void)
     LIS_ABI_INFO short_result;
     int fail=0;
     uint64_t features=0,expected=LIS_ABI_FEATURE_REAL64_TRANSFER |
-        LIS_ABI_FEATURE_SPLIT_TOPOLOGY_I32 | LIS_ABI_FEATURE_SPLIT_TOPOLOGY_I64;
+        LIS_ABI_FEATURE_SPLIT_TOPOLOGY_I32 | LIS_ABI_FEATURE_SPLIT_TOPOLOGY_I64 |
+        LIS_ABI_FEATURE_TRACKED_PAYLOAD;
 #ifdef LIS_ABI_TEST_PACKAGE
     if(strcmp(PACKAGE_NAME,"abi-client") ||
        strcmp(PACKAGE_VERSION,"client-version")) fail=1;
@@ -153,10 +154,14 @@ int main(void)
                   LIS_ABI_FEATURE_STRUCTURAL_REUSE;
 #endif
 #endif
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX) && !defined(_LONG__DOUBLE)
+    if(sizeof(LIS_SCALAR)==sizeof(double))
+        expected|=LIS_ABI_FEATURE_MANAGED_REAL64 | LIS_ABI_FEATURE_CERTIFIED_SPECTRAL;
+#endif
     if(lis_abi_get_feature_mask(NULL)!=LIS_ABI_ERR_ARGUMENT ||
        lis_abi_get_feature_mask(&features)!=LIS_ABI_SUCCESS ||
        (features & expected)!=expected ||
-       (features & UINT64_C(0xff))!=expected)
+       (features & UINT64_C(0x7ff))!=expected)
         fail=1;
     if(check_payload_budget())fail=1;
     printf("LIS_ABI_INFO=%s\n",fail?"FAIL":"PASS");

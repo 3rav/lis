@@ -79,7 +79,7 @@ int lis_abi_get_feature_mask(uint64_t *features)
 {
     uint64_t f=LIS_ABI_FEATURE_REAL64_TRANSFER |
         LIS_ABI_FEATURE_SPLIT_TOPOLOGY_I32 |
-        LIS_ABI_FEATURE_SPLIT_TOPOLOGY_I64;
+        LIS_ABI_FEATURE_SPLIT_TOPOLOGY_I64 | LIS_ABI_FEATURE_TRACKED_PAYLOAD;
     if(!features)return LIS_ABI_ERR_ARGUMENT;
 #ifndef USE_MPI
     f|=LIS_ABI_FEATURE_SPLIT_CSR_REAL64;
@@ -90,6 +90,10 @@ int lis_abi_get_feature_mask(uint64_t *features)
            LIS_ABI_FEATURE_NATIVE_FALLBACK_CSR |
            LIS_ABI_FEATURE_STRUCTURAL_REUSE;
 #endif
+#endif
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX) && !defined(_LONG__DOUBLE)
+    if(sizeof(LIS_SCALAR)==sizeof(double))
+        f|=LIS_ABI_FEATURE_MANAGED_REAL64 | LIS_ABI_FEATURE_CERTIFIED_SPECTRAL;
 #endif
     *features=f;
     return LIS_ABI_SUCCESS;
