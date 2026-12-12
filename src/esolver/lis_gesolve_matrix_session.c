@@ -15,6 +15,7 @@
 
 #include <string.h>
 #include <math.h>
+#include <limits.h>
 #include "lislib.h"
 #include "lis_matrix_materialize.h"
 
@@ -67,6 +68,13 @@ lis_gesolve_session_clone_config(LIS_ESOLVER old,LIS_ESOLVER *out)
         next->subspace_retry_max=old->subspace_retry_max;
         next->subspace_retry_growth=old->subspace_retry_growth;
         next->subspace_retry_min=old->subspace_retry_min;
+        /* Native Krylov controls live outside options[]/params[]. */
+        next->krylov_ncv=old->krylov_ncv;
+        next->krylov_residual_scale=old->krylov_residual_scale;
+        next->krylov_inner_tol=old->krylov_inner_tol;
+        next->krylov_allow_semidefinite=old->krylov_allow_semidefinite;
+        next->krylov_hard_locking=old->krylov_hard_locking;
+        memcpy(next->krylov_which,old->krylov_which,sizeof(next->krylov_which));
         if(old->linear_options!=NULL)
         {
             err=lis_esolver_set_linear_options(old->linear_options,next);
@@ -484,4 +492,191 @@ lis_gesolve_matrix_session_destroy(LIS_GESOLVE_MATRIX_SESSION s)
     lis_matrix_csr_cache_destroy(s->cache_a);
     lis_matrix_csr_cache_destroy(s->cache_b);
     lis_free(s);
+}
+
+LIS_INT lis_gesolve_matrix_session_configure_krylov(
+    LIS_GESOLVE_MATRIX_SESSION s,const LIS_GESOLVE_KRYLOV_CONFIG *c)
+{
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
+    (void)s;(void)c;return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_ESOLVER next=NULL;
+    LIS_INT err;
+    if(sizeof(LIS_SCALAR)!=sizeof(double))return LIS_ERR_NOT_IMPLEMENTED;
+    if(!s || !c || c->struct_size<LIS_GESOLVE_KRYLOV_CONFIG_V1_SIZE ||
+       c->version!=LIS_GESOLVE_KRYLOV_CONFIG_VERSION ||
+       (c->transform!=LIS_EIGEN_TRANSFORM_SHIFT_INVERT &&
+        c->transform!=LIS_EIGEN_TRANSFORM_BUCKLING) ||
+       c->nev<=0 || c->nev>INT_MAX || c->ncv<0 || c->ncv>INT_MAX ||
+       (c->ncv && c->ncv<=c->nev) || c->maxiter<=0 || c->maxiter>INT_MAX ||
+       (c->allow_semidefinite!=0 && c->allow_semidefinite!=1) ||
+       (c->hard_locking!=0 && c->hard_locking!=1) ||
+       !isfinite(c->shift) || !isfinite(c->tolerance) || c->tolerance<=0 ||
+       !isfinite(c->inner_tolerance) || c->inner_tolerance<0 ||
+       !isfinite(c->residual_scale) || c->residual_scale<0 ||
+       (c->transform==LIS_EIGEN_TRANSFORM_BUCKLING &&
+        (c->shift==0 || c->allow_semidefinite)) ||
+       !c->which || (strcmp(c->which,"LM") && strcmp(c->which,"SM") &&
+       strcmp(c->which,"LA") && strcmp(c->which,"SA") && strcmp(c->which,"BE")))
+        return LIS_ERR_ILL_ARG;
+    err=lis_esolver_create(&next);if(err)return err;
+    err=lis_esolver_set_option("-e krylov -initx_ones false -eprint none",next);
+    if(err)goto fail;
+    next->options[LIS_EOPTIONS_SUBSPACE]=c->nev;
+    next->options[LIS_EOPTIONS_MAXITER]=c->maxiter;
+    next->params[LIS_EPARAMS_RESID-LIS_EOPTIONS_LEN]=(LIS_SCALAR)c->tolerance;
+    next->params[LIS_EPARAMS_SHIFT-LIS_EOPTIONS_LEN]=(LIS_SCALAR)c->shift;
+    next->nev=next->requested_nev=c->nev;
+    next->requested_nev_active=LIS_TRUE;
+    next->transform=c->transform;
+    next->krylov_ncv=c->ncv;
+    next->krylov_residual_scale=(LIS_REAL)c->residual_scale;
+    next->krylov_inner_tol=(LIS_REAL)c->inner_tolerance;
+    next->krylov_allow_semidefinite=c->allow_semidefinite;
+    next->krylov_hard_locking=c->hard_locking;
+    memcpy(next->krylov_which,c->which,3);
+    if(c->linear_options)
+    {
+        err=lis_esolver_set_linear_options(c->linear_options,next);
+        if(err)goto fail;
+    }
+    /* New configuration complete: retire old references before storage. */
+    if(s->esolver)lis_esolver_destroy(s->esolver);
+    s->esolver=next;
+    if(s->array_seed)lis_vector_destroy(s->array_seed);
+    if(s->single_vector)lis_vector_destroy(s->single_vector);
+    s->array_seed=s->single_vector=NULL;
+    lis_matrix_csr_cache_destroy(s->cache_a);
+    lis_matrix_csr_cache_destroy(s->cache_b);
+    s->cache_a=s->cache_b=NULL;
+    s->committed=LIS_FALSE;s->computed_nev=0;s->has_report=LIS_FALSE;
+    return LIS_SUCCESS;
+fail:
+    lis_esolver_destroy(next);
+    return err;
+#endif
+}
+
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX) && !defined(_LONG__DOUBLE)
+typedef struct {
+    LIS_VECTOR vector;
+    double eigenvalue,residual;
+} lis_certified_eigenpair;
+
+static LIS_INT gesolve_physical_residual(LIS_MATRIX A,LIS_MATRIX B,
+    LIS_VECTOR x,double lambda,LIS_VECTOR ax,LIS_VECTOR bx,
+    double scale,double *relative)
+{
+    LIS_INT i,err;
+    long double rn=0,an=0,bn=0,xn=0,den,q;
+    err=lis_matvec(A,x,ax);if(err)return err;
+    err=lis_matvec(B,x,bx);if(err)return err;
+    for(i=0;i<A->n;i++)
+    {
+        if(!isfinite((double)x->value[i]) ||
+           !isfinite((double)ax->value[i]) || !isfinite((double)bx->value[i]))
+            return LIS_BREAKDOWN;
+        rn=hypotl(rn,(long double)ax->value[i]-(long double)lambda*bx->value[i]);
+        an=hypotl(an,(long double)ax->value[i]);
+        bn=hypotl(bn,(long double)bx->value[i]);
+        xn=hypotl(xn,(long double)x->value[i]);
+    }
+    if(!isfinite(rn) || !isfinite(an) || !isfinite(bn) ||
+       !isfinite(xn) || xn==0 || bn==0)return LIS_BREAKDOWN;
+    den=fmaxl(an+fabsl((long double)lambda)*bn,(long double)scale*xn);
+    if(!isfinite(den))return LIS_BREAKDOWN;
+    q=den>0?rn/den:rn;
+    if(!isfinite(q) || !isfinite((double)q))return LIS_BREAKDOWN;
+    *relative=(double)q;
+    return LIS_SUCCESS;
+}
+#endif
+
+LIS_INT lis_gesolve_matrix_session_export_certified_real64(
+    LIS_GESOLVE_MATRIX_SESSION s,LIS_MATRIX A,LIS_MATRIX B,
+    LIS_INT requested,LIS_INT length,size_t ld,LIS_INT flags,
+    double tolerance,double residual_scale,double *eigenvalues,
+    double *eigenvectors,double *residuals,LIS_INT *available)
+{
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
+    (void)s;(void)A;(void)B;(void)requested;(void)length;(void)ld;(void)flags;
+    (void)tolerance;(void)residual_scale;(void)eigenvalues;(void)eigenvectors;
+    (void)residuals;(void)available;return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_VECTOR src,ax=NULL,bx=NULL;
+    lis_certified_eigenpair *pairs=NULL,tmp;
+    LIS_INT i,j,k,accepted=0,err=LIS_ERR_ILL_ARG;
+    double lambda,relative;
+    size_t max=SIZE_MAX/sizeof(double);
+    if(sizeof(LIS_SCALAR)!=sizeof(double))return LIS_ERR_NOT_IMPLEMENTED;
+    if(!s || !s->committed || !A || !B ||
+       A->label!=LIS_LABEL_MATRIX || B->label!=LIS_LABEL_MATRIX ||
+       A->nprocs!=1 || B->nprocs!=1 || A->is_scaled || B->is_scaled ||
+       length<=0 || A->n!=length || B->n!=length || A->gn!=length || B->gn!=length ||
+       requested<=0 || !eigenvalues || !eigenvectors || !residuals || !available ||
+       (flags&~(LIS_GESOLVE_EXPORT_POSITIVE|LIS_GESOLVE_EXPORT_ASCENDING)) ||
+       !isfinite(tolerance) || tolerance<=0 ||
+       !isfinite(residual_scale) || residual_scale<0 ||
+       (uintmax_t)length>max || (uintmax_t)requested>max ||
+       ld<(size_t)length ||
+       (requested>1 && ld>(max-(size_t)length)/(size_t)(requested-1)) ||
+       (uintmax_t)s->computed_nev>SIZE_MAX/sizeof(*pairs))
+        return LIS_ERR_ILL_ARG;
+    if(s->computed_nev==0){*available=0;return LIS_BREAKDOWN;}
+    pairs=lis_malloc((size_t)s->computed_nev*sizeof(*pairs),"certified eigenpair selection");
+    if(!pairs)return LIS_OUT_OF_MEMORY;
+    err=lis_vector_duplicate(A,&ax);if(err)goto done;
+    err=lis_vector_duplicate(B,&bx);if(err)goto done;
+    for(i=0;i<s->computed_nev;i++)
+    {
+        if(s->single_vector){src=s->single_vector;lambda=(double)s->single_evalue;}
+        else
+        {
+            if(!s->esolver || !s->esolver->evector || !s->esolver->evalue)
+            {err=LIS_ERR_ILL_ARG;goto done;}
+            src=s->esolver->evector[i];lambda=(double)s->esolver->evalue[i];
+        }
+        if(!src || !src->value || src->precision!=LIS_PRECISION_DEFAULT ||
+           src->n!=length || src->gn!=length || src->nprocs!=1)
+        {err=LIS_ERR_ILL_ARG;goto done;}
+        if(!isfinite(lambda) || ((flags&LIS_GESOLVE_EXPORT_POSITIVE) && lambda<=0))
+            continue;
+        err=gesolve_physical_residual(A,B,src,lambda,ax,bx,residual_scale,&relative);
+        if(err==LIS_BREAKDOWN)continue;
+        if(err)goto done;
+        if(relative>tolerance)continue;
+        pairs[accepted].vector=src;
+        pairs[accepted].eigenvalue=lambda;
+        pairs[accepted].residual=relative;
+        accepted++;
+    }
+    if(accepted<requested){*available=accepted;err=LIS_BREAKDOWN;goto done;}
+    if(flags&LIS_GESOLVE_EXPORT_ASCENDING)
+    {
+        /* Only the requested prefix needs sorting. Stable tie handling. */
+        for(i=0;i<requested;i++)
+        {
+            k=i;
+            for(j=i+1;j<accepted;j++)
+                if(pairs[j].eigenvalue<pairs[k].eigenvalue)k=j;
+            tmp=pairs[k];
+            for(j=k;j>i;j--)pairs[j]=pairs[j-1];
+            pairs[i]=tmp;
+        }
+    }
+    /* Every output element has been validated; no failing work remains. */
+    for(i=0;i<requested;i++)
+    {
+        eigenvalues[i]=pairs[i].eigenvalue;
+        residuals[i]=pairs[i].residual;
+        memcpy(eigenvectors+(size_t)i*ld,pairs[i].vector->value,
+               (size_t)length*sizeof(double));
+    }
+    *available=accepted;err=LIS_SUCCESS;
+done:
+    if(ax)lis_vector_destroy(ax);
+    if(bx)lis_vector_destroy(bx);
+    lis_free(pairs);
+    return err;
+#endif
 }
