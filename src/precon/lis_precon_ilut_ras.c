@@ -511,6 +511,7 @@ lis_precon_create_ilut_ras(LIS_SOLVER solver, LIS_PRECON precon)
     struct LIS_ILUT_RAS_STRUCT *s=NULL;
     LIS_MATRIX A=solver->A;
     LIS_INT n=A->n,d,i,k,err;
+    const char *fallback_reason="unsupported direct RAS configuration";
 #ifdef _OPENMP
     int workers;
 #endif
@@ -548,7 +549,9 @@ lis_precon_create_ilut_ras(LIS_SOLVER solver, LIS_PRECON precon)
     s->overlap=solver->ilut_ras_overlap;
     err=lis_matrix_get_generation(A,&s->structure_generation,&s->value_generation);
     if(err) return err;
-#if !defined(USE_MPI)
+#if defined(USE_MPI)
+    fallback_reason="direct RAS requires a non-MPI build";
+#else
     /* Experimental opt-in, not a change to the established RAS policy. */
     {
         s->direct_view=solver->ilut_ras_view==1 &&
@@ -572,14 +575,24 @@ lis_precon_create_ilut_ras(LIS_SOLVER solver, LIS_PRECON precon)
                 LIS_INT col=A->index[k];
                 if(col<0 || col>=n || !isfinite((double)A->value[k]))
                     return LIS_ERR_ILL_ARG;
-                if(col<=prev) s->direct_view=0; /* retain legacy assembly semantics */
+                if(col<=prev) {
+                    s->direct_view=0; /* retain legacy assembly semantics */
+                    fallback_reason="direct RAS requires sorted unique CSR columns";
+                }
                 prev=col;
             }
         }
     }
     /* Preserve the legacy limit and Schur policy. Direct mode can use
      * more logical domains, independent of the actual worker count. */
-    if(!s->direct_view && s->ndomains>16) return LIS_ERR_NOT_IMPLEMENTED;
+    if(!s->direct_view && s->ndomains>16) {
+        LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,
+            "ILUT RAS: more than 16 domains requires an eligible direct view (sorted unique CSR, FP64 ILUTP, no ordering/scaling/symbolic reuse/Schur/half)");
+        return LIS_ERR_NOT_IMPLEMENTED;
+    }
+    if(solver->ilut_ras_view && !s->direct_view &&
+       solver->options[LIS_OPTIONS_OUTPUT]!=LIS_PRINT_NONE)
+        lis_printf(A->comm,"ILUT RAS: using legacy factors (%s)\n",fallback_reason);
     if((size_t)n>SIZE_MAX/sizeof(LIS_INT) ||
        (size_t)s->ndomains>SIZE_MAX/sizeof(*s->parts)) return LIS_OUT_OF_MEMORY;
     if(!s->direct_view)
