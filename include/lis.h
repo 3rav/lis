@@ -2044,6 +2044,43 @@ extern LIS_INT lis_gesolve_matrix_session_solve_real64(
 extern LIS_INT lis_gesolve_matrix_session_get_eigenpair_real64(
     LIS_GESOLVE_MATRIX_SESSION session,LIS_INT mode,
     double *eigenvalue,double *eigenvector,LIS_INT length);
+/* Typed native symmetric Krylov configuration for generalized frequency
+ * (B-metric shift-invert, B SPD or explicitly PSD) and buckling (A metric,
+ * A SPD, B may be indefinite, nonzero shift). Matrices must be symmetric;
+ * the caller provides these assumptions and the sign convention for B.
+ * The configuration is copied and replaces the previous eigensolver
+ * transactionally; a successful change clears old results and caches.
+ * "which" is a two-character transformed-spectrum selector LM/SM/LA/SA/BE.
+ * Initial seed is honored rather than overwritten with ones.
+ */
+#define LIS_GESOLVE_KRYLOV_CONFIG_VERSION 1u
+typedef struct {
+    uint32_t struct_size,version;
+    LIS_INT transform,nev,ncv,maxiter,allow_semidefinite,hard_locking;
+    double shift,tolerance,inner_tolerance,residual_scale;
+    const char *which,*linear_options;
+} LIS_GESOLVE_KRYLOV_CONFIG;
+#define LIS_GESOLVE_KRYLOV_CONFIG_V1_SIZE \
+    (offsetof(LIS_GESOLVE_KRYLOV_CONFIG,linear_options)+sizeof(const char *))
+extern LIS_INT lis_gesolve_matrix_session_configure_krylov(
+    LIS_GESOLVE_MATRIX_SESSION session,const LIS_GESOLVE_KRYLOV_CONFIG *config);
+/* Verify committed eigenpairs against the explicitly supplied physical
+ * A/B. Select first requested pairs in stored order, or sort ascending
+ * original eigenvalue and/or filter positive values. Residual is
+ * ||Ax-lambda Bx||2/max(||Ax||2+|lambda| ||Bx||2,scale ||x||2),
+ * absolute when denominator is zero. Reject zero vectors and Bx=0.
+ * A/B must remain stable and unscaled; residual is not a completeness
+ * or forward-error bound. Output columns have length entries and ld
+ * stride, arrays must be disjoint; no output data written unless enough
+ * candidates pass. available receives the certified candidate count
+ * on success or insufficient candidates. Non-MPI real double only. */
+#define LIS_GESOLVE_EXPORT_POSITIVE 1
+#define LIS_GESOLVE_EXPORT_ASCENDING 2
+extern LIS_INT lis_gesolve_matrix_session_export_certified_real64(
+    LIS_GESOLVE_MATRIX_SESSION session,LIS_MATRIX A,LIS_MATRIX B,
+    LIS_INT requested,LIS_INT length,size_t ld,LIS_INT flags,
+    double tolerance,double residual_scale,double *eigenvalues,
+    double *eigenvectors,double *residuals,LIS_INT *available);
 extern LIS_INT lis_gesolve_matrix_session_reset(
     LIS_GESOLVE_MATRIX_SESSION session);
 extern void lis_gesolve_matrix_session_destroy(

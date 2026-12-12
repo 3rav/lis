@@ -69,6 +69,67 @@ static LIS_INT make_identity(LIS_INT n,LIS_MATRIX *B)
     return lis_matrix_assemble(*B);
 }
 
+static int check_typed_krylov_buckling(void)
+{
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
+    return 0;
+#else
+    LIS_MATRIX K=NULL,G=NULL;
+    LIS_GESOLVE_MATRIX_SESSION s=NULL;
+    LIS_ESOLVER e=NULL;
+    LIS_GESOLVE_KRYLOV_CONFIG c={0};
+    double seed[6]={1,2,1,2,1,2},values[2]={-99,-99},resid[2];
+    double vectors[14],saved[14];
+    LIS_INT i,available,nev;
+    int failed=1;
+    if(sizeof(LIS_SCALAR)!=sizeof(double))return 0;
+    if(lis_matrix_create(LIS_COMM_WORLD,&K) || lis_matrix_create(LIS_COMM_WORLD,&G) ||
+       lis_matrix_set_size(K,0,6) || lis_matrix_set_size(G,0,6))goto done;
+    for(i=0;i<6;i++)
+        if(lis_matrix_set_value(LIS_INS_VALUE,i,i,(LIS_SCALAR)(i+2),K) ||
+           lis_matrix_set_value(LIS_INS_VALUE,i,i,(LIS_SCALAR)(i%2?-1:1),G))goto done;
+    if(lis_matrix_set_type(K,LIS_MATRIX_CSR) || lis_matrix_assemble(K) ||
+       lis_matrix_set_type(G,LIS_MATRIX_CSR) || lis_matrix_assemble(G) ||
+       lis_gesolve_matrix_session_create(&s))goto done;
+    c.struct_size=sizeof(c);c.version=LIS_GESOLVE_KRYLOV_CONFIG_VERSION;
+    c.transform=LIS_EIGEN_TRANSFORM_BUCKLING;c.nev=2;c.ncv=6;c.maxiter=500;
+    c.shift=1.5;c.tolerance=1e-8;c.inner_tolerance=1e-10;c.hard_locking=1;
+    c.which="LM";c.linear_options="-i cg -p none -tol 1e-13 -maxiter 100 -scale none";
+    if(lis_gesolve_matrix_session_configure_krylov(s,&c) ||
+       lis_gesolve_matrix_session_solve_real64(s,K,G,seed,6,NULL,NULL) ||
+       lis_gesolve_matrix_session_get_esolver(s,&e) ||
+       e->krylov_ncv!=6 || e->krylov_hard_locking!=1 ||
+       e->krylov_inner_tol!=c.inner_tolerance || strcmp(e->krylov_which,"LM") ||
+       e->transform!=LIS_EIGEN_TRANSFORM_BUCKLING ||
+       lis_gesolve_matrix_session_get_nev(s,&nev) || nev!=2)goto done;
+    for(i=0;i<14;i++)vectors[i]=99;
+    if(lis_gesolve_matrix_session_export_certified_real64(s,K,G,2,6,7,
+          LIS_GESOLVE_EXPORT_POSITIVE|LIS_GESOLVE_EXPORT_ASCENDING,1e-6,0,
+          values,vectors,resid,&available) ||
+       available!=2 || fabs(values[0]-2)>1e-5 || fabs(values[1]-4)>1e-5 ||
+       resid[0]>1e-6 || resid[1]>1e-6 || vectors[6]!=99 || vectors[13]!=99)
+        goto done;
+    memcpy(saved,vectors,sizeof(saved));
+    /* Mutate the explicitly supplied physical operator: stored results
+     * must not pass re-certification of the changed pencil. */
+    for(i=0;i<6;i++)K->value[i]*=2;
+    if(lis_matrix_mark_values_changed(K) ||
+       lis_gesolve_matrix_session_export_certified_real64(s,K,G,2,6,7,
+          LIS_GESOLVE_EXPORT_POSITIVE,1e-6,0,values,vectors,resid,&available)!=LIS_BREAKDOWN ||
+       available!=0 || memcmp(saved,vectors,sizeof(saved)))goto done;
+    c.shift=0;
+    if(lis_gesolve_matrix_session_configure_krylov(s,&c)!=LIS_ERR_ILL_ARG ||
+       lis_gesolve_matrix_session_get_nev(s,&nev) || nev!=2)goto done;
+    failed=0;
+done:
+    lis_gesolve_matrix_session_destroy(s);
+    if(G)lis_matrix_destroy(G);
+    if(K)lis_matrix_destroy(K);
+    printf("TYPED_KRYLOV_BUCKLING %s\n",failed?"FAIL":"PASS");
+    return failed;
+#endif
+}
+
 int main(int argc,char **argv)
 {
     ROW_CONTEXT ctx={6,-1,0,0},bctx={6,-1,0,0};
@@ -83,6 +144,7 @@ int main(int argc,char **argv)
     ctx.scale=(LIS_REAL)1;
     bctx.scale=(LIS_REAL)0.5;
     if(lis_initialize(&argc,&argv))return 1;
+    if(check_typed_krylov_buckling()){lis_finalize();return 1;}
     err=make_user(&ctx,&A);if(err)goto done;
     err=make_identity(ctx.n,&B);if(err)goto done;
     err=lis_vector_duplicate(B,&x);if(err)goto done;
