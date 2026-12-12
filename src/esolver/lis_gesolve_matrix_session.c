@@ -413,7 +413,17 @@ lis_gesolve_matrix_session_solve_real64(
     err=seed ? lis_vector_import_real64(x,seed,length,1) :
                lis_vector_set_all((LIS_SCALAR)1,x);
     if(!err)
+    {
+        LIS_INT init_ones=s->esolver->options[LIS_EOPTIONS_INITGUESS_ONES];
+        if(seed)
+            s->esolver->options[LIS_EOPTIONS_INITGUESS_ONES]=LIS_FALSE;
         err=lis_gesolve_matrix_session_solve(s,A,B,x,policy_A,policy_B);
+        /* solve() may replace the configured eigensolver on either
+         * success or failure. Restore the surviving object, if any,
+         * never the borrowed pointer from before the call. */
+        if(s->esolver)
+            s->esolver->options[LIS_EOPTIONS_INITGUESS_ONES]=init_ones;
+    }
     if(err)
     {
         lis_vector_destroy(x);
