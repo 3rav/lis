@@ -173,6 +173,23 @@ LIS_INT lis_matrix_auto_session_solve_real64(
     LIS_INT *policy, LIS_INT *action);
 
 /*
+ * Sequential multiple-RHS solve using the same AUTO session. Columns
+ * have length entries and are separated by leading dimensions ldb/ldx
+ * (in double elements). Exact in-place aliasing requires ldb==ldx;
+ * otherwise the complete input/output spans must not overlap.
+ * Stops at the first failure: the first *completed columns are committed,
+ * and remaining columns (including the failed column) are unchanged.
+ * Padding is never written. completed is required and must not alias
+ * either array. Invalid batch arguments leave completed unchanged.
+ * Uses the same configuration limits as solve_real64; this is not a
+ * block Krylov method and does not allocate nrhs work vectors.
+ */
+LIS_INT lis_matrix_auto_session_solve_many_real64(
+    LIS_MATRIX_AUTO_SESSION session, LIS_MATRIX source,
+    const double *rhs, size_t ldb, double *solution, size_t ldx,
+    LIS_INT length, LIS_INT nrhs, LIS_INT *completed);
+
+/*
  * Separate physical operator and preconditioning matrix. For distinct
  * inputs this path supports single-process, unscaled, default precision
  * GMRES/FGMRES with Jacobi, ILUT or MFAMG; MFAMG_ILUTP requires FGMRES.

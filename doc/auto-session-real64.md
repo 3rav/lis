@@ -40,3 +40,7 @@ the same as for the underlying AUTO session. Reset or destroy the session
 before destroying a source matrix; do not destroy its borrowed solver.
 Reset drops reusable solver/cache state but retains the two array work
 vectors until a resize or destruction.
+
+## Multiple right-hand sides
+
+`lis_matrix_auto_session_solve_many_real64(session, A, rhs, ldb, x, ldx, n, nrhs, &completed)` solves consecutive columns through the same session, using only two internal vectors independent of RHS count. `ldb` and `ldx` are in double elements. For exact in-place solves use the same pointer and leading dimension. Other overlapping spans are rejected. On failure the committed prefix has `completed` columns; the failed column, subsequent columns and all padding remain unchanged. This is sequential reuse, not block Krylov.
