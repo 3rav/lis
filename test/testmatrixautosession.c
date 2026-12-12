@@ -408,6 +408,52 @@ done:
 #endif
 }
 
+static int check_managed_split_arrays(void)
+{
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
+    return 0;
+#else
+    LIS_SPLIT_AUTO_SESSION s=NULL;
+    LIS_SOLVER solver=NULL;
+    LIS_AUTO_REAL64_REPORT report;
+    const int32_t p[3]={1,2,2},j[1]={2};
+    const int64_t p3[4]={0,0,0,0},p2[3]={0,0,0};
+    const double d[2]={4,5},d2[2]={5,6},v[1]={-1};
+    const double d3[3]={2,3,4};
+    double b[2]={2,9},b2[2]={3,11},b3[3]={2,6,12},bdiag[2]={5,12};
+    char opts[]="-i gmres -p jacobi -scale none -tol 1e-11 -maxiter 30";
+    int failed=1;
+    if(sizeof(LIS_SCALAR)!=sizeof(double))return 0;
+    if(lis_split_auto_session_create(&s) ||
+       lis_split_auto_session_get_solver(s,&solver) ||
+       lis_solver_set_option_replace(opts,solver) ||
+       lis_split_auto_session_bind_i32(s,2,1,p,j,1,d,v,NULL) ||
+       lis_split_auto_session_solve(s,b,b,2) ||
+       fabs(b[0]-1)>1e-8 || fabs(b[1]-2)>1e-8)goto done;
+    if(lis_split_auto_session_begin_trial(s) ||
+       lis_split_auto_session_update(s,d2,v,NULL) ||
+       lis_split_auto_session_solve(s,b2,b2,2) ||
+       fabs(b2[0]-1)>1e-8 || fabs(b2[1]-2)>1e-8 ||
+       lis_split_auto_session_get_report(s,&report,sizeof(report)) ||
+       !report.output_committed ||
+       lis_split_auto_session_rollback_trial(s))goto done;
+    /* Same-size pattern change followed by a dimension change. */
+    if(lis_split_auto_session_bind_i64(s,2,0,p2,NULL,0,d2,NULL,NULL) ||
+       lis_split_auto_session_solve(s,bdiag,bdiag,2) ||
+       fabs(bdiag[0]-1)>1e-8 || fabs(bdiag[1]-2)>1e-8)goto done;
+    if(lis_split_auto_session_bind_i64(s,3,0,p3,NULL,0,d3,NULL,NULL) ||
+       lis_split_auto_session_solve(s,b3,b3,3) ||
+       fabs(b3[0]-1)>1e-8 || fabs(b3[1]-2)>1e-8 || fabs(b3[2]-3)>1e-8)goto done;
+    if(lis_split_auto_session_reset(s) ||
+       lis_split_auto_session_solve(s,b3,b3,3)!=LIS_ERR_ILL_ARG)goto done;
+    failed=0;
+done:
+    lis_split_auto_session_destroy(s);
+    printf("MANAGED_SPLIT_AUTO_SESSION %s\n",failed?"FAIL":"PASS");
+    return failed;
+#endif
+}
+
 int main(int argc,char **argv)
 {
     TEST_CONTEXT ctx={1.0,0,-1,NULL,0},ctx2={2.0,0,-1,NULL,0};
@@ -424,7 +470,7 @@ int main(int argc,char **argv)
 
     err=lis_initialize(&argc,&argv);
     if(err) return 1;
-    if(check_final_recovery_status() || check_real64_arrays() || check_affine2_arrays())goto done;
+    if(check_final_recovery_status() || check_real64_arrays() || check_affine2_arrays() || check_managed_split_arrays())goto done;
 
     err=test_make_user(&ctx,&A);if(err)goto done;
     err=test_make_user(&ctx2,&B);if(err)goto done;

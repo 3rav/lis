@@ -4,6 +4,7 @@
 
 #include "lis.h"
 #include "lis_solver_options.h"
+#include "lis_matrix_split_view.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -303,6 +304,41 @@ LIS_INT lis_matrix_affine2_session_solve_real64(LIS_MATRIX_AFFINE2_SESSION sessi
     const double *rhs,double *solution,LIS_INT length,LIS_INT *policy,LIS_INT *action);
 LIS_INT lis_matrix_affine2_session_reset(LIS_MATRIX_AFFINE2_SESSION session);
 void lis_matrix_affine2_session_destroy(LIS_MATRIX_AFFINE2_SESSION session);
+
+/*
+ * Managed real64 split-triangular embedding session. The session owns
+ * topology, USER view, matrix and AUTO solver; application numerical
+ * arrays are borrowed until the next successful update/bind or reset.
+ * Call bind_i32/i64 only on pattern/numbering changes; call update on
+ * each numerical refresh, even if pointers do not change. Same-size bind
+ * preserves the matrix identity. Changing dimension retires old state
+ * before releasing the matrix/view. No concurrent access. Non-MPI
+ * real-double configurations only; options use the underlying solver.
+ */
+typedef struct LIS_SPLIT_AUTO_SESSION_STRUCT *LIS_SPLIT_AUTO_SESSION;
+LIS_INT lis_split_auto_session_create(LIS_SPLIT_AUTO_SESSION *session);
+LIS_INT lis_split_auto_session_get_solver(LIS_SPLIT_AUTO_SESSION session,LIS_SOLVER *solver);
+LIS_INT lis_split_auto_session_bind_i32(LIS_SPLIT_AUTO_SESSION session,
+    int32_t n,int32_t nnz,const int32_t *ptr,const int32_t *index,int32_t origin,
+    const double *diag,const double *lower,const double *upper);
+LIS_INT lis_split_auto_session_bind_i64(LIS_SPLIT_AUTO_SESSION session,
+    int64_t n,int64_t nnz,const int64_t *ptr,const int64_t *index,int64_t origin,
+    const double *diag,const double *lower,const double *upper);
+LIS_INT lis_split_auto_session_update(LIS_SPLIT_AUTO_SESSION session,
+    const double *diag,const double *lower,const double *upper);
+LIS_INT lis_split_auto_session_solve(LIS_SPLIT_AUTO_SESSION session,
+    const double *rhs,double *solution,LIS_INT length);
+LIS_INT lis_split_auto_session_solve_many(LIS_SPLIT_AUTO_SESSION session,
+    const double *rhs,size_t ldb,double *solution,size_t ldx,
+    LIS_INT length,LIS_INT nrhs,LIS_INT *completed);
+LIS_INT lis_split_auto_session_get_report(LIS_SPLIT_AUTO_SESSION session,
+    LIS_AUTO_REAL64_REPORT *report,size_t size);
+LIS_INT lis_split_auto_session_set_workspace_limit(LIS_SPLIT_AUTO_SESSION session,size_t bytes);
+LIS_INT lis_split_auto_session_begin_trial(LIS_SPLIT_AUTO_SESSION session);
+LIS_INT lis_split_auto_session_commit_trial(LIS_SPLIT_AUTO_SESSION session);
+LIS_INT lis_split_auto_session_rollback_trial(LIS_SPLIT_AUTO_SESSION session);
+LIS_INT lis_split_auto_session_reset(LIS_SPLIT_AUTO_SESSION session);
+void lis_split_auto_session_destroy(LIS_SPLIT_AUTO_SESSION session);
 
 #ifdef __cplusplus
 }

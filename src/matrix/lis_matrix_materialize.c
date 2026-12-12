@@ -1923,3 +1923,195 @@ void lis_matrix_affine2_session_destroy(LIS_MATRIX_AFFINE2_SESSION s)
     if(s->op)lis_matrix_destroy(s->op);
     lis_free(s);
 }
+
+/* High-level split-storage session for embedding applications. */
+struct LIS_SPLIT_AUTO_SESSION_STRUCT
+{
+    LIS_MATRIX_AUTO_SESSION inner;
+    LIS_MATRIX matrix;
+    LIS_MATRIX_SPLIT_TRIANGULAR_TOPOLOGY topology;
+    LIS_MATRIX_SPLIT_TRIANGULAR_SHARED_VIEW view;
+    LIS_INT symmetric;
+};
+
+LIS_INT lis_split_auto_session_create(LIS_SPLIT_AUTO_SESSION *out)
+{
+    if(!out)return LIS_ERR_ILL_ARG;
+    *out=NULL;
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
+    return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_SPLIT_AUTO_SESSION s;
+    LIS_INT err;
+    if(sizeof(LIS_SCALAR)!=sizeof(double))return LIS_ERR_NOT_IMPLEMENTED;
+    s=lis_malloc(sizeof(*s),"managed split AUTO session");
+    if(!s)return LIS_OUT_OF_MEMORY;
+    memset(s,0,sizeof(*s));
+    err=lis_matrix_auto_session_create(&s->inner);
+    if(err){lis_free(s);return err;}
+    *out=s;
+    return LIS_SUCCESS;
+#endif
+}
+
+LIS_INT lis_split_auto_session_get_solver(LIS_SPLIT_AUTO_SESSION s,LIS_SOLVER *solver)
+{
+    if(!s)return LIS_ERR_ILL_ARG;
+    return lis_matrix_auto_session_get_solver(s->inner,solver);
+}
+
+static void split_auto_drop_matrix(LIS_SPLIT_AUTO_SESSION s)
+{
+    if(s->matrix)lis_matrix_destroy(s->matrix);
+    lis_matrix_split_triangular_shared_view_destroy(s->view);
+    lis_matrix_split_triangular_topology_destroy(s->topology);
+    s->matrix=NULL;s->view=NULL;s->topology=NULL;
+}
+
+/* On success the session takes the caller's topology reference. */
+static LIS_INT split_auto_bind_topology(LIS_SPLIT_AUTO_SESSION s,LIS_INT n,
+    LIS_MATRIX_SPLIT_TRIANGULAR_TOPOLOGY topology,
+    const double *diag,const double *lower,const double *upper)
+{
+    LIS_MATRIX A=NULL;
+    LIS_MATRIX_SPLIT_TRIANGULAR_SHARED_VIEW v=NULL;
+    LIS_INT err;
+    if(s->matrix && s->matrix->n==n)
+    {
+        err=lis_matrix_split_triangular_shared_view_rebind_real64(
+            s->view,topology,diag,lower,upper);
+        if(err)return err;
+        lis_matrix_split_triangular_topology_destroy(s->topology);
+    }
+    else
+    {
+        err=lis_matrix_create_split_triangular_shared_view_real64(
+            LIS_COMM_WORLD,topology,diag,lower,upper,&A,&v);
+        if(err)return err;
+        err=lis_matrix_auto_session_reset(s->inner);
+        if(err)
+        {
+            lis_matrix_destroy(A);
+            lis_matrix_split_triangular_shared_view_destroy(v);
+            return err;
+        }
+        split_auto_drop_matrix(s);
+        s->matrix=A;s->view=v;
+    }
+    s->topology=topology;
+    s->symmetric=upper==NULL;
+    return LIS_SUCCESS;
+}
+
+LIS_INT lis_split_auto_session_bind_i32(LIS_SPLIT_AUTO_SESSION s,
+    int32_t n,int32_t nnz,const int32_t *ptr,const int32_t *index,int32_t origin,
+    const double *diag,const double *lower,const double *upper)
+{
+    LIS_MATRIX_SPLIT_TRIANGULAR_TOPOLOGY topology=NULL;
+    LIS_INT err;
+    if(!s)return LIS_ERR_ILL_ARG;
+    err=lis_matrix_create_split_triangular_topology_i32(n,nnz,ptr,index,origin,&topology);
+    if(err)return err;
+    err=split_auto_bind_topology(s,(LIS_INT)n,topology,diag,lower,upper);
+    if(err)lis_matrix_split_triangular_topology_destroy(topology);
+    return err;
+}
+
+LIS_INT lis_split_auto_session_bind_i64(LIS_SPLIT_AUTO_SESSION s,
+    int64_t n,int64_t nnz,const int64_t *ptr,const int64_t *index,int64_t origin,
+    const double *diag,const double *lower,const double *upper)
+{
+    LIS_MATRIX_SPLIT_TRIANGULAR_TOPOLOGY topology=NULL;
+    LIS_INT err;
+    if(!s)return LIS_ERR_ILL_ARG;
+    err=lis_matrix_create_split_triangular_topology_i64(n,nnz,ptr,index,origin,&topology);
+    if(err)return err;
+    err=split_auto_bind_topology(s,(LIS_INT)n,topology,diag,lower,upper);
+    if(err)lis_matrix_split_triangular_topology_destroy(topology);
+    return err;
+}
+
+LIS_INT lis_split_auto_session_update(LIS_SPLIT_AUTO_SESSION s,
+    const double *diag,const double *lower,const double *upper)
+{
+    LIS_INT err;
+    LIS_UNSIGNED_INT vg;
+    if(!s || !s->view)return LIS_ERR_ILL_ARG;
+    if(s->symmetric!=(upper==NULL))
+    {
+        err=lis_matrix_split_triangular_shared_view_rebind_real64(
+            s->view,s->topology,diag,lower,upper);
+        if(!err)s->symmetric=upper==NULL;
+        return err;
+    }
+    err=lis_matrix_get_generation(s->matrix,NULL,&vg);
+    if(err)return err;
+    if(vg==(LIS_UNSIGNED_INT)-1)return LIS_ERR_ILL_ARG;
+    return lis_matrix_split_triangular_shared_view_set_values_real64(
+        s->view,diag,lower,upper);
+}
+
+LIS_INT lis_split_auto_session_solve(LIS_SPLIT_AUTO_SESSION s,
+    const double *rhs,double *solution,LIS_INT length)
+{
+    if(!s || !s->matrix)return LIS_ERR_ILL_ARG;
+    return lis_matrix_auto_session_solve_real64(s->inner,s->matrix,rhs,solution,length,NULL,NULL);
+}
+
+LIS_INT lis_split_auto_session_solve_many(LIS_SPLIT_AUTO_SESSION s,
+    const double *rhs,size_t ldb,double *solution,size_t ldx,
+    LIS_INT length,LIS_INT nrhs,LIS_INT *completed)
+{
+    if(!s || !s->matrix)return LIS_ERR_ILL_ARG;
+    return lis_matrix_auto_session_solve_many_real64(s->inner,s->matrix,
+        rhs,ldb,solution,ldx,length,nrhs,completed);
+}
+
+LIS_INT lis_split_auto_session_get_report(LIS_SPLIT_AUTO_SESSION s,
+    LIS_AUTO_REAL64_REPORT *report,size_t size)
+{
+    if(!s)return LIS_ERR_ILL_ARG;
+    return lis_matrix_auto_session_get_real64_report(s->inner,report,size);
+}
+
+LIS_INT lis_split_auto_session_set_workspace_limit(LIS_SPLIT_AUTO_SESSION s,size_t bytes)
+{
+    if(!s)return LIS_ERR_ILL_ARG;
+    return lis_matrix_auto_session_set_array_workspace_limit(s->inner,bytes);
+}
+
+LIS_INT lis_split_auto_session_begin_trial(LIS_SPLIT_AUTO_SESSION s)
+{
+    if(!s)return LIS_ERR_ILL_ARG;
+    return lis_matrix_auto_session_begin_trial(s->inner);
+}
+
+LIS_INT lis_split_auto_session_commit_trial(LIS_SPLIT_AUTO_SESSION s)
+{
+    if(!s)return LIS_ERR_ILL_ARG;
+    return lis_matrix_auto_session_commit_trial(s->inner);
+}
+
+LIS_INT lis_split_auto_session_rollback_trial(LIS_SPLIT_AUTO_SESSION s)
+{
+    if(!s)return LIS_ERR_ILL_ARG;
+    return lis_matrix_auto_session_rollback_trial(s->inner);
+}
+
+LIS_INT lis_split_auto_session_reset(LIS_SPLIT_AUTO_SESSION s)
+{
+    LIS_INT err;
+    if(!s)return LIS_ERR_ILL_ARG;
+    err=lis_matrix_auto_session_reset(s->inner);
+    if(err)return err;
+    split_auto_drop_matrix(s);
+    return LIS_SUCCESS;
+}
+
+void lis_split_auto_session_destroy(LIS_SPLIT_AUTO_SESSION s)
+{
+    if(!s)return;
+    lis_matrix_auto_session_destroy(s->inner);
+    split_auto_drop_matrix(s);
+    lis_free(s);
+}
