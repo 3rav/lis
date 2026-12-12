@@ -2198,13 +2198,14 @@ LIS_INT lis_symbolic_fact_bsr(LIS_SOLVER solver, LIS_PRECON precon)
 		LIS_SETERR_MEM(n*sizeof(LIS_INT));
 		return LIS_OUT_OF_MEMORY;
 	}
-	levls   = (LIS_INT *)lis_malloc(nprocs*nr*sizeof(LIS_INT),"lis_symbolic_fact_bsr::levls");
+	/* Scratch positions are local to the block-row interval. */
+	levls   = (LIS_INT *)lis_malloc(nr*sizeof(LIS_INT),"lis_symbolic_fact_bsr::levls");
 	if( levls==NULL )
 	{
 		LIS_SETERR_MEM(n*sizeof(LIS_INT));
 		return LIS_OUT_OF_MEMORY;
 	}
-	jbuf   = (LIS_INT *)lis_malloc(nprocs*nr*sizeof(LIS_INT),"lis_symbolic_fact_bsr::jbuf");
+	jbuf   = (LIS_INT *)lis_malloc(nr*sizeof(LIS_INT),"lis_symbolic_fact_bsr::jbuf");
 	if( jbuf==NULL )
 	{
 		LIS_SETERR_MEM(n*sizeof(LIS_INT));
@@ -2227,7 +2228,7 @@ LIS_INT lis_symbolic_fact_bsr(LIS_SOLVER solver, LIS_PRECON precon)
 		for(i=is;i<ie;i++)
 		{
 			incl = 0;
-			incu = i;
+			incu = i-is;
 
 			for(j=A->bptr[i];j<A->bptr[i+1];j++)
 			{
@@ -2239,14 +2240,14 @@ LIS_INT lis_symbolic_fact_bsr(LIS_SOLVER solver, LIS_PRECON precon)
 				{
 					if( col < i )
 					{
-						jbuf[my_rank*nr+incl] = col;
-						levls[my_rank*nr+incl] = 0;
+						jbuf[is+incl] = col;
+						levls[is+incl] = 0;
 						iw[col] = incl++;
 					}
 					else if( col > i )
 					{
-						jbuf[my_rank*nr+incu] = col;
-						levls[my_rank*nr+incu] = 0;
+						jbuf[is+incu] = col;
+						levls[is+incu] = 0;
 						iw[col] = incu++;
 					}
 				}
@@ -2255,77 +2256,77 @@ LIS_INT lis_symbolic_fact_bsr(LIS_SOLVER solver, LIS_PRECON precon)
 			jpiv = -1;
 			while( ++jpiv < incl )
 			{
-				k = jbuf[my_rank*nr+jpiv];
+				k = jbuf[is+jpiv];
 				kmin = k;
 				jmin = jpiv;
 				for(j=jpiv+1;j<incl;j++)
 				{
-					if( jbuf[my_rank*nr+j]<kmin )
+					if( jbuf[is+j]<kmin )
 					{
-						kmin = jbuf[my_rank*nr+j];
+						kmin = jbuf[is+j];
 						jmin = j;
 					}
 				}
 
 				if( jmin!=jpiv )
 				{
-					jbuf[my_rank*nr+jpiv] = kmin;
-					jbuf[my_rank*nr+jmin] = k;
+					jbuf[is+jpiv] = kmin;
+					jbuf[is+jmin] = k;
 					iw[kmin] = jpiv;
 					iw[k] = jmin;
-					j = levls[my_rank*nr+jpiv];
-					levls[my_rank*nr+jpiv] = levls[my_rank*nr+jmin];
-					levls[my_rank*nr+jmin] = j;
+					j = levls[is+jpiv];
+					levls[is+jpiv] = levls[is+jmin];
+					levls[is+jmin] = j;
 					k = kmin;
 				}
 
 				for(j=0;j<U->nnz[k];j++)
 				{
 					col = U->index[k][j];
-					it = ulvl[k][j] + levls[my_rank*nr+jpiv]+1;
+					it = ulvl[k][j] + levls[is+jpiv]+1;
 					if( it > levfill ) continue;
 					ip = iw[col];
 					if( ip==-1 )
 					{
 						if( col < i )
 						{
-							jbuf[my_rank*nr+incl] = col;
-							levls[my_rank*nr+incl] = it;
+							jbuf[is+incl] = col;
+							levls[is+incl] = it;
 							iw[col] = incl++;
 						}
 						else if( col > i )
 						{
-							jbuf[my_rank*nr+incu] = col;
-							levls[my_rank*nr+incu] = it;
+							jbuf[is+incu] = col;
+							levls[is+incu] = it;
 							iw[col] = incu++;
 						}
 					}
 					else
 					{
-						levls[my_rank*nr+ip] = _min(levls[my_rank*nr+ip],it);
+						levls[is+ip] = _min(levls[is+ip],it);
 					}
 				}
 			}
-			for(j=0;j<incl;j++) iw[jbuf[my_rank*nr+j]] = -1;
-			for(j=i;j<incu;j++) iw[jbuf[my_rank*nr+j]] = -1;
+			for(j=0;j<incl;j++) iw[jbuf[is+j]] = -1;
+			for(j=i-is;j<incu;j++) iw[jbuf[is+j]] = -1;
 
 			L->nnz[i] = incl;
 			if( incl > 0 )
 			{
 				L->index[i] = (LIS_INT *)malloc(incl*sizeof(LIS_INT));
 				L->value[i] = (LIS_SCALAR *)malloc(bs*incl*sizeof(LIS_SCALAR));
-				memcpy(L->index[i],&jbuf[my_rank*nr],incl*sizeof(LIS_INT));
+				memcpy(L->index[i],&jbuf[is],incl*sizeof(LIS_INT));
 			}
 
-			k = incu-i;
+			k = incu-(i-is);
 			U->nnz[i] = k;
 			if( k > 0 )
 			{
 				U->index[i] = (LIS_INT *)malloc(k*sizeof(LIS_INT));
 				U->value[i] = (LIS_SCALAR *)malloc(bs*k*sizeof(LIS_SCALAR));
 				ulvl[i] = (LIS_INT *)malloc(k*sizeof(LIS_INT));
-				memcpy(U->index[i],&jbuf[my_rank*nr+i],k*sizeof(LIS_INT));
-				memcpy(ulvl[i],&levls[my_rank*nr+i],k*sizeof(LIS_INT));
+				memcpy(U->index[i],&jbuf[i],k*sizeof(LIS_INT));
+				memcpy(ulvl[i],&levls[i],k*sizeof(LIS_INT));
 			}
 		}
 	}
