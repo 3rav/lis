@@ -823,6 +823,20 @@ static int test_fp32_sell_tiles(void)
         if(pass==2)CHECK(f.inner.sell_builds==2 && f.inner.sell_refreshes==1);
         if(pass==3)CHECK(f.inner.sell_cache_hits==1 && !f.inner.sell_builds);
     }
+    f.inner.sell_tile_tune=1;f.inner.sell_tile_tune_done=0;
+    CHECK(lis_opencl_fp32_spmv_cached(&f,N,NNZ,p,j,a,x,y));
+    CHECK(f.inner.sell_tile_tune_done && f.inner.sell_calls==2 &&
+          (!!f.inner.sell_tile_selected_budget==(f.inner.sell_tiles.count>1)));
+    a[0]+=1.f;
+    CHECK(lis_opencl_fp32_spmv_cached(&f,N,NNZ,p,j,a,x,y));
+    CHECK(f.inner.sell_tile_tune_done && f.inner.sell_calls==3);
+    for(i=0;i<N;++i){
+        ref=0.f;for(k=p[i];k<p[i+1];++k)ref+=a[k]*x[j[k]];
+        CHECK(y[i]==ref);
+    }
+    f.inner.sell_tile_tune=0;f.inner.sell_tiles.checked=0;f.inner.sell_tiles.count=0;
+    CHECK(lis_opencl_fp32_spmv_cached(&f,N,NNZ,p,j,a,x,y) && f.inner.sell_tiles.count>1);
+    puts("PASS: measured FP32 tile policy and value refresh");
     memset(y,0xa5,sizeof(y));memcpy(before,y,sizeof(y));
     tile32_real_enqueue=f.inner.cl.clEnqueueNDRangeKernel;tile32_enqueues=0;
     f.inner.cl.clEnqueueNDRangeKernel=tile32_fail_second;

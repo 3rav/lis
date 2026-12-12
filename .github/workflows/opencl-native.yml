@@ -89,6 +89,7 @@ jobs:
           LIS_OPENCL_SPMV=sell LIS_OPENCL_SELL_ORDER=column LIS_OPENCL_SELL_LLC_KIB=4 LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_SELL_CACHE=1 /tmp/opencl-csr --sell-tiles-only >/tmp/fp64-tiles.log 2>&1 || { cat /tmp/fp64-tiles.log; exit 1; }
           cat /tmp/fp64-tiles.log
           grep -q '^PASS: tiled FP64 SELL, refresh/rebuild/cache and second enqueue rollback' /tmp/fp64-tiles.log
+          grep -q '^PASS: measured FP64 tile policy and value refresh' /tmp/fp64-tiles.log
           LIS_OPENCL_SPMV=sell-tune /tmp/opencl-csr --sell-tune-only >/tmp/fp64-sell-tune.log 2>&1 || { cat /tmp/fp64-sell-tune.log; exit 1; }
           cat /tmp/fp64-sell-tune.log
           grep -q '^PASS: measured FP64 CSR/SELL tuning' /tmp/fp64-sell-tune.log

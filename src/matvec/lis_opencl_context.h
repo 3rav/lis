@@ -254,6 +254,7 @@ static void lis_opencl_sell_invalidate(lis_opencl_state *s)
     s->sell_values_dirty=0;
     s->sell_slots=0;
     s->sell_tiles.count=s->sell_tiles.checked=0;
+    s->sell_tile_tune_done=0;s->sell_tile_selected_budget=0;
 }
 
 static void lis_opencl_fsai_destroy(lis_opencl_state *s)
@@ -564,6 +565,8 @@ static int lis_opencl_state_init_ordinal_impl(lis_opencl_state *s,long requested
     if(s->spmv_policy==4 && !getenv("LIS_OPENCL_DEVICES"))
         s->sell_llc_budget=lis_opencl_sell_budget(&s->cl,device,
             getenv("LIS_OPENCL_SELL_LLC_KIB"),lis_opencl_verbose());
+    s->sell_tile_tune=s->sell_llc_budget && getenv("LIS_OPENCL_SELL_TILE_TUNE") &&
+        !strcmp(getenv("LIS_OPENCL_SELL_TILE_TUNE"),"1");
 #endif
     s->api_version = selected.api_version;
     s->c_version = selected.c_version;
@@ -759,7 +762,7 @@ static int lis_opencl_upload_matrix(lis_opencl_state *s, int slot,
     if(slot==0 || slot==1) {
         s->staged_structure_valid=0;
         lis_opencl_sell_invalidate(s);
-    }else if(slot==2 && s->sell_buffers[3])s->sell_values_dirty=1;
+    }else if(slot==2 && s->sell_buffers[3]){s->sell_values_dirty=1;s->sell_tile_tune_done=0;}
     s->valid[slot]=0;
     if (s->cl.clEnqueueWriteBuffer(s->queue, s->buffers[slot], CL_TRUE,
                             0, bytes, host, 0, NULL, NULL) != CL_SUCCESS)

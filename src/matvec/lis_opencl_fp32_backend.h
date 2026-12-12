@@ -59,7 +59,8 @@ typedef struct {
     cl_mem sell_buffers[4];
     int *sell_map;
     float *sell_values;
-    uint64_t sell_llc_budget;
+    uint64_t sell_llc_budget,sell_tile_selected_budget;
+    int sell_tile_tune,sell_tile_tune_done;
     lis_sell_tiles sell_tiles;
     size_t sell_tiled_calls,sell_tile_launches;
     int sell_c,sell_sigma,sell_slots,sell_attempted,sell_dirty,sell_column_order,sell_order_request;
@@ -137,6 +138,7 @@ static inline void lis_fp32_sell_reset(lis_opencl_state *s)
     free(s->sell_values);s->sell_values=NULL;
     s->sell_slots=s->sell_attempted=s->sell_dirty=s->sell_cache_pending=0;
     s->sell_tiles.count=s->sell_tiles.checked=0;
+    s->sell_tile_tune_done=0;s->sell_tile_selected_budget=0;
 }
 /* Exclusive idle ownership. No queues, kernels or factors are retained.
  * Optional CSR shadows and uninitialized work storage are bounded. */
@@ -461,6 +463,8 @@ static int lis_opencl_state_init_precision_ordinal(lis_opencl_state *s,int fp32,
         if(fp32 && policy && !strcmp(policy,"sell") && !getenv("LIS_OPENCL_DEVICES"))
             s->sell_llc_budget=lis_opencl_sell_budget(&s->cl,device,
                 getenv("LIS_OPENCL_SELL_LLC_KIB"),lis_opencl_verbose());
+        s->sell_tile_tune=s->sell_llc_budget && getenv("LIS_OPENCL_SELL_TILE_TUNE") &&
+            !strcmp(getenv("LIS_OPENCL_SELL_TILE_TUNE"),"1");
     }
 #endif
     s->fp32 = fp32;
@@ -576,7 +580,7 @@ static int lis_opencl_upload_matrix(lis_opencl_state *s, int slot,
                             0, bytes, host, 0, NULL, NULL) != CL_SUCCESS)
         return 0;
     if(slot<2)lis_fp32_sell_reset(s);
-    else if(s->sell_buffers[3])s->sell_dirty=1;
+    else if(s->sell_buffers[3]){s->sell_dirty=1;s->sell_tile_tune_done=0;}
     memcpy(s->shadow[slot], host, bytes);
     s->valid[slot] = 1;
     ++s->matrix_uploads;
@@ -751,6 +755,12 @@ static inline int lis_fp32_sell_spmv_layout(lis_opencl_state *s,int n,cl_mem x,c
     for(i=0;i<4;++i)if(s->cl.clSetKernelArg(k,(cl_uint)i+2,sizeof(cl_mem),&s->sell_buffers[i])!=CL_SUCCESS)goto fail;
     if(s->cl.clSetKernelArg(k,6,sizeof(x),&x)!=CL_SUCCESS ||
        s->cl.clSetKernelArg(k,7,sizeof(y),&y)!=CL_SUCCESS)goto fail;
+    if(s->sell_tile_tune && !s->sell_tile_tune_done){
+        s->sell_tile_tune_done=1;
+        if(!lis_sell_tile_tune(&s->cl,s->queue,k,s->sell_buffers[0],y,n,s->sell_c,
+            s->sell_slots,sizeof(float),global,0,s->sell_llc_budget,&s->sell_tiles,
+            &s->sell_tile_selected_budget,lis_opencl_verbose()))return -1;
+    }
     if(s->sell_llc_budget && s->sell_tiles.count>1){
         if(!lis_opencl_sell_launch_tiles(&s->cl,s->queue,k,s->sell_tiles.first,
             s->sell_tiles.rows,s->sell_tiles.count,NULL))return -1;
