@@ -44,3 +44,7 @@ vectors until a resize or destruction.
 ## Report, workspace limit and nonlinear trial
 
 Query the last array attempt with `lis_matrix_auto_session_get_real64_report`. It records the wrapper stage, return code, output publication, and (when available) existing solver and sequence diagnostics. It is not a new independent physical certificate. `lis_matrix_auto_session_set_array_workspace_limit` limits only the two session-owned vector structs and numeric payloads; a resize must fit old and new storage simultaneously. It excludes allocator overhead, all solver/preconditioner work, and matrix storage. Zero removes the limit. `begin_trial` / `commit_trial` / `rollback_trial` provide a non-nesting lifecycle: rollback resets reusable solver and cache state, not application matrices or physical state. The caller restores those and publishes changes before retrying. Reset retains allocated array workspace and the historical last array report.
+
+## Multiple right-hand sides
+
+`lis_matrix_auto_session_solve_many_real64(session, A, rhs, ldb, x, ldx, n, nrhs, &completed)` solves consecutive columns through the same session, using only two internal vectors independent of RHS count. `ldb` and `ldx` are in double elements. For exact in-place solves use the same pointer and leading dimension. Other overlapping spans are rejected. On failure the committed prefix has `completed` columns; the failed column, subsequent columns and all padding remain unchanged. This is sequential reuse, not block Krylov.

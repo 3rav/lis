@@ -5,6 +5,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdint.h>
 #ifdef _COMPLEX
 #include <complex.h>
 #endif
@@ -325,6 +326,35 @@ static int check_real64_arrays(void)
     ARRAY_CHECK(!lis_matrix_auto_session_reset(session));
     ARRAY_CHECK(!lis_matrix_auto_session_solve_real64(session,A,rhs,x,3,NULL,NULL));
     for(i=0;i<3;i++) ARRAY_CHECK(fabs(x[i]-(double)(i+1))<1e-8);
+    {
+        double batch[8]={2,6,12,99,4,9,16,98};
+        double result[10]={-1,-1,-1,90,91,-1,-1,-1,92,93};
+        double failure[8]={2,6,12,99,4,NAN,16,98};
+        double before[8];
+        LIS_INT completed=88;
+        ARRAY_CHECK(!lis_matrix_auto_session_solve_many_real64(
+            session,A,batch,4,result,5,3,2,&completed));
+        ARRAY_CHECK(completed==2 && result[3]==90 && result[4]==91 &&
+            result[8]==92 && result[9]==93);
+        for(i=0;i<3;i++)
+            ARRAY_CHECK(fabs(result[i]-(double)(i+1))<1e-8 &&
+                        fabs(result[5+i]-(double)(i+2))<1e-8);
+        ARRAY_CHECK(!lis_matrix_auto_session_solve_many_real64(
+            session,A,batch,4,batch,4,3,2,&completed));
+        ARRAY_CHECK(completed==2 && batch[3]==99 && batch[7]==98);
+        memcpy(before,failure,sizeof(before));
+        ARRAY_CHECK(lis_matrix_auto_session_solve_many_real64(
+            session,A,failure,4,failure,4,3,2,&completed)==LIS_ERR_ILL_ARG);
+        ARRAY_CHECK(completed==1 && !memcmp(failure+4,before+4,4*sizeof(double)));
+        for(i=0;i<3;i++) ARRAY_CHECK(fabs(failure[i]-(double)(i+1))<1e-8);
+        completed=88;
+        ARRAY_CHECK(lis_matrix_auto_session_solve_many_real64(
+            session,A,batch,4,batch+1,4,3,2,&completed)==LIS_ERR_ILL_ARG &&
+            completed==88);
+        ARRAY_CHECK(lis_matrix_auto_session_solve_many_real64(
+            session,A,batch,SIZE_MAX,result,5,3,2,&completed)==LIS_ERR_ILL_ARG &&
+            completed==88);
+    }
     failed=0;
 done:
     lis_matrix_auto_session_destroy(session);

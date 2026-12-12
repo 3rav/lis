@@ -1418,6 +1418,64 @@ LIS_INT lis_matrix_auto_session_rollback_trial(LIS_MATRIX_AUTO_SESSION s)
     return err;
 }
 
+/* Checked byte extent including leading-dimension padding. */
+static LIS_INT
+lis_matrix_auto_session_array_span(
+    LIS_INT length,LIS_INT nrhs,size_t ld,size_t *bytes)
+{
+    size_t n,k,limit=SIZE_MAX/sizeof(double);
+    if(length<=0 || nrhs<=0 ||
+       (uintmax_t)length>(uintmax_t)limit ||
+       (uintmax_t)(nrhs-1)>(uintmax_t)SIZE_MAX)
+        return LIS_ERR_ILL_ARG;
+    n=(size_t)length;
+    k=(size_t)(nrhs-1);
+    if(ld<n || (k && ld>(limit-n)/k))
+        return LIS_ERR_ILL_ARG;
+    *bytes=(k*ld+n)*sizeof(double);
+    return LIS_SUCCESS;
+}
+
+#undef __FUNC__
+#define __FUNC__ "lis_matrix_auto_session_solve_many_real64"
+LIS_INT
+lis_matrix_auto_session_solve_many_real64(
+    LIS_MATRIX_AUTO_SESSION session,LIS_MATRIX source,
+    const double *rhs,size_t ldb,double *solution,size_t ldx,
+    LIS_INT length,LIS_INT nrhs,LIS_INT *completed)
+{
+    size_t nb,nx;
+    uintptr_t baddr,xaddr;
+    LIS_INT i,err;
+
+    if(!session || !source || !rhs || !solution || !completed ||
+       lis_matrix_auto_session_array_span(length,nrhs,ldb,&nb) ||
+       lis_matrix_auto_session_array_span(length,nrhs,ldx,&nx))
+        return LIS_ERR_ILL_ARG;
+
+    baddr=(uintptr_t)rhs;
+    xaddr=(uintptr_t)solution;
+    if((uintmax_t)nb>UINTPTR_MAX-baddr ||
+       (uintmax_t)nx>UINTPTR_MAX-xaddr)
+        return LIS_ERR_ILL_ARG;
+    if(rhs==solution)
+    {
+        if(ldb!=ldx) return LIS_ERR_ILL_ARG;
+    }
+    else if(baddr<xaddr ? xaddr-baddr<nb : baddr-xaddr<nx)
+        return LIS_ERR_ILL_ARG;
+
+    *completed=0;
+    for(i=0;i<nrhs;i++)
+    {
+        err=lis_matrix_auto_session_solve_real64(session,source,
+            rhs+(size_t)i*ldb,solution+(size_t)i*ldx,length,NULL,NULL);
+        if(err) return err;
+        *completed=i+1;
+    }
+    return LIS_SUCCESS;
+}
+
 #undef __FUNC__
 #define __FUNC__ "lis_matrix_auto_session_solve_with_precon_matrix"
 LIS_INT
