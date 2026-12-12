@@ -28,6 +28,7 @@
 #ifndef __LIS_PRECON_H__
 #include <stddef.h>
 #define __LIS_PRECON_H__
+#include "lis_matrix.h"
 
 
 
@@ -243,6 +244,20 @@ extern void lis_precon_operator_row_source_destroy(
 	extern LIS_INT lis_precon_create_ilut_ras(LIS_SOLVER solver, LIS_PRECON precon);
 	extern LIS_INT lis_precon_create_ilutp_view(LIS_SOLVER solver, LIS_PRECON precon,
 	    const LIS_INT *map,LIS_INT n);
+	/* Private owned RAS domain snapshot for CPU or device adapters.
+	 * Permutations and scales are in factor order. The global map is
+	 * local-domain order. Only core rows are published by RAS.
+	 * No Schur correction, half or packed FP32 factors. */
+	typedef struct {
+		LIS_INT n,global_n,core_begin,core_end,domains,domain,overlap,direct;
+		LIS_UNSIGNED_INT structure_generation,value_generation;
+		LIS_ILU_CSR_EXPORT L,U;
+		LIS_INT *global,*row_perm,*col_perm;
+		LIS_SCALAR *diag,*row_scale,*col_scale;
+	} LIS_ILUTP_BLOCK_EXPORT;
+	extern LIS_INT lis_ilutp_ras_export_domain(LIS_SOLVER solver,LIS_INT domain,
+	    LIS_ILUTP_BLOCK_EXPORT *out);
+	extern void lis_ilutp_ras_export_destroy(LIS_ILUTP_BLOCK_EXPORT *out);
 	extern LIS_INT lis_psolve_ilut_ras(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X);
 	extern void lis_precon_ilut_ras_destroy(struct LIS_ILUT_RAS_STRUCT *ras);
 

@@ -17,6 +17,21 @@
 #endif
 #include "lislib.h"
 
+
+void lis_ilutp_ras_export_destroy(LIS_ILUTP_BLOCK_EXPORT *out)
+{
+    if(!out) return;
+    lis_matrix_ilu_export_destroy(&out->L);
+    lis_matrix_ilu_export_destroy(&out->U);
+    lis_free(out->global);
+    lis_free(out->row_perm);
+    lis_free(out->col_perm);
+    lis_free(out->diag);
+    lis_free(out->row_scale);
+    lis_free(out->col_scale);
+    memset(out,0,sizeof(*out));
+}
+
 #define __FUNC__ "lis_precon_ilut_ras"
 #if defined(_COMPLEX) || defined(USE_COMPLEX)
 /* Explicitly unsupported: never drop imaginary parts in contact-Schur math. */
@@ -33,6 +48,12 @@ LIS_INT lis_psolve_ilut_ras(LIS_SOLVER solver,LIS_VECTOR b,LIS_VECTOR x)
 void lis_precon_ilut_ras_destroy(struct LIS_ILUT_RAS_STRUCT *s)
 {
     (void)s;
+}
+LIS_INT lis_ilutp_ras_export_domain(LIS_SOLVER solver,LIS_INT domain,
+    LIS_ILUTP_BLOCK_EXPORT *out)
+{
+    (void)solver; (void)domain; (void)out;
+    return LIS_ERR_NOT_IMPLEMENTED;
 }
 #else
 #define LIS_ILUT_RAS_SCHUR_LIMIT 256
@@ -51,6 +72,7 @@ struct LIS_ILUT_RAS_PART {
 struct LIS_ILUT_RAS_STRUCT {
     LIS_MATRIX A;            /* borrowed outer serial CSR */
     LIS_INT n,ndomains,overlap;
+    LIS_UNSIGNED_INT structure_generation,value_generation;
     int direct_view;
     struct LIS_ILUT_RAS_PART *parts;
     LIS_INT *owner;
@@ -438,6 +460,8 @@ lis_precon_create_ilut_ras(LIS_SOLVER solver, LIS_PRECON precon)
     precon->ilut_ras=s; /* generic preconditioner destruction owns cleanup */
     s->A=A; s->n=n; s->ndomains=solver->ilut_ras_domains;
     s->overlap=solver->ilut_ras_overlap;
+    err=lis_matrix_get_generation(A,&s->structure_generation,&s->value_generation);
+    if(err) return err;
 #if !defined(USE_MPI)
     /* Experimental opt-in, not a change to the established RAS policy. */
     {
@@ -660,6 +684,94 @@ lis_psolve_ilut_ras(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
         X->value[i]-=s->diag_inv[i]*val;
     }
     return LIS_SUCCESS;
+}
+
+
+/* Export the actual local operator rather than refactorizing a copied
+ * matrix. Snapshot rows may be unsorted; keep their evaluation order.
+ * Matrix generation is checked at export; consumers must invalidate their
+ * own retained snapshots on later matrix/preconditioner changes. */
+LIS_INT lis_ilutp_ras_export_domain(LIS_SOLVER solver,LIS_INT domain,
+    LIS_ILUTP_BLOCK_EXPORT *out)
+{
+    LIS_ILUTP_BLOCK_EXPORT v={0};
+    struct LIS_ILUT_RAS_STRUCT *s;
+    struct LIS_ILUT_RAS_PART *p;
+    LIS_PRECON pc;
+    LIS_UNSIGNED_INT sg,vg;
+    LIS_INT i,a,b,g,core=0,rc=LIS_ERR_ILL_ARG;
+    unsigned char *seen=NULL;
+    size_t n;
+
+    if(!out || out->n || out->global || out->row_perm || out->col_perm ||
+       out->diag || out->row_scale || out->col_scale || out->L.ptr || out->U.ptr ||
+       !solver || !solver->precon ||
+       solver->options[LIS_OPTIONS_PRECISION]!=LIS_PRECISION_DOUBLE ||
+       !(s=solver->precon->ilut_ras) || s->A!=solver->A ||
+       !s->parts || domain<0 || domain>=s->ndomains ||
+       s->ngamma || solver->ilut_schur ||
+       sizeof(LIS_SCALAR)!=sizeof(double))
+        return LIS_ERR_NOT_IMPLEMENTED;
+    if(lis_matrix_get_generation(s->A,&sg,&vg) ||
+       sg!=s->structure_generation || vg!=s->value_generation)
+        return LIS_ERR_ILL_ARG;
+    p=&s->parts[domain];
+    pc=p->pc;
+    if(!pc || !p->global || p->nlocal<1 || p->start<0 ||
+       p->end<=p->start || p->end>s->n ||
+       pc->precon_type!=LIS_PRECON_TYPE_ILUT || pc->half ||
+       pc->ilutp_fp32_l || pc->ilutp_fp32_u || pc->ilutp_symbolic_factor ||
+       !pc->L || !pc->U || !pc->D || !pc->D->value || !pc->ilutp_colperm ||
+       pc->L->n!=p->nlocal || pc->U->n!=p->nlocal || pc->D->n!=p->nlocal ||
+       (!p->direct_work && (!pc->ilut_perm || !pc->ilut_row_scale)))
+        return LIS_ERR_NOT_IMPLEMENTED;
+    n=(size_t)p->nlocal;
+    if(n>SIZE_MAX/sizeof(LIS_INT) || n>SIZE_MAX/sizeof(LIS_SCALAR))
+        return LIS_OUT_OF_MEMORY;
+    v.n=p->nlocal; v.global_n=s->n; v.core_begin=p->start; v.core_end=p->end;
+    v.domains=s->ndomains; v.domain=domain; v.overlap=s->overlap;
+    v.direct=p->direct_work!=NULL;
+    v.structure_generation=sg; v.value_generation=vg;
+    v.global=(LIS_INT *)lis_malloc(n*sizeof(LIS_INT),"RAS export global map");
+    v.row_perm=(LIS_INT *)lis_malloc(n*sizeof(LIS_INT),"RAS export row permutation");
+    v.col_perm=(LIS_INT *)lis_malloc(n*sizeof(LIS_INT),"RAS export column permutation");
+    v.diag=(LIS_SCALAR *)lis_malloc(n*sizeof(LIS_SCALAR),"RAS export inverse diagonal");
+    v.row_scale=(LIS_SCALAR *)lis_malloc(n*sizeof(LIS_SCALAR),"RAS export row scale");
+    v.col_scale=(LIS_SCALAR *)lis_malloc(n*sizeof(LIS_SCALAR),"RAS export column scale");
+    seen=(unsigned char *)lis_malloc(n,"RAS export permutation validation");
+    if(!v.global || !v.row_perm || !v.col_perm || !v.diag ||
+       !v.row_scale || !v.col_scale || !seen) { rc=LIS_OUT_OF_MEMORY; goto done; }
+    memset(seen,0,n);
+    for(i=0;i<v.n;i++) {
+        g=p->global[i];
+        a=pc->ilut_perm?pc->ilut_perm[i]:i;
+        b=pc->ilutp_colperm[i];
+        if(g<0 || g>=s->n || (i && p->global[i-1]>=g) ||
+           a<0 || a>=v.n || b<0 || b>=v.n || (seen[a]&1) || (seen[b]&2))
+            goto done;
+        seen[a]|=1; seen[b]|=2;
+        if(g>=p->start && g<p->end) core++;
+        v.global[i]=g;
+        v.row_perm[i]=a; v.col_perm[i]=b;
+        v.diag[i]=pc->D->value[i];
+        v.row_scale[i]=pc->ilut_row_scale?pc->ilut_row_scale[i]:(LIS_SCALAR)1;
+        v.col_scale[i]=pc->ilut_col_scale?pc->ilut_col_scale[i]:(LIS_SCALAR)1;
+        if(!isfinite((double)v.diag[i]) || v.diag[i]==0 ||
+           !isfinite((double)v.row_scale[i]) || v.row_scale[i]==0 ||
+           !isfinite((double)v.col_scale[i]) || v.col_scale[i]==0)
+            goto done;
+    }
+    if(core!=p->end-p->start) goto done;
+    rc=lis_matrix_ilu_export_csr(pc->L,0,&v.L);
+    if(rc) goto done;
+    rc=lis_matrix_ilu_export_csr(pc->U,1,&v.U);
+    if(rc) goto done;
+    *out=v;
+    memset(&v,0,sizeof(v));
+done:
+    lis_free(seen);
+    lis_ilutp_ras_export_destroy(&v);
+    return rc;
 }
 
 #endif /* real-valued ILUT RAS implementation */
