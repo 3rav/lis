@@ -647,6 +647,7 @@ static int check_managed_public_lifecycle(void)
     const double rhs[8]={2,6,12,99,4,NAN,16,99};
     double out[8]={-1,-1,-1,99,-1,-1,-1,99};
     LIS_INT completed,dim;
+    LIS_AUTO_CERTIFIED_REPORT certificates[2];
     int failed=1;
 #define PUBLIC_CHECK(e) do { if(!(e)) { \
     fprintf(stderr,"managed public lifecycle line %d: %s\n",__LINE__,#e); \
@@ -678,6 +679,12 @@ static int check_managed_public_lifecycle(void)
     PUBLIC_CHECK(completed==2 && fabs(b[0]-1)<1e-8 && fabs(b[1]-2)<1e-8 &&
         fabs(b[2]-3)<1e-8 && fabs(b[4]-2)<1e-8 && fabs(b[5]-3)<1e-8 &&
         fabs(b[6]-4)<1e-8 && b[3]==99 && b[7]==99);
+    b[0]=2;b[1]=6;b[2]=12;b[4]=4;b[5]=9;b[6]=16;
+    PUBLIC_CHECK(!lis_split_auto_session_solve_many_certified(split,b,4,b,4,
+        3,2,1e-10,0,NULL,0,certificates,&completed));
+    PUBLIC_CHECK(completed==2 && certificates[0].accepted_path==LIS_AUTO_CERTIFIED_PRIMARY &&
+        certificates[1].accepted_path==LIS_AUTO_CERTIFIED_PRIMARY &&
+        fabs(b[0]-1)<1e-8 && fabs(b[6]-4)<1e-8 && b[3]==99 && b[7]==99);
     PUBLIC_CHECK(!lis_split_auto_session_clear_layout(split));
     PUBLIC_CHECK(!lis_solver_get_amg_coarse_basis_dim(solver,&dim) && dim==0);
     PUBLIC_CHECK(solver->mfamg_contact_partition_n==0);
@@ -708,6 +715,12 @@ static int check_managed_public_lifecycle(void)
     PUBLIC_CHECK(completed==1 && fabs(out[0]-1)<1e-8 && fabs(out[1]-2)<1e-8 &&
         fabs(out[2]-3)<1e-8 && out[3]==99 && out[4]==-1 && out[5]==-1 &&
         out[6]==-1 && out[7]==99);
+    out[0]=out[1]=out[2]=-1;
+    PUBLIC_CHECK(lis_sparse_auto_session_solve_many_certified(sparse,rhs,4,out,4,
+        3,2,1e-10,0,NULL,0,certificates,&completed)==LIS_ERR_ILL_ARG);
+    PUBLIC_CHECK(completed==1 && certificates[0].accepted_path==LIS_AUTO_CERTIFIED_PRIMARY &&
+        certificates[1].accepted_path==LIS_AUTO_CERTIFIED_NONE &&
+        fabs(out[0]-1)<1e-8 && out[4]==-1 && out[7]==99);
     PUBLIC_CHECK(!lis_sparse_auto_session_update(sparse,updated,NULL,NULL));
     PUBLIC_CHECK(!lis_sparse_auto_session_rollback_trial(sparse));
     PUBLIC_CHECK(lis_sparse_auto_session_rollback_trial(sparse)==LIS_ERR_ILL_ARG);

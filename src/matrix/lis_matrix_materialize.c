@@ -1416,7 +1416,21 @@ LIS_INT lis_matrix_auto_session_rollback_trial(LIS_MATRIX_AUTO_SESSION s)
 {
     LIS_INT err;
     if(!s || !s->trial_active)return LIS_ERR_ILL_ARG;
-    err=lis_matrix_auto_session_reset(s);
+    if(s->paired)
+        err=lis_matrix_auto_session_reset(s);
+    else
+    {
+        /* Retire all numerical state before any future cache refresh.
+         * The materializer will verify source identity and generations
+         * again, reusing valid row structure on a value-only change. */
+        err=lis_solver_reset_sequence(s->solver);
+        if(!err)
+        {
+            s->has_selection=LIS_FALSE;
+            s->source=NULL;
+            s->selected_csr_epoch=0;
+        }
+    }
     if(!err)s->trial_active=LIS_FALSE;
     return err;
 }
@@ -1437,6 +1451,15 @@ lis_matrix_auto_session_array_span(
         return LIS_ERR_ILL_ARG;
     *bytes=(k*ld+n)*sizeof(double);
     return LIS_SUCCESS;
+}
+
+/* A checked address range; overlap is conservative across padding. */
+static int auto_array_overlap(const void *a,size_t na,const void *b,size_t nb)
+{
+    uintptr_t x=(uintptr_t)a,y=(uintptr_t)b;
+    if(!na || !nb)return 0;
+    if((uintmax_t)na>UINTPTR_MAX-x || (uintmax_t)nb>UINTPTR_MAX-y)return 1;
+    return x<=y ? y-x<na : x-y<nb;
 }
 
 #undef __FUNC__
@@ -1468,6 +1491,9 @@ lis_matrix_auto_session_solve_many_real64(
     else if(baddr<xaddr ? xaddr-baddr<nb : baddr-xaddr<nx)
         return LIS_ERR_ILL_ARG;
 
+    if(auto_array_overlap(completed,sizeof(*completed),rhs,nb) ||
+       auto_array_overlap(completed,sizeof(*completed),solution,nx))
+        return LIS_ERR_ILL_ARG;
     *completed=0;
     for(i=0;i<nrhs;i++)
     {
@@ -2813,4 +2839,71 @@ LIS_INT lis_split_auto_session_clear_layout(LIS_SPLIT_AUTO_SESSION s)
 {
     if(!s)return LIS_ERR_ILL_ARG;
     return auto_clear_layout(s->inner);
+}
+
+LIS_INT lis_matrix_auto_session_solve_many_certified_real64(
+    LIS_MATRIX_AUTO_SESSION session,LIS_MATRIX source,
+    const double *rhs,size_t ldb,double *solution,size_t ldx,
+    LIS_INT length,LIS_INT nrhs,LIS_REAL physical_tol,LIS_INT count,
+    const LIS_FALLBACK_STAGE *stages,LIS_INT fallback_budget,
+    LIS_AUTO_CERTIFIED_REPORT *reports,LIS_INT *completed)
+{
+    size_t nb,nx,nr=0;
+    LIS_INT i,err;
+    LIS_AUTO_CERTIFIED_REPORT tmp;
+    if(!session || !source || !rhs || !solution || !completed ||
+       lis_matrix_auto_session_array_span(length,nrhs,ldb,&nb) ||
+       lis_matrix_auto_session_array_span(length,nrhs,ldx,&nx) ||
+       (reports && (uintmax_t)nrhs>SIZE_MAX/sizeof(*reports)))
+        return LIS_ERR_ILL_ARG;
+    if((uintmax_t)nb>UINTPTR_MAX-(uintptr_t)rhs ||
+       (uintmax_t)nx>UINTPTR_MAX-(uintptr_t)solution ||
+       (rhs==solution ? ldb!=ldx : auto_array_overlap(rhs,nb,solution,nx)) ||
+       auto_array_overlap(completed,sizeof(*completed),rhs,nb) ||
+       auto_array_overlap(completed,sizeof(*completed),solution,nx))
+        return LIS_ERR_ILL_ARG;
+    if(reports)
+    {
+        nr=(size_t)nrhs*sizeof(*reports);
+        if(auto_array_overlap(reports,nr,rhs,nb) ||
+           auto_array_overlap(reports,nr,solution,nx) ||
+           auto_array_overlap(reports,nr,completed,sizeof(*completed)))
+            return LIS_ERR_ILL_ARG;
+    }
+    *completed=0;
+    for(i=0;i<nrhs;i++)
+    {
+        err=lis_matrix_auto_session_solve_certified_real64(session,source,
+            rhs+(size_t)i*ldb,solution+(size_t)i*ldx,length,physical_tol,
+            count,stages,fallback_budget,reports?&reports[i]:&tmp);
+        if(err)return err;
+        *completed=i+1;
+    }
+    return LIS_SUCCESS;
+}
+
+LIS_INT lis_split_auto_session_solve_many_certified(
+    LIS_SPLIT_AUTO_SESSION session,
+    const double *rhs,size_t ldb,double *solution,size_t ldx,
+    LIS_INT length,LIS_INT nrhs,LIS_REAL physical_tol,LIS_INT count,
+    const LIS_FALLBACK_STAGE *stages,LIS_INT fallback_budget,
+    LIS_AUTO_CERTIFIED_REPORT *reports,LIS_INT *completed)
+{
+    if(!session || !session->matrix)return LIS_ERR_ILL_ARG;
+    return lis_matrix_auto_session_solve_many_certified_real64(session->inner,
+        session->matrix,rhs,ldb,solution,ldx,length,nrhs,physical_tol,count,
+        stages,fallback_budget,reports,completed);
+}
+
+LIS_INT lis_sparse_auto_session_solve_many_certified(
+    LIS_SPARSE_AUTO_SESSION session,
+    const double *rhs,size_t ldb,double *solution,size_t ldx,
+    LIS_INT length,LIS_INT nrhs,LIS_REAL physical_tol,LIS_INT count,
+    const LIS_FALLBACK_STAGE *stages,LIS_INT fallback_budget,
+    LIS_AUTO_CERTIFIED_REPORT *reports,LIS_INT *completed)
+{
+    if(!session || !session->matrix)return LIS_ERR_ILL_ARG;
+    return lis_matrix_auto_session_solve_many_certified_real64(session->inner,
+        session->matrix,rhs,ldb,solution,ldx,length,nrhs,physical_tol,count,
+        stages,fallback_budget,reports,completed);
 }

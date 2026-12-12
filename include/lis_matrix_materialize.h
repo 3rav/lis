@@ -211,8 +211,9 @@ LIS_INT lis_matrix_auto_session_get_array_workspace(
     LIS_MATRIX_AUTO_SESSION session,size_t *owned_bytes,size_t *limit_bytes);
 
 /* Optional non-nesting trial lifecycle. Commit retains sequence state;
- * rollback conservatively resets solver/cache state, not application
- * matrices, vectors or solver options. The application must restore its
+ * rollback discards numerical solver state, retaining a valid single-source
+ * CSR cache for generation-checked reuse; paired mode resets both caches.
+ * It does not restore application matrices, vectors or solver options. The application must restore its
  * physical state and publish matrix generations before retrying. */
 LIS_INT lis_matrix_auto_session_begin_trial(LIS_MATRIX_AUTO_SESSION session);
 LIS_INT lis_matrix_auto_session_commit_trial(LIS_MATRIX_AUTO_SESSION session);
@@ -494,6 +495,32 @@ LIS_INT lis_split_auto_session_set_partition(LIS_SPLIT_AUTO_SESSION session,
 LIS_INT lis_sparse_auto_session_clear_layout(LIS_SPARSE_AUTO_SESSION session);
 LIS_INT lis_split_auto_session_clear_layout(LIS_SPLIT_AUTO_SESSION session);
 LIS_INT lis_split_auto_session_get_matrix(LIS_SPLIT_AUTO_SESSION session,LIS_MATRIX *matrix);
+
+/* Sequential independent residual certification for each RHS.
+ * Same layout/prefix-commit contract as solve_many_real64. reports is
+ * optional; if supplied, nrhs entries are required, and only attempted
+ * entries are written. Budget applies independently to each RHS.
+ * Array spans, reports and completed must be mutually disjoint except
+ * exact in-place rhs/solution with equal leading dimensions.
+ */
+LIS_INT lis_matrix_auto_session_solve_many_certified_real64(
+    LIS_MATRIX_AUTO_SESSION session,LIS_MATRIX source,
+    const double *rhs,size_t ldb,double *solution,size_t ldx,
+    LIS_INT length,LIS_INT nrhs,LIS_REAL physical_tol,LIS_INT count,
+    const LIS_FALLBACK_STAGE *stages,LIS_INT fallback_budget,
+    LIS_AUTO_CERTIFIED_REPORT *reports,LIS_INT *completed);
+LIS_INT lis_split_auto_session_solve_many_certified(
+    LIS_SPLIT_AUTO_SESSION session,
+    const double *rhs,size_t ldb,double *solution,size_t ldx,
+    LIS_INT length,LIS_INT nrhs,LIS_REAL physical_tol,LIS_INT count,
+    const LIS_FALLBACK_STAGE *stages,LIS_INT fallback_budget,
+    LIS_AUTO_CERTIFIED_REPORT *reports,LIS_INT *completed);
+LIS_INT lis_sparse_auto_session_solve_many_certified(
+    LIS_SPARSE_AUTO_SESSION session,
+    const double *rhs,size_t ldb,double *solution,size_t ldx,
+    LIS_INT length,LIS_INT nrhs,LIS_REAL physical_tol,LIS_INT count,
+    const LIS_FALLBACK_STAGE *stages,LIS_INT fallback_budget,
+    LIS_AUTO_CERTIFIED_REPORT *reports,LIS_INT *completed);
 
 #ifdef __cplusplus
 }
