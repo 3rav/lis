@@ -27,6 +27,7 @@
 
 #ifndef __LIS_PRECON_H__
 #include <stddef.h>
+#include <stdint.h>
 #define __LIS_PRECON_H__
 #include "lis_matrix.h"
 
@@ -245,12 +246,16 @@ extern void lis_precon_operator_row_source_destroy(
 	extern LIS_INT lis_precon_create_ilutp_view(LIS_SOLVER solver, LIS_PRECON precon,
 	    const LIS_INT *map,LIS_INT n);
 	/* Private owned RAS domain snapshot for CPU or device adapters.
-	 * Permutations and scales are in factor order. The global map is
-	 * local-domain order. Only core rows are published by RAS.
+	 * Forward apply: w[i]=b[global[row_perm[i]]]*row_scale[i];
+	 * solve L then U (diag is the inverse U pivot), then q=col_perm[i],
+	 * x[global[row_perm[q]]]=w[i]*col_scale[q] for core rows only.
+	 * Cache by factor_epoch AND domain; matrix generations alone are
+	 * insufficient. Epoch is process-local, not a persistent identifier.
 	 * No Schur correction, half or packed FP32 factors. */
 	typedef struct {
 		LIS_INT n,global_n,core_begin,core_end,domains,domain,overlap,direct;
 		LIS_UNSIGNED_INT structure_generation,value_generation;
+		uint64_t factor_epoch;
 		LIS_ILU_CSR_EXPORT L,U;
 		LIS_INT *global,*row_perm,*col_perm;
 		LIS_SCALAR *diag,*row_scale,*col_scale;

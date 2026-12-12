@@ -27,6 +27,7 @@
 
 #ifndef __LIS_MATRIX_H__
 #define __LIS_MATRIX_H__
+#include <stddef.h>
 
 
 #define LIS_MATRIX_CSR_STR "csr"
@@ -342,7 +343,8 @@ extern LIS_MATRIX_USER_GET_ROWS_BATCH lis_matrix_user_batch_lookup(LIS_MATRIX A)
 /*******************/
 
 	/* Internal append-only scalar-factor allocator. Each cursor is owned
-	 * by one factor-building thread; do not mix arena and per-row storage.
+	 * by one factor-building thread, rows must be disjoint, and the same
+	 * factor may not mix arena and per-row storage. Destroy after joining.
 	 * The factor owns all chunks immediately, including on setup failure. */
 	typedef struct {
 		size_t target,capacity,used;

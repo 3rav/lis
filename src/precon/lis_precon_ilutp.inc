@@ -313,9 +313,10 @@ static LIS_INT lis_ilutp_full_symbolic(LIS_MATRIX A,LIS_PRECON precon,uint64_t l
 #undef __FUNC__
 #define __FUNC__ "lis_precon_create_ilutp_csr"
 /* The domain map is sorted by original row number. */
-static LIS_INT lis_ilutp_view_find(const LIS_INT *map,LIS_INT n,LIS_INT col)
+static LIS_INT lis_ilutp_view_find(const LIS_INT *map,LIS_INT n,LIS_INT col,int contiguous)
 {
     LIS_INT lo=0,hi=n;
+    if(contiguous) return col>=map[0] && col<=map[n-1] ? col-map[0] : -1;
     while(lo<hi) {
         LIS_INT mid=lo+(hi-lo)/2;
         if(map[mid]<col) lo=mid+1;
@@ -337,6 +338,7 @@ lis_precon_create_ilutp_csr_core(LIS_SOLVER solver,LIS_PRECON precon,
     LIS_VECTOR D=NULL;
     LIS_INT n=map?view_n:A->n,i,j,k,orig,stamp,nlo,nup,processed;
     LIS_INT source_row,matrix_nnz=map?view_nnz:A->nnz;
+    const int contiguous=map && n>0 && map[n-1]-map[0]==n-1;
     LIS_INT best,t,col,cap,nnz,m,err=LIS_SUCCESS,kept;
     LIS_INT *perm=NULL,*inv=NULL,*seen=NULL,*lower=NULL,*finished=NULL,*upper=NULL;
     LIS_SCALAR *w=NULL,fact,delta,pivot,swapval;
@@ -346,7 +348,8 @@ lis_precon_create_ilutp_csr_core(LIS_SOLVER solver,LIS_PRECON precon,
     LIS_INT full=solver->ilutp_full;
     /* FP32 compression releases individual numerical rows; keep that
      * path on legacy storage. Fixed-pattern symbolic factors are separate. */
-    const int arena_enabled=solver->ilutp_enabled==LIS_ILUTP_FP64;
+    const int arena_enabled=solver->ilutp_enabled==LIS_ILUTP_FP64 &&
+        solver->precon_half_mode==LIS_PRECON_HALF_OFF && !solver->ilutp_reuse;
     LIS_ILU_ARENA_CURSOR lower_arena={0},upper_arena={0};
     uint64_t fill_used=0,fill_limit=0;
 #ifdef _OPENMP
@@ -528,7 +531,7 @@ lis_precon_create_ilutp_csr_core(LIS_SOLVER solver,LIS_PRECON precon,
                 goto cleanup;
             }
             if(map) {
-                orig=lis_ilutp_view_find(map,n,orig);
+                orig=lis_ilutp_view_find(map,n,orig,contiguous);
                 if(orig<0) continue;
             }
             nnz++;
@@ -799,6 +802,7 @@ LIS_INT lis_precon_create_ilutp_view(LIS_SOLVER solver,LIS_PRECON precon,
 #else
     LIS_MATRIX A;
     LIS_INT i,k,row,col,prev,count=0;
+    int contiguous;
     if(!solver || !precon || !map || n<=0 || !(A=solver->A) ||
        solver->ilutp_enabled!=LIS_ILUTP_FP64 ||
        solver->ilut_rcm || solver->ilut_row_scale || solver->ilut_equil ||
@@ -809,6 +813,10 @@ LIS_INT lis_precon_create_ilutp_view(LIS_SOLVER solver,LIS_PRECON precon,
        !A->ptr || !A->index || !A->value || n>A->n || A->nnz<0 ||
        A->ptr[0]!=0 || A->ptr[A->n]!=A->nnz)
         return LIS_ERR_NOT_IMPLEMENTED;
+    for(i=0;i<n;i++)
+        if(map[i]<0 || map[i]>=A->n || (i && map[i-1]>=map[i]))
+            return LIS_ERR_ILL_ARG;
+    contiguous=map[n-1]-map[0]==n-1;
     for(i=0;i<n;i++) {
         row=map[i];
         if(row<0 || row>=A->n || (i && map[i-1]>=row) ||
@@ -820,7 +828,7 @@ LIS_INT lis_precon_create_ilutp_view(LIS_SOLVER solver,LIS_PRECON precon,
             if(col<=prev || col>=A->n || !isfinite((double)A->value[k]))
                 return LIS_ERR_ILL_ARG;
             prev=col;
-            if(lis_ilutp_view_find(map,n,col)>=0) {
+            if(lis_ilutp_view_find(map,n,col,contiguous)>=0) {
                 if(count>=A->nnz) return LIS_ERR_ILL_ARG;
                 count++;
             }

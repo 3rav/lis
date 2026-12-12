@@ -263,8 +263,11 @@ LIS_INT lis_matrix_ilu_arena_row(LIS_MATRIX_ILU A,
             return LIS_OUT_OF_MEMORY;
         }
         raw=(char *)chunk;
-        chunk->next=A->chunk;
-        A->chunk=chunk;
+        /* Different cursors may allocate for disjoint rows of one factor. */
+#ifdef _OPENMP
+        #pragma omp critical(lis_ilu_arena_chain)
+#endif
+        { chunk->next=A->chunk; A->chunk=chunk; }
         cursor->values=(LIS_SCALAR *)(raw+sizeof(*chunk));
         cursor->indices=(LIS_INT *)(raw+offset);
         cursor->capacity=slots;

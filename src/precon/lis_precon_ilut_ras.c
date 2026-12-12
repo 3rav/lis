@@ -73,6 +73,7 @@ struct LIS_ILUT_RAS_STRUCT {
     LIS_MATRIX A;            /* borrowed outer serial CSR */
     LIS_INT n,ndomains,overlap;
     LIS_UNSIGNED_INT structure_generation,value_generation;
+    uint64_t factor_epoch;
     int direct_view;
     struct LIS_ILUT_RAS_PART *parts;
     LIS_INT *owner;
@@ -81,6 +82,19 @@ struct LIS_ILUT_RAS_STRUCT {
     LIS_SCALAR *diag_inv,*schur_lu,*schur_rhs,*schur_delta;
     LIS_VECTOR residual;
 };
+
+/* Process-local identity of a successful RAS construction. A changed
+ * option or rebuild gets a new identity even with identical matrix generations. */
+static uint64_t lis_ras_epoch_next(void)
+{
+    static uint64_t epoch=0;
+    uint64_t result=0;
+#ifdef _OPENMP
+    #pragma omp critical(lis_ras_epoch)
+#endif
+    { if(epoch!=UINT64_MAX) result=++epoch; }
+    return result;
+}
 
 void lis_precon_ilut_ras_destroy(struct LIS_ILUT_RAS_STRUCT *s)
 {
@@ -485,8 +499,9 @@ lis_precon_create_ilut_ras(LIS_SOLVER solver, LIS_PRECON precon)
                A->ptr[i+1]>A->nnz) return LIS_ERR_ILL_ARG;
             for(k=A->ptr[i];k<A->ptr[i+1];k++) {
                 LIS_INT col=A->index[k];
-                if(col<=prev || col>=n || !isfinite((double)A->value[k]))
+                if(col<0 || col>=n || !isfinite((double)A->value[k]))
                     return LIS_ERR_ILL_ARG;
+                if(col<=prev) s->direct_view=0; /* retain legacy assembly semantics */
                 prev=col;
             }
         }
@@ -558,6 +573,8 @@ lis_precon_create_ilut_ras(LIS_SOLVER solver, LIS_PRECON precon)
         err=lis_ilut_ras_make_schur(s);
         if(err) return err;
     }
+    s->factor_epoch=lis_ras_epoch_next();
+    if(!s->factor_epoch) return LIS_ERR_NOT_IMPLEMENTED;
     return LIS_SUCCESS;
 }
 
@@ -708,7 +725,7 @@ LIS_INT lis_ilutp_ras_export_domain(LIS_SOLVER solver,LIS_INT domain,
        !solver || !solver->precon ||
        solver->options[LIS_OPTIONS_PRECISION]!=LIS_PRECISION_DOUBLE ||
        !(s=solver->precon->ilut_ras) || s->A!=solver->A ||
-       !s->parts || domain<0 || domain>=s->ndomains ||
+       !s->parts || !s->factor_epoch || domain<0 || domain>=s->ndomains ||
        s->ngamma || solver->ilut_schur ||
        sizeof(LIS_SCALAR)!=sizeof(double))
         return LIS_ERR_NOT_IMPLEMENTED;
@@ -732,6 +749,7 @@ LIS_INT lis_ilutp_ras_export_domain(LIS_SOLVER solver,LIS_INT domain,
     v.domains=s->ndomains; v.domain=domain; v.overlap=s->overlap;
     v.direct=p->direct_work!=NULL;
     v.structure_generation=sg; v.value_generation=vg;
+    v.factor_epoch=s->factor_epoch;
     v.global=(LIS_INT *)lis_malloc(n*sizeof(LIS_INT),"RAS export global map");
     v.row_perm=(LIS_INT *)lis_malloc(n*sizeof(LIS_INT),"RAS export row permutation");
     v.col_perm=(LIS_INT *)lis_malloc(n*sizeof(LIS_INT),"RAS export column permutation");
