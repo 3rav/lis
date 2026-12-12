@@ -17,6 +17,8 @@ int main(void)
     union { LIS_ABI_INFO aligned; unsigned char bytes[sizeof(LIS_ABI_INFO)+8]; } extended;
     LIS_ABI_INFO short_result;
     int fail=0;
+    uint64_t features=0,expected=LIS_ABI_FEATURE_REAL64_TRANSFER |
+        LIS_ABI_FEATURE_SPLIT_TOPOLOGY_I32 | LIS_ABI_FEATURE_SPLIT_TOPOLOGY_I64;
 #ifdef LIS_ABI_TEST_PACKAGE
     if(strcmp(PACKAGE_NAME,"abi-client") ||
        strcmp(PACKAGE_VERSION,"client-version")) fail=1;
@@ -108,6 +110,21 @@ int main(void)
     if(lis_abi_get_info(&short_result,LIS_ABI_INFO_V2_SIZE)!=LIS_ABI_SUCCESS ||
        short_result.pointer_bytes!=sizeof(void *) ||
        short_result.comm_bytes!=UINT32_C(0x5a5a5a5a))
+        fail=1;
+#ifndef USE_MPI
+    expected|=LIS_ABI_FEATURE_SPLIT_CSR_REAL64;
+#if !defined(_COMPLEX) && !defined(USE_COMPLEX)
+    if(sizeof(LIS_INT)==4 && sizeof(LIS_SCALAR)==8)
+        expected|=LIS_ABI_FEATURE_NATIVE_AFFINE_CSR |
+                  LIS_ABI_FEATURE_NATIVE_RUIZ_CSR |
+                  LIS_ABI_FEATURE_NATIVE_FALLBACK_CSR |
+                  LIS_ABI_FEATURE_STRUCTURAL_REUSE;
+#endif
+#endif
+    if(lis_abi_get_feature_mask(NULL)!=LIS_ABI_ERR_ARGUMENT ||
+       lis_abi_get_feature_mask(&features)!=LIS_ABI_SUCCESS ||
+       (features & expected)!=expected ||
+       (features & UINT64_C(0xff))!=expected)
         fail=1;
     printf("LIS_ABI_INFO=%s\n",fail?"FAIL":"PASS");
     return fail;
