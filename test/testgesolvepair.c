@@ -69,6 +69,75 @@ static LIS_INT make_identity(LIS_INT n,LIS_MATRIX *B)
     return lis_matrix_assemble(*B);
 }
 
+/* Explicit array seed overrides the default all-ones initialization
+ * for exactly one solve, including failures that replace the esolver. */
+static int check_real64_seed_override(void)
+{
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
+    return 0;
+#else
+    ROW_CONTEXT ctx={4,-1,0,0};
+    LIS_MATRIX A=NULL,B=NULL;
+    LIS_GESOLVE_MATRIX_SESSION s=NULL;
+    LIS_ESOLVER e=NULL;
+    LIS_GESOLVE_SESSION_REPORT report;
+    const double seed[4]={0,0,0,1};
+    const double zero[4]={0,0,0,0};
+    const double bad[4]={0,NAN,0,1};
+    double lambda,phi[4];
+    int failed=1;
+    if(sizeof(LIS_SCALAR)!=sizeof(double))
+        return 0;
+    ctx.scale=1;
+    if(make_user(&ctx,&A) || make_identity(4,&B) ||
+       lis_gesolve_matrix_session_create(&s) ||
+       lis_gesolve_matrix_session_get_esolver(s,&e) ||
+       lis_esolver_set_option("-e gpi -emaxiter 300 -etol 1e-10 -eprint none",e) ||
+       !e->options[LIS_EOPTIONS_INITGUESS_ONES])
+        goto done;
+    if(lis_gesolve_matrix_session_solve_real64(s,A,B,seed,4,NULL,NULL) ||
+       lis_gesolve_matrix_session_get_report(s,&report) ||
+       !report.iterations_available || report.iterations!=1 ||
+       lis_gesolve_matrix_session_get_eigenpair_real64(s,0,&lambda,phi,4) ||
+       fabs(lambda-5)>1e-8 ||
+       fabs(phi[0])+fabs(phi[1])+fabs(phi[2])>1e-8 ||
+       fabs(phi[3])<1e-8 ||
+       lis_gesolve_matrix_session_get_esolver(s,&e) ||
+       !e->options[LIS_EOPTIONS_INITGUESS_ONES])
+        goto done;
+    /* Import failure must not change the last successful report. */
+    if(lis_gesolve_matrix_session_solve_real64(s,A,B,bad,4,NULL,NULL)!=LIS_ERR_ILL_ARG ||
+       lis_gesolve_matrix_session_get_report(s,&report) ||
+       !report.results_committed || report.iterations!=1)
+        goto done;
+    /* A zero start fails numerically; retirement must restore the option. */
+    if(lis_gesolve_matrix_session_solve_real64(s,A,B,zero,4,NULL,NULL)==LIS_SUCCESS ||
+       lis_gesolve_matrix_session_get_esolver(s,&e) ||
+       !e->options[LIS_EOPTIONS_INITGUESS_ONES])
+        goto done;
+    if(lis_gesolve_matrix_session_solve_real64(s,A,B,NULL,4,NULL,NULL) ||
+       lis_gesolve_matrix_session_get_report(s,&report) ||
+       !report.iterations_available || report.iterations<=1 ||
+       lis_gesolve_matrix_session_get_esolver(s,&e) ||
+       !e->options[LIS_EOPTIONS_INITGUESS_ONES])
+        goto done;
+    /* Explicit false remains false, too. */
+    e->options[LIS_EOPTIONS_INITGUESS_ONES]=LIS_FALSE;
+    if(lis_gesolve_matrix_session_solve_real64(s,A,B,seed,4,NULL,NULL) ||
+       lis_gesolve_matrix_session_get_report(s,&report) || report.iterations!=1 ||
+       lis_gesolve_matrix_session_get_esolver(s,&e) ||
+       e->options[LIS_EOPTIONS_INITGUESS_ONES])
+        goto done;
+    failed=0;
+done:
+    lis_gesolve_matrix_session_destroy(s);
+    if(B) lis_matrix_destroy(B);
+    if(A) lis_matrix_destroy(A);
+    printf("EXPLICIT_REAL64_SEED %s\n",failed?"FAIL":"PASS");
+    return failed;
+#endif
+}
+
 int main(int argc,char **argv)
 {
     ROW_CONTEXT ctx={6,-1,0,0},bctx={6,-1,0,0};
@@ -83,6 +152,7 @@ int main(int argc,char **argv)
     ctx.scale=(LIS_REAL)1;
     bctx.scale=(LIS_REAL)0.5;
     if(lis_initialize(&argc,&argv))return 1;
+    if(check_real64_seed_override()){lis_finalize();return 1;}
     err=make_user(&ctx,&A);if(err)goto done;
     err=make_identity(ctx.n,&B);if(err)goto done;
     err=lis_vector_duplicate(B,&x);if(err)goto done;
@@ -187,6 +257,36 @@ int main(int argc,char **argv)
         session,1,&lambda,out);
     if(err)goto done;
 
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX) && !defined(_LONG__DOUBLE)
+    if(sizeof(LIS_SCALAR)==sizeof(double))
+    {
+        double seed[6]={1,1,1,1,1,1}, values[6], bad[6]={1,1,NAN,1,1,1};
+        double eigenvalue=-99, saved[6];
+        LIS_INT i;
+        /* Test indexed export from existing subspace results. */
+        if(lis_gesolve_matrix_session_get_eigenpair_real64(
+            session,1,&eigenvalue,values,6) ||
+           fabs(eigenvalue-(double)lambda)>1e-12)goto done;
+        for(i=0;i<6;i++)if(fabs(values[i]-(double)out->value[i])>1e-12)goto done;
+        memcpy(saved,values,sizeof(saved));eigenvalue=-99;
+        if(lis_gesolve_matrix_session_get_eigenpair_real64(
+             session,-1,&eigenvalue,values,6)!=LIS_ERR_ILL_ARG ||
+           eigenvalue!=-99 || memcmp(saved,values,sizeof(saved)))goto done;
+        if(lis_gesolve_matrix_session_solve_real64(
+             session,A,B,bad,6,NULL,NULL)!=LIS_ERR_ILL_ARG ||
+           lis_gesolve_matrix_session_get_nev(session,&nev) || nev<2)goto done;
+        if(lis_gesolve_matrix_session_solve_real64(
+             session,A,B,seed,6,NULL,NULL) ||
+           lis_gesolve_matrix_session_get_eigenpair_real64(
+             session,0,&eigenvalue,values,6))goto done;
+        for(i=0;i<6;i++)if(seed[i]!=1)goto done;
+        /* Repeated array solve retires the previous owned seed. */
+        if(lis_gesolve_matrix_session_solve_real64(
+             session,A,B,NULL,6,NULL,NULL) ||
+           lis_gesolve_matrix_session_get_eigenpair_real64(
+             session,0,&eigenvalue,values,6))goto done;
+    }
+#endif
     err=lis_gesolve_matrix_session_reset(session);if(err)goto done;
     if(lis_gesolve_matrix_session_get_report(session,&report)==LIS_SUCCESS)goto done;
     if(lis_gesolve_matrix_session_get_nev(session,&nev)==LIS_SUCCESS)

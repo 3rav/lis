@@ -2018,6 +2018,22 @@ extern LIS_INT lis_gesolve_matrix_session_get_nev(
 extern LIS_INT lis_gesolve_matrix_session_get_eigenpair(
     LIS_GESOLVE_MATRIX_SESSION session,LIS_INT mode,
     LIS_SCALAR *eigenvalue,LIS_VECTOR eigenvector_out);
+/* C embedding helper: copy a real64 seed (NULL means all ones) into a
+ * session-owned vector. The seed array is never modified or retained.
+ * A non-NULL seed overrides initx_ones for this call only; the surviving
+ * eigensolver configuration is restored even on solve failure.
+ * On preflight/import failure no solve is attempted and the previous
+ * report/results are unchanged. Once invoked, solve() has its usual
+ * report and result invalidation rules. Non-MPI real-double only.
+ * Export a committed eigenpair into a length-entry array; scalar and
+ * array must not overlap. Both outputs remain unchanged on failure.
+ * No new spectral algorithm or extra eigenpair certification is added. */
+extern LIS_INT lis_gesolve_matrix_session_solve_real64(
+    LIS_GESOLVE_MATRIX_SESSION session,LIS_MATRIX A,LIS_MATRIX B,
+    const double *seed,LIS_INT length,LIS_INT *policy_A,LIS_INT *policy_B);
+extern LIS_INT lis_gesolve_matrix_session_get_eigenpair_real64(
+    LIS_GESOLVE_MATRIX_SESSION session,LIS_INT mode,
+    double *eigenvalue,double *eigenvector,LIS_INT length);
 extern LIS_INT lis_gesolve_matrix_session_reset(
     LIS_GESOLVE_MATRIX_SESSION session);
 extern void lis_gesolve_matrix_session_destroy(
