@@ -496,7 +496,8 @@ LIS_INT lis_precon_create_ilutblk(LIS_SOLVER solver, LIS_PRECON precon, LIS_REAL
 	err = lis_precon_check_ilu_pivot_tol(A,f.pivot_tol);
 	if( err ) return err;
 	m      = solver->params[LIS_PARAMS_RATE-LIS_OPTIONS_LEN];
-	requested_fill = n ? (double)A->nnz/(2.0*n)*(double)m : 0.0;
+	/* Keep #314's original truncation of the average before scaling. */
+	requested_fill = n ? floor((double)A->nnz/(2.0*n))*(double)m : 0.0;
 	if( !isfinite(requested_fill) || requested_fill<0.0 ) return LIS_ERR_ILL_ARG;
 	/* At most n entries can be retained; avoid out-of-range conversion. */
 	lfil = requested_fill>=(double)n ? n : (LIS_INT)requested_fill;

@@ -271,41 +271,96 @@ static void test_adjoint(const char *prec)
 
 /* Reuse one factor with a smaller and a larger OpenMP team. */
 #ifdef _OPENMP
-static void test_logical_blocks(const char *prec)
+static void test_logical_blocks(const char *prec,LIS_INT precision)
 {
     LIS_MATRIX A=NULL;
     LIS_SOLVER s=NULL;
     LIS_PRECON p=NULL;
     LIS_VECTOR b=NULL,x=NULL,h=NULL;
     LIS_SCALAR ref[64],adj[64];
+#ifdef USE_QUAD_PRECISION
+    LIS_SCALAR ref_lo[64],adj_lo[64];
+#endif
     int previous=omp_get_max_threads(),threads[]={1,3,4},k,ok=1;
     LIS_INT i;
     char opt[128];
     omp_set_num_threads(2);
     if(build_matrix(64,0,0,LIS_MATRIX_CSR,&A)) { ok=0; goto done; }
-    snprintf(opt,sizeof(opt),"-p %s -scale none",prec);
+    snprintf(opt,sizeof(opt),"-p %s -scale none%s",prec,
+             precision==LIS_PRECISION_DEFAULT ? "" : " -f quad");
     if(make_precon(A,opt,&s,&p) ||
-       lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x) ||
-       lis_vector_duplicate(A,&h)) { ok=0; goto done; }
+       lis_vector_duplicateex(precision,A,&b) || lis_vector_duplicateex(precision,A,&x) ||
+       lis_vector_duplicateex(precision,A,&h)) { ok=0; goto done; }
     if(!p->L || p->L->factor_blocks!=2 || p->U->factor_blocks!=2) { ok=0; goto done; }
-    for(i=0;i<64;i++) b->value[i]=sin(0.13*i)+1.0;
+    for(i=0;i<64;i++) {
+        b->value[i]=sin(0.13*i)+1.0;
+#ifdef USE_QUAD_PRECISION
+        if(precision!=LIS_PRECISION_DEFAULT) b->value_lo[i]=ldexp(0.125*sin(0.21*i),-53);
+#endif
+    }
     if(lis_psolve(s,b,x) || lis_psolveh(s,b,h)) { ok=0; goto done; }
-    for(i=0;i<64;i++) {ref[i]=x->value[i];adj[i]=h->value[i];}
+    for(i=0;i<64;i++) {
+        ref[i]=x->value[i];adj[i]=h->value[i];
+#ifdef USE_QUAD_PRECISION
+        if(precision!=LIS_PRECISION_DEFAULT) {ref_lo[i]=x->value_lo[i];adj_lo[i]=h->value_lo[i];}
+#endif
+    }
     for(k=0;k<3;k++) {
         omp_set_num_threads(threads[k]);
         if(lis_psolve(s,b,x) || lis_psolveh(s,b,h)) { ok=0; goto done; }
-        for(i=0;i<64;i++)
+        for(i=0;i<64;i++) {
             if(!(fabs(x->value[i]-ref[i])<=1e-14) ||
                !(fabs(h->value[i]-adj[i])<=1e-14)) { ok=0; goto done; }
+#ifdef USE_QUAD_PRECISION
+            if(precision!=LIS_PRECISION_DEFAULT &&
+               (x->value_lo[i]!=ref_lo[i] || h->value_lo[i]!=adj_lo[i])) {ok=0;goto done;}
+#endif
+        }
     }
 done:
     omp_set_num_threads(previous);
     lis_vector_destroy(b); lis_vector_destroy(x); lis_vector_destroy(h);
     free_precon(s,p); lis_matrix_destroy(A);
     CHECK(ok,"%s logical block apply/adjoint changed with team size",prec);
-    if(ok) printf("ILUT logical blocks %s setup=2 apply=1/3/4 PASS\n",prec);
+    if(ok) printf("%sILUT logical blocks %s setup=2 apply=1/3/4 PASS\n",
+                  precision==LIS_PRECISION_DEFAULT ? "" : "QUAD ",prec);
 }
 #endif
+
+/* A raw CSR fixture bypasses RCO's duplicate merging. */
+static void test_duplicate_entry(const char *prec)
+{
+    LIS_MATRIX A=NULL;
+    LIS_SOLVER s=NULL;
+    LIS_PRECON p=NULL;
+    LIS_INT *ptr=NULL,*ind=NULL,rc;
+    LIS_SCALAR *val=NULL;
+    int ok=0,owned=0;
+    char opt[96];
+#ifdef _OPENMP
+    int previous=omp_get_max_threads();
+    omp_set_num_threads(1);
+#endif
+    if(lis_matrix_create(LIS_COMM_WORLD,&A) ||
+       lis_matrix_set_size(A,0,2) || lis_matrix_malloc_csr(2,5,&ptr,&ind,&val)) goto done;
+    ptr[0]=0;ptr[1]=3;ptr[2]=5;
+    ind[0]=0;ind[1]=1;ind[2]=1;ind[3]=0;ind[4]=1;
+    val[0]=4;val[1]=-0.5;val[2]=-0.5;val[3]=-1;val[4]=4;
+    if(lis_matrix_set_csr(5,ptr,ind,val,A)) goto done;
+    owned=1;
+    if(lis_matrix_assemble(A)) goto done;
+    snprintf(opt,sizeof(opt),"-p %s -scale none",prec);
+    rc=make_precon(A,opt,&s,&p);
+    ok=(rc==LIS_ERR_ILL_ARG && p==NULL);
+done:
+    if(!owned) lis_free2(3,ptr,ind,val);
+    free_precon(s,p);lis_matrix_destroy(A);
+#ifdef _OPENMP
+    omp_set_num_threads(previous);
+#endif
+    CHECK(ok,"%s did not reject duplicate in-block off-diagonal entries",prec);
+    if(ok) printf("ILUT duplicate in-block entry %s PASS\n",prec);
+}
 
 static LIS_INT count_in(const LIS_INT *list,LIS_INT n,LIS_INT value)
 {
@@ -508,9 +563,13 @@ int main(int argc,char **argv)
         test_exact_apply(precs[k]);
         test_adjoint(precs[k]);
 #ifdef _OPENMP
-        test_logical_blocks(precs[k]);
+        test_logical_blocks(precs[k],LIS_PRECISION_DEFAULT);
+#ifdef USE_QUAD_PRECISION
+        test_logical_blocks(precs[k],LIS_PRECISION_QUAD);
+#endif
 #endif
         test_zero_pivot(precs[k]);
+        test_duplicate_entry(precs[k]);
         test_tiny(precs[k]);
 #ifdef USE_QUAD_PRECISION
         test_quad(precs[k]);
