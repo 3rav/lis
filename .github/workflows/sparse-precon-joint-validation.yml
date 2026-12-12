@@ -1,0 +1,51 @@
+name: V3 and PR 314 integration preview
+on:
+  push:
+    branches: ['review/sparse-precon-v3-with-314']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [serial, openmp, sanitizer]
+    env:
+      OMP_NUM_THREADS: '4'
+      OMP_DYNAMIC: 'FALSE'
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Native joint build
+        run: |
+          set -euo pipefail
+          omp='--enable-omp'; flags='-O2 -g'; link=''
+          case '${{ matrix.profile }}' in
+            serial) omp='--disable-omp';;
+            sanitizer) flags='-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all'; link='-no-pie';;
+          esac
+          ./configure --enable-test --enable-oom-tests --disable-mpi --disable-fortran --disable-f90 --disable-saamg --disable-shared --enable-static $omp CFLAGS="$flags" LDFLAGS="$flags $link"
+          make -j2
+          make -C test testoomilu
+      - name: Joint targeted regressions (no fail-fast)
+        run: |
+          rc=0
+          for test in testoperatorrowprecon testoomilu testilutp testilutras testmfamg testmfamggalerkin; do
+            echo "=== $test ==="
+            ./test/"$test" || { echo "FAILED: $test"; rc=1; }
+          done
+          exit "$rc"
+      - name: Full joint regression
+        if: success() || failure()
+        run: make -j2 check
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: joint-regression-${{ matrix.profile }}
+          path: |
+            test/*.log
+            test/*.trs

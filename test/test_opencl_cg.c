@@ -480,9 +480,10 @@ static int ras_view_case(int overlap,int strict)
     int fail=1;
     if(lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,N))goto done;
     for(i=0;i<N;i++) {
+        /* The native RCO conversion preserves insertion order. */
+        if(i>0 && lis_matrix_set_value(LIS_INS_VALUE,i,i-1,i%4==1?2.0:-0.25,A))goto done;
         if(i%4 && lis_matrix_set_value(LIS_INS_VALUE,i,i,8.0,A))goto done;
         if(i+1<N && lis_matrix_set_value(LIS_INS_VALUE,i,i+1,i%4==0?3.0:-0.5,A))goto done;
-        if(i>0 && lis_matrix_set_value(LIS_INS_VALUE,i,i-1,i%4==1?2.0:-0.25,A))goto done;
     }
     if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
        lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x) ||
@@ -491,7 +492,7 @@ static int ras_view_case(int overlap,int strict)
     for(i=0;i<N;i++)want->value[i]=1.0+0.125*i;
     if(lis_matvec(A,want,b) || lis_vector_set_all(0.0,x))goto done;
     snprintf(opt,sizeof(opt),"-i fgmres -p ilut -scale none -print none "
-        "-restart 12 -maxiter 300 -tol 1e-6 -ilutp 1 -ilutp_full 1 "
+        "-restart 12 -maxiter 300 -maxiter_noimp 0 -initx_zeros true -tol 1e-6 -ilutp 1 -ilutp_full 1 "
         "-ilutp_threshold 1 -ilut_ras_domains %d -ilut_ras_overlap %d -ilut_ras_view 1",D,overlap);
     if(lis_solver_set_option(opt,s) || lis_solve(A,b,x,s) ||
        lis_solver_get_status(s,&status) || status!=LIS_SUCCESS ||
@@ -499,7 +500,10 @@ static int ras_view_case(int overlap,int strict)
        lis_vector_nrm2(b,&bn) || lis_vector_nrm2(r,&rn) ||
        !(bn>0) || !(rn/bn<=1e-6))goto done;
     delta=lis_opencl_certified_count()-before;
-    if((overlap && delta) || (!overlap && strict && delta!=1))goto done;
+    if((overlap && delta) || (!overlap && strict && delta!=1)) {
+        fprintf(stderr,"RAS certification mismatch: overlap=%d actual=%lu strict=%d\n",overlap,delta,strict);
+        goto done;
+    }
     printf("DIRECT_RAS_OPENCL overlap=%d certification=%lu residual=%.9g PASS\n",
         overlap,delta,(double)(rn/bn));
     fail=0;
