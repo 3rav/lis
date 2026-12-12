@@ -1,5 +1,6 @@
 """Dependency-free tests of the optional offline tools; no GPU required."""
 import importlib.util
+import json
 from pathlib import Path
 import tempfile
 import sys
@@ -22,6 +23,7 @@ qualify = load("qualify_opencl")
 tune = load("benchmark_spmv_tune")
 sys.path.insert(0, str(ROOT / "tools"))
 reuse = load("benchmark_opencl_reuse")
+sell_order = load("benchmark_opencl_sell_order")
 
 
 class OfflineTools(unittest.TestCase):
@@ -98,6 +100,77 @@ class OfflineTools(unittest.TestCase):
             path = Path(d) / "test_opencl_csr.exe"
             path.touch()
             self.assertEqual(qualify.executable(Path(d),"test_opencl_csr"),path.resolve())
+
+    def test_native_sell_order_witness(self):
+        gpu = "LIS OpenCL: device type=GPU vendor=test name=GPU driver=test\n"
+        row = "LIS OpenCL: SELL order witness precision=fp64 order=row launches=3 fallback=0\n"
+        self.assertEqual(sell_order.witness(gpu+row*2,"row","fp64",2,"test","GPU")[1],[3,3])
+        for log in (gpu+row, gpu+row.replace("fallback=0","fallback=1")*2,
+                    gpu+row.replace("order=row","order=column")*2,
+                    gpu.replace("type=GPU","type=CPU")+row*2):
+            with self.assertRaises(ValueError):
+                sell_order.witness(log,"row","fp64",2,"test","GPU")
+        self.assertEqual(sell_order.schedule(2, True)[0],("ab",("monolithic","tiled")))
+        tiled = "LIS OpenCL: SELL tiles precision=fp64 budget_bytes=8192 tiled_calls=3 tile_launches=9\n"
+        self.assertEqual(sell_order.tile_witness(tiled*2,"fp64",[3,3],"8")[0]["tile_launches"],9)
+        self.assertEqual(sell_order.tile_witness("","fp64",[3],"0"),[])
+        for log, budget in ((tiled,"0"),("", "8"),(tiled,"4"),(tiled.replace("tiled_calls=3","tiled_calls=2"),"8")):
+            with self.assertRaises(ValueError):
+                sell_order.tile_witness(log,"fp64",[3],budget)
+        plan=sell_order.schedule(4)
+        self.assertEqual([x[0] for x in plan],["ab","ba","aa","ab","ba"])
+        self.assertEqual(sell_order.describe([1.,2.,3.,4.])["median"],2.5)
+        with self.assertRaises(ValueError):
+            sell_order.schedule(3)
+
+    def test_native_sell_order_end_to_end_fixture(self):
+        # The executable is Python and the input file is a fixture program.
+        # This exercises the real parser/process orchestration, not a GPU.
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            fixture=root/"fixture.py"
+            fixture.write_text(
+                "import os,sys\n"
+                "order=os.environ['LIS_OPENCL_SELL_ORDER']\n"
+                "budget=os.environ['LIS_OPENCL_SELL_LLC_KIB']\n"
+                "precision=os.environ['LIS_OPENCL_PRECISION']\n"
+                "repeats=int(os.environ['LIS_OPENCL_BENCH_REUSE_REPEATS'])\n"
+                "cache=os.environ['LIS_OPENCL_CONTEXT_CACHE']=='1'\n"
+                "solver,precon=sys.argv[2:4]\n"
+                "label={'fp64':'','fp32':' (FP32)','mixed':' (mixed)'}[precision]\n"
+                "tag='fp64' if precision=='fp64' else 'fp32'\n"
+                "for i in range(repeats):\n"
+                " print('LIS OpenCL: device type=GPU vendor=test name=GPU driver=test',file=sys.stderr)\n"
+                " if i and cache: print('LIS OpenCL: '+('' if tag=='fp64' else 'FP32 ')+'context cache hit',file=sys.stderr)\n"
+                " print('LIS OpenCL: resident CG certified in 3 iterations'+label,file=sys.stderr)\n"
+                " if tag=='fp64': print('LIS OpenCL: profile status=accepted total_s=0.1',file=sys.stderr)\n"
+                " print('LIS OpenCL: SELL order witness precision='+tag+' order='+order+' launches=3 fallback=0',file=sys.stderr)\n"
+                " if budget!='0': print('LIS OpenCL: SELL tiles precision='+tag+' budget_bytes='+str(8192 if budget=='auto' else 1024*int(budget))+' tiled_calls=3 tile_launches=9',file=sys.stderr)\n"
+                " print('requested,solver,precon,rows,nnz,status,iterations,relative_residual,independent_relative_residual,wall_s')\n"
+                " print('opencl,'+solver+','+precon+',3,7,0,3,1e-14,2e-14,'+('2' if order=='row' else '1'))\n",
+                encoding="utf-8")
+            args=[sys.executable,str(fixture),"--expect-vendor","test","--expect-device-name","GPU",
+                  "--rounds","2","--repeats","5"]
+            for precision in ("fp64","fp32","mixed"):
+                out=root/precision
+                self.assertEqual(sell_order.main(args+["--precision",precision,"--out",str(out)]),0)
+                data=json.loads((out/"sell-order.json").read_text())
+                self.assertEqual(data["summary"]["strict_iteration_ratio"]["median"],2.0)
+                self.assertEqual(data["summary"]["control_wall_ratio"],1.0)
+                self.assertFalse(data["hardware_cache_hits_measured"])
+                self.assertEqual(len(data["pairs"]),3)
+            out=root/"tiles"
+            self.assertEqual(sell_order.main(args+["--tile-budget","8","--out",str(out)]),0)
+            data=json.loads((out/"sell-order.json").read_text())
+            self.assertEqual(data["comparison"],"tiling")
+            self.assertEqual(data["selected_tile_budget_bytes"],8192)
+            self.assertEqual(data["summary"]["strict_iteration_ratio"]["median"],1.0)
+            self.assertTrue(all(s["order"]=="column" for p in data["pairs"] for s in p["sessions"]))
+            out=root/"wrong-device"
+            self.assertEqual(sell_order.main(args+["--expect-device-name","wrong","--out",str(out)]),1)
+            data=json.loads((out/"sell-order.json").read_text())
+            self.assertIsNone(data["summary"])
+            self.assertTrue(data["errors"])
 
     def test_structure_cache_sequence(self):
         def case(i, hit):

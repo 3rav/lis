@@ -140,21 +140,85 @@ without measured, certified CPU/GPU timings.
 
 `LIS_OPENCL_SPMV=sell` selects an explicit additional FP64 SpMV representation. The default CSR policy and existing auto tuner are unchanged. `LIS_OPENCL_SELL_C=16|32|64` (default 32) and `LIS_OPENCL_SELL_SIGMA` (default 256, multiple of C in C..4096) control deterministic local row-length sorting. Rows are written in original order; CSR remains authoritative and individual row accumulation order is preserved. The additional packing/mirror estimate is limited to 128 MiB and padding to 50% of nnz. Identical CSR bytes reuse the mirror; changed values scatter through an owned map and update only the SELL value buffer, structural changes repack. Preparation failure uses scalar CSR; failed enqueue rejects the trial. Fused scalar SpMV is disabled for this policy. No cross-solve mirror retention, API/ABI change, automatic SELL selection, FP32 SELL, or physical GPU speedup claim. The first qualification targets serial real FP64/int32; special halo and preconditioner kernels remain CSR. The strict test runs device SpMV/refresh/fallback and certified CG/FGMRES with original-CSR residuals. Use PoCL only for correctness, physical GPUs for timings.
 
+### Experimental column-local SELL order
+
+Set `LIS_OPENCL_SELL_ORDER=column` with FP64 `LIS_OPENCL_SPMV=sell` or
+FP32 `LIS_OPENCL_FP32_SPMV=sell` (including mixed-precision inner solves).
+The corresponding `sell-tune` policies measure the requested order against
+their existing CSR candidates. With `LIS_OPENCL_SELL_ORDER=auto`, the tuner
+evaluates the legacy SELL geometries and adds at most one column-order
+probe at the fastest eligible SELL geometry. The column candidate must
+beat that row-order score by at least 10% as well as satisfy the existing
+selection margin; all probes retain the original evidence checks and
+setup-cost amortization. Auto without `sell-tune` uses row order.
+Unset, `row`, or unrecognized values preserve the legacy order.
+
+Within each sigma window, equal-length rows are ordered by mean column
+index, then original row index. This can improve gathered x locality across
+lanes/slices on AMD, Intel, NVIDIA and other OpenCL devices. The row length
+sequence, padding, CSR-to-SELL refresh map semantics, within-row summation
+order and original output indices are preserved. No additional packing
+allocation, hardware cache reservation, global vector permutation or
+kernel ABI change is introduced. Packing adds an opt-in column scan and
+local sort. The policy is captured at state initialization, included in
+persistent SELL layout keys (actual order) and SELL tuning keys (request and
+selected order), and does not change CPU
+fallback or independent residual certification.
+
+Compare `row` versus `column` with identical C, sigma, precision, solver,
+preconditioner, device and matrix. Use physical-device timings, record setup
+and certified solve times, and test actual FEA matrices. The mean-column
+heuristic may worsen scattered writes or fail to improve locality; hardware
+LLC benefit is not guaranteed. Leave the default unchanged until qualified.
+
 ## Experimental block CSR SpMM (FP64)
 
-`LIS_OPENCL_BLOCK_SPMM=1` with `LIS_OPENCL=1` explicitly permits the existing `lis_matvec_block` API to use one row-major device product for 2–32 RHS in real-double, serial 32-bit-index CSR. Up to four RHS per work-item share coefficient/index loads within each tile; additional tiles reread CSR, and the final tile may have unused lanes. The transaction stages output and publishes only finite results after successful completion. Aliased input/output vectors, unsupported formats, USER operators, MPI, mixed/FP32 policies, device failure and the 256 MiB estimated payload cap retain the original scalar path. No default, ABI, block solver recurrence, or cross-solve workspace change; this is a staged operator only. The public block API creates and destroys a temporary OpenCL state per call, with setup, CSR upload and block packing overhead; no speedup is implied for small or repeated problems. PoCL tests cover tail widths, empty rows, event rejection and the public sequential alias contract. Physical GPU timings are not yet available.
+`LIS_OPENCL_BLOCK_SPMM=1` with `LIS_OPENCL=1` explicitly permits the existing `lis_matvec_block` API to use one row-major device product for 2–32 RHS in real-double, serial 32-bit-index CSR. Up to four RHS per work-item share coefficient/index loads within each tile; additional tiles reread CSR, and the final tile may have unused lanes. The transaction stages output and publishes only finite results after successful completion. Aliased input/output vectors, unsupported formats, USER operators, MPI, mixed/FP32 policies, device failure and the 256 MiB estimated payload cap retain the original scalar path. No default, existing ABI or cross-solve workspace change. The public block API creates and destroys a temporary OpenCL state per call. Native Block CG/PCG and FGMRES can instead retain a private workspace within one solve, independently certifying physical residuals on the CPU. `LIS_OPENCL_BLOCK_SELL=1` together with `LIS_OPENCL_SPMV=sell` optionally enables SELL SpMM within the block payload budget, with CSR fallback on rejected packing. `LIS_OPENCL_BLOCK_CG=1` or `LIS_OPENCL_BLOCK_FGMRES=1` additionally enables bounded resident trials. Full-rank blocks only; rejected trials leave the original iterate and full CPU iteration budget intact. See `doc/block-cg.md` and `doc/block-fgmres.md` for limits and the new bounded inverse-pencil API. No speedup is implied. PoCL tests cover tail widths, empty rows, event rejection and the public sequential alias contract. Physical GPU timings are not yet available.
+
+### Column-local SELL for block operators
+
+With `LIS_OPENCL_BLOCK_SELL=1 LIS_OPENCL_SPMV=sell`, set
+`LIS_OPENCL_SELL_ORDER=column` to group equal-length rows within each sigma
+window by mean column index. Both SpMV and the existing four-RHS SELL SpMM
+kernel consume the same layout; block Krylov vectors and original output
+indices are unchanged. Existing row order, padding limits, memory budgets,
+CSR fallback, staged output and residual checks are retained. The request
+is captured at state initialization. Unset, `row`, or `auto` use the
+legacy order in this branch; automatic order tuning belongs to the separate
+SELL tuning integration. No physical GPU performance claim.
+
+For explicit block SELL, `LIS_OPENCL_BLOCK_LLC_KIB=8192` enables bounded
+slice-aligned dispatches with a target 8 MiB useful-byte budget. Values are
+integer KiB from 1 to 262144; unset, zero, or invalid values disable tiling.
+The estimate includes padded coefficient/index entries, an upper bound on
+useful gathered RHS bytes (per entry), output rows and slice metadata; it
+is not hardware cache occupancy or a bound on cache-line traffic. The plan
+is reused for the same layout and RHS width. Oversized individual slices,
+more than 64 tiles, or a single tile use the original monolithic dispatch.
+Each tile uses a global work offset and depends on the preceding tile event.
+A failure after any enqueue rejects the transaction; no partial output is
+published. There is no new GPU allocation or kernel ABI change. Tiling is
+experimental: dispatch overhead can outweigh locality, so measure it on the
+actual device and leave it off unless beneficial.
 
 ## Experimental native TNS (FP64)
 
 Set `LIS_OPENCL_ILU_TNS_DEGREE=0..16` with native serial real FP64 FGMRES/ILUT, `LIS_OPENCL=1`, `LIS_OPENCL_GMRES=1` and `LIS_OPENCL_ADAPTIVE=0`. Unset preserves exact triangular substitution. Each factor applies initialization and a fixed number of Jacobi polynomial sweeps with immutable input and three bounded device scratch vectors (128 MiB payload). Existing ILUT factor setup and original CSR residual certification remain authoritative. Ordered/scaled/packed or symbolic factors, RAS, Schur, batch/command-buffer policy, other solvers, MPI and FP32/mixed are excluded from this initial path. Rejected trials use native CPU recovery. No public API/ABI change, automatic policy or physical GPU speed claim.
 
-## Experimental native ISAI (scalar FP64)
+## Experimental native ISAI (FP64 solver)
 
-Set `LIS_OPENCL=1`, `LIS_OPENCL_GMRES=1`, `LIS_OPENCL_ADAPTIVE=0` and `LIS_OPENCL_ILU_NATIVE_ISAI=1` for the serial real FP64 FGMRES/ILUT path. The adaptive sparse approximate inverses of L and U are constructed by bounded host row solves, using deterministic residual-driven pattern growth; apply with two existing scalar CSR device products. Row caps `LIS_OPENCL_ILU_NATIVE_ISAI_L_CAP` / `LIS_OPENCL_ILU_NATIVE_ISAI_U_CAP` default to 12/24 (range 1–64). `LIS_OPENCL_ILU_NATIVE_ISAI_TARGET_PCT` defaults to 20 (range 0–100); the cap can be reached before this local defect target, so the existing independent physical solve certificate remains mandatory. Estimated additional payload is bounded by 256 MiB and per-factor row-builder work by 200 million charged visits. Existing permutations/scaling are supported; packed factors, command buffers, MPI, mixed/FP32 solver paths and unsupported policies fall back to CPU. Only scalar FP64 inverse storage and one lane are supported here. The host builder is serial and repeated for each solve; construction can dominate small and medium problems. Invalid enable values other than 0 or 1, or unsupported caps or storage, select CPU fallback. No cross-solve inverse cache, packed inverse, recycling or default/ABI change. PoCL verifies correctness, not physical GPU speed.
+Set `LIS_OPENCL=1`, `LIS_OPENCL_GMRES=1`, `LIS_OPENCL_ADAPTIVE=0` and `LIS_OPENCL_ILU_NATIVE_ISAI=1` for the serial real FP64 FGMRES/ILUT path. The adaptive sparse approximate inverses of L and U are constructed by bounded host row solves, using deterministic residual-driven pattern growth; apply with two existing scalar CSR device products. Row caps `LIS_OPENCL_ILU_NATIVE_ISAI_L_CAP` / `LIS_OPENCL_ILU_NATIVE_ISAI_U_CAP` default to 12/24 (range 1–64). `LIS_OPENCL_ILU_NATIVE_ISAI_TARGET_PCT` defaults to 20 (range 0–100); the cap can be reached before this local defect target, so the existing independent physical solve certificate remains mandatory. Estimated additional payload is bounded by 256 MiB and per-factor row-builder work by 200 million charged visits. Existing permutations/scaling are supported; packed factors, command buffers, MPI, mixed/FP32 solver paths and unsupported policies fall back to CPU. The inverse can use `LIS_OPENCL_ILU_NATIVE_ISAI_STORAGE=fp64|fp32|fp16|bf16` (row-scaled packed representations) and `LIS_OPENCL_ILU_NATIVE_ISAI_LANES=1|2|4|8|16|32|64` when the device supports the requested work-group width. The solver and final physical residual remain FP64. `LIS_OPENCL_ISAI_BUILD_THREADS=1..16` parallelizes independent row construction in OpenMP builds; the native ILUT solver itself still requires one OpenMP thread. Invalid options, allocation or numerical failures select the original CPU path. Construction can dominate small and medium problems.
 
-## Experimental native FSAI (serial host construction, FP64)
+- `LIS_OPENCL_ISAI_CACHE=1` with `LIS_OPENCL_CONTEXT_CACHE=1` retains certified exact-value inverses in the idle context (64 MiB retained inverse payload bound; shared idle-cache payload bounded by 128 MiB). Factor bytes, policy and storage layout must match. A failed trial must not publish the inverse.
+- `LIS_OPENCL_ISAI_REFRESH=1` enables bounded frozen-pattern numeric refresh; `LIS_OPENCL_ISAI_REFRESH_MAX_PCT` sets the local defect threshold (default 50). `LIS_OPENCL_ISAI_REFRESH_DEVICE=1` requests device refresh. `LIS_OPENCL_ISAI_REFRESH_AUTO=1` adds drift and age guards (`LIS_OPENCL_ISAI_REFRESH_DRIFT_PCT`, default 10; `LIS_OPENCL_ISAI_REFRESH_MAX_AGE`, default 4). Refresh rejection rebuilds when safe; runtime failure rejects the trial.
+- `LIS_OPENCL_ISAI_LS=1|2` selects bounded fixed-pattern least-squares refinement (sequential or ranked). Set both row caps at most 8, one builder thread, FP64 or FP32 inverse storage, and disable cache/refresh. `LIS_OPENCL_ISAI_LS_BUDGET_PCT` bounds the LS work fraction. Local improvement is checked before accepting new coefficients.
+- `LIS_OPENCL_ISAI_RESIDUAL_CORRECTION=1|2` requests one safeguarded residual correction (separate or paired reductions) in standalone FP64 FGMRES, with FP64 inverse storage or the supported LS FP32 storage. It is not a recycling or general mixed-precision path.
 
-Set `LIS_OPENCL=1`, `LIS_OPENCL_GMRES=1`, `LIS_OPENCL_ADAPTIVE=0` and `LIS_OPENCL_FSAI_CAP=1..32` for serial real FP64 FGMRES with `-p jacobi`. On an eligible device trial, FSAI replaces the diagonal application with G^T G, using two existing CSR SpMV operations. The host builds normalized restricted inverse rows from the strongest lower neighbors and diagonal, with deterministic tie-breaking and local Cholesky checks. The input must be CSR with unique column indices per row, finite coefficients, exact symmetry and positive diagonal. Noncanonical row order (including Matrix Market input) is handled by sorting a private copy of the column/value arrays, with its memory and work charged against the same budgets. Duplicate columns are rejected, not silently summed. The original matrix and physical residual certification are unchanged. Local SPD checks do not certify global SPD. Estimated additional payload is bounded by 256 MiB and construction work by 200 million charged operations. Rejected setups or solves use the original CPU path for that solve; the next solve starts a fresh OpenCL scope. Independent physical residual certification remains mandatory. Serial host construction is repeated per solve and may dominate total runtime. Unset preserves existing behavior. No public API/ABI change, new kernels, parallel builder, persistent inverse cache, refresh, recycling, MPI, mixed precision or physical GPU speed claim.
+No new default or ABI change. PoCL validation is numerical/software-runtime validation, not physical GPU speed.
+
+## Experimental native FSAI (FP64)
+
+Set `LIS_OPENCL=1`, `LIS_OPENCL_GMRES=1`, `LIS_OPENCL_ADAPTIVE=0` and `LIS_OPENCL_FSAI_CAP=1..32` for serial real FP64 FGMRES with `-p jacobi`. On an eligible device trial, FSAI replaces the diagonal application with G^T G, using two existing CSR SpMV operations. The host builds normalized restricted inverse rows from the strongest lower neighbors and diagonal, with deterministic tie-breaking and local Cholesky checks. The input must be CSR with unique column indices per row, finite coefficients, exact symmetry and positive diagonal. Noncanonical row order (including Matrix Market input) is handled by sorting a private copy of the column/value arrays, with its memory and work charged against the same budgets. Duplicate columns are rejected, not silently summed. The original matrix and physical residual certification are unchanged. Local SPD checks do not certify global SPD. Estimated additional payload is bounded by 256 MiB and construction work by 200 million charged operations. Rejected setups or solves use the original CPU path for that solve; the next solve starts a fresh OpenCL scope. Independent physical residual certification remains mandatory. `LIS_OPENCL_FSAI_BUILD_THREADS=1..16` enables deterministic parallel host construction; `LIS_OPENCL_FSAI_CACHE=1` with context caching enables certified exact-value reuse. `LIS_OPENCL_FSAI_REFRESH=1` permits frozen-pattern normalization on changed values, guarded by `LIS_OPENCL_FSAI_REFRESH_DRIFT_PCT` (default 10) and `LIS_OPENCL_FSAI_REFRESH_MAX_AGE` (default 4). The same retained inverse and idle-cache limits apply. Construction may dominate total runtime. Unset preserves existing behavior. No new public API/ABI, recycling, MPI, mixed-precision solver or physical GPU performance claim.
 
 ## Experimental serial FP64 resident recycling
 
@@ -939,3 +1003,146 @@ This integration reuses the historical advanced FP64 snapshot (`947ecb8c`) and t
 ## Reviewed FP32/mixed integration
 
 The full FP32/mixed modules, adaptive precision selection, bounded CSR/work caches, weighted multi-device partition and qualification tools are reused from the performance reference 1e779c68. See [doc/opencl-fp32.md](doc/opencl-fp32.md) and [doc/opencl-upstream-review.md](doc/opencl-upstream-review.md). The reviewed FP64 host-staged event checks remain in place. No new hardware performance result is implied by integration.
+
+### Physical GPU comparison of explicit SELL orders
+
+`tools/benchmark_opencl_sell_order.py` (Python 3.8+) compares the same
+operator, RHS, C, sigma, precision and certified solver with row/column
+order, balanced AB/BA process pairs and an A/A control. Example:
+
+```sh
+python3 tools/benchmark_opencl_sell_order.py ./test/bench_opencl_native K.mtx \
+  --expect-vendor 'Advanced Micro Devices' --expect-device-name '9060 XT' --llc-mib 32 \
+  --cache 1 --rounds 4 --repeats 10 --out sell-rx9060
+```
+
+Set `--rhs` for a real RHS, `--precision mixed` or `fp32` and an
+appropriate tolerance for those paths. Use the actual reported vendor/name (the driver may use a chip identifier
+rather than the marketing name). Device-name matching is a
+case-insensitive substring, and the complete reported vendor/name/driver
+must agree across sessions. A native binary must emit an actual explicit
+SELL-order witness for every certified solve; CSR fallback or missing
+witness is rejected. Compare both cache modes in separate directories.
+Raw logs and samples, hashes, process medians, within-process quartiles and
+A/A noise are retained. The strict ratio is absent if warm iteration
+counts differ. Results are descriptive, not a significance test or
+hardware cache-hit measurements. The declared LLC size is metadata only.
+
+### Experimental slice-aligned SpMV cache budget
+
+With explicit `LIS_OPENCL_SPMV=sell` (FP64) or
+`LIS_OPENCL_FP32_SPMV=sell` (FP32/mixed inner operations),
+`LIS_OPENCL_SELL_LLC_KIB=8192` requests an 8 MiB useful-byte budget per
+dispatch. `auto` instead uses half the global-memory cache size reported
+by `clGetDeviceInfo`, capped at 64 MiB; missing or implausible GPU cache
+properties disable tiling. The reported cache is not necessarily the
+last-level cache or usable cache capacity. Integer values 1..262144
+are KiB; unset, zero or invalid settings leave monolithic SELL.
+
+Only serial single-device explicit SELL is affected; existing measured
+`sell-tune`, MPI and multi-device policies are unchanged. Whole SELL
+slices are grouped into at most 64 dispatches; one oversized slice,
+more than 64 tiles or an allocation rejection uses monolithic SELL.
+The conservative useful-byte estimate includes padded values/indices,
+one gathered vector value per entry, output rows and metadata. It is
+not cache-line traffic or a residency guarantee. Plans are solve-local,
+rebuilt after an exact cache hit from at most 1 MiB of slice offsets.
+Numeric refresh preserves the plan; structural changes invalidate it.
+No new GPU buffers or kernel ABI change.
+
+Explicit dependencies carry tile errors to the final completion event.
+The tiled path synchronizes once per SpMV; this overhead may outweigh
+cache locality. An attempted enqueue or failed completion rejects the
+trial; partially computed results are not published or retried as CSR.
+Inspect `SELL tiles precision=... tiled_calls=... tile_launches=...`
+for actual use. No speedup or hardware cache-hit rate is claimed.
+
+To isolate tile dispatches from row ordering, use the same physical-GPU
+qualification script with `--tile-budget 8192 --tile-order column`
+(or `--tile-budget auto`). Baseline and candidate use the same ordering,
+geometry and matrix. Every candidate SELL product must report multiple
+completed tiles; a missing witness or unchanged monolithic execution
+rejects the comparison. Ratios above one favor the candidate. A/A control
+uses monolithic SELL. The ordinary row/column comparison explicitly
+disables tiling.
+
+Set `LIS_OPENCL_SELL_TILE_TUNE=1` with an explicit positive or auto SELL
+budget to measure monolithic SELL against at most three slice budgets
+(half, nominal and double, capped at 256 MiB). Each candidate warms both
+paths, compares every output element and measures three paired completed
+launches. A candidate must beat its baseline median by more than 10% and
+repay the measured total probe time within 64 calls. Otherwise monolithic
+SELL is retained. The tuner is solve-local, uses at most 8 MiB for two
+host result vectors and 1 MiB for slice offsets, and skips larger vectors.
+No probe contributes to normal SELL operation counters or is persisted.
+Numeric or structural uploads invalidate the decision. Execution errors
+reject the trial. The measurement is heuristic; synchronization and clock
+noise may bias it, and device performance still needs physical validation.
+
+## Explicit sparse and block factor policies
+
+The following opt-in paths use serial real FP64 FGMRES with `LIS_OPENCL=1`, `LIS_OPENCL_GMRES=1`, `LIS_OPENCL_ADAPTIVE=0`. They do not automatically select a preconditioner.
+
+- `LIS_OPENCL_ILU_TNS_DEGREE=0..16`: fixed polynomial triangular approximation to supported native ILUT factors. Ordered, equilibrated, symbolic and packed native factors are not admitted by this policy.
+- `LIS_OPENCL_PARILUT_FILL=1..4`: bounded sparse ParILUT trial for `-p ilut`, with strictly sorted, duplicate-free input CSR, privately scaled values, bounded candidate growth and numeric sweeps. Unsorted or duplicate columns are rejected; the original CSR is not reordered. The experimental sparse path is limited to 8192 rows and a 16-entry cap per strictly lower and upper row (at most 33 entries including the diagonal; over-cap input rows are rejected); unsupported factors, numerical rejection or a failed certificate fall back to CPU.
+- `LIS_OPENCL_PRECON_AUTO=block3|block6|block3-local|block6-local|block3-lu|block6-lu|block3-ilu0|block6-ilu0`: explicit selection (despite the historical option name) for `-p jacobi` and 3/6 consecutive DOF per block. Ordinary block Jacobi (`block3`/`block6`) requires a conservative sufficient SPD screen, not just SPD: exact symmetry, strict positive diagonal dominance, finite positive inverse diagonals, sorted unique CSR columns, at most 8192 rows and 262144 nonzeros. General SPD finite-element matrices may fail this screen; verbose mode reports the rejection reason and the original CPU preconditioner remains available. All block variants require one OpenMP thread; local variants check local factors, LU uses pivoting, sparse block ILU0 preserves the original block pattern. A matrix dimension not divisible by the block width or incompatible policies are rejected. `LIS_OPENCL_PRECON_AUTO=0` is equivalent to leaving the selector unset; unknown values are rejected with a verbose diagnostic. Explicitly disabled (`0`) command-buffer, recycle and ILU batching switches do not prevent block execution. FSAI-specific options remain incompatible. None of these modes changes the CPU preconditioner. The device trial must satisfy the original physical residual before publishing a solution.
+
+ISAI LS and row-quality diagnostics (including `LIS_OPENCL_ISAI_DIAG=1`) require `LIS_OPENCL_VERBOSE=1`. Failed private ISAI candidates release only their own resources; the exact factor and its schedule remain owned by the active state. A release failure disables the device path.
+
+Use the source kernel build or regenerate offline OpenCL modules for the changed kernel source fingerprint. Adaptive candidate selection, recycling-specific composition and distributed MPI support are outside these explicit extensions. No physical GPU speedup is implied by host or software OpenCL tests.
+
+### Experimental column-local preconditioner traversal
+
+For serial single-device FP64, `LIS_OPENCL_PRECON_ORDER=column` optionally
+orders independent CSR rows within windows of 128 by mean column index.
+Supported operations are scalar uncompressed ISAI, explicit FSAI factors
+and unfused MFAMG level SpMV. This changes neither factor construction,
+within-row summation order, original vector indices nor physical residual
+certification. No new dependency or public ABI change. Packed/vector ISAI,
+adaptive ISAI candidates, block-factor schedules, MPI, FP32 and MFAMG
+command-buffer recording/fused kernels keep their existing paths.
+
+The solve-local traversal map uses one extra int per row. Existing host
+CSR is used when available; otherwise bounded readback of row pointers
+and column indices (never coefficients) creates a map after exact cache
+reuse or refresh. Maps are never retained in the idle factor cache.
+Admission charges host scratch and map upload within 16 MiB per solve
+and available explicit factor budget. Optional allocation or budget
+rejection keeps plain CSR; invalid structure or failed device readback
+rejects the trial. Failed ordered kernel enqueue is not retried. The
+optional setup can cost more than it saves; only physical-device
+measurements can qualify locality or total-solve performance. Unset
+or any other value preserves the baseline.
+
+The column-local option also supports FP32 MFAMG level matrix products,
+including inner mixed-precision corrections. The FP32 implementation
+shares the deterministic host row-map builder with FP64, preserves
+within-row arithmetic, and limits map storage plus temporary allocation
+to 16 MiB. Transfers, triangular schedules, block smoothing and coarse
+solves are unchanged. No map persists across solves. The existing native
+MPI Krylov backend supports only identity/Jacobi, which has no sparse
+factor row traversal to optimize; advanced distributed preconditioner
+support is not provided by this option.
+
+### Combined locality integration and hardware qualification
+
+This integration combines the optional SELL, block SELL and explicit
+factor paths. The FP64 idle context has a joint 128 MiB retention cap
+for inverse snapshots, SELL mirrors and tuning shadows; certified
+inverse snapshots take precedence. Solve-local plans are not retained.
+With tile tuning enabled the SELL tile witness reports the selected
+budget (zero for a monolithic decision), not the initial hint.
+
+Before enabling a locality policy by default, qualify on physical AMD,
+NVIDIA and Intel GPUs with the same operator, RHS, solver, precision,
+tolerance and geometry. Record exact device/driver identity, binary and
+input hashes, cold and warm timings, iterations and independent residual.
+Run ordinary row/column and forced monolithic/tiled comparisons in
+separate output directories, including A/A controls, cache on/off,
+FP64 and mixed where supported, and representative real FEA matrices
+below and above the reported cache size. Treat a rejected tile witness
+as no valid comparison, not as speedup evidence. Run block and factor
+correctness tests before measuring their full certified solve times.
+Software OpenCL CI proves execution/correctness only, not hardware
+cache hits, effective LLC capacity or performance. Native distributed
+sparse preconditioning and upstream integration remain separate gates.

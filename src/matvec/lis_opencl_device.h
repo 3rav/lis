@@ -5,6 +5,7 @@
  * OpenCL 3.x reports a list; 1.2/2.x use the legacy compiler version query.
  * The patch revision of the specification is not a -cl-std argument.
  */
+#include "lis_opencl_sell.h"
 #define LIS_CL_C12 1u
 #define LIS_CL_C20 2u
 #define LIS_CL_C30 4u
@@ -15,6 +16,218 @@ typedef struct {
     int api_version;
     int c_version;
 } lis_opencl_device;
+
+/* Reported global-memory cache is not necessarily the last-level cache.
+ * Auto is an explicit experimental budget request, not a speed estimate.
+ * Use half the reported size, capped at 64 MiB, only for a GPU with
+ * internally plausible cache properties. No vendor/model assumptions. */
+static inline uint64_t lis_opencl_sell_budget(const lis_cl_api *cl,cl_device_id device,
+    const char *request,int verbose)
+{
+    uint64_t kib=0,budget=0;
+    cl_ulong bytes=0;
+    cl_uint line=0;
+    cl_device_type type=0;
+    cl_device_mem_cache_type cache=CL_NONE;
+    if(!request || !*request)return 0;
+    if(!strcmp(request,"auto")){
+        if(cl && cl->clGetDeviceInfo && device &&
+           cl->clGetDeviceInfo(device,CL_DEVICE_TYPE,sizeof(type),&type,NULL)==CL_SUCCESS &&
+           (type&CL_DEVICE_TYPE_GPU) &&
+           cl->clGetDeviceInfo(device,CL_DEVICE_GLOBAL_MEM_CACHE_TYPE,sizeof(cache),&cache,NULL)==CL_SUCCESS &&
+           (cache==CL_READ_ONLY_CACHE || cache==CL_READ_WRITE_CACHE) &&
+           cl->clGetDeviceInfo(device,CL_DEVICE_GLOBAL_MEM_CACHE_SIZE,sizeof(bytes),&bytes,NULL)==CL_SUCCESS &&
+           cl->clGetDeviceInfo(device,CL_DEVICE_GLOBAL_MEM_CACHELINE_SIZE,sizeof(line),&line,NULL)==CL_SUCCESS &&
+           line && !(line&(line-1)) && bytes>=UINT64_C(128)*1024 && bytes>=line){
+            budget=(uint64_t)bytes/2;
+            if(budget>UINT64_C(64)*1024*1024)budget=UINT64_C(64)*1024*1024;
+        }
+        if(verbose)fprintf(stderr,"LIS OpenCL: SELL cache hint reported_bytes=%llu line_bytes=%u budget_bytes=%llu\n",
+            (unsigned long long)bytes,(unsigned)line,(unsigned long long)budget);
+        return budget;
+    }
+    for(;*request;++request){
+        if(*request<'0' || *request>'9')return 0;
+        kib=10*kib+(unsigned)(*request-'0');
+        if(kib>262144)return 0;
+    }
+    return kib*1024;
+}
+
+/* In-order dispatches with explicit event dependencies. A failed
+ * enqueue or completion rejects the entire operation, not a CSR retry.
+ * Tiled mode intentionally synchronizes once per product to establish
+ * successful completion even for callers without an output event. */
+static inline int lis_opencl_sell_launch_tiles(const lis_cl_api *cl,cl_command_queue queue,
+    cl_kernel kernel,const size_t *first,const size_t *rows,int count,cl_event *completion)
+{
+    cl_event prev=NULL,next=NULL;
+    cl_int err,status;
+    int i,ok=1;
+    if(!cl || !queue || !kernel || !first || !rows || count<2 || count>64 ||
+       (completion && *completion))return 0;
+    for(i=0;i<count;++i){
+        err=cl->clEnqueueNDRangeKernel(queue,kernel,1,&first[i],&rows[i],NULL,
+            prev?1:0,prev?&prev:NULL,&next);
+        if(prev && cl->clReleaseEvent(prev)!=CL_SUCCESS)ok=0;
+        prev=next;next=NULL;
+        if(err!=CL_SUCCESS || !prev || !ok){ok=0;break;}
+    }
+    if(ok){
+        err=cl->clWaitForEvents?cl->clWaitForEvents(1,&prev):cl->clFinish(queue);
+        if(err!=CL_SUCCESS ||
+           cl->clGetEventInfo(prev,CL_EVENT_COMMAND_EXECUTION_STATUS,sizeof(status),&status,NULL)!=CL_SUCCESS ||
+           status!=CL_COMPLETE)ok=0;
+    }
+    if(ok && completion){*completion=prev;return 1;}
+    if(prev && cl->clReleaseEvent(prev)!=CL_SUCCESS)ok=0;
+    return ok;
+}
+
+/* Shared bounded tile tuner. Only explicit SELL invokes this routine.
+ * Its kernel arguments already point to distinct device x and private y.
+ * Compare full outputs against the same monolithic SELL operator.
+ * No persistent decision, no extra device allocations. */
+#define LIS_SELL_TILE_TUNE_BYTES (UINT64_C(8)*1024*1024)
+static inline double lis_sell_tile_now(void)
+{
+    struct timespec t;
+    if(timespec_get(&t,TIME_UTC)!=TIME_UTC)return -1.;
+    return (double)t.tv_sec+1e-9*(double)t.tv_nsec;
+}
+static inline double lis_sell_tile_median(double a,double b,double c)
+{
+    if(a>b){double t=a;a=b;b=t;}
+    if(b>c){double t=b;b=c;c=t;}
+    return a>b?a:b;
+}
+static inline int lis_sell_tile_profitable(double baseline,double candidate,double cost)
+{
+    return isfinite(baseline) && isfinite(candidate) && isfinite(cost) &&
+        baseline>0. && candidate>0. && cost>=0. &&
+        candidate<.9*baseline && (baseline-candidate)*64.>cost;
+}
+static inline int lis_sell_tile_equal(const void *ref,const void *got,int n,size_t width)
+{
+    int i;
+    for(i=0;i<n;++i){
+        double a=width==sizeof(float)?((const float *)ref)[i]:((const double *)ref)[i];
+        double b=width==sizeof(float)?((const float *)got)[i]:((const double *)got)[i];
+        if(!isfinite(a) || !isfinite(b) || a!=b)return 0;
+    }
+    return 1;
+}
+static inline int lis_sell_tile_measure(const lis_cl_api *cl,cl_command_queue q,cl_kernel k,
+    size_t global,size_t local,const lis_sell_tiles *plan,double *seconds)
+{
+    cl_event event=NULL;cl_int err,status;int ok;
+    double start=lis_sell_tile_now(),end;
+    if(plan && plan->count>1)
+        ok=lis_opencl_sell_launch_tiles(cl,q,k,plan->first,plan->rows,plan->count,&event);
+    else{
+        err=cl->clEnqueueNDRangeKernel(q,k,1,NULL,&global,local?&local:NULL,0,NULL,&event);
+        ok=err==CL_SUCCESS && event;
+        if(ok)ok=(cl->clWaitForEvents?cl->clWaitForEvents(1,&event):cl->clFinish(q))==CL_SUCCESS &&
+            cl->clGetEventInfo(event,CL_EVENT_COMMAND_EXECUTION_STATUS,sizeof(status),&status,NULL)==CL_SUCCESS &&
+            status==CL_COMPLETE;
+    }
+    if(event && cl->clReleaseEvent(event)!=CL_SUCCESS)ok=0;
+    end=lis_sell_tile_now();*seconds=end-start;
+    if(!ok)return -1;
+    return start>=0 && isfinite(*seconds) && *seconds>0.?1:0;
+}
+static inline int lis_sell_tile_tune(const lis_cl_api *cl,cl_command_queue q,cl_kernel k,
+    cl_mem offsets,cl_mem y,int n,int c,int slots,size_t width,size_t global,size_t local,
+    uint64_t hint,lis_sell_tiles *selected,uint64_t *chosen,int verbose)
+{
+    int *p=NULL,i,j,r,ok=1,probes=0;
+    void *ref=NULL,*got=NULL;
+    size_t bytes,offsetbytes;
+    uint64_t budgets[3];
+    double best=0.,start,end,base[3],trial[3],warm,save=0.;
+    lis_sell_tiles candidate={0};
+    selected->count=0;selected->checked=1;*chosen=0;
+    if(n<=0 || !hint || (c!=16 && c!=32 && c!=64) || (width!=4 && width!=8) ||
+       (uint64_t)n*width*2>LIS_SELL_TILE_TUNE_BYTES)return 1;
+    bytes=(size_t)n*width;offsetbytes=((size_t)(1+(n-1)/c)+1)*sizeof(int);
+    if(offsetbytes>LIS_SELL_OFFSET_READ_MAX)return 1;
+    p=malloc(offsetbytes);ref=malloc(bytes);got=malloc(bytes);
+    if(!p || !ref || !got)goto done;
+    start=lis_sell_tile_now();
+    if(cl->clFinish(q)!=CL_SUCCESS ||
+       cl->clEnqueueReadBuffer(q,offsets,CL_TRUE,0,offsetbytes,p,0,NULL,NULL)!=CL_SUCCESS){ok=0;goto done;}
+    budgets[0]=hint/2;budgets[1]=hint;
+    budgets[2]=hint<=UINT64_C(128)*1024*1024?hint*2:UINT64_C(256)*1024*1024;
+    for(i=0;i<3;++i){
+        double bm,tm;
+        if((i && budgets[i]==budgets[i-1]) ||
+           lis_sell_tiles_plan(&candidate,n,c,slots,p,width,budgets[i])<2)continue;
+        /* Warm baseline and candidate, checking the complete results. */
+        r=lis_sell_tile_measure(cl,q,k,global,local,NULL,&warm);
+        if(r<0){ok=0;goto done;}if(!r)goto no_evidence;
+        if(cl->clEnqueueReadBuffer(q,y,CL_TRUE,0,bytes,ref,0,NULL,NULL)!=CL_SUCCESS){ok=0;goto done;}
+        r=lis_sell_tile_measure(cl,q,k,global,local,&candidate,&warm);
+        if(r<0){ok=0;goto done;}if(!r)goto no_evidence;
+        if(cl->clEnqueueReadBuffer(q,y,CL_TRUE,0,bytes,got,0,NULL,NULL)!=CL_SUCCESS){ok=0;goto done;}
+        ++probes;
+        if(!lis_sell_tile_equal(ref,got,n,width))continue;
+        for(j=0;j<3;++j){
+            int reverse=(i+j)%2;
+            r=lis_sell_tile_measure(cl,q,k,global,local,reverse?&candidate:NULL,reverse?&trial[j]:&base[j]);
+            if(r<0){ok=0;goto done;}if(!r)goto no_evidence;
+            r=lis_sell_tile_measure(cl,q,k,global,local,reverse?NULL:&candidate,reverse?&base[j]:&trial[j]);
+            if(r<0){ok=0;goto done;}if(!r)goto no_evidence;
+        }
+        bm=lis_sell_tile_median(base[0],base[1],base[2]);
+        tm=lis_sell_tile_median(trial[0],trial[1],trial[2]);
+        if(lis_sell_tile_profitable(bm,tm,0.) && (!*chosen || tm<best)){
+            *selected=candidate;*chosen=budgets[i];best=tm;save=bm-tm;
+        }
+    }
+    end=lis_sell_tile_now();
+    /* The observed saving must repay all probe time within 64 calls.
+     * This is a conservative heuristic, not a performance guarantee. */
+    if(start<0 || !isfinite(end-start) || end<start || (*chosen && save*64.<=end-start))goto no_evidence;
+    goto done;
+no_evidence:
+    selected->count=0;selected->checked=1;*chosen=0;
+done:
+    if(!ok){selected->count=0;*chosen=0;}
+    if(verbose)fprintf(stderr,"LIS OpenCL: SELL tile tune probes=%d selected_bytes=%llu tiles=%d status=%s\n",
+        probes,(unsigned long long)*chosen,selected->count,ok?"complete":"failed");
+    free(p);free(ref);free(got);return ok;
+}
+
+#define LIS_PRECON_ORDER_BYTES (UINT64_C(16)*1024*1024)
+#define LIS_PRECON_ORDER_WINDOW 128
+typedef struct { int row,key; } lis_precon_order_row;
+static inline int lis_precon_order_compare(const void *pa,const void *pb)
+{
+    const lis_precon_order_row *a=pa,*b=pb;
+    if(a->key!=b->key)return a->key>b->key?-1:1;
+    return (a->row>b->row)-(a->row<b->row);
+}
+static inline int lis_precon_order_build(int n,int nnz,const int *p,const int *j,int *order)
+{
+    lis_precon_order_row local[LIS_PRECON_ORDER_WINDOW];
+    int base,count,i,k;
+    if(n<=0 || nnz<=0 || !p || !j || !order || p[0]!=0 || p[n]!=nnz)return 0;
+    for(i=0;i<n;++i)if(p[i]<0 || p[i]>p[i+1] || p[i+1]>nnz)return 0;
+    for(base=0;base<n;base+=count){
+        count=n-base<LIS_PRECON_ORDER_WINDOW?n-base:LIS_PRECON_ORDER_WINDOW;
+        for(i=0;i<count;++i){
+            int row=base+i,len=p[row+1]-p[row];uint64_t sum=0;
+            for(k=p[row];k<p[row+1];++k){
+                if(j[k]<0 || j[k]>=n)return 0;
+                sum+=(uint64_t)j[k];
+            }
+            local[i]=(lis_precon_order_row){row,len?(int)(sum/(uint64_t)len):row};
+        }
+        qsort(local,(size_t)count,sizeof(*local),lis_precon_order_compare);
+        for(i=0;i<count;++i)order[base+i]=local[i].row;
+    }
+    return 1;
+}
 
 static unsigned lis_opencl_language_bit(unsigned major, unsigned minor)
 {
