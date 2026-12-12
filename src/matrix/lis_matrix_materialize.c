@@ -24,6 +24,7 @@
 
 #include "lislib.h"
 #include "lis_matrix_materialize.h"
+#include "lis_matrix_operator.h"
 #include "lis_solver_capabilities.h"
 
 #undef __FUNC__
@@ -1822,4 +1823,103 @@ lis_matrix_auto_session_destroy(LIS_MATRIX_AUTO_SESSION session)
     lis_matrix_csr_cache_destroy(session->precon_cache);
     memset(session,0,sizeof(*session));
     lis_free(session);
+}
+/* Owned affine operator with the existing AUTO representation policy. */
+struct LIS_MATRIX_AFFINE2_SESSION_STRUCT
+{
+    LIS_MATRIX_AUTO_SESSION inner;
+    LIS_MATRIX op;
+    LIS_MATRIX a,b;
+    double alpha,beta;
+};
+
+#undef __FUNC__
+#define __FUNC__ "lis_matrix_affine2_session_create"
+LIS_INT lis_matrix_affine2_session_create(LIS_MATRIX_AFFINE2_SESSION *out)
+{
+    if(!out) return LIS_ERR_ILL_ARG;
+    *out=NULL;
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
+    return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_MATRIX_AFFINE2_SESSION s;
+    LIS_INT err;
+    if(sizeof(LIS_SCALAR)!=sizeof(double))return LIS_ERR_NOT_IMPLEMENTED;
+    s=lis_malloc(sizeof(*s),"affine2 session");
+    if(!s)return LIS_OUT_OF_MEMORY;
+    memset(s,0,sizeof(*s));
+    err=lis_matrix_auto_session_create(&s->inner);
+    if(err){lis_free(s);return err;}
+    *out=s;
+    return LIS_SUCCESS;
+#endif
+}
+
+LIS_INT lis_matrix_affine2_session_get_solver(LIS_MATRIX_AFFINE2_SESSION s,
+    LIS_SOLVER *solver)
+{
+    if(!s)return LIS_ERR_ILL_ARG;
+    return lis_matrix_auto_session_get_solver(s->inner,solver);
+}
+
+#undef __FUNC__
+#define __FUNC__ "lis_matrix_affine2_session_bind"
+LIS_INT lis_matrix_affine2_session_bind(LIS_MATRIX_AFFINE2_SESSION s,
+    double alpha,LIS_MATRIX A,double beta,LIS_MATRIX B)
+{
+    LIS_MATRIX next=NULL;
+    LIS_INT err;
+    LIS_UNSIGNED_INT vg;
+    if(!s || !A || !B || !isfinite(alpha) || !isfinite(beta))
+        return LIS_ERR_ILL_ARG;
+    if(s->op && s->a==A && s->b==B)
+    {
+        if(alpha==s->alpha && beta==s->beta)return LIS_SUCCESS;
+        err=lis_matrix_get_generation(s->op,NULL,&vg);
+        if(err)return err;
+        if(vg==(LIS_UNSIGNED_INT)-1)return LIS_ERR_ILL_ARG;
+        err=lis_matrix_operator_set_coefficients(s->op,
+            (LIS_SCALAR)alpha,(LIS_SCALAR)beta);
+        if(err)return err;
+    }
+    else
+    {
+        err=lis_matrix_create_operator((LIS_SCALAR)alpha,A,
+            (LIS_SCALAR)beta,B,&next);
+        if(err)return err;
+        err=lis_matrix_auto_session_reset(s->inner);
+        if(err){lis_matrix_destroy(next);return err;}
+        if(s->op)lis_matrix_destroy(s->op);
+        s->op=next;
+        s->a=A;s->b=B;
+    }
+    s->alpha=alpha;s->beta=beta;
+    return LIS_SUCCESS;
+}
+
+LIS_INT lis_matrix_affine2_session_solve_real64(LIS_MATRIX_AFFINE2_SESSION s,
+    const double *rhs,double *solution,LIS_INT length,LIS_INT *policy,LIS_INT *action)
+{
+    if(!s || !s->op)return LIS_ERR_ILL_ARG;
+    return lis_matrix_auto_session_solve_real64(s->inner,s->op,
+        rhs,solution,length,policy,action);
+}
+
+LIS_INT lis_matrix_affine2_session_reset(LIS_MATRIX_AFFINE2_SESSION s)
+{
+    LIS_INT err;
+    if(!s)return LIS_ERR_ILL_ARG;
+    err=lis_matrix_auto_session_reset(s->inner);
+    if(err)return err;
+    if(s->op)lis_matrix_destroy(s->op);
+    s->op=s->a=s->b=NULL;
+    return LIS_SUCCESS;
+}
+
+void lis_matrix_affine2_session_destroy(LIS_MATRIX_AFFINE2_SESSION s)
+{
+    if(!s)return;
+    lis_matrix_auto_session_destroy(s->inner);
+    if(s->op)lis_matrix_destroy(s->op);
+    lis_free(s);
 }
