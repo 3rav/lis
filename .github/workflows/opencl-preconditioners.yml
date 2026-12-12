@@ -205,3 +205,32 @@ jobs:
           grep -q 'exact FSAI cache hit' /tmp/cache.log
           LIS_OPENCL_FSAI_CACHE=1 LIS_OPENCL_FSAI_REFRESH=1 run --fsai-refresh
           grep -q 'FSAI frozen refresh accepted' /tmp/cache.log
+      - name: Require column-local ISAI FSAI MFAMG device witnesses
+        if: matrix.mode == 'software-opencl'
+        env:
+          LIS_OPENCL: '1'
+          LIS_OPENCL_DEVICE: '0'
+          LIS_OPENCL_VERBOSE: '1'
+          LIS_OPENCL_PRECISION: fp64
+          LIS_OPENCL_ADAPTIVE: '0'
+          LIS_OPENCL_GMRES: '1'
+          LIS_OPENCL_CONTEXT_CACHE: '1'
+          LIS_OPENCL_TRIAL_MAXITER: '0'
+          LIS_OPENCL_COMMAND_BUFFER: '0'
+          LIS_OPENCL_PRECON_ORDER: column
+        run: |
+          set -euo pipefail
+          /tmp/precon-device --precon-locality-only >/tmp/precon-order.log 2>&1 || { cat /tmp/precon-order.log; exit 1; }
+          cat /tmp/precon-order.log
+          grep -q '^PASS: ordered FSAI and MFAMG device products' /tmp/precon-order.log
+          run() { /tmp/native-precon "$@" >/tmp/precon-order-native.log 2>&1 || { cat /tmp/precon-order-native.log; return 1; }; cat /tmp/precon-order-native.log; }
+          LIS_OPENCL_PRECON_AUTO=0 LIS_OPENCL_ILU_NATIVE_ISAI=1 run --isai
+          grep -q 'preconditioner column order applied=ISAI' /tmp/precon-order-native.log
+          LIS_OPENCL_FSAI_CAP=3 run --fsai
+          grep -q 'preconditioner column order applied=FSAI' /tmp/precon-order-native.log
+          LIS_OPENCL_ILU_NATIVE_ISAI=1 LIS_OPENCL_ISAI_CACHE=1 run --cache
+          test "$(grep -c 'exact ISAI cache hit' /tmp/precon-order-native.log)" = 5
+          grep -q 'preconditioner column order applied=ISAI' /tmp/precon-order-native.log
+          LIS_OPENCL_FSAI_CACHE=1 run --fsai-cache
+          grep -q 'exact FSAI cache hit' /tmp/precon-order-native.log
+          grep -q 'preconditioner column order applied=FSAI' /tmp/precon-order-native.log

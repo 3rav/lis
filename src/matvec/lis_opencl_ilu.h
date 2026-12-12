@@ -1421,6 +1421,15 @@ static inline int lis_native_isai_prepare_impl(lis_opencl_state *s,int n,
             s->isai_cache.refresh_age=age;
         }
     }
+    /* Scalar FP64 only. Rebuild traversal after each cache take/refresh;
+     * factor buffers remain authoritative. Adaptive candidates unchanged. */
+    if(!adaptive && !p->isai_storage && lanes==1 && s->precon_order_enabled){
+        uint64_t room=s->isai_cache.bytes<=LIS_NATIVE_ISAI_BYTES-bytes?
+            LIS_NATIVE_ISAI_BYTES-bytes-s->isai_cache.bytes:0;
+        for(int k=0;k<2;++k)
+            if(lis_opencl_precon_order_prepare(s,n,p->isai_nnz[k],NULL,NULL,
+                 p->isai_csr[k][0],p->isai_csr[k][1],room,&p->isai_order[k])<0)goto fail;
+    }
     for(int k=0;k<2;++k){
         p->isai_tmp[k]=s->cl.clCreateBuffer(s->context,CL_MEM_READ_WRITE,(size_t)n*sizeof(double),NULL,&err);
         if(err!=CL_SUCCESS || !p->isai_tmp[k])goto fail;
@@ -1946,6 +1955,8 @@ static inline int lis_opencl_adaptive_isai_drop(lis_opencl_state *s)
         if(p->isai_scale[i] && s->cl.clReleaseMemObject(p->isai_scale[i])!=CL_SUCCESS)ok=0;
         if(p->isai_tmp[i] && s->cl.clReleaseMemObject(p->isai_tmp[i])!=CL_SUCCESS)ok=0;
         p->isai_scale[i]=p->isai_tmp[i]=NULL;
+        if(p->isai_order[i] && s->cl.clReleaseMemObject(p->isai_order[i])!=CL_SUCCESS)ok=0;
+        p->isai_order[i]=NULL;
         p->isai_nnz[i]=0;p->isai_payload[i]=0;
     }
     if(p->isai_kernel && s->cl.clReleaseKernel(p->isai_kernel)!=CL_SUCCESS)ok=0;
@@ -1998,6 +2009,11 @@ static inline int lis_native_isai_spmv(lis_opencl_state *s,int n,int upper,cl_me
 {
     lis_opencl_ilu *p=&s->ilu;cl_kernel k=p->isai_kernel;cl_int rows=n;size_t g=(size_t)n;
     if(!k || !x || !y || x==y || n<=0)return 0;
+    if(p->isai_order[upper]){
+        if(!lis_opencl_precon_order_apply(s,1,n,p->isai_csr[upper][0],p->isai_csr[upper][1],
+            p->isai_csr[upper][2],x,y,p->isai_order[upper]))return 0;
+        ++p->isai_launches;return 1;
+    }
     if(s->cl.clSetKernelArg(k,0,sizeof(rows),&rows)!=CL_SUCCESS)return 0;
     for(int j=0;j<3;++j)if(s->cl.clSetKernelArg(k,(cl_uint)j+1,sizeof(cl_mem),&p->isai_csr[upper][j])!=CL_SUCCESS)return 0;
     if(s->cl.clSetKernelArg(k,4,sizeof(x),&x)!=CL_SUCCESS ||
@@ -2513,6 +2529,15 @@ static inline int lis_opencl_fsai_setup_impl(lis_opencl_state *s,int n,int nnz,
         }
     }
 workspace:
+    reason="optional locality map validation";
+    if(!block && s->precon_order_enabled){
+        uint64_t extra=cached?cached->bytes:0;
+        uint64_t room=extra<=LIS_NATIVE_FSAI_BYTES-estimate?
+            LIS_NATIVE_FSAI_BYTES-estimate-extra:0;
+        for(i=0;i<2;++i)
+            if(lis_opencl_precon_order_prepare(s,n,nz,i?tp:gp,i?tj:gj,
+                s->fsai.csr[i][0],s->fsai.csr[i][1],room,&s->fsai.order[i])<0)goto done;
+    }
     reason="device workspace allocation";
     s->fsai.kernel=s->cl.clCreateKernel(s->program,"csr_spmv",&err);
     if(!s->fsai.kernel || err!=CL_SUCCESS)goto done;
@@ -3018,7 +3043,11 @@ static inline int lis_opencl_fsai_apply(lis_opencl_state *s,int n,cl_mem r,cl_me
         ++s->fsai.applies;return 1;
     }
     for(k=0;k<2;++k){
-        if(!lis_opencl_factor_spmv_args(s,s->fsai.kernel,n,s->fsai.csr[k],k?s->fsai.tmp:r,k?z:s->fsai.tmp) ||
+        cl_mem x=k?s->fsai.tmp:r,y=k?z:s->fsai.tmp;
+        if(s->fsai.order[k]){
+            if(!lis_opencl_precon_order_apply(s,2,n,s->fsai.csr[k][0],s->fsai.csr[k][1],
+                s->fsai.csr[k][2],x,y,s->fsai.order[k]))return 0;
+        }else if(!lis_opencl_factor_spmv_args(s,s->fsai.kernel,n,s->fsai.csr[k],x,y) ||
            s->cl.clEnqueueNDRangeKernel(s->queue,s->fsai.kernel,1,NULL,&global,NULL,0,NULL,NULL)!=CL_SUCCESS)return 0;
         ++s->fsai.launches;
     }

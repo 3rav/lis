@@ -28,7 +28,7 @@ typedef struct {
     int parilut_enabled,parilut_fill,parilut_nnz;
     size_t tns_applies,tns_launches;
     cl_kernel isai_kernel;
-    cl_mem isai_csr[2][3],isai_tmp[2],isai_scale[2];
+    cl_mem isai_csr[2][3],isai_tmp[2],isai_scale[2],isai_order[2];
     int isai_enabled,isai_nnz[2],isai_storage,isai_lanes;
     size_t isai_local,isai_payload[2];
     size_t isai_applies,isai_launches;
@@ -53,7 +53,7 @@ typedef struct {
     double omega;
     cl_mem ptr,idx,val,diag,prolong_ptr,prolong_cols,prolong;
     cl_mem restrict_ptr,restrict_rows,restrict_val;
-    cl_mem rhs,x,ax,block_lu,block_pivots,block_valid;
+    cl_mem rhs,x,ax,block_lu,block_pivots,block_valid,row_order;
 } lis_opencl_amg_level;
 typedef struct {
     int ready,nlevels,smooth_steps;
@@ -209,7 +209,7 @@ typedef struct {
     lis_opencl_isai_cache isai_cache,fsai_cache;
     lis_opencl_ilu ilu;
     struct {
-        cl_mem csr[2][3],tmp;
+        cl_mem csr[2][3],tmp,order[2];
         cl_kernel kernel;
         int n,ready,cap,nnz,single_stage;
         size_t applies,launches;
@@ -222,6 +222,9 @@ typedef struct {
     cl_program program, optional_program;
     int optional_checked,optional_enqueued;
     cl_kernel kernel, spmv_group, spmv_vector, sell_kernel;
+    cl_kernel precon_order_kernel;
+    int precon_order_enabled,precon_order_checked,precon_order_seen;
+    uint64_t precon_order_bytes; /* monotonic solve-local admission charge */
     cl_mem sell_buffers[4]; /* offsets, row map, columns, values */
     int sell_attempted,sell_c,sell_sigma,sell_slots,sell_values_dirty;
     int *sell_csr_to_slot;

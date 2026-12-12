@@ -958,3 +958,26 @@ The following opt-in paths use serial real FP64 FGMRES with `LIS_OPENCL=1`, `LIS
 ISAI LS and row-quality diagnostics (including `LIS_OPENCL_ISAI_DIAG=1`) require `LIS_OPENCL_VERBOSE=1`. Failed private ISAI candidates release only their own resources; the exact factor and its schedule remain owned by the active state. A release failure disables the device path.
 
 Use the source kernel build or regenerate offline OpenCL modules for the changed kernel source fingerprint. Adaptive candidate selection, recycling-specific composition and distributed MPI support are outside these explicit extensions. No physical GPU speedup is implied by host or software OpenCL tests.
+
+### Experimental column-local preconditioner traversal
+
+For serial single-device FP64, `LIS_OPENCL_PRECON_ORDER=column` optionally
+orders independent CSR rows within windows of 128 by mean column index.
+Supported operations are scalar uncompressed ISAI, explicit FSAI factors
+and unfused MFAMG level SpMV. This changes neither factor construction,
+within-row summation order, original vector indices nor physical residual
+certification. No new dependency or public ABI change. Packed/vector ISAI,
+adaptive ISAI candidates, block-factor schedules, MPI, FP32 and MFAMG
+command-buffer recording/fused kernels keep their existing paths.
+
+The solve-local traversal map uses one extra int per row. Existing host
+CSR is used when available; otherwise bounded readback of row pointers
+and column indices (never coefficients) creates a map after exact cache
+reuse or refresh. Maps are never retained in the idle factor cache.
+Admission charges host scratch and map upload within 16 MiB per solve
+and available explicit factor budget. Optional allocation or budget
+rejection keeps plain CSR; invalid structure or failed device readback
+rejects the trial. Failed ordered kernel enqueue is not retried. The
+optional setup can cost more than it saves; only physical-device
+measurements can qualify locality or total-solve performance. Unset
+or any other value preserves the baseline.

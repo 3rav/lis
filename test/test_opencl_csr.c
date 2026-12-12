@@ -1118,6 +1118,28 @@ static int test_amg_coarse(void *ctx,const double *b,double *x)
     return 1;
 }
 
+static int test_precon_column_order_host(void)
+{
+    enum {N=130,NNZ=N*2};
+    int p[N+1],j[NNZ],order[N],again[N],seen[N]={0},i;
+    for(i=0;i<N;++i){
+        p[i]=2*i;j[2*i]=(i%2)*64+2;j[2*i+1]=(i%2)*64;
+    }
+    p[N]=NNZ;
+    if(!lis_precon_order_build(N,NNZ,p,j,order) ||
+       !lis_precon_order_build(N,NNZ,p,j,again) ||
+       memcmp(order,again,sizeof(order)))return 0;
+    for(i=0;i<N;++i){
+        if(order[i]<0 || order[i]>=N || seen[order[i]]++ ||
+           order[i]/LIS_PRECON_ORDER_WINDOW!=i/LIS_PRECON_ORDER_WINDOW)return 0;
+        if(i<64 && !(order[i]%2))return 0;
+    }
+    j[0]=N;
+    if(lis_precon_order_build(N,NNZ,p,j,order))return 0;
+    j[0]=0;p[3]=p[2]-1;
+    return !lis_precon_order_build(N,NNZ,p,j,order);
+}
+
 static int test_amg_cycle(lis_opencl_state *s)
 {
     const int ptr[]={0,1,2},idx[]={0,1},aggregate[]={0,0};
@@ -3903,6 +3925,14 @@ int main(int argc, char **argv)
     }
     if(argc==2 && !strcmp(argv[1],"--tns-only")) {
         CHECK(test_tns_polynomial(&s));rc=0;goto done;
+    }
+    if(argc==2 && !strcmp(argv[1],"--precon-locality-only")) {
+        CHECK(test_precon_column_order_host());
+        CHECK(test_fsai_factor(&s));
+        CHECK(test_amg_cycle(&s));
+        CHECK((s.precon_order_seen&6)==6);
+        puts("PASS: ordered FSAI and MFAMG device products");
+        rc=0;goto done;
     }
     if(argc==2 && !strcmp(argv[1],"--fsai-only")) {
         CHECK(test_fsai_factor(&s));rc=0;goto done;
