@@ -2688,7 +2688,7 @@ LIS_INT lis_psolve_iluc(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 		else
 		{
 			lis_vector_copyex_mm(B,X);
-			nprocs = omp_get_max_threads();
+			nprocs = L->factor_blocks>0 ? L->factor_blocks : omp_get_max_threads();
 			#ifndef USE_SSE2
 				#pragma omp parallel for schedule(static) private(i,j,jj,is,ie,my_rank,w1,p1,p2,tq,bhi,blo,chi,clo,sh,sl,th,tl,eh,el)
 			#else
@@ -3033,7 +3033,7 @@ LIS_INT lis_psolveh_iluc(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 		else
 		{
 			lis_vector_copyex_mm(B,X);
-			nprocs = omp_get_max_threads();
+			nprocs = L->factor_blocks>0 ? L->factor_blocks : omp_get_max_threads();
 			#ifndef USE_SSE2
 				#pragma omp parallel for schedule(static) private(i,j,jj,is,ie,my_rank,w1,p1,p2,tq,bhi,blo,chi,clo,sh,sl,th,tl,eh,el)
 			#else

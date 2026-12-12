@@ -1,5 +1,6 @@
 #include "lis.h"
 #include "lis_precon.h"
+#include "lis_vector.h"
 #include "lis_esolver.h"
 #include <math.h>
 #include <stdio.h>
@@ -539,6 +540,77 @@ done:
     omp_set_dynamic(old_dynamic);
     return rc;
 }
+
+#ifdef USE_QUAD_PRECISION
+/* Native CSR, uneven blocks with nontrivial dependencies inside each.
+ * More workers than setup splits those dependencies in the old QUAD
+ * kernel. Compare both hi and lo components to the same-factor action. */
+static int check_quad_worker_count_apply(const char *method)
+{
+    enum { ROWS=11 };
+    static const int teams[]={1,3,4};
+    LIS_MATRIX A=NULL;
+    LIS_SOLVER solver=NULL;
+    LIS_PRECON pc=NULL;
+    LIS_VECTOR b=NULL,x=NULL,y=NULL;
+    LIS_INT i,j,err;
+    int adj,t,rc=1;
+    int old_threads=omp_get_max_threads(),old_dynamic=omp_get_dynamic();
+    char opt[128];
+    omp_set_dynamic(0);
+    omp_set_num_threads(2);
+    if(lis_matrix_create(LIS_COMM_WORLD,&A) ||
+       lis_matrix_set_size(A,0,ROWS)) goto done;
+    for(i=0;i<ROWS;i++) for(j=0;j<ROWS;j++) {
+        if(i!=j && i!=j+1 && j!=i+1 && j!=i+2) continue;
+        if(lis_matrix_set_value(LIS_INS_VALUE,i,j,
+            (LIS_SCALAR)(i==j?4.5:-0.125*(1+(i+2*j)%5)),A)) goto done;
+    }
+    if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
+       lis_solver_create(&solver) || lis_solver_set_matrix(A,solver) ||
+       lis_vector_duplicateex(LIS_PRECISION_QUAD,A,&b) ||
+       lis_vector_duplicateex(LIS_PRECISION_QUAD,A,&x) ||
+       lis_vector_duplicateex(LIS_PRECISION_QUAD,A,&y)) goto done;
+    snprintf(opt,sizeof(opt),"-i gmres -p %s -scale none",method);
+    if(lis_solver_set_option(opt,solver) || lis_precon_create(solver,&pc) ||
+       !pc || !pc->L || pc->L->factor_blocks!=2) goto done;
+    solver->precon=pc;
+    for(i=0;i<ROWS;i++) {
+        b->value[i]=(LIS_SCALAR)(1.0+0.125*i);
+        b->value_lo[i]=(LIS_SCALAR)ldexp((double)(i+1),-60);
+    }
+    for(adj=0;adj<2;adj++) {
+        omp_set_num_threads(2);
+        err=adj?lis_psolveh(solver,b,x):lis_psolve(solver,b,x);
+        if(err) goto done;
+        for(t=0;t<(int)(sizeof(teams)/sizeof(teams[0]));t++) {
+            omp_set_num_threads(teams[t]);
+            err=adj?lis_psolveh(solver,b,y):lis_psolve(solver,b,y);
+            if(err) goto done;
+            for(i=0;i<ROWS;i++)
+                if(!isfinite((double)y->value[i]) ||
+                   !isfinite((double)y->value_lo[i]) ||
+                   x->value[i]!=y->value[i] || x->value_lo[i]!=y->value_lo[i])
+                    goto done;
+        }
+    }
+    rc=0;
+done:
+    if(solver) solver->precon=NULL;
+    if(pc) lis_precon_destroy(pc);
+    if(solver) lis_solver_destroy(solver);
+    if(b) lis_vector_destroy(b);
+    if(x) lis_vector_destroy(x);
+    if(y) lis_vector_destroy(y);
+    if(A) lis_matrix_destroy(A);
+    omp_set_num_threads(old_threads);
+    omp_set_dynamic(old_dynamic);
+    printf("QUAD logical blocks %s (setup=2, apply=1/3/4, forward/adjoint) %s\n",
+           method,rc?"FAIL":"PASS");
+    return rc;
+}
+#endif
+
 static int check_short_omp_team(LIS_MATRIX A,const char *method)
 {
     LIS_SOLVER solver=NULL;
@@ -608,6 +680,9 @@ int main(int argc,char **argv)
        check_iluc_local_workspace() || check_short_omp_team(C,"ilu") ||
        check_short_omp_team(C,"iluc") || check_worker_count_apply(C,"ilu") ||
        check_worker_count_apply(C,"iluc")) goto done;
+#ifdef USE_QUAD_PRECISION
+    if(check_quad_worker_count_apply("ilu") || check_quad_worker_count_apply("iluc")) goto done;
+#endif
 #endif
 
     printf("LIS_OPERATOR_ROW_PRECON PASSED\n");
