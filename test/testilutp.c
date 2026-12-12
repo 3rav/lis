@@ -1436,7 +1436,7 @@ done:
 #if !defined(USE_MPI)
 /* Compare both RAS architectures and the compact export against dense
  * independent domain solves. Run again with LIS_ILUTP_RAS_VIEW=1. */
-static int check_ras_domain_export(void)
+static int check_ras_domain_export(int view,int scaled,int full)
 {
     enum { M=9 };
     LIS_MATRIX A=NULL;
@@ -1448,15 +1448,14 @@ static int check_ras_domain_export(void)
     LIS_SCALAR *val=NULL;
     double mat[M][M],dense[M][M+1],work[M],expected[M],packed[M],tmp;
     LIS_INT i,j,k,d,t,nz=0,pos=0,g,q,overlap,pivot;
-    int fail=1,expect_direct=0;
-    char options[256];
-    const char *opt=getenv("LIS_ILUTP_RAS_VIEW");
+    int fail=1,expect_direct=view && !scaled;
+    uint64_t previous_epoch=0,epoch=0;
+    char options[512];
 #ifdef _OPENMP
     int old_threads=omp_get_max_threads(),old_dynamic=omp_get_dynamic();
     omp_set_dynamic(0);
 #endif
     if(sizeof(LIS_SCALAR)!=sizeof(double)) { fail=0; goto done; }
-    expect_direct=opt && !strcmp(opt,"1");
     for(i=0;i<M;i++) for(j=0;j<M;j++) {
         mat[i][j]=(i==j)?(i==0?0.0:8.0+0.1*i):
             (i==j+1 || j==i+1 ? -0.5-0.1*(i+j):0.0);
@@ -1482,9 +1481,11 @@ static int check_ras_domain_export(void)
         if(lis_solver_create(&solver) || lis_solver_set_matrix(A,solver)) goto done;
         snprintf(options,sizeof(options),
             "-i fgmres -p ilut -ilutp 1 -ilutp_threshold 1 "
-            "-ilutp_full 1 -ilutp_full_limit 10000 -ilut_rcm 0 "
-            "-ilut_row_scale 0 -ilut_equil 0 -scale none "
-            "-ilut_ras_domains 3 -ilut_ras_overlap %d -ilut_schur 0",(int)overlap);
+            "-ilutp_full %d -ilutp_full_limit 10000 -ilut_rcm %d "
+            "-ilut_row_scale %d -ilut_equil %d -scale none "
+            "-ilut_ras_domains 3 -ilut_ras_overlap %d -ilut_schur 0 "
+            "-ilut_ras_view %d -ilut_drop 0.01 -ilut_rate 2",
+            full,scaled,scaled,scaled,(int)overlap,view);
         if(lis_solver_set_option(options,solver)) goto done;
 #ifdef _OPENMP
         omp_set_num_threads(3);
@@ -1493,16 +1494,20 @@ static int check_ras_domain_export(void)
         solver->precon=pc;
         if(lis_psolve_ilut_ras(solver,b,x)) goto done;
         for(i=0;i<M;i++) expected[i]=packed[i]=NAN;
+        epoch=0;
         for(d=0;d<3;d++) {
             if(lis_ilutp_ras_export_domain(solver,d,&v) ||
-               v.n<1 || v.n>M || v.direct!=expect_direct || v.overlap!=overlap)
-                goto done;
+               v.n<1 || v.n>M || v.direct!=expect_direct || v.overlap!=overlap ||
+               !v.factor_epoch || v.factor_epoch==previous_epoch ||
+               (d && v.factor_epoch!=epoch)) goto done;
+            epoch=v.factor_epoch;
             for(i=0;i<v.n;i++) {
                 for(j=0;j<v.n;j++) dense[i][j]=mat[v.global[i]][v.global[j]];
                 dense[i][v.n]=(double)b->value[v.global[i]];
                 work[i]=(double)b->value[v.global[v.row_perm[i]]]*v.row_scale[i];
             }
-            /* Independent partial-pivoting dense Gaussian elimination. */
+            /* Exact dense comparison only in full-fill mode. */
+            if(full) {
             for(k=0;k<v.n;k++) {
                 pivot=k;
                 for(i=k+1;i<v.n;i++) if(fabs(dense[i][k])>fabs(dense[pivot][k])) pivot=i;
@@ -1522,6 +1527,7 @@ static int check_ras_domain_export(void)
                 g=v.global[i];
                 if(g>=v.core_begin && g<v.core_end) expected[g]=dense[i][v.n];
             }
+            }
             /* Packed triangular action in the precise exported order. */
             for(i=0;i<v.n;i++) for(t=v.L.ptr[i];t<v.L.ptr[i+1];t++)
                 work[i]-=v.L.value[t]*work[v.L.index[t]];
@@ -1537,11 +1543,11 @@ static int check_ras_domain_export(void)
             lis_ilutp_ras_export_destroy(&v);
         }
         for(i=0;i<M;i++)
-            if(!isfinite(expected[i]) || !isfinite(packed[i]) ||
-               !isfinite((double)x->value[i]) ||
-               fabs(expected[i]-(double)x->value[i])>1e-10 ||
+            if(!isfinite(packed[i]) || !isfinite((double)x->value[i]) ||
+               (full && (!isfinite(expected[i]) || fabs(expected[i]-(double)x->value[i])>1e-10)) ||
                fabs(packed[i]-(double)x->value[i])>1e-12)
                 goto done;
+        previous_epoch=epoch;
         /* Marking a different generation must prevent stale snapshot export. */
         A->value_generation++;
         if(lis_ilutp_ras_export_domain(solver,0,&v)!=LIS_ERR_ILL_ARG || v.n)
@@ -1600,7 +1606,11 @@ int main(int argc,char **argv)
     failed|=check_native_fp32();
     failed|=check_fp32_range_and_guards();
     failed|=check_direct_symbolic_layout();
-    failed|=check_ras_domain_export();
+    failed|=check_ras_domain_export(0,0,1);
+    failed|=check_ras_domain_export(1,0,1);
+    failed|=check_ras_domain_export(1,1,1);
+    failed|=check_ras_domain_export(0,0,0);
+    failed|=check_ras_domain_export(1,0,0);
 #endif
     failed|=check_no_swap_kernel();
     failed|=check_option_replace();

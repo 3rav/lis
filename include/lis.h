@@ -1229,6 +1229,9 @@ struct LIS_SOLVER_STRUCT
 	LIS_INT sequence_mfamg_max_age, sequence_mfamg_iteration_budget;
 	/* Opt-in symmetric two-sided near-nullspace correction. */
 	LIS_INT near_nullspace_balanced;
+	/* Experimental per-solver setup policy, appended to preserve offsets. */
+	LIS_INT ilut_ras_view, mfamg_galerkin_cache_mib;
+	LIS_INT sequence_precon_ilut_ras_view, sequence_precon_mfamg_galerkin_cache_mib;
 };
 typedef struct LIS_SOLVER_STRUCT *LIS_SOLVER;
 

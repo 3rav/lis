@@ -479,8 +479,7 @@ lis_precon_create_ilut_ras(LIS_SOLVER solver, LIS_PRECON precon)
 #if !defined(USE_MPI)
     /* Experimental opt-in, not a change to the established RAS policy. */
     {
-        const char *view=getenv("LIS_ILUTP_RAS_VIEW");
-        s->direct_view=view && !strcmp(view,"1") &&
+        s->direct_view=solver->ilut_ras_view==1 &&
             solver->ilutp_enabled==LIS_ILUTP_FP64 &&
             (solver->ilutp_full || solver->ilutp_threshold>0.0) &&
             !solver->ilut_rcm && !solver->ilut_row_scale && !solver->ilut_equil &&

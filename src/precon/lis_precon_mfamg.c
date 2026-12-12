@@ -192,6 +192,7 @@ struct LIS_MFAMG_STRUCT
     LIS_SCALAR *refresh_vals;
     LIS_INT refresh_row_capacity;
     struct LIS_MFAMG_GALERKIN_WORK galerkin_work;
+    size_t galerkin_budget;
 
     LIS_SCALAR *coarse;
     LIS_SCALAR *lu;
@@ -7816,10 +7817,9 @@ lis_mfamg_create_coarse_csr(
         ni+=parts[part];
     }
     if(state) {
-        const size_t budget=(size_t)16*1024*1024;
-        const char *keep=getenv("LIS_MFAMG_GALERKIN_CACHE");
+        const size_t budget=state->galerkin_budget;
         size_t ib=ni*sizeof(LIS_INT),ab=ws*sizeof(LIS_SCALAR);
-        if(keep && !strcmp(keep,"1") && ib<=budget && ab<=budget-ib)
+        if(budget && ib<=budget && ab<=budget-ib)
             work=&state->galerkin_work;
         else
             lis_mfamg_galerkin_work_free(&state->galerkin_work);
@@ -14355,6 +14355,8 @@ lis_precon_create_mfamg_impl(
     state->level_capacity =
         LIS_MFAMG_MAX_LEVELS;
 
+    if(solver->mfamg_galerkin_cache_mib>=0 && solver->mfamg_galerkin_cache_mib<=1024)
+        state->galerkin_budget=(size_t)solver->mfamg_galerkin_cache_mib*1024*1024;
     state->smoother_block_size =
         solver->mfamg_block_size;
     state->vcycle_smooth_steps =
