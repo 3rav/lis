@@ -1,0 +1,479 @@
+diff --git a/src/precon/lis_precon_iluc.c b/src/precon/lis_precon_iluc.c
+--- a/src/precon/lis_precon_iluc.c
++++ b/src/precon/lis_precon_iluc.c
+@@ -616,19 +616,9 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
+ 
+ 	#pragma omp parallel private(i,ii,j,jj,k,kk,l,ll,is,ie,my_rank,cz,cw,toldd,t,nnz,len,get_err,row,row_scale,rt,val)
+ 	{
+-		get_err=LIS_SUCCESS;
+-		if(omp_get_num_threads()!=nprocs)
+-		{
+-			#pragma omp single
+-			{ row_err=LIS_ERR_NOT_IMPLEMENTED; }
+-		}
+-		else
+-		{
+-		my_rank  = omp_get_thread_num();
+-		if( (A->matrix_type==LIS_MATRIX_USER || A->matrix_type==LIS_MATRIX_OPERATOR) ) row = &rows[my_rank];
+-		LIS_GET_ISIE(my_rank,nprocs,n,is,ie);
+-
+ 
++		/* All workers participate in transpose assembly, even when the
++		 * runtime grants fewer workers than the logical partition count. */
+ 		if( (A->matrix_type!=LIS_MATRIX_USER && A->matrix_type!=LIS_MATRIX_OPERATOR) )
+ 		{
+ 			/* Only the lower-transpose entries within a factor block
+@@ -672,8 +662,15 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
+ 					}
+ 			}
+ 
++
+ 		}
+ 
++		#pragma omp for schedule(static)
++		for(my_rank=0;my_rank<nprocs;my_rank++)
++		{
++		get_err=LIS_SUCCESS;
++		if( (A->matrix_type==LIS_MATRIX_USER || A->matrix_type==LIS_MATRIX_OPERATOR) ) row = &rows[my_rank];
++		LIS_GET_ISIE(my_rank,nprocs,n,is,ie);
+ 		for(i=is;i<ie;i++)
+ 		{
+ 			if( (A->matrix_type!=LIS_MATRIX_USER && A->matrix_type!=LIS_MATRIX_OPERATOR) )
+@@ -2688,7 +2685,7 @@ LIS_INT lis_psolve_iluc(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
+ 		else
+ 		{
+ 			lis_vector_copyex_mm(B,X);
+-			nprocs = omp_get_max_threads();
++			nprocs = L->factor_blocks>0 ? L->factor_blocks : omp_get_max_threads();
+ 			#ifndef USE_SSE2
+ 				#pragma omp parallel for schedule(static) private(i,j,jj,is,ie,my_rank,w1,p1,p2,tq,bhi,blo,chi,clo,sh,sl,th,tl,eh,el)
+ 			#else
+@@ -3033,7 +3030,7 @@ LIS_INT lis_psolveh_iluc(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
+ 		else
+ 		{
+ 			lis_vector_copyex_mm(B,X);
+-			nprocs = omp_get_max_threads();
++			nprocs = L->factor_blocks>0 ? L->factor_blocks : omp_get_max_threads();
+ 			#ifndef USE_SSE2
+ 				#pragma omp parallel for schedule(static) private(i,j,jj,is,ie,my_rank,w1,p1,p2,tq,bhi,blo,chi,clo,sh,sl,th,tl,eh,el)
+ 			#else
+diff --git a/src/precon/lis_precon_iluk.c b/src/precon/lis_precon_iluk.c
+--- a/src/precon/lis_precon_iluk.c
++++ b/src/precon/lis_precon_iluk.c
+@@ -758,17 +758,11 @@ LIS_INT lis_symbolic_fact_csr(LIS_SOLVER solver, LIS_PRECON precon)
+ 
+ 	row_err = LIS_SUCCESS;
+ 
+-	#pragma omp parallel private(i,j,k,is,ie,my_rank,incl,incu,col,jpiv,it,ip,kmin,jmin,get_err,row)
++	/* Logical blocks do not depend on the number of workers granted. */
++	#pragma omp parallel for schedule(static) private(i,j,k,is,ie,my_rank,incl,incu,col,jpiv,it,ip,kmin,jmin,get_err,row)
++	for(my_rank=0;my_rank<nprocs;my_rank++)
+ 	{
+ 		get_err = LIS_SUCCESS;
+-		if(omp_get_num_threads()!=nprocs)
+-		{
+-			#pragma omp single
+-			row_err = LIS_ERR_NOT_IMPLEMENTED;
+-		}
+-		else
+-		{
+-		my_rank  = omp_get_thread_num();
+ 		row = &rows[my_rank];
+ 		LIS_GET_ISIE(my_rank,nprocs,n,is,ie);
+ 
+@@ -928,7 +922,6 @@ LIS_INT lis_symbolic_fact_csr(LIS_SOLVER solver, LIS_PRECON precon)
+ 			#pragma omp critical(lis_precon_row_error)
+ 			if(row_err==LIS_SUCCESS) row_err=get_err;
+ 		}
+-		}
+ 	}
+ 
+ 	for(j=0;j<nprocs;j++)
+@@ -1781,7 +1774,6 @@ LIS_INT lis_psolve_iluk_csr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
+ 		else
+ 		{
+ 			lis_vector_copyex_mm(B,X);
+-			nprocs = omp_get_max_threads();
+ 			#ifndef USE_SSE2
+ 				#pragma omp parallel for schedule(static) private(i,j,jj,is,ie,my_rank,p1,p2,tq,bhi,blo,chi,clo,sh,sl,th,tl,eh,el)
+ 			#else
+@@ -2015,7 +2007,6 @@ LIS_INT lis_psolveh_iluk_csr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
+ 		else
+ 		{
+ 			lis_vector_copyex_mm(B,X);
+-			nprocs = omp_get_max_threads();
+ 			#ifndef USE_SSE2
+ 				#pragma omp parallel for schedule(static) private(i,j,jj,is,ie,my_rank,p1,p2,tq,bhi,blo,chi,clo,sh,sl,th,tl,eh,el)
+ 			#else
+@@ -2245,17 +2236,11 @@ LIS_INT lis_symbolic_fact_bsr(LIS_SOLVER solver, LIS_PRECON precon)
+ 	}
+ 
+ 	row_err = LIS_SUCCESS;
+-	#pragma omp parallel private(i,j,k,is,ie,my_rank,incl,incu,col,jpiv,it,ip,kmin,jmin,get_err)
++	/* Logical blocks do not depend on the number of workers granted. */
++	#pragma omp parallel for schedule(static) private(i,j,k,is,ie,my_rank,incl,incu,col,jpiv,it,ip,kmin,jmin,get_err)
++	for(my_rank=0;my_rank<nprocs;my_rank++)
+ 	{
+ 		get_err = LIS_SUCCESS;
+-		if(omp_get_num_threads()!=nprocs)
+-		{
+-			#pragma omp single
+-			row_err = LIS_ERR_NOT_IMPLEMENTED;
+-		}
+-		else
+-		{
+-		my_rank  = omp_get_thread_num();
+ 		LIS_GET_ISIE(my_rank,nprocs,nr,is,ie);
+ 
+ 		for(i=is;i<ie;i++) iw[i]=-1;
+@@ -2373,7 +2358,6 @@ LIS_INT lis_symbolic_fact_bsr(LIS_SOLVER solver, LIS_PRECON precon)
+ 			#pragma omp critical(lis_precon_row_error)
+ 			if(row_err==LIS_SUCCESS) row_err=get_err;
+ 		}
+-		}
+ 	}
+ 
+ 	if(row_err) { err=row_err; goto setup_fail; }
+diff --git a/src/precon/lis_precon_ilut_ras.c b/src/precon/lis_precon_ilut_ras.c
+--- a/src/precon/lis_precon_ilut_ras.c
++++ b/src/precon/lis_precon_ilut_ras.c
+@@ -511,6 +511,7 @@ lis_precon_create_ilut_ras(LIS_SOLVER solver, LIS_PRECON precon)
+     struct LIS_ILUT_RAS_STRUCT *s=NULL;
+     LIS_MATRIX A=solver->A;
+     LIS_INT n=A->n,d,i,k,err;
++    const char *fallback_reason="unsupported direct RAS configuration";
+ #ifdef _OPENMP
+     int workers;
+ #endif
+@@ -548,7 +549,9 @@ lis_precon_create_ilut_ras(LIS_SOLVER solver, LIS_PRECON precon)
+     s->overlap=solver->ilut_ras_overlap;
+     err=lis_matrix_get_generation(A,&s->structure_generation,&s->value_generation);
+     if(err) return err;
+-#if !defined(USE_MPI)
++#if defined(USE_MPI)
++    fallback_reason="direct RAS requires a non-MPI build";
++#else
+     /* Experimental opt-in, not a change to the established RAS policy. */
+     {
+         s->direct_view=solver->ilut_ras_view==1 &&
+@@ -572,14 +575,24 @@ lis_precon_create_ilut_ras(LIS_SOLVER solver, LIS_PRECON precon)
+                 LIS_INT col=A->index[k];
+                 if(col<0 || col>=n || !isfinite((double)A->value[k]))
+                     return LIS_ERR_ILL_ARG;
+-                if(col<=prev) s->direct_view=0; /* retain legacy assembly semantics */
++                if(col<=prev) {
++                    s->direct_view=0; /* retain legacy assembly semantics */
++                    fallback_reason="direct RAS requires sorted unique CSR columns";
++                }
+                 prev=col;
+             }
+         }
+     }
+     /* Preserve the legacy limit and Schur policy. Direct mode can use
+      * more logical domains, independent of the actual worker count. */
+-    if(!s->direct_view && s->ndomains>16) return LIS_ERR_NOT_IMPLEMENTED;
++    if(!s->direct_view && s->ndomains>16) {
++        LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,
++            "ILUT RAS: more than 16 domains requires an eligible direct view (sorted unique CSR, FP64 ILUTP, no ordering/scaling/symbolic reuse/Schur/half)");
++        return LIS_ERR_NOT_IMPLEMENTED;
++    }
++    if(solver->ilut_ras_view && !s->direct_view &&
++       solver->options[LIS_OPTIONS_OUTPUT]!=LIS_PRINT_NONE)
++        lis_printf(A->comm,"ILUT RAS: using legacy factors (%s)\n",fallback_reason);
+     if((size_t)n>SIZE_MAX/sizeof(LIS_INT) ||
+        (size_t)s->ndomains>SIZE_MAX/sizeof(*s->parts)) return LIS_OUT_OF_MEMORY;
+     if(!s->direct_view)
+diff --git a/src/precon/lis_precon_mfamg.c b/src/precon/lis_precon_mfamg.c
+--- a/src/precon/lis_precon_mfamg.c
++++ b/src/precon/lis_precon_mfamg.c
+@@ -7812,8 +7812,10 @@ lis_mfamg_create_coarse_csr(
+     parts[5]=(size_t)nagg;
+     ni=0;
+     for(part=0;part<6;part++) {
+-        if(parts[part]>((size_t)-1)/sizeof(LIS_INT)-ni)
++        if(parts[part]>((size_t)-1)/sizeof(LIS_INT)-ni) {
++            LIS_SETERR(LIS_OUT_OF_MEMORY,"MFAMG combined Galerkin integer workspace overflow");
+             return LIS_OUT_OF_MEMORY;
++        }
+         ni+=parts[part];
+     }
+     if(state) {
+@@ -7829,6 +7831,8 @@ lis_mfamg_create_coarse_csr(
+         LIS_INT *new_i=(LIS_INT *)lis_malloc(ni*sizeof(LIS_INT),"MFAMG Galerkin integer workspace");
+         LIS_SCALAR *new_a=(LIS_SCALAR *)lis_malloc(ws*sizeof(LIS_SCALAR),"MFAMG Galerkin accumulator");
+         if(!new_i || !new_a) {
++            if(!new_i) LIS_SETERR_MEM(ni*sizeof(LIS_INT));
++            else LIS_SETERR_MEM(ws*sizeof(LIS_SCALAR));
+             lis_free(new_i); lis_free(new_a);
+             err=LIS_OUT_OF_MEMORY;
+             goto done;
+diff --git a/test/testilutp.c b/test/testilutp.c
+--- a/test/testilutp.c
++++ b/test/testilutp.c
+@@ -1435,7 +1435,7 @@ static int check_singular_pivot_rejection(void)
+ 
+ #if !defined(USE_MPI)
+ /* Compare both RAS architectures and the compact export against dense
+- * independent domain solves. Run again with LIS_ILUTP_RAS_VIEW=1. */
++ * independent domain solves. Exercise both -ilut_ras_view 0 and 1. */
+ static int same_factor_rows(const LIS_ILU_CSR_EXPORT *a,const LIS_ILU_CSR_EXPORT *b)
+ {
+     size_t n=(size_t)a->n,nnz=(size_t)a->nnz;
+diff --git a/test/testmfamggalerkin.c b/test/testmfamggalerkin.c
+--- a/test/testmfamggalerkin.c
++++ b/test/testmfamggalerkin.c
+@@ -3112,6 +3112,43 @@ check_star_schur_recreated_matrix_and_rhs(void)
+ #endif
+ }
+ 
++
++#ifdef LIS_TEST_OOM
++/* Cover the two new coalesced scratch allocations in addition to the
++ * surrounding builder. The output must never be published on failure. */
++static int check_sparse_galerkin_workspace_oom(LIS_MATRIX A)
++{
++    LIS_INT agg[TEST_N],i,rc;
++    LIS_SCALAR prolong[TEST_N];
++    LIS_MATRIX coarse=NULL;
++    size_t base=lis_test_oom_live(),fail_at;
++    for(i=0;i<TEST_N;i++) {
++        agg[i]=i/2;
++        prolong[i]=(LIS_SCALAR)1.0;
++    }
++    /* The test wrapper first allocates cols/vals. Calls 3 and 4 are
++     * the coalesced integer and scalar workspaces, respectively. */
++    for(fail_at=3;fail_at<=4;fail_at++) {
++        lis_test_oom_begin(fail_at);
++        rc=lis_precon_mfamg_build_serial_coarse_for_test(
++            A,TEST_N/2,TEST_N/2,agg,NULL,NULL,NULL,prolong,0,&coarse);
++        lis_test_oom_end();
++        if(rc!=LIS_OUT_OF_MEMORY || coarse || lis_test_oom_live()!=base) {
++            if(coarse)lis_matrix_destroy(coarse);
++            fprintf(stderr,"MFAMG Galerkin workspace OOM at %zu FAIL\n",fail_at);
++            return 1;
++        }
++    }
++    rc=lis_precon_mfamg_build_serial_coarse_for_test(
++        A,TEST_N/2,TEST_N/2,agg,NULL,NULL,NULL,prolong,0,&coarse);
++    if(rc || !coarse) return 1;
++    lis_matrix_destroy(coarse);
++    if(lis_test_oom_live()!=base) return 1;
++    puts("MFAMG Galerkin workspace OOM and retry PASS");
++    return 0;
++}
++#endif
++
+ static int
+ run_serial(void)
+ {
+@@ -3141,6 +3178,9 @@ run_serial(void)
+     failed |=
+         check_scalar_galerkin(
+             A);
++#ifdef LIS_TEST_OOM
++    failed |= check_sparse_galerkin_workspace_oom(A);
++#endif
+ 
+     failed |=
+         check_multivector_galerkin(
+diff --git a/test/testoomilu.c b/test/testoomilu.c
+--- a/test/testoomilu.c
++++ b/test/testoomilu.c
+@@ -37,6 +37,7 @@ static int test_create(size_t base)
+     CHECK(rc==LIS_SUCCESS && A && A->nnz && A->index);
+     CHECK(lis_test_oom_calls()==3);
+     CHECK(A->n==7 && A->bs==2);
++    CHECK(A->chunk==NULL && A->factor_blocks==0);
+     CHECK(lis_matrix_ilu_destroy(A)==LIS_SUCCESS);
+     CHECK(lis_test_oom_live()==base);
+     puts("ILU constructor: three failure paths and success passed");
+diff --git a/test/testoperatorrowprecon.c b/test/testoperatorrowprecon.c
+--- a/test/testoperatorrowprecon.c
++++ b/test/testoperatorrowprecon.c
+@@ -1,5 +1,6 @@
+ #include "lis.h"
+ #include "lis_precon.h"
++#include "lis_vector.h"
+ #include "lis_esolver.h"
+ #include <math.h>
+ #include <stdio.h>
+@@ -346,7 +347,7 @@ static int check_iluk_local_workspace(int bs)
+             #pragma omp single
+             actual=omp_get_num_threads();
+         }
+-        /* The existing ILU(k) partition contract requires a full team. */
++        /* Reference the requested logical partition, not a short team. */
+         if(actual!=teams[t]) {
+             if(t==0) goto done;
+             printf("SKIP requested team=%d actual=%d\n",teams[t],actual);
+@@ -492,8 +493,7 @@ static int check_iluc_local_workspace(void)
+     return rc;
+ }
+ 
+-/* A nested call can request two ranks and receive one. It must fail
+- * rather than publish factors for just the first logical block. */
++/* The factor partition is independent of the actual worker team. */
+ static int check_worker_count_apply(LIS_MATRIX A,const char *method)
+ {
+     LIS_SOLVER solver=NULL;
+@@ -539,21 +539,97 @@ static int check_worker_count_apply(LIS_MATRIX A,const char *method)
+     omp_set_dynamic(old_dynamic);
+     return rc;
+ }
+-static int check_short_omp_team(LIS_MATRIX A,const char *method)
++
++#ifdef USE_QUAD_PRECISION
++/* Native CSR, uneven blocks with nontrivial dependencies inside each.
++ * More workers than setup splits those dependencies in the old QUAD
++ * kernel. Compare both hi and lo components to the same-factor action. */
++static int check_quad_worker_count_apply(const char *method)
+ {
++    enum { ROWS=11 };
++    static const int teams[]={1,3,4};
++    LIS_MATRIX A=NULL;
+     LIS_SOLVER solver=NULL;
+     LIS_PRECON pc=NULL;
+-    LIS_INT err=LIS_SUCCESS;
++    LIS_VECTOR b=NULL,x=NULL,y=NULL;
++    LIS_INT i,j,err;
++    int adj,t,rc=1;
+     int old_threads=omp_get_max_threads(),old_dynamic=omp_get_dynamic();
+-    int old_nested=omp_get_nested();
+-    char opt[96];
+-    if(lis_solver_create(&solver)) return 1;
++    char opt[128];
++    omp_set_dynamic(0);
++    omp_set_num_threads(2);
++    if(lis_matrix_create(LIS_COMM_WORLD,&A) ||
++       lis_matrix_set_size(A,0,ROWS)) goto done;
++    for(i=0;i<ROWS;i++) for(j=0;j<ROWS;j++) {
++        if(i!=j && i!=j+1 && j!=i+1 && j!=i+2) continue;
++        if(lis_matrix_set_value(LIS_INS_VALUE,i,j,
++            (LIS_SCALAR)(i==j?4.5:-0.125*(1+(i+2*j)%5)),A)) goto done;
++    }
++    if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
++       lis_solver_create(&solver) || lis_solver_set_matrix(A,solver) ||
++       lis_vector_duplicateex(LIS_PRECISION_QUAD,A,&b) ||
++       lis_vector_duplicateex(LIS_PRECISION_QUAD,A,&x) ||
++       lis_vector_duplicateex(LIS_PRECISION_QUAD,A,&y)) goto done;
+     snprintf(opt,sizeof(opt),"-i gmres -p %s -scale none",method);
+-    if(lis_solver_set_matrix(A,solver) || lis_solver_set_option(opt,solver)) {
+-        lis_solver_destroy(solver); return 1;
++    if(lis_solver_set_option(opt,solver) || lis_precon_create(solver,&pc) ||
++       !pc || !pc->L || pc->L->factor_blocks!=2) goto done;
++    solver->precon=pc;
++    for(i=0;i<ROWS;i++) {
++        b->value[i]=(LIS_SCALAR)(1.0+0.125*i);
++        b->value_lo[i]=(LIS_SCALAR)ldexp((double)(i+1),-60);
++    }
++    for(adj=0;adj<2;adj++) {
++        omp_set_num_threads(2);
++        err=adj?lis_psolveh(solver,b,x):lis_psolve(solver,b,x);
++        if(err) goto done;
++        for(t=0;t<(int)(sizeof(teams)/sizeof(teams[0]));t++) {
++            omp_set_num_threads(teams[t]);
++            err=adj?lis_psolveh(solver,b,y):lis_psolve(solver,b,y);
++            if(err) goto done;
++            for(i=0;i<ROWS;i++)
++                if(!isfinite((double)y->value[i]) ||
++                   !isfinite((double)y->value_lo[i]) ||
++                   x->value[i]!=y->value[i] || x->value_lo[i]!=y->value_lo[i])
++                    goto done;
++        }
+     }
++    rc=0;
++done:
++    if(solver) solver->precon=NULL;
++    if(pc) lis_precon_destroy(pc);
++    if(solver) lis_solver_destroy(solver);
++    if(b) lis_vector_destroy(b);
++    if(x) lis_vector_destroy(x);
++    if(y) lis_vector_destroy(y);
++    if(A) lis_matrix_destroy(A);
++    omp_set_num_threads(old_threads);
++    omp_set_dynamic(old_dynamic);
++    printf("QUAD logical blocks %s (setup=2, apply=1/3/4, forward/adjoint) %s\n",
++           method,rc?"FAIL":"PASS");
++    return rc;
++}
++#endif
++
++/* Run the same setup with two requested workers, then inside a
++ * serialized nested region. Compare every coefficient and apply result. */
++static int check_short_omp_team(LIS_MATRIX A,const char *method)
++{
++    LIS_SOLVER solver=NULL;
++    LIS_PRECON pc=NULL,ref=NULL;
++    LIS_VECTOR b=NULL,x=NULL,y=NULL;
++    LIS_INT err=LIS_SUCCESS,i,j,k;
++    int adj,rc=1;
++    int old_threads=omp_get_max_threads(),old_dynamic=omp_get_dynamic();
++    int old_nested=omp_get_nested();
++    char opt[96];
+     omp_set_dynamic(0);
+     omp_set_nested(0);
++    omp_set_num_threads(2);
++    if(lis_solver_create(&solver) || lis_vector_duplicate(A,&b) ||
++       lis_vector_duplicate(A,&x) || lis_vector_duplicate(A,&y)) goto done;
++    snprintf(opt,sizeof(opt),"-i gmres -p %s -scale none",method);
++    if(lis_solver_set_matrix(A,solver) || lis_solver_set_option(opt,solver) ||
++       lis_precon_create(solver,&ref) || !ref) goto done;
+     #pragma omp parallel num_threads(2)
+     {
+         #pragma omp single
+@@ -562,12 +638,42 @@ static int check_short_omp_team(LIS_MATRIX A,const char *method)
+             err=lis_precon_create(solver,&pc);
+         }
+     }
++    if(err || !pc || !pc->L || !pc->U || !pc->D ||
++       pc->L->factor_blocks!=2 || pc->U->factor_blocks!=2) goto done;
++    for(i=0;i<A->n;i++) {
++        if(!near_scalar(pc->D->value[i],ref->D->value[i])) goto done;
++        b->value[i]=(LIS_SCALAR)(i+1);
++        for(k=0;k<2;k++) {
++            LIS_MATRIX_ILU a=k?pc->U:pc->L, f=k?ref->U:ref->L;
++            if(a->nnz[i]!=f->nnz[i]) goto done;
++            for(j=0;j<a->nnz[i];j++)
++                if(a->index[i][j]!=f->index[i][j] ||
++                   !near_scalar(a->value[i][j],f->value[i][j])) goto done;
++        }
++    }
++    for(adj=0;adj<2;adj++) {
++        solver->precon=ref;
++        err=adj?lis_psolveh(solver,b,x):lis_psolve(solver,b,x);
++        if(err) goto done;
++        solver->precon=pc;
++        err=adj?lis_psolveh(solver,b,y):lis_psolve(solver,b,y);
++        if(err) goto done;
++        for(i=0;i<A->n;i++) if(!near_scalar(x->value[i],y->value[i])) goto done;
++    }
++    rc=0;
++done:
++    if(solver) solver->precon=NULL;
++    if(pc) lis_precon_destroy(pc);
++    if(ref) lis_precon_destroy(ref);
++    if(solver) lis_solver_destroy(solver);
++    if(b) lis_vector_destroy(b);
++    if(x) lis_vector_destroy(x);
++    if(y) lis_vector_destroy(y);
+     omp_set_nested(old_nested);
+     omp_set_num_threads(old_threads);
+     omp_set_dynamic(old_dynamic);
+-    if(pc && !err) lis_precon_destroy(pc);
+-    lis_solver_destroy(solver);
+-    return err!=LIS_ERR_NOT_IMPLEMENTED;
++    printf("Logical setup with serialized nested team %s %s\n",method,rc?"FAIL":"PASS");
++    return rc;
+ }
+ 
+ #endif
+@@ -608,6 +714,9 @@ int main(int argc,char **argv)
+        check_iluc_local_workspace() || check_short_omp_team(C,"ilu") ||
+        check_short_omp_team(C,"iluc") || check_worker_count_apply(C,"ilu") ||
+        check_worker_count_apply(C,"iluc")) goto done;
++#ifdef USE_QUAD_PRECISION
++    if(check_quad_worker_count_apply("ilu") || check_quad_worker_count_apply("iluc")) goto done;
++#endif
+ #endif
+ 
+     printf("LIS_OPERATOR_ROW_PRECON PASSED\n");
