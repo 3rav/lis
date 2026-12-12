@@ -144,6 +144,32 @@ without measured, certified CPU/GPU timings.
 
 `LIS_OPENCL_BLOCK_SPMM=1` with `LIS_OPENCL=1` explicitly permits the existing `lis_matvec_block` API to use one row-major device product for 2–32 RHS in real-double, serial 32-bit-index CSR. Up to four RHS per work-item share coefficient/index loads within each tile; additional tiles reread CSR, and the final tile may have unused lanes. The transaction stages output and publishes only finite results after successful completion. Aliased input/output vectors, unsupported formats, USER operators, MPI, mixed/FP32 policies, device failure and the 256 MiB estimated payload cap retain the original scalar path. No default, existing ABI or cross-solve workspace change. The public block API creates and destroys a temporary OpenCL state per call. Native Block CG/PCG and FGMRES can instead retain a private workspace within one solve, independently certifying physical residuals on the CPU. `LIS_OPENCL_BLOCK_SELL=1` together with `LIS_OPENCL_SPMV=sell` optionally enables SELL SpMM within the block payload budget, with CSR fallback on rejected packing. `LIS_OPENCL_BLOCK_CG=1` or `LIS_OPENCL_BLOCK_FGMRES=1` additionally enables bounded resident trials. Full-rank blocks only; rejected trials leave the original iterate and full CPU iteration budget intact. See `doc/block-cg.md` and `doc/block-fgmres.md` for limits and the new bounded inverse-pencil API. No speedup is implied. PoCL tests cover tail widths, empty rows, event rejection and the public sequential alias contract. Physical GPU timings are not yet available.
 
+### Column-local SELL for block operators
+
+With `LIS_OPENCL_BLOCK_SELL=1 LIS_OPENCL_SPMV=sell`, set
+`LIS_OPENCL_SELL_ORDER=column` to group equal-length rows within each sigma
+window by mean column index. Both SpMV and the existing four-RHS SELL SpMM
+kernel consume the same layout; block Krylov vectors and original output
+indices are unchanged. Existing row order, padding limits, memory budgets,
+CSR fallback, staged output and residual checks are retained. The request
+is captured at state initialization. Unset, `row`, or `auto` use the
+legacy order in this branch; automatic order tuning belongs to the separate
+SELL tuning integration. No physical GPU performance claim.
+
+For explicit block SELL, `LIS_OPENCL_BLOCK_LLC_KIB=8192` enables bounded
+slice-aligned dispatches with a target 8 MiB useful-byte budget. Values are
+integer KiB from 1 to 262144; unset, zero, or invalid values disable tiling.
+The estimate includes padded coefficient/index entries, an upper bound on
+useful gathered RHS bytes (per entry), output rows and slice metadata; it
+is not hardware cache occupancy or a bound on cache-line traffic. The plan
+is reused for the same layout and RHS width. Oversized individual slices,
+more than 64 tiles, or a single tile use the original monolithic dispatch.
+Each tile uses a global work offset and depends on the preceding tile event.
+A failure after any enqueue rejects the transaction; no partial output is
+published. There is no new GPU allocation or kernel ABI change. Tiling is
+experimental: dispatch overhead can outweigh locality, so measure it on the
+actual device and leave it off unless beneficial.
+
 ## Experimental native TNS (FP64)
 
 Set `LIS_OPENCL_ILU_TNS_DEGREE=0..16` with native serial real FP64 FGMRES/ILUT, `LIS_OPENCL=1`, `LIS_OPENCL_GMRES=1` and `LIS_OPENCL_ADAPTIVE=0`. Unset preserves exact triangular substitution. Each factor applies initialization and a fixed number of Jacobi polynomial sweeps with immutable input and three bounded device scratch vectors (128 MiB payload). Existing ILUT factor setup and original CSR residual certification remain authoritative. Ordered/scaled/packed or symbolic factors, RAS, Schur, batch/command-buffer policy, other solvers, MPI and FP32/mixed are excluded from this initial path. Rejected trials use native CPU recovery. No public API/ABI change, automatic policy or physical GPU speed claim.

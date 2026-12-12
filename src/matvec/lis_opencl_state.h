@@ -191,7 +191,7 @@ typedef struct {
     int optional_checked,optional_enqueued;
     cl_kernel kernel, spmv_group, spmv_vector, sell_kernel;
     cl_mem sell_buffers[4]; /* offsets, row map, columns, values */
-    int sell_attempted,sell_c,sell_sigma,sell_slots,sell_values_dirty;
+    int sell_attempted,sell_c,sell_sigma,sell_slots,sell_values_dirty,sell_column_order,sell_order_request;
     int *sell_csr_to_slot;
     double *sell_host_values;
     size_t sell_calls,sell_builds,sell_refreshes,sell_fallbacks,sell_local;
@@ -236,5 +236,10 @@ typedef struct {
     int api_version, c_version;
     size_t matrix_uploads,block_spmm_calls,block_sell_calls,block_sell_fallbacks;
     int block_sell_allowed;
+    uint64_t block_llc_budget;
+    int *sell_host_offsets;
+    int block_tile_nrhs,block_tile_count;
+    lis_sell_tile block_tiles[LIS_SELL_MAX_TILES];
+    size_t block_tiled_calls,block_tile_launches;
 } lis_opencl_state;
 

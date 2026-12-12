@@ -229,6 +229,8 @@ static void lis_opencl_sell_invalidate(lis_opencl_state *s)
     }
     free(s->sell_csr_to_slot); s->sell_csr_to_slot=NULL;
     free(s->sell_host_values); s->sell_host_values=NULL;
+    free(s->sell_host_offsets);s->sell_host_offsets=NULL;
+    s->block_tile_nrhs=s->block_tile_count=0;
     s->sell_attempted=0;
     s->sell_values_dirty=0;
     s->sell_slots=0;
@@ -435,6 +437,9 @@ static int lis_opencl_state_init_ordinal_impl(lis_opencl_state *s,long requested
     {
         const char *policy=getenv("LIS_OPENCL_SPMV");
         const char *reduce=getenv("LIS_OPENCL_REDUCE");
+        s->sell_order_request=lis_sell_order_policy(getenv("LIS_OPENCL_SELL_ORDER"));
+        s->sell_column_order=s->sell_order_request==LIS_SELL_ORDER_COLUMN;
+        s->block_llc_budget=lis_sell_llc_budget(getenv("LIS_OPENCL_BLOCK_LLC_KIB"));
         s->subgroup_policy=0;
         if(reduce && (!strcmp(reduce,"subgroup") || !strcmp(reduce,"auto"))) s->subgroup_policy=1;
         else if(reduce && strcmp(reduce,"portable")) {
