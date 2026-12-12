@@ -153,4 +153,43 @@ static inline void lis_sell_refresh_values(int nnz,const int *csr_to_sell,
     int j;
     for(j=0;j<nnz;++j) sell_value[csr_to_sell[j]]=csr_value[j];
 }
+/* Slice-aligned partitions of the existing SELL layout. Estimate useful
+ * bytes (including a gathered vector value per padded entry), not actual
+ * cache lines or residency. Never increase GPU allocation. */
+#define LIS_SELL_TILE_MAX 64
+#define LIS_SELL_OFFSET_READ_MAX (UINT64_C(1)*1024*1024)
+typedef struct {
+    int count,checked;
+    size_t first[LIS_SELL_TILE_MAX],rows[LIS_SELL_TILE_MAX];
+} lis_sell_tiles;
+static inline int lis_sell_tiles_plan(lis_sell_tiles *plan,int n,int c,int slots,
+    const int *offset,size_t value_bytes,uint64_t budget)
+{
+    int s,nslices,count=0;
+    size_t row=0,first=0;
+    uint64_t used=0;
+    if(!plan)return 0;
+    plan->count=0;plan->checked=1;
+    if(n<=0 || (c!=16 && c!=32 && c!=64) || slots<=0 || !offset ||
+       (value_bytes!=4 && value_bytes!=8) || !budget)return 0;
+    nslices=1+(n-1)/c;
+    if(offset[0]!=0 || offset[nslices]!=slots)return 0;
+    for(s=0;s<nslices;++s){
+        size_t rows=(size_t)n-row<(size_t)c?(size_t)n-row:(size_t)c;
+        uint64_t entries,bytes;
+        if(offset[s]<0 || offset[s+1]<offset[s] || offset[s+1]>slots ||
+           (offset[s+1]-offset[s])%c)return 0;
+        entries=(uint64_t)(offset[s+1]-offset[s]);
+        bytes=entries*(sizeof(int)+2*value_bytes)+rows*(sizeof(int)+value_bytes)+2*sizeof(int);
+        if(bytes>budget)return 0;
+        if(used>budget-bytes){
+            if(count>=LIS_SELL_TILE_MAX-1)return 0;
+            plan->first[count]=first;plan->rows[count++]=row-first;
+            first=row;used=0;
+        }
+        used+=bytes;row+=rows;
+    }
+    plan->first[count]=first;plan->rows[count++]=row-first;
+    plan->count=count;return count;
+}
 #endif

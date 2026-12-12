@@ -213,6 +213,9 @@ typedef struct {
     int sell_attempted,sell_c,sell_sigma,sell_slots,sell_values_dirty,sell_column_order,sell_order_request;
     int *sell_csr_to_slot;
     double *sell_host_values;
+    uint64_t sell_llc_budget;
+    lis_sell_tiles sell_tiles;
+    size_t sell_tiled_calls,sell_tile_launches;
     size_t sell_calls,sell_builds,sell_refreshes,sell_fallbacks,sell_local,sell_cache_hits;
     lis_opencl_sell_cache sell_cache;
     int sell_tune_done,sell_tune_n,sell_tune_mode,sell_tune_c,sell_tune_sigma;

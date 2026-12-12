@@ -253,6 +253,7 @@ static void lis_opencl_sell_invalidate(lis_opencl_state *s)
     s->sell_attempted=0;
     s->sell_values_dirty=0;
     s->sell_slots=0;
+    s->sell_tiles.count=s->sell_tiles.checked=0;
 }
 
 static void lis_opencl_fsai_destroy(lis_opencl_state *s)
@@ -559,6 +560,11 @@ static int lis_opencl_state_init_ordinal_impl(lis_opencl_state *s,long requested
     device = selected.device;
     if (!device) goto unavailable;
     s->device = device;
+#if !defined(USE_MPI)
+    if(s->spmv_policy==4 && !getenv("LIS_OPENCL_DEVICES"))
+        s->sell_llc_budget=lis_opencl_sell_budget(&s->cl,device,
+            getenv("LIS_OPENCL_SELL_LLC_KIB"),lis_opencl_verbose());
+#endif
     s->api_version = selected.api_version;
     s->c_version = selected.c_version;
     option = lis_opencl_build_option(s->c_version);

@@ -59,6 +59,9 @@ typedef struct {
     cl_mem sell_buffers[4];
     int *sell_map;
     float *sell_values;
+    uint64_t sell_llc_budget;
+    lis_sell_tiles sell_tiles;
+    size_t sell_tiled_calls,sell_tile_launches;
     int sell_c,sell_sigma,sell_slots,sell_attempted,sell_dirty,sell_column_order,sell_order_request;
     size_t sell_builds,sell_refreshes,sell_calls,sell_fallbacks,sell_cache_hits;
     int sell_cache_pending;
@@ -133,6 +136,7 @@ static inline void lis_fp32_sell_reset(lis_opencl_state *s)
     free(s->sell_map);s->sell_map=NULL;
     free(s->sell_values);s->sell_values=NULL;
     s->sell_slots=s->sell_attempted=s->sell_dirty=s->sell_cache_pending=0;
+    s->sell_tiles.count=s->sell_tiles.checked=0;
 }
 /* Exclusive idle ownership. No queues, kernels or factors are retained.
  * Optional CSR shadows and uninitialized work storage are bounded. */
@@ -342,6 +346,9 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
     if(lis_opencl_verbose() && (s->sell_calls || s->sell_fallbacks))
         fprintf(stderr,"LIS OpenCL: FP32 SELL launches=%zu builds=%zu refreshes=%zu fallback=%zu cache_hits=%zu\n",
             s->sell_calls,s->sell_builds,s->sell_refreshes,s->sell_fallbacks,s->sell_cache_hits);
+    if(lis_opencl_verbose() && s->sell_llc_budget && s->sell_calls)
+        fprintf(stderr,"LIS OpenCL: SELL tiles precision=fp32 budget_bytes=%llu tiled_calls=%zu tile_launches=%zu\n",
+            (unsigned long long)s->sell_llc_budget,s->sell_tiled_calls,s->sell_tile_launches);
     if(lis_opencl_verbose() && finished && s->cache_accepted && s->sell_calls){
         const char *policy=getenv("LIS_OPENCL_FP32_SPMV");
         if(policy && !strcmp(policy,"sell"))
@@ -448,6 +455,14 @@ static int lis_opencl_state_init_precision_ordinal(lis_opencl_state *s,int fp32,
     device = selected.device;
     if (!device) return 0;
     s->device = device;
+#if !defined(USE_MPI)
+    {
+        const char *policy=getenv("LIS_OPENCL_FP32_SPMV");
+        if(fp32 && policy && !strcmp(policy,"sell") && !getenv("LIS_OPENCL_DEVICES"))
+            s->sell_llc_budget=lis_opencl_sell_budget(&s->cl,device,
+                getenv("LIS_OPENCL_SELL_LLC_KIB"),lis_opencl_verbose());
+    }
+#endif
     s->fp32 = fp32;
     s->api_version = selected.api_version;
     s->c_version = selected.c_version;
@@ -702,10 +717,26 @@ static inline int lis_fp32_sell_prepare_layout(lis_opencl_state *s,int n,int c,i
         if(err!=CL_SUCCESS || !s->sell_buffers[i])goto fail;
     }
     s->sell_slots=m.slots;s->sell_map=m.csr_to_sell;m.csr_to_sell=NULL;
+    if(s->sell_llc_budget)
+        lis_sell_tiles_plan(&s->sell_tiles,n,c,m.slots,m.offset,sizeof(float),s->sell_llc_budget);
     s->sell_values=values;values=NULL;s->sell_dirty=0;++s->sell_builds;
     lis_sell_free(&m);return 1;
 fail:
     free(values);lis_sell_free(&m);lis_fp32_sell_reset(s);s->sell_attempted=1;return 0;
+}
+static inline int lis_fp32_sell_plan_cached(lis_opencl_state *s,int n)
+{
+    size_t bytes;int *offset;
+    if(!s->sell_llc_budget || s->sell_tiles.checked)return 1;
+    s->sell_tiles.checked=1;
+    bytes=((size_t)(1+(n-1)/s->sell_c)+1)*sizeof(int);
+    if(bytes>LIS_SELL_OFFSET_READ_MAX)return 1;
+    offset=malloc(bytes);if(!offset)return 1;
+    if(s->cl.clEnqueueReadBuffer(s->queue,s->sell_buffers[0],CL_TRUE,0,bytes,offset,0,NULL,NULL)!=CL_SUCCESS){
+        free(offset);return 0;
+    }
+    lis_sell_tiles_plan(&s->sell_tiles,n,s->sell_c,s->sell_slots,offset,sizeof(float),s->sell_llc_budget);
+    free(offset);return 1;
 }
 /* Preparation failure can use CSR. Once enqueue is attempted, reject
  * the trial on failure, rather than overwriting a potentially partial y. */
@@ -713,13 +744,18 @@ static inline int lis_fp32_sell_spmv_layout(lis_opencl_state *s,int n,cl_mem x,c
 {
     cl_int rows=n,width=c;size_t global=(size_t)n;int i;cl_kernel k;
     if(!lis_fp32_sell_prepare_layout(s,n,c,sigma))return 0;
+    if(!lis_fp32_sell_plan_cached(s,n))return -1;
     k=s->sell_kernel;
     if(s->cl.clSetKernelArg(k,0,sizeof(rows),&rows)!=CL_SUCCESS ||
        s->cl.clSetKernelArg(k,1,sizeof(width),&width)!=CL_SUCCESS)goto fail;
     for(i=0;i<4;++i)if(s->cl.clSetKernelArg(k,(cl_uint)i+2,sizeof(cl_mem),&s->sell_buffers[i])!=CL_SUCCESS)goto fail;
     if(s->cl.clSetKernelArg(k,6,sizeof(x),&x)!=CL_SUCCESS ||
        s->cl.clSetKernelArg(k,7,sizeof(y),&y)!=CL_SUCCESS)goto fail;
-    if(s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&global,NULL,0,NULL,NULL)!=CL_SUCCESS)return -1;
+    if(s->sell_llc_budget && s->sell_tiles.count>1){
+        if(!lis_opencl_sell_launch_tiles(&s->cl,s->queue,k,s->sell_tiles.first,
+            s->sell_tiles.rows,s->sell_tiles.count,NULL))return -1;
+        ++s->sell_tiled_calls;s->sell_tile_launches+=(size_t)s->sell_tiles.count;
+    }else if(s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&global,NULL,0,NULL,NULL)!=CL_SUCCESS)return -1;
     ++s->sell_calls;return 1;
 fail:
     lis_fp32_sell_reset(s);s->sell_attempted=1;return 0;

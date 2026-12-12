@@ -994,3 +994,32 @@ Raw logs and samples, hashes, process medians, within-process quartiles and
 A/A noise are retained. The strict ratio is absent if warm iteration
 counts differ. Results are descriptive, not a significance test or
 hardware cache-hit measurements. The declared LLC size is metadata only.
+
+### Experimental slice-aligned SpMV cache budget
+
+With explicit `LIS_OPENCL_SPMV=sell` (FP64) or
+`LIS_OPENCL_FP32_SPMV=sell` (FP32/mixed inner operations),
+`LIS_OPENCL_SELL_LLC_KIB=8192` requests an 8 MiB useful-byte budget per
+dispatch. `auto` instead uses half the global-memory cache size reported
+by `clGetDeviceInfo`, capped at 64 MiB; missing or implausible GPU cache
+properties disable tiling. The reported cache is not necessarily the
+last-level cache or usable cache capacity. Integer values 1..262144
+are KiB; unset, zero or invalid settings leave monolithic SELL.
+
+Only serial single-device explicit SELL is affected; existing measured
+`sell-tune`, MPI and multi-device policies are unchanged. Whole SELL
+slices are grouped into at most 64 dispatches; one oversized slice,
+more than 64 tiles or an allocation rejection uses monolithic SELL.
+The conservative useful-byte estimate includes padded values/indices,
+one gathered vector value per entry, output rows and metadata. It is
+not cache-line traffic or a residency guarantee. Plans are solve-local,
+rebuilt after an exact cache hit from at most 1 MiB of slice offsets.
+Numeric refresh preserves the plan; structural changes invalidate it.
+No new GPU buffers or kernel ABI change.
+
+Explicit dependencies carry tile errors to the final completion event.
+The tiled path synchronizes once per SpMV; this overhead may outweigh
+cache locality. An attempted enqueue or failed completion rejects the
+trial; partially computed results are not published or retried as CSR.
+Inspect `SELL tiles precision=... tiled_calls=... tile_launches=...`
+for actual use. No speedup or hardware cache-hit rate is claimed.
