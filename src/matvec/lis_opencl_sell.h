@@ -153,4 +153,48 @@ static inline void lis_sell_refresh_values(int nnz,const int *csr_to_sell,
     int j;
     for(j=0;j<nnz;++j) sell_value[csr_to_sell[j]]=csr_value[j];
 }
+/* Bound the number of ordered dispatches. A tile is a range of complete
+ * SELL slices, except for the natural tail. Budget estimates useful bytes,
+ * not cache-line traffic or actual available hardware cache. */
+#define LIS_SELL_MAX_TILES 64
+typedef struct { size_t first,rows; } lis_sell_tile;
+static inline uint64_t lis_sell_llc_budget(const char *v)
+{
+    uint64_t kib=0;
+    if(!v || !*v)return 0;
+    for(;*v;++v){
+        if(*v<'0' || *v>'9')return 0;
+        kib=10*kib+(unsigned)(*v-'0');
+        if(kib>262144)return 0;
+    }
+    return kib*1024;
+}
+static inline int lis_sell_tile_plan(int n,int c,int slots,const int *offset,
+    int nrhs,uint64_t budget,lis_sell_tile tiles[LIS_SELL_MAX_TILES])
+{
+    int s,nslices,count=0;
+    size_t first=0,row=0;
+    uint64_t used=0;
+    if(n<=0 || (c!=16 && c!=32 && c!=64) || slots<=0 || !offset || !tiles ||
+       nrhs<2 || nrhs>32 || !budget)return 0;
+    nslices=1+(n-1)/c;
+    if(offset[0]!=0 || offset[nslices]!=slots)return 0;
+    for(s=0;s<nslices;++s){
+        size_t rows=(size_t)n-row<(size_t)c?(size_t)n-row:(size_t)c;
+        uint64_t bytes,entries;
+        if(offset[s]<0 || offset[s+1]<offset[s] || offset[s+1]>slots ||
+           (offset[s+1]-offset[s])%c)return 0;
+        entries=(uint64_t)(offset[s+1]-offset[s]);
+        bytes=entries*(sizeof(int)+sizeof(double)+(uint64_t)nrhs*sizeof(double))+
+            rows*(sizeof(int)+(uint64_t)nrhs*sizeof(double))+2*sizeof(int);
+        if(bytes>budget)return 0;
+        if(used>budget-bytes){
+            if(count>=LIS_SELL_MAX_TILES-1)return 0;
+            tiles[count++]=(lis_sell_tile){first,row-first};first=row;used=0;
+        }
+        used+=bytes;row+=rows;
+    }
+    tiles[count++]=(lis_sell_tile){first,row-first};
+    return count;
+}
 #endif

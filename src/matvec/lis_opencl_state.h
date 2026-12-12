@@ -236,5 +236,10 @@ typedef struct {
     int api_version, c_version;
     size_t matrix_uploads,block_spmm_calls,block_sell_calls,block_sell_fallbacks;
     int block_sell_allowed;
+    uint64_t block_llc_budget;
+    int *sell_host_offsets;
+    int block_tile_nrhs,block_tile_count;
+    lis_sell_tile block_tiles[LIS_SELL_MAX_TILES];
+    size_t block_tiled_calls,block_tile_launches;
 } lis_opencl_state;
 

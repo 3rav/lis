@@ -156,6 +156,20 @@ is captured at state initialization. Unset, `row`, or `auto` use the
 legacy order in this branch; automatic order tuning belongs to the separate
 SELL tuning integration. No physical GPU performance claim.
 
+For explicit block SELL, `LIS_OPENCL_BLOCK_LLC_KIB=8192` enables bounded
+slice-aligned dispatches with a target 8 MiB useful-byte budget. Values are
+integer KiB from 1 to 262144; unset, zero, or invalid values disable tiling.
+The estimate includes padded coefficient/index entries, an upper bound on
+useful gathered RHS bytes (per entry), output rows and slice metadata; it
+is not hardware cache occupancy or a bound on cache-line traffic. The plan
+is reused for the same layout and RHS width. Oversized individual slices,
+more than 64 tiles, or a single tile use the original monolithic dispatch.
+Each tile uses a global work offset and depends on the preceding tile event.
+A failure after any enqueue rejects the transaction; no partial output is
+published. There is no new GPU allocation or kernel ABI change. Tiling is
+experimental: dispatch overhead can outweigh locality, so measure it on the
+actual device and leave it off unless beneficial.
+
 ## Experimental native TNS (FP64)
 
 Set `LIS_OPENCL_ILU_TNS_DEGREE=0..16` with native serial real FP64 FGMRES/ILUT, `LIS_OPENCL=1`, `LIS_OPENCL_GMRES=1` and `LIS_OPENCL_ADAPTIVE=0`. Unset preserves exact triangular substitution. Each factor applies initialization and a fixed number of Jacobi polynomial sweeps with immutable input and three bounded device scratch vectors (128 MiB payload). Existing ILUT factor setup and original CSR residual certification remain authoritative. Ordered/scaled/packed or symbolic factors, RAS, Schur, batch/command-buffer policy, other solvers, MPI and FP32/mixed are excluded from this initial path. Rejected trials use native CPU recovery. No public API/ABI change, automatic policy or physical GPU speed claim.

@@ -160,6 +160,9 @@ static int lis_opencl_sell_prepare(lis_opencl_state *s,int n)
     /* Transfer host ownership only after all four device buffers succeed. */
     s->sell_csr_to_slot=m.csr_to_sell; m.csr_to_sell=NULL;
     s->sell_host_values=m.value; m.value=NULL;
+    /* The packer already budgets a host/device offset pair. Retain the
+     * existing host offsets only for the explicit block tiling policy. */
+    if(s->block_llc_budget){s->sell_host_offsets=m.offset;m.offset=NULL;}
     s->sell_values_dirty=0;
     ++s->sell_builds;
     lis_sell_free(&m);
@@ -362,6 +365,40 @@ static inline void lis_opencl_block_sell_budget(lis_opencl_state *s,uint64_t est
 #endif
     if(!s->block_sell_allowed && s->sell_buffers[3])lis_opencl_sell_invalidate(s);
 }
+/* An explicit dependency chain carries errors from any earlier tile to
+ * the final completion event. Never fall back after an enqueue attempt.
+ * All intermediate event references are released, including error paths. */
+static inline int lis_opencl_sell_spmm_tiles(lis_opencl_state *s,cl_kernel k,int n,
+    int nrhs,size_t global,cl_event *event)
+{
+    int i,ok=1;size_t groups=((size_t)nrhs+3)/4;
+    cl_event prev=NULL,next=NULL;
+    if(s->block_llc_budget && s->sell_host_offsets && s->block_tile_nrhs!=nrhs){
+        s->block_tile_count=lis_sell_tile_plan(n,s->sell_c,s->sell_slots,s->sell_host_offsets,
+            nrhs,s->block_llc_budget,s->block_tiles);
+        s->block_tile_nrhs=nrhs;
+    }
+    if(s->block_tile_count<2)
+        return s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&global,NULL,0,NULL,event)==CL_SUCCESS && *event;
+    for(i=0;i<s->block_tile_count;++i){
+        size_t start=s->block_tiles[i].first*groups,len=s->block_tiles[i].rows*groups;
+        cl_int err=s->cl.clEnqueueNDRangeKernel(s->queue,k,1,&start,&len,NULL,
+            prev?1:0,prev?&prev:NULL,&next);
+        if(prev && s->cl.clReleaseEvent(prev)!=CL_SUCCESS)ok=0;
+        prev=next;next=NULL;
+        if(err!=CL_SUCCESS || !prev || !ok){ok=0;break;}
+    }
+    if(!ok){
+        if(prev)s->cl.clReleaseEvent(prev);
+        return 0;
+    }
+    *event=prev;
+    ++s->block_tiled_calls;s->block_tile_launches+=(size_t)s->block_tile_count;
+    if(lis_opencl_verbose() && s->block_tiled_calls==1)
+        fprintf(stderr,"LIS OpenCL: Block SELL LLC tiles=%d budget_bytes=%llu rhs=%d\n",
+            s->block_tile_count,(unsigned long long)s->block_llc_budget,nrhs);
+    return 1;
+}
 static inline int lis_opencl_sell_spmm4_device(lis_opencl_state *s,int n,int nrhs,
     cl_mem x,cl_mem y,size_t global,cl_event *event)
 {
@@ -379,7 +416,7 @@ static inline int lis_opencl_sell_spmm4_device(lis_opencl_state *s,int n,int nrh
     /* After an enqueue attempt, reject rather than overwrite a possibly
      * partial output. Caller owns any returned event even on failure. */
     result=-1;
-    if(s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&global,NULL,0,NULL,event)!=CL_SUCCESS || !*event)goto done;
+    if(!lis_opencl_sell_spmm_tiles(s,k,n,nrhs,global,event))goto done;
     result=1;
 done:
     if(k && s->cl.clReleaseKernel(k)!=CL_SUCCESS)result=-1;

@@ -3180,6 +3180,71 @@ done:
     return ok;
 }
 
+static int test_sell_tile_plan(void)
+{
+    lis_sell_tile tiles[LIS_SELL_MAX_TILES];
+    const int offsets[]={0,32,64,96,128,160};
+    int i,count;
+    size_t row=0;
+    if(lis_sell_llc_budget("8")!=8192 || lis_sell_llc_budget(NULL) ||
+       lis_sell_llc_budget("0") || lis_sell_llc_budget("-1") ||
+       lis_sell_llc_budget("262145") || lis_sell_llc_budget("8x") ||
+       lis_sell_llc_budget("99999999999999999999"))return 0;
+    count=lis_sell_tile_plan(67,16,160,offsets,3,2000,tiles);
+    if(count<2)return 0;
+    for(i=0;i<count;++i){
+        if(tiles[i].first!=row || !tiles[i].rows || (i+1<count && tiles[i].rows%16))return 0;
+        row+=tiles[i].rows;
+    }
+    if(row!=67 || lis_sell_tile_plan(67,16,160,offsets,3,1,tiles) ||
+       lis_sell_tile_plan(67,16,159,offsets,3,2000,tiles) ||
+       lis_sell_tile_plan(67,16,160,offsets,3,UINT64_C(1)<<30,tiles)!=1)return 0;
+    {
+        int p[66];
+        for(i=0;i<66;++i)p[i]=i*32;
+        /* One slice fits but 65 launches would exceed the cap. */
+        if(lis_sell_tile_plan(65*16,16,p[65],p,3,2000,tiles))return 0;
+    }
+    return 1;
+}
+
+static cl_int (CL_API_CALL *block_tile_real_enqueue)(cl_command_queue,cl_kernel,cl_uint,
+    const size_t *,const size_t *,const size_t *,cl_uint,const cl_event *,cl_event *);
+static int block_tile_enqueue_calls;
+static cl_int CL_API_CALL block_tile_fail_second(cl_command_queue q,cl_kernel k,cl_uint dim,
+    const size_t *off,const size_t *global,const size_t *local,cl_uint waits,
+    const cl_event *wait,cl_event *event)
+{
+    if(++block_tile_enqueue_calls==2)return CL_OUT_OF_RESOURCES;
+    return block_tile_real_enqueue(q,k,dim,off,global,local,waits,wait,event);
+}
+static int test_block_tile_failure(void)
+{
+    enum {N=131,K=6,NNZ=N*2};
+    lis_opencl_state s={0};
+    int ptr[N+1],idx[NNZ],i,ok=0;
+    double a[NNZ],x[N*K],y[N*K],before[N*K];
+    for(i=0;i<N;++i){
+        ptr[i]=2*i;idx[2*i]=i;idx[2*i+1]=(i+1)%N;
+        a[2*i]=2.;a[2*i+1]=-1.;
+    }
+    ptr[N]=NNZ;
+    for(i=0;i<N*K;++i)x[i]=(i%13-6)*.125;
+    if(!lis_opencl_csr_spmm_staged(&s,N,NNZ,K,ptr,idx,a,x,y) ||
+       s.block_tiled_calls!=1 || s.block_tile_count<2)goto done;
+    memset(y,0xa5,sizeof(y));memcpy(before,y,sizeof(y));
+    block_tile_real_enqueue=s.cl.clEnqueueNDRangeKernel;
+    block_tile_enqueue_calls=0;s.cl.clEnqueueNDRangeKernel=block_tile_fail_second;
+    i=lis_opencl_csr_spmm_staged(&s,N,NNZ,K,ptr,idx,a,x,y);
+    s.cl.clEnqueueNDRangeKernel=block_tile_real_enqueue;
+    if(i || !s.disabled || block_tile_enqueue_calls!=2 || s.block_tiled_calls!=1 ||
+       s.block_sell_calls!=1 || s.block_sell_fallbacks || memcmp(y,before,sizeof(y)))goto done;
+    puts("PASS: Block SELL second tile enqueue failure leaves output unchanged");
+    ok=1;
+done:
+    lis_opencl_state_destroy(&s);return ok;
+}
+
 static int test_block_sell(void)
 {
     enum {N=131,MAXNNZ=N*3,KMAX=32};
@@ -3221,6 +3286,8 @@ static int test_block_sell(void)
     if(s.block_sell_allowed)goto done;
     if(s.sell_column_order!=(lis_sell_order_policy(getenv("LIS_OPENCL_SELL_ORDER"))==LIS_SELL_ORDER_COLUMN))goto done;
     if(s.sell_column_order)puts("PASS: column-local Block SELL SpMM");
+    if(s.block_tiled_calls && s.block_tile_launches>s.block_tiled_calls)
+        puts("PASS: LLC-budgeted Block SELL tiled SpMM");
     puts("PASS: actual Block SELL SpMM rhs=2,3,6,8,32 tail, refresh, rebuild and padding fallback");
     ok=1;
 done:
@@ -3436,6 +3503,10 @@ int main(int argc, char **argv)
     CHECK(s.c_version == selected.c_version);
     if(argc==2 && !strcmp(argv[1],"--resident-block-primitives")) {
         CHECK(test_resident_block_primitives(&s));rc=0;goto done;
+    }
+    CHECK(test_sell_tile_plan());
+    if(argc==2 && !strcmp(argv[1],"--block-tile-failure")) {
+        CHECK(test_block_tile_failure());rc=0;goto done;
     }
     if(argc==2 && !strcmp(argv[1],"--block-sell-only")) {
         CHECK(test_block_sell());rc=0;goto done;

@@ -92,6 +92,10 @@ jobs:
           cat /tmp/block-column.log
           grep -q '^PASS: column-local Block SELL SpMM' /tmp/block-column.log
           grep -q 'FP64 SELL column order prepared' /tmp/block-column.log
+          LIS_OPENCL_BLOCK_SELL=1 LIS_OPENCL_SPMV=sell LIS_OPENCL_SELL_ORDER=column LIS_OPENCL_BLOCK_LLC_KIB=8 /tmp/opencl-csr --block-sell-only >/tmp/block-llc.log 2>&1 || { cat /tmp/block-llc.log; exit 1; }
+          cat /tmp/block-llc.log
+          grep -q '^PASS: LLC-budgeted Block SELL tiled SpMM' /tmp/block-llc.log
+          LIS_OPENCL_BLOCK_SELL=1 LIS_OPENCL_SPMV=sell LIS_OPENCL_SELL_ORDER=column LIS_OPENCL_BLOCK_LLC_KIB=8 /tmp/opencl-csr --block-tile-failure
           LIS_OPENCL_BLOCK_SPMM=1 /tmp/opencl-cg --block-spmm >/tmp/block-spmm.log 2>&1 || { cat /tmp/block-spmm.log; exit 1; }
           cat /tmp/block-spmm.log
           test "$(grep -c 'LIS OpenCL: block SpMM completed rows=7 rhs=5 tile=4' /tmp/block-spmm.log)" = 1
