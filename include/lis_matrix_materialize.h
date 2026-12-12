@@ -222,6 +222,27 @@ LIS_INT lis_matrix_auto_session_reset(
 void lis_matrix_auto_session_destroy(
     LIS_MATRIX_AUTO_SESSION session);
 
+/*
+ * Owned two-term affine operator and AUTO session for A*alpha+B*beta.
+ * Borrowed operands must remain alive until successful rebind, reset or
+ * destroy. Repeated bind with identical operands updates coefficients
+ * only when changed; publish operand generations normally. A different
+ * operand pair is installed after retiring prior solver state.
+ * Coefficients must be finite. Single-process real-double non-MPI only.
+ * reset releases the bound operator, preserving solver configuration.
+ * No concurrent use; do not destroy the borrowed solver separately.
+ */
+typedef struct LIS_MATRIX_AFFINE2_SESSION_STRUCT *LIS_MATRIX_AFFINE2_SESSION;
+LIS_INT lis_matrix_affine2_session_create(LIS_MATRIX_AFFINE2_SESSION *session);
+LIS_INT lis_matrix_affine2_session_get_solver(LIS_MATRIX_AFFINE2_SESSION session,
+    LIS_SOLVER *solver);
+LIS_INT lis_matrix_affine2_session_bind(LIS_MATRIX_AFFINE2_SESSION session,
+    double alpha,LIS_MATRIX A,double beta,LIS_MATRIX B);
+LIS_INT lis_matrix_affine2_session_solve_real64(LIS_MATRIX_AFFINE2_SESSION session,
+    const double *rhs,double *solution,LIS_INT length,LIS_INT *policy,LIS_INT *action);
+LIS_INT lis_matrix_affine2_session_reset(LIS_MATRIX_AFFINE2_SESSION session);
+void lis_matrix_affine2_session_destroy(LIS_MATRIX_AFFINE2_SESSION session);
+
 #ifdef __cplusplus
 }
 #endif
