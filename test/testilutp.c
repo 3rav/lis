@@ -226,14 +226,17 @@ static int run_one(LIS_INT rcm, LIS_INT scale, LIS_INT equil, LIS_INT full, LIS_
     snprintf(options,sizeof(options),
         "-i fgmres -p ilut -ilutp %d -ilutp_threshold 1 "
         "-ilut_rcm %d -ilut_row_scale %d -ilut_equil %d "
-        "-ilutp_full %d -ilutp_full_limit 2000 "
+        "-ilutp_full %d -ilutp_full_limit %d "
         "-ilut_drop 0 -ilut_rate 100 "
         "-ilu_pivot_tol 0 -scale none -omp_num_threads 1",
-        (int)mode,(int)rcm,(int)scale,(int)equil,(int)full);
+        (int)mode,(int)rcm,(int)scale,(int)equil,(int)full,full ? 2000 : 0);
     err=lis_solver_set_option(options,solver);if(err)goto cleanup;
     err=lis_precon_create(solver,&pc);if(err){pc=NULL;goto cleanup;}
     if(!pc->ilutp_colperm || !pc->ilut_perm || !pc->D)
         goto cleanup;
+    #if !defined(USE_MPI)
+    if(mode==1 && !full && (!pc->bptr || pc->L->factor_blocks!=1))goto cleanup;
+    #endif
     if(equil && !pc->ilut_col_scale)goto cleanup;
     if(!equil && pc->ilut_col_scale)goto cleanup;
     if(!rcm && !scale)
@@ -296,7 +299,15 @@ static int run_one(LIS_INT rcm, LIS_INT scale, LIS_INT equil, LIS_INT full, LIS_
         omp_set_num_threads(2);
         err=lis_psolve_ilut_csr(solver,b,x);
         omp_set_num_threads(1);
-        if(err!=LIS_ERR_NOT_IMPLEMENTED)goto cleanup;
+        if(pc->bptr) {
+            if(err!=LIS_SUCCESS)goto cleanup;
+            for(i=0;i<N;i++) if(!(fabs(x->value[i]-truth[i])<=1e-9))goto cleanup;
+            omp_set_num_threads(2);
+            err=lis_psolveh_ilut_csr(solver,bt,x);
+            omp_set_num_threads(1);
+            if(err)goto cleanup;
+            for(i=0;i<N;i++) if(!(fabs(x->value[i]-truth[i])<=1e-9))goto cleanup;
+        } else if(err!=LIS_ERR_NOT_IMPLEMENTED)goto cleanup;
         err=LIS_SUCCESS;
     }
 #endif

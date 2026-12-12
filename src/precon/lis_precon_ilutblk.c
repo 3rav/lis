@@ -58,7 +58,9 @@ struct LIS_ILUTBLK_STRUCT
 {
 	LIS_MATRIX A;
 	LIS_MATRIX_ILU L,U;
-	LIS_SCALAR *diag,tol;
+	LIS_SCALAR *diag,tol,*rs,*cs;
+	LIS_INT *cp,*cg,*export_perm;
+	LIS_REAL tau;
 	LIS_REAL pivot_tol;
 	LIS_INT n,nprocs,nmax,lfil;
 	LIS_INT bad;
@@ -148,6 +150,91 @@ static LIS_INT lis_ilutblk_order(LIS_MATRIX A, LIS_INT nprocs, LIS_INT *perm, LI
 	#endif
 	for(i=0;i<n;i++) pos[perm[i]] = i;
 	return LIS_SUCCESS;
+}
+
+/* Explicit RCM from Caio's updated #314: symmetric local graph.
+ * Do not silently substitute identity on allocation failure. */
+static LIS_INT lis_ilutblk_order_explicit(LIS_MATRIX A, LIS_INT nprocs, LIS_INT *perm, LIS_INT *pos)
+{
+	LIS_INT i,n,p,err=LIS_SUCCESS;
+	const size_t imax=sizeof(LIS_INT)==4 ? (size_t)INT32_MAX : (size_t)INT64_MAX;
+
+	n = A->n;
+	for(i=0;i<n;i++) perm[i] = i;
+	if( n>1 )
+	{
+		#ifdef _OPENMP
+		#pragma omp parallel for schedule(dynamic,1) reduction(max:err)
+		#endif
+		for(p=0;p<nprocs;p++)
+		{
+			LIS_INT i,j,k,v,w,s,is,ie,nl,head,tail,ne;
+			LIS_INT *deg,*gp,*cur,*q,*seen,*edge;
+
+			LIS_GET_ISIE(p,nprocs,n,is,ie);
+			nl   = ie-is;
+			if(nl<2) continue;
+			if((size_t)nl>(SIZE_MAX/sizeof(LIS_INT)-2)/5 ||
+			   (size_t)(A->ptr[ie]-A->ptr[is])>imax/2) { err=LIS_ERR_ILL_ARG; continue; }
+			deg  = (LIS_INT *)lis_malloc((5*(size_t)nl+2)*sizeof(LIS_INT),"lis_ilutblk_order::deg");
+			if( deg==NULL ) { err=LIS_OUT_OF_MEMORY; continue; }
+			gp   = deg+nl;
+			cur  = gp+nl+1;
+			q    = cur+nl;
+			seen = q+nl;
+			memset(deg,0,nl*sizeof(LIS_INT));
+			memset(seen,0,nl*sizeof(LIS_INT));
+			for(i=is;i<ie;i++)
+			for(j=A->ptr[i];j<A->ptr[i+1];j++)
+			{
+				k = A->index[j];
+				if( k>=is && k<ie && k!=i ) { deg[i-is]++; deg[k-is]++; }
+			}
+			gp[0] = 0;
+			for(i=0;i<nl;i++) { gp[i+1] = gp[i]+deg[i]; cur[i] = gp[i]; }
+			ne   = gp[nl];
+			if((size_t)ne>SIZE_MAX/sizeof(LIS_INT)-1) { lis_free(deg); err=LIS_OUT_OF_MEMORY; continue; }
+			edge = (LIS_INT *)lis_malloc(((size_t)ne+1)*sizeof(LIS_INT),"lis_ilutblk_order::edge");
+			if( edge==NULL ) { lis_free(deg); err=LIS_OUT_OF_MEMORY; continue; }
+			for(i=is;i<ie;i++)
+			for(j=A->ptr[i];j<A->ptr[i+1];j++)
+			{
+				k = A->index[j];
+				if( k>=is && k<ie && k!=i ) { edge[cur[i-is]++] = k-is; edge[cur[k-is]++] = i-is; }
+			}
+			for(i=0;i<nl;i++)
+			for(j=gp[i]+1;j<gp[i+1];j++)
+			{
+				v = edge[j];
+				for(k=j;k>gp[i] && (deg[edge[k-1]]>deg[v] || (deg[edge[k-1]]==deg[v] && edge[k-1]>v));k--) edge[k] = edge[k-1];
+				edge[k] = v;
+			}
+			head = tail = 0;
+			while( tail<nl )
+			{
+				s = -1;
+				for(i=0;i<nl;i++) if( !seen[i] && (s<0 || deg[i]<deg[s]) ) s = i;
+				q[tail++] = s;
+				seen[s]   = 1;
+				while( head<tail )
+				{
+					v = q[head++];
+					for(j=gp[v];j<gp[v+1];j++)
+					{
+						w = edge[j];
+						if( !seen[w] ) { seen[w] = 1; q[tail++] = w; }
+					}
+				}
+			}
+			for(i=0;i<nl;i++) perm[is+i] = is+q[nl-1-i];
+			lis_free2(2,deg,edge);
+		}
+	}
+	#ifdef _OPENMP
+	#pragma omp parallel for
+	#endif
+	for(i=0;i<n;i++) pos[perm[i]] = i;
+	return err;
 }
 
 static LIS_INT lis_ilutblk_find(LIS_INT *index, LIS_INT n, LIS_INT c)
@@ -251,7 +338,7 @@ static LIS_INT lis_ilutblk_factor(struct LIS_ILUTBLK_STRUCT *f, LIS_INT p)
 {
 	LIS_INT err;
 	LIS_INT j,k,l,g,is,ie,ro,nl,col,len,lenu,lenl,jpos,jrow,upos,unz;
-	LIS_INT n,lfil,nmax,*perm,*pos,*E,*uidx,*tj,*ti;
+	LIS_INT n,lfil,nmax,*perm,*pos,*E,*uidx,*tj,*ti,*cp,*inv;
 	LIS_SCALAR t,tol,fact,lxu,*tw,*twn,*diag,*urow;
 	LIS_REAL tnorm,tolnorm,row_scale,rt,pivot_tol;
 	LIS_MATRIX A;
@@ -276,8 +363,11 @@ static LIS_INT lis_ilutblk_factor(struct LIS_ILUTBLK_STRUCT *f, LIS_INT p)
 	twn = &f->wn[(size_t)p*nmax];
 	tj  = &f->jbuf[(size_t)p*nmax];
 	ti  = &f->iw[(size_t)p*nmax];
+	cp  = f->cp ? &f->cp[2*(size_t)p*nmax] : NULL;
+	inv = cp ? cp+nmax : NULL;
 
 	for(l=0;l<nl;l++) ti[l] = -1;
+	if(cp) for(l=0;l<nl;l++) cp[l]=inv[l]=l;
 
 	for(l=0;l<nl;l++)
 	{
@@ -295,7 +385,10 @@ static LIS_INT lis_ilutblk_factor(struct LIS_ILUTBLK_STRUCT *f, LIS_INT p)
 		for(j=A->ptr[g];j<A->ptr[g+1];j++)
 		{
 			col = A->index[j];
-			rt = fabs(A->value[j]);
+			t = A->value[j];
+			if(f->rs) t *= f->rs[is+l];
+			if(f->cs && col<n) t *= f->cs[pos[col]];
+			rt = fabs(t);
 			if( rt>row_scale ) row_scale = rt;
 			if( col>=n ) continue;
 			col = pos[col];
@@ -309,9 +402,9 @@ static LIS_INT lis_ilutblk_factor(struct LIS_ILUTBLK_STRUCT *f, LIS_INT p)
 				if( col<is || col>=ie ) continue;
 				col -= is;
 			}
+			if(cp) col=inv[col];
 			/* Match V4's in-block duplicate policy before touching scratch. */
 			if( col!=l && ti[col]!=-1 ) return LIS_ERR_ILL_ARG;
-			t = A->value[j];
 			tnorm += rt;
 			k++;
 			if( col < l )
@@ -373,6 +466,7 @@ static LIS_INT lis_ilutblk_factor(struct LIS_ILUTBLK_STRUCT *f, LIS_INT p)
 			for(k=0;k<unz;k++)
 			{
 				col = uidx[k]-ro;
+				if(cp) col=inv[col];
 				jpos = ti[col];
 				lxu = -fact * urow[k];
 
@@ -415,6 +509,31 @@ static LIS_INT lis_ilutblk_factor(struct LIS_ILUTBLK_STRUCT *f, LIS_INT p)
 			ti[ tj[l+j+1] ] = -1;
 		}
 
+		if( cp )
+		{
+			jpos = l;
+			rt   = fabs(tw[l]);
+			for(j=l+1;j<=l+lenu;j++)
+			{
+				if( fabs(tw[j])>rt )
+				{
+					rt   = fabs(tw[j]);
+					jpos = j;
+				}
+			}
+			if( jpos>l && fabs(tw[l])<f->tau*rt )
+			{
+				col = tj[jpos];
+				t = tw[l];
+				tw[l] = tw[jpos];
+				tw[jpos] = t;
+				jrow = cp[l];
+				cp[l] = cp[col];
+				cp[col] = jrow;
+				inv[cp[l]] = l;
+				inv[cp[col]] = col;
+			}
+		}
 		if( pivot_tol>0.0 )
 		{
 			tw[l] = lis_precon_regularize_ilu_pivot(tw[l],row_scale,pivot_tol);
@@ -461,10 +580,16 @@ static LIS_INT lis_ilutblk_factor(struct LIS_ILUTBLK_STRUCT *f, LIS_INT p)
 		for(j=0;j<len;j++)
 		{
 			jpos = ti[j];
-			U->index[ro+l][j] = ro + tj[jpos];
+			U->index[ro+l][j] = ro + (cp ? cp[tj[jpos]] : tj[jpos]);
 			U->value[ro+l][j] = tw[jpos];
 		}
 		for(j=0;j<lenu;j++) ti[j] = -1;
+	}
+	if(cp) {
+		for(l=0;l<nl;l++) {
+			for(j=0;j<U->nnz[ro+l];j++) U->index[ro+l][j]=ro+inv[U->index[ro+l][j]-ro];
+			f->cg[ro+l]=is+cp[l];
+		}
 	}
 	return LIS_SUCCESS;
 }
@@ -483,6 +608,8 @@ LIS_INT lis_precon_create_ilutblk(LIS_SOLVER solver, LIS_PRECON precon, LIS_REAL
 	struct LIS_ILUTBLK_STRUCT f;
 	size_t work_stride,work_bytes;
 	double requested_fill;
+	int advanced;
+	LIS_REAL mx,weight;
 
 	LIS_DEBUG_FUNC_IN;
 
@@ -491,13 +618,27 @@ LIS_INT lis_precon_create_ilutblk(LIS_SOLVER solver, LIS_PRECON precon, LIS_REAL
 	n      = A->n;
 	f.A    = A;
 	f.n    = n;
+	advanced = budget==0.0 && (solver->ilut_rcm || solver->ilut_row_scale || solver->ilut_equil || solver->ilutp_enabled);
+	f.tau = solver->ilutp_threshold;
+	if(advanced && (n<=0 || !A->ptr || !A->index || !A->value ||
+	   A->ptr[0]!=0 || A->ptr[n]!=A->nnz)) return LIS_ERR_ILL_ARG;
+	if(advanced) for(i=0;i<n;i++) {
+		if(A->ptr[i]<0 || A->ptr[i]>A->ptr[i+1] || A->ptr[i+1]>A->nnz) return LIS_ERR_ILL_ARG;
+		for(j=A->ptr[i];j<A->ptr[i+1];j++)
+			if(A->index[j]<0 || A->index[j]>=n || !isfinite((double)fabs(A->value[j]))) return LIS_ERR_ILL_ARG;
+	}
 	f.tol  = solver->params[LIS_PARAMS_DROP-LIS_OPTIONS_LEN];
 	f.pivot_tol = solver->params[LIS_PARAMS_ILU_PIVOT_TOL-LIS_OPTIONS_LEN];
 	err = lis_precon_check_ilu_pivot_tol(A,f.pivot_tol);
 	if( err ) return err;
 	m      = solver->params[LIS_PARAMS_RATE-LIS_OPTIONS_LEN];
 	/* Keep #314's original truncation of the average before scaling. */
+	#ifdef _OPENMP
 	requested_fill = n ? floor((double)A->nnz/(2.0*n))*(double)m : 0.0;
+	#else
+	/* Serial legacy ILUT rounds after multiplication, as in updated #314. */
+	requested_fill = n ? ((double)A->nnz/(2.0*n))*(double)m : 0.0;
+	#endif
 	if( !isfinite(requested_fill) || requested_fill<0.0 ) return LIS_ERR_ILL_ARG;
 	/* At most n entries can be retained; avoid out-of-range conversion. */
 	lfil = requested_fill>=(double)n ? n : (LIS_INT)requested_fill;
@@ -510,7 +651,8 @@ LIS_INT lis_precon_create_ilutblk(LIS_SOLVER solver, LIS_PRECON precon, LIS_REAL
 	f.bad    = -1;
 	f.lfil   = lfil;
 
-	perm = (LIS_INT *)lis_malloc(2*n*sizeof(LIS_INT),"lis_precon_create_ilutblk::perm");
+	if(n<0 || (size_t)n>SIZE_MAX/(2*sizeof(LIS_INT))) return LIS_OUT_OF_MEMORY;
+	perm = (LIS_INT *)lis_malloc(2*(size_t)n*sizeof(LIS_INT),"lis_precon_create_ilutblk::perm");
 	if( perm==NULL )
 	{
 		LIS_SETERR_MEM(2*n*sizeof(LIS_INT));
@@ -521,8 +663,38 @@ LIS_INT lis_precon_create_ilutblk(LIS_SOLVER solver, LIS_PRECON precon, LIS_REAL
 	/* Explicit relative pivot regularization retains the established
 	 * natural elimination order of plain ILUT. RAS and default ILUT
 	 * still use block RCM. */
-	err = lis_ilutblk_order(A,nprocs,f.perm,f.pos,budget>0.0 || f.pivot_tol==0.0);
+	if(advanced && solver->ilut_rcm)
+		err=lis_ilutblk_order_explicit(A,nprocs,f.perm,f.pos);
+	else
+		err=lis_ilutblk_order(A,nprocs,f.perm,f.pos,!advanced && (budget>0.0 || f.pivot_tol==0.0));
 	if( err ) goto fail;
+
+	if(advanced) {
+		f.rs=(LIS_SCALAR *)lis_malloc((size_t)n*sizeof(*f.rs),"ILUT block row scales");
+		f.export_perm=(LIS_INT *)lis_malloc((size_t)n*sizeof(*f.export_perm),"ILUT block export permutation");
+		if(solver->ilut_equil) f.cs=(LIS_SCALAR *)lis_malloc((size_t)n*sizeof(*f.cs),"ILUT block column scales");
+		if(!f.rs || !f.export_perm || (solver->ilut_equil && !f.cs)) { err=LIS_OUT_OF_MEMORY; goto fail; }
+		memcpy(f.export_perm,perm,(size_t)n*sizeof(*perm));
+		for(i=0;i<n;i++) {
+			mx=0.0;
+			for(j=A->ptr[perm[i]];j<A->ptr[perm[i]+1];j++) mx=_max(mx,fabs(A->value[j]));
+			weight=(mx>0.0 && (solver->ilut_row_scale || solver->ilut_equil)) ? 1.0/mx : 1.0;
+			f.rs[i]=isfinite((double)weight) && weight>0.0 ? weight : 1.0;
+			if(f.cs) f.cs[i]=0.0;
+		}
+		if(f.cs) {
+			for(i=0;i<n;i++) for(j=A->ptr[perm[i]];j<A->ptr[perm[i]+1];j++) {
+				k=f.pos[A->index[j]];
+				mx=fabs(f.rs[i]*A->value[j]);
+				if(!isfinite((double)mx)) { err=LIS_ERR_ILL_ARG; goto fail; }
+				f.cs[k]=_max((LIS_REAL)f.cs[k],mx);
+			}
+			for(i=0;i<n;i++) {
+				weight=(LIS_REAL)f.cs[i]>0.0 ? 1.0/(LIS_REAL)f.cs[i] : 1.0;
+				f.cs[i]=isfinite((double)weight) && weight>0.0 ? weight : 1.0;
+			}
+		}
+	}
 
 	bptr = (LIS_INT *)lis_malloc((nprocs+1)*sizeof(LIS_INT),"lis_precon_create_ilutblk::bptr");
 	if( bptr==NULL )
@@ -675,6 +847,12 @@ LIS_INT lis_precon_create_ilutblk(LIS_SOLVER solver, LIS_PRECON precon, LIS_REAL
 	f.wn   = f.w + (size_t)nprocs*((size_t)nmax+1);
 	f.jbuf = (LIS_INT *)(f.wn + (size_t)nprocs*nmax);
 	f.iw   = f.jbuf + (size_t)nprocs*nmax;
+	if(advanced && solver->ilutp_enabled) {
+		if((size_t)nmax>SIZE_MAX/(2*sizeof(LIS_INT))/(size_t)nprocs) { err=LIS_OUT_OF_MEMORY; goto fail; }
+		f.cp=(LIS_INT *)lis_malloc(2*(size_t)nprocs*nmax*sizeof(*f.cp),"ILUT block pivot scratch");
+		f.cg=(LIS_INT *)lis_malloc((size_t)n*sizeof(*f.cg),"ILUT block column permutation");
+		if(!f.cp || !f.cg) { err=LIS_OUT_OF_MEMORY; goto fail; }
+	}
 
 	err = LIS_SUCCESS;
 	#ifdef _OPENMP
@@ -693,6 +871,8 @@ LIS_INT lis_precon_create_ilutblk(LIS_SOLVER solver, LIS_PRECON precon, LIS_REAL
 	}
 	lis_free(f.w);
 	f.w=NULL;
+	lis_free(f.cp);
+	f.cp=NULL;
 	for(p=0;p<2*nprocs;p++) lis_matrix_ilu_arena_finish(&f.la[p]);
 	lis_free(f.la);
 	f.la=NULL;
@@ -718,6 +898,13 @@ LIS_INT lis_precon_create_ilutblk(LIS_SOLVER solver, LIS_PRECON precon, LIS_REAL
 	{
 		precon->bindex = perm;
 	}
+	precon->ilut_perm=f.export_perm;
+	precon->ilut_row_scale=f.rs;
+	precon->ilut_col_scale=f.cs;
+	precon->ilutp_colperm=f.cg;
+	precon->nprocs=nprocs;
+	precon->ilutp_swap_count=0;
+	for(i=0;f.cg && i<n;i++) if(f.cg[i]!=i) precon->ilutp_swap_count++;
 	precon->bptr   = bptr;
 	precon->rptr   = rptr;
 	precon->rindex = rindex;
@@ -735,6 +922,7 @@ fail:
 		lis_free(f.la);
 	}
 	lis_free(f.w);
+	lis_free2(5,f.cp,f.cg,f.export_perm,f.rs,f.cs);
 	if(ring) {
 		for(p=0;p<nprocs;p++) lis_free(ring[p]);
 		lis_free(ring);
@@ -790,8 +978,8 @@ LIS_INT lis_psolve_ilutblk(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 {
 	LIS_INT i,j,jj,n;
 	LIS_INT nprocs,p;
-	LIS_INT *bptr,*bindex,*rptr,*rindex,*ri;
-	LIS_SCALAR t,*b,*x,*y,*diag,*rv;
+	LIS_INT *bptr,*bindex,*rptr,*rindex,*ri,*cg;
+	LIS_SCALAR t,*b,*x,*y,*diag,*rv,*rs,*cs;
 	LIS_MATRIX_ILU L,U;
 	LIS_PRECON precon;
 	LIS_QUAD_DECLAR;
@@ -806,6 +994,9 @@ LIS_INT lis_psolve_ilutblk(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 	U      = precon->U;
 	bptr   = precon->bptr;
 	bindex = precon->bindex;
+	rs=precon->ilut_row_scale;
+	cs=precon->ilut_col_scale;
+	cg=precon->ilutp_colperm;
 	rptr   = precon->rptr;
 	rindex = precon->rindex;
 	diag   = precon->D->value;
@@ -895,7 +1086,7 @@ LIS_INT lis_psolve_ilutblk(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 		{
 			for(i=bptr[p];i<bptr[p+1];i++)
 			{
-				t  = b[bindex[i]];
+				t  = b[bindex[i]] * (rs ? rs[i] : 1.0);
 				ri = L->index[i];
 				rv = L->value[i];
 				for(j=0,jj=L->nnz[i];j<jj;j++)
@@ -914,7 +1105,10 @@ LIS_INT lis_psolve_ilutblk(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 					t -= rv[j] * y[ri[j]];
 				}
 				y[i] = diag[i] * t;
-				if( rptr==NULL ) x[bindex[i]] = y[i];
+				if( rptr==NULL ) {
+					jj=cg ? cg[i] : i;
+					x[bindex[jj]]=y[i]*(cs ? cs[jj] : 1.0);
+				}
 			}
 		}
 		if( rptr!=NULL )
@@ -939,8 +1133,8 @@ LIS_INT lis_psolveh_ilutblk(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 {
 	LIS_INT i,j,jj,n;
 	LIS_INT nprocs,p;
-	LIS_INT *bptr,*bindex,*rptr,*rindex,*ri;
-	LIS_SCALAR t,*b,*x,*y,*diag,*rv;
+	LIS_INT *bptr,*bindex,*rptr,*rindex,*ri,*cg;
+	LIS_SCALAR t,*b,*x,*y,*diag,*rv,*rs,*cs;
 	LIS_MATRIX_ILU L,U;
 	LIS_PRECON precon;
 	LIS_QUAD_DECLAR;
@@ -955,6 +1149,9 @@ LIS_INT lis_psolveh_ilutblk(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 	U      = precon->U;
 	bptr   = precon->bptr;
 	bindex = precon->bindex;
+	rs=precon->ilut_row_scale;
+	cs=precon->ilut_col_scale;
+	cg=precon->ilutp_colperm;
 	rptr   = precon->rptr;
 	rindex = precon->rindex;
 	diag   = precon->D->value;
@@ -1065,12 +1262,13 @@ LIS_INT lis_psolveh_ilutblk(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 		{
 			for(i=bptr[p];i<bptr[p+1];i++)
 			{
-				jj = bindex[i];
-				y[i] = (rptr==NULL || rindex[rptr[jj]]==i) ? b[jj] : 0.0;
+				jj = cg ? cg[i] : i;
+				if(rptr==NULL) y[i]=b[bindex[jj]]*(cs ? cs[jj] : 1.0);
+				else { jj=bindex[i]; y[i]=rindex[rptr[jj]]==i ? b[jj] : 0.0; }
 			}
 			for(i=bptr[p];i<bptr[p+1];i++)
 			{
-				t  = conj(diag[i]*y[i]);
+				t  = conj(diag[i])*y[i];
 				y[i] = t;
 				ri = U->index[i];
 				rv = U->value[i];
@@ -1082,7 +1280,7 @@ LIS_INT lis_psolveh_ilutblk(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 			for(i=bptr[p+1]-1;i>=bptr[p];i--)
 			{
 				t  = y[i];
-				if( rptr==NULL ) x[bindex[i]] = t;
+				if( rptr==NULL ) x[bindex[i]] = t*(rs ? rs[i] : 1.0);
 				ri = L->index[i];
 				rv = L->value[i];
 				for(j=0,jj=L->nnz[i];j<jj;j++)

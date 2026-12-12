@@ -856,6 +856,19 @@ LIS_INT lis_precon_create_ilut(LIS_SOLVER solver, LIS_PRECON precon)
 	switch( solver->A->matrix_type )
 	{
 	case LIS_MATRIX_CSR:
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX)
+		/* Cold-start real CSR switches from Caio's updated #314. Keep
+		 * full/symbolic/packed/reuse paths on their established kernels. */
+		if(solver->A->nprocs==1 && solver->A->n==solver->A->gn &&
+		   solver->precon_half_mode==LIS_PRECON_HALF_OFF &&
+		   solver->ilutp_enabled!=LIS_ILUTP_FP32 && !solver->ilutp_full &&
+		   !solver->ilutp_full_limit && !solver->ilutp_symbolic && !solver->ilutp_md && !solver->ilutp_reuse &&
+		   (solver->ilut_rcm || solver->ilut_row_scale || solver->ilut_equil || solver->ilutp_enabled) &&
+		   (solver->options[LIS_OPTIONS_PRECISION]==LIS_PRECISION_DEFAULT ||
+		    !(solver->ilutp_enabled || solver->ilut_row_scale || solver->ilut_equil)))
+			err=lis_precon_create_ilutblk(solver,precon,0.0);
+		else
+#endif
 		err = (solver->ilut_rcm || solver->ilut_row_scale ||
 		       solver->ilutp_enabled || solver->ilut_equil) ?
 			lis_ilut_ordered_create(solver,precon) :
@@ -896,7 +909,7 @@ LIS_INT lis_precon_create_ilut(LIS_SOLVER solver, LIS_PRECON precon)
 		if( err ) return err;
 		lis_matrix_set_type(B,LIS_MATRIX_CSR);
 		err = lis_matrix_convert(A,B);
-		if( err ) return err;
+		if( err ) { lis_matrix_destroy(B); return err; }
 		solver->A = B;
 		err = lis_precon_create_ilut_csr(solver,precon);
 		lis_matrix_destroy(B);
@@ -1855,6 +1868,8 @@ LIS_INT lis_psolve_ilut_csr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 	}
 	if(solver && solver->precon && solver->precon->ilut_ras)
 		return lis_psolve_ilut_ras(solver,B,X);
+	if(solver && solver->precon && solver->precon->bptr && !solver->precon->ilut_work_b)
+		return lis_psolve_ilutblk(solver,B,X);
 	if(solver && solver->precon && solver->precon->ilut_perm &&
 	   !solver->precon->ilut_apply_active)
 		return lis_ilut_ordered_apply(solver,B,X,0);
@@ -2107,6 +2122,8 @@ LIS_INT lis_psolveh_ilut_csr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 	}
 	if(solver && solver->precon && solver->precon->ilut_ras)
 		return lis_psolveh_ilut_ras(solver,B,X);
+	if(solver && solver->precon && solver->precon->bptr && !solver->precon->ilut_work_b)
+		return lis_psolveh_ilutblk(solver,B,X);
 	if(solver && solver->precon && solver->precon->ilut_perm &&
 	   !solver->precon->ilut_apply_active)
 		return lis_ilut_ordered_apply(solver,B,X,1);

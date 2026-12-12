@@ -17,3 +17,11 @@
 - Physical GPU, large SuiteSparse runs, MFAMG numeric-refresh benchmark and independent final review remain open.
 
 No upstream PR has been opened or merged. Keep one cumulative upstream submission; integration branches are validation-only.
+
+## Candidate: updated #314 switches (bc0a0af4)
+
+- Preserve V4 shared arena cursors, ILUTRAS overlap, OOM rollback and stored logical block counts.
+- Port Caio's explicit local symmetric RCM, row/column scaling and block column pivoting for cold-start real CSR. Keep FP32, full-fill/limit, symbolic, MD, reuse, MPI/complex and unsupported QUAD combinations on established paths.
+- Retain default automatic local ordering from #325; explicit positive pivot tolerance preserves its natural-order contract for plain ILUT. Explicit RCM uses the new graph algorithm.
+- Match upstream serial fill rounding; keep OpenMP truncation. Prevent device upload of block factors built with multiple logical blocks through the serial path.
+- Candidate is isolated pending qualification; PR #325 remains at the previously qualified squash.
