@@ -1679,8 +1679,9 @@ static int check_many_direct_domains(void)
     if(lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,ROWS))
         goto done;
     for(i=0;i<ROWS;i++) {
-        if(lis_matrix_set_value(LIS_INS_VALUE,i,i,4.0,A))goto done;
+        /* RCO->CSR preserves insertion order; direct view needs sorted rows. */
         if(i>0 && lis_matrix_set_value(LIS_INS_VALUE,i,i-1,-1.0,A))goto done;
+        if(lis_matrix_set_value(LIS_INS_VALUE,i,i,4.0,A))goto done;
         if(i+1<ROWS && lis_matrix_set_value(LIS_INS_VALUE,i,i+1,-0.5,A))goto done;
     }
     if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
@@ -1691,7 +1692,9 @@ static int check_many_direct_domains(void)
         snprintf(opt,sizeof(opt),"-i fgmres -p ilut -scale none -ilutp 1 "
             "-ilutp_full 1 -ilutp_threshold 1 -ilut_ras_domains %d "
             "-ilut_ras_overlap %d -ilut_ras_view 1",DOMAINS,(int)overlap);
-        if(lis_solver_set_option(opt,s) || lis_precon_create(s,&pc))goto done;
+        if(lis_solver_set_option(opt,s))goto done;
+        rc=lis_precon_create(s,&pc);
+        if(rc){fprintf(stderr,"32-domain setup overlap=%d rc=%d\n",(int)overlap,(int)rc);goto done;}
         s->precon=pc;
         for(d=0;d<DOMAINS;d++) {
             LIS_INT start=d*ROWS/DOMAINS,end=(d+1)*ROWS/DOMAINS;
