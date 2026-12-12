@@ -981,3 +981,13 @@ rejects the trial. Failed ordered kernel enqueue is not retried. The
 optional setup can cost more than it saves; only physical-device
 measurements can qualify locality or total-solve performance. Unset
 or any other value preserves the baseline.
+
+The column-local option also supports FP32 MFAMG level matrix products,
+including inner mixed-precision corrections. The FP32 implementation
+shares the deterministic host row-map builder with FP64, preserves
+within-row arithmetic, and limits map storage plus temporary allocation
+to 16 MiB. Transfers, triangular schedules, block smoothing and coarse
+solves are unchanged. No map persists across solves. The existing native
+MPI Krylov backend supports only identity/Jacobi, which has no sparse
+factor row traversal to optimize; advanced distributed preconditioner
+support is not provided by this option.

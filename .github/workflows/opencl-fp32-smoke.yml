@@ -30,6 +30,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ocl-icd-libopencl1 pocl-opencl-icd
           LIS_OPENCL_DEVICE=0 LIS_OPENCL_VERBOSE=1 /tmp/fp32 --require-device
+          LIS_OPENCL_DEVICE=0 LIS_OPENCL_VERBOSE=1 LIS_OPENCL_PRECON_ORDER=column /tmp/fp32 --require-device >/tmp/fp32-precon-order.log 2>&1 || { cat /tmp/fp32-precon-order.log; exit 1; }
+          cat /tmp/fp32-precon-order.log
+          grep -q '^PASS: ordered FP32 MFAMG correction and cleanup' /tmp/fp32-precon-order.log
+          grep -q 'preconditioner column order applied=MFAMG precision=fp32' /tmp/fp32-precon-order.log
           LIS_OPENCL_DEVICE=0 LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_FP32_CSR_CACHE=1 LIS_OPENCL_FP32_WORK_CACHE=1 LIS_OPENCL_VERBOSE=1 /tmp/fp32 --require-device >/tmp/cache.log 2>&1 || { cat /tmp/cache.log; exit 1; }
           cat /tmp/cache.log
           grep 'PASS: exclusive FP32 idle context and exact cross-solve CSR cache' /tmp/cache.log
