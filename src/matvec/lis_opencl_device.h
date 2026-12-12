@@ -101,6 +101,12 @@ static inline double lis_sell_tile_median(double a,double b,double c)
     if(b>c){double t=b;b=c;c=t;}
     return a>b?a:b;
 }
+static inline int lis_sell_tile_profitable(double baseline,double candidate,double cost)
+{
+    return isfinite(baseline) && isfinite(candidate) && isfinite(cost) &&
+        baseline>0. && candidate>0. && cost>=0. &&
+        candidate<.9*baseline && (baseline-candidate)*64.>cost;
+}
 static inline int lis_sell_tile_equal(const void *ref,const void *got,int n,size_t width)
 {
     int i;
@@ -174,7 +180,7 @@ static inline int lis_sell_tile_tune(const lis_cl_api *cl,cl_command_queue q,cl_
         }
         bm=lis_sell_tile_median(base[0],base[1],base[2]);
         tm=lis_sell_tile_median(trial[0],trial[1],trial[2]);
-        if(tm<.9*bm && (!*chosen || tm<best)){
+        if(lis_sell_tile_profitable(bm,tm,0.) && (!*chosen || tm<best)){
             *selected=candidate;*chosen=budgets[i];best=tm;save=bm-tm;
         }
     }

@@ -2753,6 +2753,11 @@ static int test_sell_tile_policy(void)
     const int offsets[]={0,32,64,96,128,160};
     int i;size_t row=0;
     cl.clGetDeviceInfo=tile_hint_info;
+    if(!lis_sell_tile_profitable(10.,8.,100.) || lis_sell_tile_profitable(10.,9.5,0.) ||
+       lis_sell_tile_profitable(10.,8.,128.) || lis_sell_tile_profitable(NAN,1.,0.) ||
+       !lis_sell_tile_equal((double[]){1.,-2.},(double[]){1.,-2.},2,8) ||
+       lis_sell_tile_equal((float[]){1.,NAN},(float[]){1.,NAN},2,4) ||
+       lis_sell_tile_equal((float[]){1.,2.},(float[]){1.,3.},2,4))return 0;
     if(lis_opencl_sell_budget(NULL,NULL,"8",0)!=8192 ||
        lis_opencl_sell_budget(NULL,NULL,NULL,0) ||
        lis_opencl_sell_budget(NULL,NULL,"0",0) ||
@@ -3537,6 +3542,20 @@ static int test_sell_tiles_device(void)
            s.sell_fallbacks || s.sell_calls!=(size_t)pass+1)goto done;
     }
     if(s.sell_builds!=2 || s.sell_refreshes!=1 || s.sell_cache_hits!=1)goto done;
+    /* Exercise the measured decision, without assuming the software
+     * runtime selects a particular candidate. Then restore forced tiling
+     * for the injected second-dispatch failure. */
+    s.sell_tile_tune=1;s.sell_tile_tune_done=0;
+    if(!lis_opencl_csr_spmv_cached(&s,N,NNZ,p,j,a,x,y) ||
+       !s.sell_tile_tune_done || !matches(y,ref,N) || s.sell_calls!=5 ||
+       (!!s.sell_tile_selected_budget!=(s.sell_tiles.count>1)))goto done;
+    a[0]+=1.;ref[0]+=x[j[0]];
+    if(!lis_opencl_csr_spmv_cached(&s,N,NNZ,p,j,a,x,y) ||
+       !s.sell_tile_tune_done || !matches(y,ref,N) || s.sell_calls!=6)goto done;
+    s.sell_tile_tune=0;s.sell_tiles.checked=0;s.sell_tiles.count=0;
+    if(!lis_opencl_csr_spmv_cached(&s,N,NNZ,p,j,a,x,y) ||
+       s.sell_tiles.count<2 || !matches(y,ref,N))goto done;
+    puts("PASS: measured FP64 tile policy and value refresh");
     memset(y,0xa5,sizeof(y));memcpy(before,y,sizeof(y));
     tile64_real_enqueue=s.cl.clEnqueueNDRangeKernel;tile64_enqueues=0;
     s.cl.clEnqueueNDRangeKernel=tile64_fail_second;
