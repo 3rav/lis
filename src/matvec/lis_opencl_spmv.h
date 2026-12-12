@@ -250,6 +250,12 @@ static int lis_opencl_sell_device(lis_opencl_state *s,int n,cl_mem x,cl_mem y,cl
            !=CL_SUCCESS) goto fail;
     if(s->cl.clSetKernelArg(k,6,sizeof(x),&x)!=CL_SUCCESS ||
        s->cl.clSetKernelArg(k,7,sizeof(y),&y)!=CL_SUCCESS) goto fail;
+    if(s->sell_tile_tune && !s->sell_tile_tune_done){
+        s->sell_tile_tune_done=1;
+        if(!lis_sell_tile_tune(&s->cl,s->queue,k,s->sell_buffers[0],y,n,s->sell_c,
+            s->sell_slots,sizeof(double),global,s->sell_local,s->sell_llc_budget,&s->sell_tiles,
+            &s->sell_tile_selected_budget,lis_opencl_verbose()))return -1;
+    }
     if(s->sell_llc_budget && s->sell_tiles.count>1){
         if(!lis_opencl_sell_launch_tiles(&s->cl,s->queue,k,s->sell_tiles.first,
             s->sell_tiles.rows,s->sell_tiles.count,completion))return -1;

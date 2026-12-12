@@ -1032,3 +1032,16 @@ completed tiles; a missing witness or unchanged monolithic execution
 rejects the comparison. Ratios above one favor the candidate. A/A control
 uses monolithic SELL. The ordinary row/column comparison explicitly
 disables tiling.
+
+Set `LIS_OPENCL_SELL_TILE_TUNE=1` with an explicit positive or auto SELL
+budget to measure monolithic SELL against at most three slice budgets
+(half, nominal and double, capped at 256 MiB). Each candidate warms both
+paths, compares every output element and measures three paired completed
+launches. A candidate must beat its baseline median by more than 10% and
+repay the measured total probe time within 64 calls. Otherwise monolithic
+SELL is retained. The tuner is solve-local, uses at most 8 MiB for two
+host result vectors and 1 MiB for slice offsets, and skips larger vectors.
+No probe contributes to normal SELL operation counters or is persisted.
+Numeric or structural uploads invalidate the decision. Execution errors
+reject the trial. The measurement is heuristic; synchronization and clock
+noise may bias it, and device performance still needs physical validation.
