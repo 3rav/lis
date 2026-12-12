@@ -1,0 +1,77 @@
+name: Sparse preconditioner review v2
+on:
+  push:
+    branches: ['perf/sparse-precon-review-v2-validation']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [serial, openmp, sanitizer, int64, complex, mpi]
+    env:
+      OMP_NUM_THREADS: '2'
+      OMP_DYNAMIC: 'FALSE'
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure and build
+        shell: bash
+        run: |
+          set -euo pipefail
+          flags='-O2 -g'
+          extra='--enable-omp --disable-mpi'
+          link=''
+          case '${{ matrix.profile }}' in
+            serial) extra='--disable-omp --disable-mpi';;
+            sanitizer) flags='-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all'; link='-no-pie';;
+            int64) extra='--enable-omp --enable-longlong --disable-mpi';;
+            complex) extra='--enable-omp --enable-complex --disable-mpi';;
+            mpi) sudo apt-get update && sudo apt-get install -y libopenmpi-dev openmpi-bin; extra='--enable-omp --enable-mpi';;
+          esac
+          ./configure --enable-test --enable-oom-tests --disable-fortran --disable-f90 --disable-saamg --disable-shared --enable-static $extra CFLAGS="$flags" LDFLAGS="$flags $link"
+          make -j2
+      - name: Targeted regressions
+        if: matrix.profile != 'mpi' && matrix.profile != 'complex'
+        run: |
+          set -euo pipefail
+          ./test/testoperatorrowprecon
+          ./test/testiluctopk
+          ./test/testoomilu
+          ./test/testilutp
+          ./test/testmfamggalerkin
+          ./test/testmfamg
+          ./test/testmfamgvcycle
+          ./test/testca_mfamg_profiles.sh
+      - name: Full regression suite
+        run: make -j2 check
+  benchmark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Build identical release profiles
+        run: |
+          set -euo pipefail
+          git worktree add --detach "${RUNNER_TEMP}/lis-base" 9191db1ce9bc0775963acfd06074dc3950c524ac
+          for root in "${RUNNER_TEMP}/lis-base" "$GITHUB_WORKSPACE"; do
+            (
+              cd "$root"
+              ./configure --enable-test --enable-omp --disable-mpi --disable-fortran --disable-f90 --disable-saamg --disable-shared --enable-static CFLAGS='-O2 -g'
+              make -j2
+            )
+          done
+      - name: Run native comparisons
+        run: python3 review/bench_native.py "${RUNNER_TEMP}/lis-base" "$GITHUB_WORKSPACE" "${RUNNER_TEMP}/benchmark"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-benchmark-raw-results
+          path: ${{ runner.temp }}/benchmark
