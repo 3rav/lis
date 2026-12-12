@@ -438,7 +438,9 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 		return err;
 	}
 
-	tmp   = (LIS_SCALAR *)lis_malloc(nprocs*n*sizeof(LIS_SCALAR),"lis_precon_create_iluc_csr::tmp");
+	/* Factor scratch lists use disjoint [is,ie) slices.  The
+	 * transpose histogram below still has its original layout. */
+	tmp   = (LIS_SCALAR *)lis_malloc(n*sizeof(LIS_SCALAR),"lis_precon_create_iluc_csr::tmp");
 	if( tmp==NULL )
 	{
 		LIS_SETERR_MEM(n*sizeof(LIS_SCALAR));
@@ -457,10 +459,10 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 		return LIS_OUT_OF_MEMORY;
 	}
 
-	iw   = (LIS_INT *)lis_malloc(nprocs*n*sizeof(LIS_INT),"lis_precon_create_iluc_csr::iw");
+	iw   = (LIS_INT *)lis_malloc(n*sizeof(LIS_INT),"lis_precon_create_iluc_csr::iw");
 	if( iw==NULL )
 	{
-		LIS_SETERR_MEM(nprocs*n*sizeof(LIS_INT));
+		LIS_SETERR_MEM(n*sizeof(LIS_INT));
 		return LIS_OUT_OF_MEMORY;
 	}
 	iw2 = NULL;
@@ -492,8 +494,8 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 		LIS_SETERR_MEM(n*sizeof(LIS_INT));
 		return LIS_OUT_OF_MEMORY;
 	}
-	iz   = (LIS_INT *)lis_malloc(nprocs*n*sizeof(LIS_INT),"lis_precon_create_iluc_csr::iz");
-	if( iw==NULL )
+	iz   = (LIS_INT *)lis_malloc(n*sizeof(LIS_INT),"lis_precon_create_iluc_csr::iz");
+	if( iz==NULL )
 	{
 		LIS_SETERR_MEM(n*sizeof(LIS_INT));
 		return LIS_OUT_OF_MEMORY;
@@ -777,7 +779,7 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 				z[jj] =
 					row->value[j];
 
-				iz[my_rank*n+cz++] = jj;
+				iz[is+cz++] = jj;
 				zc[jj] = 1;
 			}
 		}
@@ -796,7 +798,7 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 				z[jj] =
 					A->U->value[j];
 
-				iz[my_rank*n+cz++] = jj;
+				iz[is+cz++] = jj;
 				zc[jj] = 1;
 			}
 		}
@@ -807,7 +809,7 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 			jj       = index[j];
 			if( jj<is || jj>=ie ) continue;
 			w[jj]    = value[j];
-			iw[my_rank*n+cw++] = jj;
+			iw[is+cw++] = jj;
 			wc[jj]   = 1;
 		}
 
@@ -829,7 +831,7 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 				else
 				{
 					z[jj]    = -val*U->value[i][j];
-					iz[my_rank*n+cz++] = jj;
+					iz[is+cz++] = jj;
 					zc[jj]   = 1;
 				}
 			}
@@ -866,7 +868,7 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 				else
 				{
 					w[jj]    = -val*L->value[i][j];
-					iw[my_rank*n+cw++] = jj;
+					iw[is+cw++] = jj;
 					wc[jj]   = 1;
 				}
 			}
@@ -901,7 +903,7 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 		{
 			for(j=0;j<cz;j++)
 			{
-				jj = iz[my_rank*n+j];
+				jj = iz[is+j];
 				if( wc[jj] )
 				{
 					D->value[jj] -= z[jj]*w[jj]*t;
@@ -912,7 +914,7 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 		{
 			for(j=0;j<cw;j++)
 			{
-				jj = iw[my_rank*n+j];
+				jj = iw[is+j];
 				if( zc[jj] )
 				{
 					D->value[jj] -= z[jj]*w[jj]*t;
@@ -923,10 +925,10 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 		nnz = 0;
 		for(j=0;j<cz;j++)
 		{
-			jj = iz[my_rank*n+j];
+			jj = iz[is+j];
 			if( fabs(z[jj])>toldd )
 			{
-				iz[my_rank*n+nnz++] = jj;
+				iz[is+nnz++] = jj;
 			}
 			else
 			{
@@ -935,9 +937,9 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 			}
 		}
 		len = _min(lfil,nnz);
-		for(j=0;j<nnz;j++) tmp[my_rank*n+j] = -fabs(z[iz[my_rank*n+j]]);
-		lis_sort_di(0,nnz-1,&tmp[my_rank*n],&iz[my_rank*n]);
-		lis_sort_i(0,len-1,&iz[my_rank*n]);
+		for(j=0;j<nnz;j++) tmp[is+j] = -fabs(z[iz[is+j]]);
+		lis_sort_di(0,nnz-1,&tmp[is],&iz[is]);
+		lis_sort_i(0,len-1,&iz[is]);
 		U->nnz[k] = len;
 		if( len>0 )
 		{
@@ -946,7 +948,7 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 		}
 		for(j=0;j<len;j++)
 		{
-			jj = iz[my_rank*n+j];
+			jj = iz[is+j];
 			U->index[k][j] = jj;
 			U->value[k][j] = z[jj];
 		}
@@ -956,10 +958,10 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 		nnz = 0;
 		for(j=0;j<cw;j++)
 		{
-			jj = iw[my_rank*n+j];
+			jj = iw[is+j];
 			if( fabs(w[jj])>toldd )
 			{
-				iw[my_rank*n+nnz++] = jj;
+				iw[is+nnz++] = jj;
 			}
 			else
 			{
@@ -967,9 +969,9 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 			}
 		}
 		len = _min(lfil,nnz);
-		for(j=0;j<nnz;j++) tmp[my_rank*n+j] = -fabs(w[iw[my_rank*n+j]]);
-		lis_sort_di(0,nnz-1,&tmp[my_rank*n],&iw[my_rank*n]);
-		lis_sort_i(0,len-1,&iw[my_rank*n]);
+		for(j=0;j<nnz;j++) tmp[is+j] = -fabs(w[iw[is+j]]);
+		lis_sort_di(0,nnz-1,&tmp[is],&iw[is]);
+		lis_sort_i(0,len-1,&iw[is]);
 		L->nnz[k] = len;
 		if( len>0 )
 		{
@@ -978,25 +980,25 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 		}
 		for(j=0;j<len;j++)
 		{
-			jj = iw[my_rank*n+j];
+			jj = iw[is+j];
 			L->index[k][j] = jj;
 			L->value[k][j] = w[jj]*t;
 		}
 		cw = nnz;
 
 		/**/
-		for(j=0;j<cz;j++) zc[iz[my_rank*n+j]] = 0;
-		for(j=0;j<cw;j++) wc[iw[my_rank*n+j]] = 0;
+		for(j=0;j<cz;j++) zc[iz[is+j]] = 0;
+		for(j=0;j<cw;j++) wc[iw[is+j]] = 0;
 		if(U->nnz[k]>0)
 		{
-			jj     = iz[my_rank*n+0];
+			jj     = iz[is+0];
 			zc[k]  = 0;
 			zl[k]  = zl[jj];
 			zl[jj] = k;
 		}
 		if(L->nnz[k]>0)
 		{
-			jj     = iw[my_rank*n+0];
+			jj     = iw[is+0];
 			wc[k]  = 0;
 			wl[k]  = wl[jj];
 			wl[jj] = k;
