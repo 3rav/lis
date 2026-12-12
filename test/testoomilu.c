@@ -37,6 +37,7 @@ static int test_create(size_t base)
     CHECK(rc==LIS_SUCCESS && A && A->nnz && A->index);
     CHECK(lis_test_oom_calls()==3);
     CHECK(A->n==7 && A->bs==2);
+    CHECK(A->chunk==NULL && A->factor_blocks==0);
     CHECK(lis_matrix_ilu_destroy(A)==LIS_SUCCESS);
     CHECK(lis_test_oom_live()==base);
     puts("ILU constructor: three failure paths and success passed");

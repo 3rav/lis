@@ -7812,8 +7812,10 @@ lis_mfamg_create_coarse_csr(
     parts[5]=(size_t)nagg;
     ni=0;
     for(part=0;part<6;part++) {
-        if(parts[part]>((size_t)-1)/sizeof(LIS_INT)-ni)
+        if(parts[part]>((size_t)-1)/sizeof(LIS_INT)-ni) {
+            LIS_SETERR(LIS_OUT_OF_MEMORY,"MFAMG combined Galerkin integer workspace overflow");
             return LIS_OUT_OF_MEMORY;
+        }
         ni+=parts[part];
     }
     if(state) {
@@ -7829,6 +7831,8 @@ lis_mfamg_create_coarse_csr(
         LIS_INT *new_i=(LIS_INT *)lis_malloc(ni*sizeof(LIS_INT),"MFAMG Galerkin integer workspace");
         LIS_SCALAR *new_a=(LIS_SCALAR *)lis_malloc(ws*sizeof(LIS_SCALAR),"MFAMG Galerkin accumulator");
         if(!new_i || !new_a) {
+            if(!new_i) LIS_SETERR_MEM(ni*sizeof(LIS_INT));
+            else LIS_SETERR_MEM(ws*sizeof(LIS_SCALAR));
             lis_free(new_i); lis_free(new_a);
             err=LIS_OUT_OF_MEMORY;
             goto done;

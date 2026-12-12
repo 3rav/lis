@@ -1435,7 +1435,7 @@ done:
 
 #if !defined(USE_MPI)
 /* Compare both RAS architectures and the compact export against dense
- * independent domain solves. Run again with LIS_ILUTP_RAS_VIEW=1. */
+ * independent domain solves. Exercise both -ilut_ras_view 0 and 1. */
 static int same_factor_rows(const LIS_ILU_CSR_EXPORT *a,const LIS_ILU_CSR_EXPORT *b)
 {
     size_t n=(size_t)a->n,nnz=(size_t)a->nnz;

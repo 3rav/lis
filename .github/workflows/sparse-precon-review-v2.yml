@@ -120,3 +120,36 @@ jobs:
         with:
           name: direct-ras-opencl-evidence
           path: /tmp/ras-*.log
+
+  quad-partition:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        simd: [sse2, scalar]
+    env:
+      OMP_NUM_THREADS: '2'
+      OMP_DYNAMIC: 'FALSE'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build actual QUAD kernels
+        run: |
+          set -euo pipefail
+          simd='--enable-sse2'
+          if [[ '${{ matrix.simd }}' == scalar ]]; then simd='--disable-sse2'; fi
+          ./configure --enable-quad --enable-omp --enable-test --disable-mpi --disable-fortran --disable-f90 --disable-saamg --disable-shared --enable-static "$simd" CFLAGS='-O2 -g'
+          grep -q '^#define USE_QUAD_PRECISION 1' include/lis_config.h
+          if [[ '${{ matrix.simd }}' == sse2 ]]; then
+            grep -q '^#define USE_SSE2 1' include/lis_config.h
+          else
+            if grep -q '^#define USE_SSE2 1' include/lis_config.h; then exit 1; fi
+          fi
+          make -C src -j2
+          make -C test testoperatorrowprecon
+      - name: Require QUAD forward and adjoint partition regression
+        run: |
+          set -euo pipefail
+          ./test/testoperatorrowprecon 2>&1 | tee /tmp/quad.log
+          grep -q 'QUAD logical blocks ilu .* PASS' /tmp/quad.log
+          grep -q 'QUAD logical blocks iluc .* PASS' /tmp/quad.log

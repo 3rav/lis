@@ -616,19 +616,9 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 
 	#pragma omp parallel private(i,ii,j,jj,k,kk,l,ll,is,ie,my_rank,cz,cw,toldd,t,nnz,len,get_err,row,row_scale,rt,val)
 	{
-		get_err=LIS_SUCCESS;
-		if(omp_get_num_threads()!=nprocs)
-		{
-			#pragma omp single
-			{ row_err=LIS_ERR_NOT_IMPLEMENTED; }
-		}
-		else
-		{
-		my_rank  = omp_get_thread_num();
-		if( (A->matrix_type==LIS_MATRIX_USER || A->matrix_type==LIS_MATRIX_OPERATOR) ) row = &rows[my_rank];
-		LIS_GET_ISIE(my_rank,nprocs,n,is,ie);
 
-
+		/* All workers participate in transpose assembly, even when the
+		 * runtime grants fewer workers than the logical partition count. */
 		if( (A->matrix_type!=LIS_MATRIX_USER && A->matrix_type!=LIS_MATRIX_OPERATOR) )
 		{
 			/* Only the lower-transpose entries within a factor block
@@ -672,8 +662,15 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 					}
 			}
 
+
 		}
 
+		#pragma omp for schedule(static)
+		for(my_rank=0;my_rank<nprocs;my_rank++)
+		{
+		get_err=LIS_SUCCESS;
+		if( (A->matrix_type==LIS_MATRIX_USER || A->matrix_type==LIS_MATRIX_OPERATOR) ) row = &rows[my_rank];
+		LIS_GET_ISIE(my_rank,nprocs,n,is,ie);
 		for(i=is;i<ie;i++)
 		{
 			if( (A->matrix_type!=LIS_MATRIX_USER && A->matrix_type!=LIS_MATRIX_OPERATOR) )
@@ -2688,7 +2685,7 @@ LIS_INT lis_psolve_iluc(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 		else
 		{
 			lis_vector_copyex_mm(B,X);
-			nprocs = omp_get_max_threads();
+			nprocs = L->factor_blocks>0 ? L->factor_blocks : omp_get_max_threads();
 			#ifndef USE_SSE2
 				#pragma omp parallel for schedule(static) private(i,j,jj,is,ie,my_rank,w1,p1,p2,tq,bhi,blo,chi,clo,sh,sl,th,tl,eh,el)
 			#else
@@ -3033,7 +3030,7 @@ LIS_INT lis_psolveh_iluc(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 		else
 		{
 			lis_vector_copyex_mm(B,X);
-			nprocs = omp_get_max_threads();
+			nprocs = L->factor_blocks>0 ? L->factor_blocks : omp_get_max_threads();
 			#ifndef USE_SSE2
 				#pragma omp parallel for schedule(static) private(i,j,jj,is,ie,my_rank,w1,p1,p2,tq,bhi,blo,chi,clo,sh,sl,th,tl,eh,el)
 			#else
