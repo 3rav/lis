@@ -269,6 +269,44 @@ static void test_adjoint(const char *prec)
     lis_matrix_destroy(A);
 }
 
+/* Reuse one factor with a smaller and a larger OpenMP team. */
+#ifdef _OPENMP
+static void test_logical_blocks(const char *prec)
+{
+    LIS_MATRIX A=NULL;
+    LIS_SOLVER s=NULL;
+    LIS_PRECON p=NULL;
+    LIS_VECTOR b=NULL,x=NULL,h=NULL;
+    LIS_SCALAR ref[64],adj[64];
+    int previous=omp_get_max_threads(),threads[]={1,3,4},k,ok=1;
+    LIS_INT i;
+    char opt[128];
+    omp_set_num_threads(2);
+    if(build_matrix(64,0,0,LIS_MATRIX_CSR,&A)) { ok=0; goto done; }
+    snprintf(opt,sizeof(opt),"-p %s -scale none",prec);
+    if(make_precon(A,opt,&s,&p) ||
+       lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x) ||
+       lis_vector_duplicate(A,&h)) { ok=0; goto done; }
+    if(!p->L || p->L->factor_blocks!=2 || p->U->factor_blocks!=2) { ok=0; goto done; }
+    for(i=0;i<64;i++) b->value[i]=sin(0.13*i)+1.0;
+    if(lis_psolve(s,b,x) || lis_psolveh(s,b,h)) { ok=0; goto done; }
+    for(i=0;i<64;i++) {ref[i]=x->value[i];adj[i]=h->value[i];}
+    for(k=0;k<3;k++) {
+        omp_set_num_threads(threads[k]);
+        if(lis_psolve(s,b,x) || lis_psolveh(s,b,h)) { ok=0; goto done; }
+        for(i=0;i<64;i++)
+            if(!(fabs(x->value[i]-ref[i])<=1e-14) ||
+               !(fabs(h->value[i]-adj[i])<=1e-14)) { ok=0; goto done; }
+    }
+done:
+    omp_set_num_threads(previous);
+    lis_vector_destroy(b); lis_vector_destroy(x); lis_vector_destroy(h);
+    free_precon(s,p); lis_matrix_destroy(A);
+    CHECK(ok,"%s logical block apply/adjoint changed with team size",prec);
+    if(ok) printf("ILUT logical blocks %s setup=2 apply=1/3/4 PASS\n",prec);
+}
+#endif
+
 static LIS_INT count_in(const LIS_INT *list,LIS_INT n,LIS_INT value)
 {
     LIS_INT i,c = 0;
@@ -469,6 +507,9 @@ int main(int argc,char **argv)
         test_formats(precs[k]);
         test_exact_apply(precs[k]);
         test_adjoint(precs[k]);
+#ifdef _OPENMP
+        test_logical_blocks(precs[k]);
+#endif
         test_zero_pivot(precs[k]);
         test_tiny(precs[k]);
 #ifdef USE_QUAD_PRECISION

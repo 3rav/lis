@@ -207,6 +207,65 @@ static int test_direct_ras_oom(size_t base)
     printf("Direct RAS: %zu tracked allocation failure cases passed\n",calls);
     return 0;
 }
+/* Sweep tracked allocations for both ordinary block ILUT and overlapping RAS.
+ * Reuse the same matrix and solver after each failure. */
+static int test_block_ilut_oom(size_t base)
+{
+    LIS_MATRIX A=NULL;
+    LIS_SOLVER s=NULL;
+    LIS_PRECON pc=NULL;
+    LIS_INT *ptr=NULL,*ind=NULL,rc;
+    LIS_SCALAR *val=NULL;
+    size_t i,j,k,held,calls;
+    const char *opts[]={"-p ilut -scale none","-p ilut-ras -scale none -ilutras_budget 0.5"};
+#ifdef _OPENMP
+    int previous=omp_get_max_threads();
+    omp_set_num_threads(2);
+#endif
+    CHECK(lis_matrix_create(LIS_COMM_WORLD,&A)==LIS_SUCCESS);
+    CHECK(lis_matrix_set_size(A,0,8)==LIS_SUCCESS);
+    CHECK(lis_matrix_malloc_csr(8,22,&ptr,&ind,&val)==LIS_SUCCESS);
+    for(i=0,j=0;i<8;i++) {
+        ptr[i]=j;
+        if(i) {ind[j]=i-1;val[j++]=-1;}
+        ind[j]=i;val[j++]=4;
+        if(i<7) {ind[j]=i+1;val[j++]=-1;}
+    }
+    ptr[8]=j;
+    CHECK(lis_matrix_set_csr(j,ptr,ind,val,A)==LIS_SUCCESS);
+    CHECK(lis_matrix_assemble(A)==LIS_SUCCESS);
+    CHECK(lis_solver_create(&s)==LIS_SUCCESS);
+    CHECK(lis_solver_set_matrix(A,s)==LIS_SUCCESS);
+    for(k=0;k<2;k++) {
+        CHECK(lis_solver_set_option((char *)opts[k],s)==LIS_SUCCESS);
+        held=lis_test_oom_live();
+        lis_test_oom_begin(0);
+        rc=lis_precon_create(s,&pc);
+        lis_test_oom_end();
+        calls=lis_test_oom_calls();
+        CHECK(rc==LIS_SUCCESS && pc && calls>0);
+        lis_precon_destroy(pc); pc=NULL;
+        CHECK(lis_test_oom_live()==held);
+        for(i=1;i<=calls;i++) {
+            lis_test_oom_begin(i);
+            rc=lis_precon_create(s,&pc);
+            lis_test_oom_end();
+            CHECK(rc==LIS_OUT_OF_MEMORY && pc==NULL);
+            CHECK(lis_test_oom_live()==held);
+        }
+        CHECK(lis_precon_create(s,&pc)==LIS_SUCCESS && pc);
+        lis_precon_destroy(pc); pc=NULL;
+        CHECK(lis_test_oom_live()==held);
+        printf("Block ILUT%s: %zu tracked allocation failures and retry PASS\n",k?"RAS":"",calls);
+    }
+    lis_solver_destroy(s); lis_matrix_destroy(A);
+#ifdef _OPENMP
+    omp_set_num_threads(previous);
+#endif
+    CHECK(lis_test_oom_live()==base);
+    return 0;
+}
+
 #endif
 
 
@@ -270,6 +329,7 @@ int main(int argc,char **argv)
 #endif
 #if !defined(_COMPLEX) && !defined(USE_COMPLEX) && !defined(USE_MPI)
     if(test_direct_ras_oom(base)) return 1;
+    if(test_block_ilut_oom(base)) return 1;
 #endif
     puts("NATIVE_ILU_OOM_TESTS_PASSED");
     return lis_finalize()!=LIS_SUCCESS;

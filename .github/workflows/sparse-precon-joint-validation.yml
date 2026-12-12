@@ -58,6 +58,17 @@ jobs:
       - name: Full regression suite
         if: success() || failure()
         run: make -j2 check
+      - name: Print failed regression diagnostics
+        if: failure()
+        run: |
+          if [ -f test/test-suite.log ]; then cat test/test-suite.log; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: integration-regression-${{ matrix.profile }}
+          path: |
+            test/*.log
+            test/*.trs
   benchmark:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
