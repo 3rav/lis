@@ -405,6 +405,91 @@ done:
     printf("ILU(k) local workspace symbolic reference bs=%d %s\n",bs,rc?"FAIL":"PASS");
     return rc;
 }
+/* ILUC stores L by columns and U by rows. Full retained factors should
+ * agree with independent dense elimination on each diagonal block. */
+static int check_iluc_local_workspace(void)
+{
+    enum { N=11 };
+    static const int teams[]={1,2,3,4,8,12};
+    LIS_MATRIX A=NULL;
+    LIS_SOLVER solver=NULL;
+    LIS_PRECON pc=NULL;
+    double m[N][N],v,expected;
+    int i,j,k,t,block,is,ie,actual,rc=1;
+    int old_threads=omp_get_max_threads(),old_dynamic=omp_get_dynamic();
+
+    omp_set_dynamic(0);
+    for(t=0;t<(int)(sizeof(teams)/sizeof(teams[0]));t++) {
+        omp_set_num_threads(teams[t]);
+        actual=0;
+        #pragma omp parallel
+        {
+            #pragma omp single
+            actual=omp_get_num_threads();
+        }
+        if(actual!=teams[t]) {
+            if(t==0) goto done;
+            continue;
+        }
+        if(lis_matrix_create(LIS_COMM_WORLD,&A) ||
+           lis_matrix_set_size(A,0,N)) goto done;
+        for(i=0;i<N;i++) for(j=0;j<N;j++) {
+            v=i==j?32.0:
+                (i==0 || j==0 || i==j+1 || j==i+1 ||
+                 (i%3==0 && j%3==0) ? -0.25-0.01*(2*i+j):0.0);
+            m[i][j]=v;
+            if(v!=0.0 &&
+               lis_matrix_set_value(LIS_INS_VALUE,i,j,(LIS_SCALAR)v,A)) goto done;
+        }
+        if(lis_matrix_set_type(A,LIS_MATRIX_CSR) ||
+           lis_matrix_assemble(A) || lis_solver_create(&solver) ||
+           lis_solver_set_matrix(A,solver) ||
+           lis_solver_set_option("-i gmres -p iluc -iluc_drop 0 -iluc_rate 100 -scale none",solver) ||
+           lis_precon_create(solver,&pc) || !pc || !pc->L || !pc->U || !pc->D)
+            goto done;
+        for(block=0;block<actual;block++) {
+            is=block*(N/actual)+(block<N%actual?block:N%actual);
+            ie=is+N/actual+(block<N%actual);
+            for(k=is;k<ie;k++)
+                for(i=k+1;i<ie;i++) {
+                    m[i][k]/=m[k][k];
+                    for(j=k+1;j<ie;j++) m[i][j]-=m[i][k]*m[k][j];
+                }
+            for(i=is;i<ie;i++) {
+                if(!near_scalar(pc->D->value[i],(LIS_SCALAR)(1.0/m[i][i])))
+                    goto done;
+                for(k=0;k<2;k++) {
+                    LIS_MATRIX_ILU f=k?pc->U:pc->L;
+                    LIS_SCALAR got[N]={0};
+                    int seen[N]={0};
+                    for(j=0;j<f->nnz[i];j++) {
+                        LIS_INT col=f->index[i][j];
+                        if(col<=i || col>=ie || seen[col]) goto done;
+                        seen[col]=1;
+                        got[col]=f->value[i][j];
+                    }
+                    for(j=i+1;j<ie;j++) {
+                        expected=k?m[i][j]:m[j][i];
+                        if(!near_scalar(got[j],(LIS_SCALAR)expected)) goto done;
+                    }
+                }
+            }
+        }
+        lis_precon_destroy(pc); pc=NULL;
+        lis_solver_destroy(solver); solver=NULL;
+        lis_matrix_destroy(A); A=NULL;
+    }
+    rc=0;
+done:
+    if(pc) lis_precon_destroy(pc);
+    if(solver) lis_solver_destroy(solver);
+    if(A) lis_matrix_destroy(A);
+    omp_set_num_threads(old_threads);
+    omp_set_dynamic(old_dynamic);
+    printf("ILUC local workspace dense reference %s\n",rc?"FAIL":"PASS");
+    return rc;
+}
+
 #endif
 
 int main(int argc,char **argv)
@@ -439,7 +524,8 @@ int main(int argc,char **argv)
     if(check_csr_operator_paths(0)) goto done;
     if(check_csr_operator_paths(1)) goto done;
 #if defined(_OPENMP) && !defined(USE_MPI)
-    if(check_iluk_local_workspace(1) || check_iluk_local_workspace(2)) goto done;
+    if(check_iluk_local_workspace(1) || check_iluk_local_workspace(2) ||
+       check_iluc_local_workspace()) goto done;
 #endif
 
     printf("LIS_OPERATOR_ROW_PRECON PASSED\n");
