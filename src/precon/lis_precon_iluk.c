@@ -964,6 +964,7 @@ LIS_INT lis_symbolic_fact_csr(LIS_SOLVER solver, LIS_PRECON precon)
 		return row_err;
 	}
 
+	L->factor_blocks = U->factor_blocks = nprocs;
 	precon->L  = L;
 	precon->U  = U;
 	precon->D  = D;
@@ -1264,6 +1265,7 @@ LIS_INT lis_numerical_fact_csr(LIS_SOLVER solver, LIS_PRECON precon)
 
 	L = precon->L;
 	U = precon->U;
+	if(L->factor_blocks>0) nprocs=L->factor_blocks;
 	D = precon->D;
 
 
@@ -1312,9 +1314,9 @@ LIS_INT lis_numerical_fact_csr(LIS_SOLVER solver, LIS_PRECON precon)
 
 	row_err = LIS_SUCCESS;
 
-	#pragma omp parallel private(i,j,k,is,ie,my_rank,col,jpos,jrow,row_scale,get_err,row,rt)
+	#pragma omp parallel for schedule(static) private(i,j,k,is,ie,my_rank,col,jpos,jrow,row_scale,get_err,row,rt)
+	for(my_rank=0;my_rank<nprocs;my_rank++)
 	{
-		my_rank  = omp_get_thread_num();
 		row = &rows[my_rank];
 		LIS_GET_ISIE(my_rank,nprocs,n,is,ie);
 
@@ -1744,16 +1746,16 @@ LIS_INT lis_psolve_iluk_csr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 		xl = X->value_lo;
 	#endif
 	n = solver->A->n;
-	nprocs = omp_get_max_threads();
+	nprocs = L->factor_blocks>0 ? L->factor_blocks : omp_get_max_threads();
 
 	#ifdef USE_QUAD_PRECISION
 		if( B->precision==LIS_PRECISION_DEFAULT )
 		{
 	#endif
 			lis_vector_copy(B,X);
-			#pragma omp parallel private(i,j,jj,is,ie,my_rank)
+			#pragma omp parallel for schedule(static) private(i,j,jj,is,ie,my_rank)
+			for(my_rank=0;my_rank<nprocs;my_rank++)
 			{
-				my_rank = omp_get_thread_num();
 				LIS_GET_ISIE(my_rank,nprocs,n,is,ie);
 
 				for(i=is;i<ie;i++)
@@ -1781,12 +1783,12 @@ LIS_INT lis_psolve_iluk_csr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 			lis_vector_copyex_mm(B,X);
 			nprocs = omp_get_max_threads();
 			#ifndef USE_SSE2
-				#pragma omp parallel private(i,j,jj,is,ie,my_rank,p1,p2,tq,bhi,blo,chi,clo,sh,sl,th,tl,eh,el)
+				#pragma omp parallel for schedule(static) private(i,j,jj,is,ie,my_rank,p1,p2,tq,bhi,blo,chi,clo,sh,sl,th,tl,eh,el)
 			#else
-				#pragma omp parallel private(i,j,jj,is,ie,my_rank,bh,ch,sh,wh,th,bl,cl,sl,wl,tl,p1,p2,t0,t1,t2,eh)
+				#pragma omp parallel for schedule(static) private(i,j,jj,is,ie,my_rank,bh,ch,sh,wh,th,bl,cl,sl,wl,tl,p1,p2,t0,t1,t2,eh)
 			#endif
+			for(my_rank=0;my_rank<nprocs;my_rank++)
 			{
-				my_rank = omp_get_thread_num();
 				LIS_GET_ISIE(my_rank,nprocs,n,is,ie);
 
 				for(i=is;i<ie;i++)
@@ -1978,16 +1980,16 @@ LIS_INT lis_psolveh_iluk_csr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 		xl = X->value_lo;
 	#endif
 	n = solver->A->n;
-	nprocs = omp_get_max_threads();
+	nprocs = L->factor_blocks>0 ? L->factor_blocks : omp_get_max_threads();
 
 	#ifdef USE_QUAD_PRECISION
 		if( B->precision==LIS_PRECISION_DEFAULT )
 		{
 	#endif
 			lis_vector_copy(B,X);
-			#pragma omp parallel private(i,j,jj,is,ie,my_rank)
+			#pragma omp parallel for schedule(static) private(i,j,jj,is,ie,my_rank)
+			for(my_rank=0;my_rank<nprocs;my_rank++)
 			{
-				my_rank = omp_get_thread_num();
 				LIS_GET_ISIE(my_rank,nprocs,n,is,ie);
 
 				for(i=is;i<ie;i++)
@@ -2015,12 +2017,12 @@ LIS_INT lis_psolveh_iluk_csr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 			lis_vector_copyex_mm(B,X);
 			nprocs = omp_get_max_threads();
 			#ifndef USE_SSE2
-				#pragma omp parallel private(i,j,jj,is,ie,my_rank,p1,p2,tq,bhi,blo,chi,clo,sh,sl,th,tl,eh,el)
+				#pragma omp parallel for schedule(static) private(i,j,jj,is,ie,my_rank,p1,p2,tq,bhi,blo,chi,clo,sh,sl,th,tl,eh,el)
 			#else
-				#pragma omp parallel private(i,j,jj,is,ie,my_rank,bh,ch,sh,wh,th,bl,cl,sl,wl,tl,p1,p2,t0,t1,t2,eh)
+				#pragma omp parallel for schedule(static) private(i,j,jj,is,ie,my_rank,bh,ch,sh,wh,th,bl,cl,sl,wl,tl,p1,p2,t0,t1,t2,eh)
 			#endif
+			for(my_rank=0;my_rank<nprocs;my_rank++)
 			{
-				my_rank = omp_get_thread_num();
 				LIS_GET_ISIE(my_rank,nprocs,n,is,ie);
 
 				for(i=is;i<ie;i++)
@@ -2375,6 +2377,7 @@ LIS_INT lis_symbolic_fact_bsr(LIS_SOLVER solver, LIS_PRECON precon)
 	}
 
 	if(row_err) { err=row_err; goto setup_fail; }
+	L->factor_blocks = U->factor_blocks = nprocs;
 	precon->L  = L;
 	precon->U  = U;
 	precon->WD  = D;
@@ -2609,6 +2612,7 @@ LIS_INT lis_numerical_fact_bsr(LIS_SOLVER solver, LIS_PRECON precon)
 
 	L = precon->L;
 	U = precon->U;
+	if(L->factor_blocks>0) nprocs=L->factor_blocks;
 	D = precon->WD;
 
 
@@ -2619,9 +2623,9 @@ LIS_INT lis_numerical_fact_bsr(LIS_SOLVER solver, LIS_PRECON precon)
 		return LIS_OUT_OF_MEMORY;
 	}
 
-	#pragma omp parallel private(i,j,k,is,ie,my_rank,col,jpos,jrow,buf)
+	#pragma omp parallel for schedule(static) private(i,j,k,is,ie,my_rank,col,jpos,jrow,buf)
+	for(my_rank=0;my_rank<nprocs;my_rank++)
 	{
-		my_rank  = omp_get_thread_num();
 		LIS_GET_ISIE(my_rank,nprocs,nr,is,ie);
 
 		for(i=is;i<ie;i++) jw[i] = -1;
@@ -2911,12 +2915,12 @@ LIS_INT lis_psolve_iluk_bsr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 	nr = solver->A->nr;
 	bnr = solver->A->bnr;
 	bs  = bnr*bnr;
-	nprocs = omp_get_max_threads();
+	nprocs = L->factor_blocks>0 ? L->factor_blocks : omp_get_max_threads();
 
 	lis_vector_copy(B,X);
-	#pragma omp parallel private(i,j,jj,is,ie,my_rank,w)
+	#pragma omp parallel for schedule(static) private(i,j,jj,is,ie,my_rank,w)
+	for(my_rank=0;my_rank<nprocs;my_rank++)
 	{
-		my_rank = omp_get_thread_num();
 		LIS_GET_ISIE(my_rank,nprocs,nr,is,ie);
 
 		for(i=is;i<ie;i++)
@@ -3035,12 +3039,12 @@ LIS_INT lis_psolveh_iluk_bsr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 	nr = solver->A->nr;
 	bnr = solver->A->bnr;
 	bs  = bnr*bnr;
-	nprocs = omp_get_max_threads();
+	nprocs = L->factor_blocks>0 ? L->factor_blocks : omp_get_max_threads();
 
 	lis_vector_copy(B,X);
-	#pragma omp parallel private(i,j,jj,is,ie,my_rank,w)
+	#pragma omp parallel for schedule(static) private(i,j,jj,is,ie,my_rank,w)
+	for(my_rank=0;my_rank<nprocs;my_rank++)
 	{
-		my_rank = omp_get_thread_num();
 		LIS_GET_ISIE(my_rank,nprocs,nr,is,ie);
 
 		for(i=is;i<ie;i++)

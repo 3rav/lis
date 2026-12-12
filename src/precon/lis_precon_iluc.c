@@ -984,6 +984,7 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 	}
 	if(row_err) { err=row_err; goto setup_fail; }
 
+	L->factor_blocks = U->factor_blocks = nprocs;
 	precon->L  = L;
 	precon->U  = U;
 	precon->D  = D;
@@ -2657,10 +2658,10 @@ LIS_INT lis_psolve_iluc(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 		{
 	#endif
 			lis_vector_copy(B,X);
-			nprocs = omp_get_max_threads();
-			#pragma omp parallel private(i,j,jj,is,ie,my_rank,w)
+			nprocs = L->factor_blocks>0 ? L->factor_blocks : omp_get_max_threads();
+			#pragma omp parallel for schedule(static) private(i,j,jj,is,ie,my_rank,w)
+			for(my_rank=0;my_rank<nprocs;my_rank++)
 			{
-				my_rank = omp_get_thread_num();
 				LIS_GET_ISIE(my_rank,nprocs,n,is,ie);
 
 				for(i=is; i<ie; i++)
@@ -2689,12 +2690,12 @@ LIS_INT lis_psolve_iluc(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 			lis_vector_copyex_mm(B,X);
 			nprocs = omp_get_max_threads();
 			#ifndef USE_SSE2
-				#pragma omp parallel private(i,j,jj,is,ie,my_rank,w1,p1,p2,tq,bhi,blo,chi,clo,sh,sl,th,tl,eh,el)
+				#pragma omp parallel for schedule(static) private(i,j,jj,is,ie,my_rank,w1,p1,p2,tq,bhi,blo,chi,clo,sh,sl,th,tl,eh,el)
 			#else
-				#pragma omp parallel private(i,j,jj,is,ie,my_rank,w1,bh,ch,sh,wh,th,bl,cl,sl,wl,tl,p1,p2,t0,t1,t2,eh)
+				#pragma omp parallel for schedule(static) private(i,j,jj,is,ie,my_rank,w1,bh,ch,sh,wh,th,bl,cl,sl,wl,tl,p1,p2,t0,t1,t2,eh)
 			#endif
+			for(my_rank=0;my_rank<nprocs;my_rank++)
 			{
-				my_rank = omp_get_thread_num();
 				LIS_GET_ISIE(my_rank,nprocs,n,is,ie);
 				for(i=is; i<ie; i++)
 				{
@@ -3002,10 +3003,10 @@ LIS_INT lis_psolveh_iluc(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 		{
 	#endif
 			lis_vector_copy(B,X);
-			nprocs = omp_get_max_threads();
-			#pragma omp parallel private(i,j,jj,is,ie,my_rank,w)
+			nprocs = L->factor_blocks>0 ? L->factor_blocks : omp_get_max_threads();
+			#pragma omp parallel for schedule(static) private(i,j,jj,is,ie,my_rank,w)
+			for(my_rank=0;my_rank<nprocs;my_rank++)
 			{
-				my_rank = omp_get_thread_num();
 				LIS_GET_ISIE(my_rank,nprocs,n,is,ie);
 				for(i=is; i<ie; i++)
 				{
@@ -3034,12 +3035,12 @@ LIS_INT lis_psolveh_iluc(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 			lis_vector_copyex_mm(B,X);
 			nprocs = omp_get_max_threads();
 			#ifndef USE_SSE2
-				#pragma omp parallel private(i,j,jj,is,ie,my_rank,w1,p1,p2,tq,bhi,blo,chi,clo,sh,sl,th,tl,eh,el)
+				#pragma omp parallel for schedule(static) private(i,j,jj,is,ie,my_rank,w1,p1,p2,tq,bhi,blo,chi,clo,sh,sl,th,tl,eh,el)
 			#else
-				#pragma omp parallel private(i,j,jj,is,ie,my_rank,w1,bh,ch,sh,wh,th,bl,cl,sl,wl,tl,p1,p2,t0,t1,t2,eh)
+				#pragma omp parallel for schedule(static) private(i,j,jj,is,ie,my_rank,w1,bh,ch,sh,wh,th,bl,cl,sl,wl,tl,p1,p2,t0,t1,t2,eh)
 			#endif
+			for(my_rank=0;my_rank<nprocs;my_rank++)
 			{
-				my_rank = omp_get_thread_num();
 				LIS_GET_ISIE(my_rank,nprocs,n,is,ie);
 				for(i=is; i<ie; i++)
 				{

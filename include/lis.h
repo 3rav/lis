@@ -917,6 +917,7 @@ struct LIS_MATRIX_ILU_STRUCT
 	LIS_SCALAR **value;
 	LIS_SCALAR ***values;
 	void *chunk;
+	LIS_INT factor_blocks; /* logical OpenMP partition, zero for legacy factors */
 };
 typedef struct LIS_MATRIX_ILU_STRUCT *LIS_MATRIX_ILU;
 
