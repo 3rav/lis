@@ -1642,6 +1642,17 @@ extern LIS_INT lis_vector_export_real64_tolerant(
     extern LIS_INT lis_solve_fallback(LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR x,
         LIS_INT count,const LIS_FALLBACK_STAGE stages[],LIS_INT iteration_budget,
         LIS_REAL physical_tol,LIS_FALLBACK_REPORT *report);
+    /* C-array adapter for the same certified fallback engine. Copies RHS
+     * before solving; rhs==solution is supported. The solution is unchanged
+     * unless certification and real64 export both succeed. Arrays have
+     * length elements and must not overlap matrix storage or report.
+     * Report is unchanged on wrapper preflight/allocation/import failure;
+     * once fallback starts its normal diagnostic contract applies.
+     * No additional solver, precision or format support is introduced. */
+    extern LIS_INT lis_solve_fallback_real64(LIS_MATRIX A,
+        const double *rhs,double *solution,LIS_INT length,
+        LIS_INT count,const LIS_FALLBACK_STAGE stages[],LIS_INT iteration_budget,
+        LIS_REAL physical_tol,LIS_FALLBACK_REPORT *report);
 
     /*
      * Attach application-owned CSR storage.
