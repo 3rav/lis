@@ -340,6 +340,39 @@ LIS_INT lis_split_auto_session_rollback_trial(LIS_SPLIT_AUTO_SESSION session);
 LIS_INT lis_split_auto_session_reset(LIS_SPLIT_AUTO_SESSION session);
 void lis_split_auto_session_destroy(LIS_SPLIT_AUTO_SESSION session);
 
+/* Generic borrowed real64 sparse storage, single-process real-double
+ * non-MPI. Input indices are copied into row topology; numerical arrays
+ * are borrowed. CSR/CSC accept unsorted unique entries, COO accepts
+ * arbitrary order with unique coordinates. Duplicates are rejected.
+ * For CSR/CSC, ptr has n+1 entries, index has nnz entries; for COO, ptr
+ * contains nnz row indices and index contains nnz column indices.
+ * For SPLIT, ptr/index describe strict-lower columns; values is lower,
+ * diagonal has n entries, upper==NULL mirrors lower.
+ * index_bytes is 4 or 8, origin 0 or 1. Caller provides valid spans.
+ * Keep values alive until update/destroy; notify after in-place edits.
+ * Destroy/reset dependent solvers before destroying the view. The
+ * returned matrix is borrowed from the view; never destroy separately.
+ */
+#define LIS_SPARSE_REAL64_CSR   1u
+#define LIS_SPARSE_REAL64_CSC   2u
+#define LIS_SPARSE_REAL64_COO   3u
+#define LIS_SPARSE_REAL64_SPLIT 4u
+typedef struct {
+    uint32_t struct_size,version,format,index_bytes,origin,reserved;
+    int64_t n,nnz;
+    const void *ptr,*index;
+    const double *values,*diagonal,*upper;
+} LIS_SPARSE_REAL64_DESC;
+#define LIS_SPARSE_REAL64_DESC_VERSION 1u
+#define LIS_SPARSE_REAL64_DESC_V1_SIZE \
+    (offsetof(LIS_SPARSE_REAL64_DESC,upper)+sizeof(const double *))
+typedef struct LIS_SPARSE_REAL64_VIEW_STRUCT *LIS_SPARSE_REAL64_VIEW;
+LIS_INT lis_sparse_real64_view_create(const LIS_SPARSE_REAL64_DESC *desc,
+    LIS_SPARSE_REAL64_VIEW *view,LIS_MATRIX *borrowed_matrix);
+LIS_INT lis_sparse_real64_view_update(LIS_SPARSE_REAL64_VIEW view,
+    const double *values,const double *diagonal,const double *upper);
+void lis_sparse_real64_view_destroy(LIS_SPARSE_REAL64_VIEW view);
+
 #ifdef __cplusplus
 }
 #endif

@@ -454,6 +454,76 @@ done:
 #endif
 }
 
+static int check_generic_sparse_view(void)
+{
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
+    return 0;
+#else
+    LIS_SPARSE_REAL64_VIEW v=NULL;
+    LIS_MATRIX A=NULL;
+    LIS_VECTOR x=NULL,y=NULL;
+    LIS_MATRIX_AUTO_SESSION session=NULL;
+    LIS_SOLVER solver=NULL;
+    LIS_SPARSE_REAL64_DESC d={0};
+    const int32_t cp[4]={1,3,5,6},ci[5]={2,1,3,2,3};
+    const int64_t rp[4]={0,1,3,5},ri[5]={0,0,1,1,2};
+    const int32_t cr[5]={3,1,2,3,2},cc[5]={3,1,1,2,2};
+    const int32_t dup[5]={3,1,1,2,1};
+    const double cv[5]={2,4,3,5,6},rv[5]={4,2,5,3,6},co[5]={6,4,2,3,5};
+    const double rv2[5]={8,4,10,6,12};
+    const double bad[5]={4,2,NAN,3,6};
+    double b[3]={4,12,24};
+    LIS_INT i,err;
+    LIS_UNSIGNED_INT before,after;
+    char opts[]="-i gmres -p jacobi -scale none -tol 1e-11 -maxiter 30";
+    int failed=1;
+    if(sizeof(LIS_SCALAR)!=sizeof(double))return 0;
+    d.struct_size=sizeof(d);d.version=LIS_SPARSE_REAL64_DESC_VERSION;
+    d.n=3;d.nnz=5;
+    for(i=0;i<3;i++)
+    {
+        if(i==0){d.format=LIS_SPARSE_REAL64_CSR;d.index_bytes=8;d.origin=0;d.ptr=rp;d.index=ri;d.values=rv;}
+        if(i==1){d.format=LIS_SPARSE_REAL64_CSC;d.index_bytes=4;d.origin=1;d.ptr=cp;d.index=ci;d.values=cv;}
+        if(i==2){d.format=LIS_SPARSE_REAL64_COO;d.index_bytes=4;d.origin=1;d.ptr=cr;d.index=cc;d.values=co;}
+        if(lis_sparse_real64_view_create(&d,&v,&A) ||
+           lis_vector_duplicate(A,&x) || lis_vector_duplicate(A,&y))goto done;
+        x->value[0]=1;x->value[1]=2;x->value[2]=3;
+        if(lis_matvec(A,x,y) || fabs(y->value[0]-4)>1e-12 ||
+           fabs(y->value[1]-12)>1e-12 || fabs(y->value[2]-24)>1e-12 ||
+           lis_matvech(A,x,y) || fabs(y->value[0]-8)>1e-12 ||
+           fabs(y->value[1]-19)>1e-12 || fabs(y->value[2]-18)>1e-12)goto done;
+        lis_vector_destroy(x);x=NULL;lis_vector_destroy(y);y=NULL;
+        if(i==0)
+        {
+            if(lis_matrix_auto_session_create(&session) ||
+               lis_matrix_auto_session_get_solver(session,&solver) ||
+               lis_solver_set_option_replace(opts,solver) ||
+               lis_matrix_auto_session_solve_real64(session,A,b,b,3,NULL,NULL) ||
+               fabs(b[0]-1)>1e-8 || fabs(b[1]-2)>1e-8 || fabs(b[2]-3)>1e-8 ||
+               lis_matrix_get_generation(A,NULL,&before) ||
+               lis_sparse_real64_view_update(v,bad,NULL,NULL)!=LIS_ERR_ILL_ARG ||
+               lis_matrix_get_generation(A,NULL,&after) || after!=before ||
+               lis_sparse_real64_view_update(v,rv2,NULL,NULL))goto done;
+            b[0]=8;b[1]=24;b[2]=48;
+            if(lis_matrix_auto_session_solve_real64(session,A,b,b,3,NULL,NULL) ||
+               fabs(b[0]-1)>1e-8 || fabs(b[1]-2)>1e-8 || fabs(b[2]-3)>1e-8)goto done;
+            lis_matrix_auto_session_destroy(session);session=NULL;
+        }
+        lis_sparse_real64_view_destroy(v);v=NULL;A=NULL;
+    }
+    d.index=dup;
+    err=lis_sparse_real64_view_create(&d,&v,&A);
+    if(err!=LIS_ERR_ILL_ARG || v || A)goto done;
+    failed=0;
+done:
+    if(session)lis_matrix_auto_session_destroy(session);
+    if(x)lis_vector_destroy(x);if(y)lis_vector_destroy(y);
+    lis_sparse_real64_view_destroy(v);
+    printf("GENERIC_SPARSE_REAL64_VIEW %s\n",failed?"FAIL":"PASS");
+    return failed;
+#endif
+}
+
 int main(int argc,char **argv)
 {
     TEST_CONTEXT ctx={1.0,0,-1,NULL,0},ctx2={2.0,0,-1,NULL,0};
@@ -470,7 +540,7 @@ int main(int argc,char **argv)
 
     err=lis_initialize(&argc,&argv);
     if(err) return 1;
-    if(check_final_recovery_status() || check_real64_arrays() || check_affine2_arrays() || check_managed_split_arrays())goto done;
+    if(check_final_recovery_status() || check_real64_arrays() || check_affine2_arrays() || check_managed_split_arrays() || check_generic_sparse_view())goto done;
 
     err=test_make_user(&ctx,&A);if(err)goto done;
     err=test_make_user(&ctx2,&B);if(err)goto done;

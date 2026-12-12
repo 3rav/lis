@@ -15,6 +15,7 @@
 #include <limits.h>
 #include <string.h>
 #include <math.h>
+#include <stdlib.h>
 #ifdef USE_MPI
 #include <mpi.h>
 #endif
@@ -2114,4 +2115,279 @@ void lis_split_auto_session_destroy(LIS_SPLIT_AUTO_SESSION s)
     lis_matrix_auto_session_destroy(s->inner);
     split_auto_drop_matrix(s);
     lis_free(s);
+}
+
+/* General row topology for borrowed real64 sparse input. */
+struct LIS_SPARSE_REAL64_VIEW_STRUCT
+{
+    LIS_MATRIX matrix;
+    LIS_MATRIX_SPLIT_TRIANGULAR_SHARED_VIEW split;
+    LIS_INT n,nnz;
+    LIS_INT *ptr,*col,*source;
+    const double *values;
+    uint32_t format;
+};
+typedef struct { LIS_INT row,col,source; } lis_sparse_entry;
+
+static int64_t sparse_index(const void *p,size_t i,uint32_t width)
+{
+    if(width==4)
+    {
+        int32_t x;
+        memcpy(&x,(const unsigned char *)p+i*4,4);
+        return x;
+    }
+    else
+    {
+        int64_t x;
+        memcpy(&x,(const unsigned char *)p+i*8,8);
+        return x;
+    }
+}
+
+static int sparse_entry_compare(const void *a,const void *b)
+{
+    const lis_sparse_entry *x=a,*y=b;
+    if(x->row!=y->row)return x->row<y->row?-1:1;
+    if(x->col!=y->col)return x->col<y->col?-1:1;
+    return 0;
+}
+
+static LIS_INT sparse_real64_row(void *data,LIS_INT row,LIS_INT *nnz,
+    LIS_INT *cols,LIS_SCALAR *vals)
+{
+    LIS_SPARSE_REAL64_VIEW v=data;
+    LIS_INT start,count,k;
+    if(!v || !nnz || row<0 || row>=v->n)return LIS_ERR_ILL_ARG;
+    start=v->ptr[row];count=v->ptr[row+1]-start;
+    if(!cols && !vals){*nnz=count;return LIS_SUCCESS;}
+    if(!cols || !vals || *nnz<count){*nnz=count;return LIS_ERR_ILL_ARG;}
+    for(k=0;k<count;k++)
+    {
+        cols[k]=v->col[start+k];
+        vals[k]=(LIS_SCALAR)v->values[v->source[start+k]];
+    }
+    *nnz=count;
+    return LIS_SUCCESS;
+}
+
+static LIS_INT sparse_real64_matvec(void *data,const LIS_SCALAR *x,LIS_SCALAR *y)
+{
+    LIS_SPARSE_REAL64_VIEW v=data;
+    LIS_INT i,k;
+    if(!v || !x || !y || x==y)return LIS_ERR_ILL_ARG;
+#ifdef _OPENMP
+#pragma omp parallel for private(k) schedule(static)
+#endif
+    for(i=0;i<v->n;i++)
+    {
+        LIS_SCALAR sum=0;
+        for(k=v->ptr[i];k<v->ptr[i+1];k++)
+            sum+=(LIS_SCALAR)v->values[v->source[k]]*x[v->col[k]];
+        y[i]=sum;
+    }
+    return LIS_SUCCESS;
+}
+
+static LIS_INT sparse_real64_matvech(void *data,const LIS_SCALAR *x,LIS_SCALAR *y)
+{
+    LIS_SPARSE_REAL64_VIEW v=data;
+    LIS_INT i,k;
+    if(!v || !x || !y || x==y)return LIS_ERR_ILL_ARG;
+    /* Serial scatter: no per-thread n-vector allocation. */
+    for(i=0;i<v->n;i++)y[i]=0;
+    for(i=0;i<v->n;i++)
+        for(k=v->ptr[i];k<v->ptr[i+1];k++)
+            y[v->col[k]]+=(LIS_SCALAR)v->values[v->source[k]]*x[i];
+    return LIS_SUCCESS;
+}
+
+static LIS_INT sparse_real64_diagonal(void *data,LIS_SCALAR *diag)
+{
+    LIS_SPARSE_REAL64_VIEW v=data;
+    LIS_INT i,k;
+    if(!v || !diag)return LIS_ERR_ILL_ARG;
+    for(i=0;i<v->n;i++)
+    {
+        diag[i]=0;
+        for(k=v->ptr[i];k<v->ptr[i+1];k++)
+            if(v->col[k]==i)
+            {
+                diag[i]=(LIS_SCALAR)v->values[v->source[k]];
+                break;
+            }
+    }
+    return LIS_SUCCESS;
+}
+
+static int sparse_finite(const double *p,LIS_INT n)
+{
+    LIS_INT i;
+    if(n && !p)return 0;
+    for(i=0;i<n;i++)if(!isfinite(p[i]))return 0;
+    return 1;
+}
+
+void lis_sparse_real64_view_destroy(LIS_SPARSE_REAL64_VIEW v)
+{
+    if(!v)return;
+    if(v->matrix)lis_matrix_destroy(v->matrix);
+    if(v->split)lis_matrix_split_triangular_shared_view_destroy(v->split);
+    lis_free(v->ptr);lis_free(v->col);lis_free(v->source);
+    lis_free(v);
+}
+
+LIS_INT lis_sparse_real64_view_create(const LIS_SPARSE_REAL64_DESC *d,
+    LIS_SPARSE_REAL64_VIEW *out,LIS_MATRIX *matrix)
+{
+    if(!out || !matrix)return LIS_ERR_ILL_ARG;
+    *out=NULL;*matrix=NULL;
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
+    (void)d;
+    return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_SPARSE_REAL64_VIEW v=NULL;
+    LIS_MATRIX_SPLIT_TRIANGULAR_TOPOLOGY topology=NULL;
+    lis_sparse_entry *e=NULL;
+    LIS_INT i,k,start,end,n,nnz,err=LIS_ERR_ILL_ARG;
+    int64_t a,b,lo,hi,base;
+    uintmax_t maxint=sizeof(LIS_INT)==4?(uintmax_t)INT_MAX:(uintmax_t)LLONG_MAX;
+    if(sizeof(LIS_SCALAR)!=sizeof(double))return LIS_ERR_NOT_IMPLEMENTED;
+    if(!d || d->struct_size<LIS_SPARSE_REAL64_DESC_V1_SIZE ||
+       d->version!=LIS_SPARSE_REAL64_DESC_VERSION || d->reserved ||
+       d->format<LIS_SPARSE_REAL64_CSR || d->format>LIS_SPARSE_REAL64_SPLIT ||
+       (d->index_bytes!=4 && d->index_bytes!=8) || d->origin>1 ||
+       d->n<=0 || d->nnz<0 || (uintmax_t)d->n>=maxint ||
+       (uintmax_t)d->nnz>=maxint ||
+       (uintmax_t)d->n+1>SIZE_MAX/sizeof(LIS_INT) ||
+       (uintmax_t)d->n+1>SIZE_MAX/d->index_bytes ||
+       (uintmax_t)d->nnz>SIZE_MAX/d->index_bytes ||
+       (uintmax_t)d->nnz>SIZE_MAX/sizeof(*e) ||
+       (uintmax_t)d->nnz>SIZE_MAX/sizeof(double) ||
+       (uintmax_t)d->nnz>SIZE_MAX/sizeof(LIS_INT) ||
+       (uintmax_t)d->n>SIZE_MAX/sizeof(double) ||
+       (d->nnz && (!d->index || !d->ptr)) ||
+       (d->format!=LIS_SPARSE_REAL64_COO && !d->ptr))
+        return LIS_ERR_ILL_ARG;
+    n=(LIS_INT)d->n;nnz=(LIS_INT)d->nnz;base=d->origin;
+    if(!sparse_finite(d->values,nnz))return LIS_ERR_ILL_ARG;
+    if(d->format==LIS_SPARSE_REAL64_SPLIT)
+    {
+        if(!sparse_finite(d->diagonal,n) ||
+           (d->upper && !sparse_finite(d->upper,nnz)))
+            return LIS_ERR_ILL_ARG;
+        if(d->index_bytes==4 && (d->n>INT32_MAX || d->nnz>INT32_MAX))
+            return LIS_ERR_ILL_ARG;
+    }
+    else if(d->diagonal || d->upper)return LIS_ERR_ILL_ARG;
+    v=lis_calloc(sizeof(*v),"generic sparse view");
+    if(!v)return LIS_OUT_OF_MEMORY;
+    v->n=n;v->nnz=nnz;v->values=d->values;v->format=d->format;
+    if(d->format==LIS_SPARSE_REAL64_SPLIT)
+    {
+        if(d->index_bytes==4)
+            err=lis_matrix_create_split_triangular_topology_i32(
+                (int32_t)n,(int32_t)nnz,d->ptr,d->index,(int32_t)base,&topology);
+        else
+            err=lis_matrix_create_split_triangular_topology_i64(
+                d->n,d->nnz,d->ptr,d->index,base,&topology);
+        if(err)goto done;
+        err=lis_matrix_create_split_triangular_shared_view_real64(
+            LIS_COMM_WORLD,topology,d->diagonal,d->values,d->upper,&v->matrix,&v->split);
+        if(err)goto done;
+    }
+    else
+    {
+        if(nnz)
+        {
+            e=lis_malloc((size_t)nnz*sizeof(*e),"generic sparse topology sort");
+            if(!e){err=LIS_OUT_OF_MEMORY;goto done;}
+        }
+        if(d->format==LIS_SPARSE_REAL64_COO)
+        {
+            for(k=0;k<nnz;k++)
+            {
+                a=sparse_index(d->ptr,k,d->index_bytes);
+                b=sparse_index(d->index,k,d->index_bytes);
+                if(a<base || b<base || a-base>=n || b-base>=n)goto invalid;
+                e[k].row=(LIS_INT)(a-base);e[k].col=(LIS_INT)(b-base);e[k].source=k;
+            }
+        }
+        else
+        {
+            lo=sparse_index(d->ptr,0,d->index_bytes);
+            if(lo!=base || sparse_index(d->ptr,n,d->index_bytes)!=d->nnz+base)
+                goto invalid;
+            for(i=0;i<n;i++)
+            {
+                hi=sparse_index(d->ptr,(size_t)i+1,d->index_bytes);
+                if(hi<lo || hi-base>nnz)goto invalid;
+                start=(LIS_INT)(lo-base);end=(LIS_INT)(hi-base);
+                for(k=start;k<end;k++)
+                {
+                    b=sparse_index(d->index,k,d->index_bytes);
+                    if(b<base || b-base>=n)goto invalid;
+                    e[k].row=d->format==LIS_SPARSE_REAL64_CSR?i:(LIS_INT)(b-base);
+                    e[k].col=d->format==LIS_SPARSE_REAL64_CSR?(LIS_INT)(b-base):i;
+                    e[k].source=k;
+                }
+                lo=hi;
+            }
+        }
+        if(nnz>1)qsort(e,(size_t)nnz,sizeof(*e),sparse_entry_compare);
+        for(k=1;k<nnz;k++)
+            if(e[k].row==e[k-1].row && e[k].col==e[k-1].col)goto invalid;
+        v->ptr=lis_calloc(((size_t)n+1)*sizeof(*v->ptr),"generic sparse row pointer");
+        if(!v->ptr){err=LIS_OUT_OF_MEMORY;goto done;}
+        if(nnz)
+        {
+            v->col=lis_malloc((size_t)nnz*sizeof(*v->col),"generic sparse column");
+            v->source=lis_malloc((size_t)nnz*sizeof(*v->source),"generic sparse mapping");
+            if(!v->col || !v->source){err=LIS_OUT_OF_MEMORY;goto done;}
+        }
+        for(k=0;k<nnz;k++)
+        {
+            v->ptr[e[k].row+1]++;
+            v->col[k]=e[k].col;
+            v->source[k]=e[k].source;
+        }
+        for(i=0;i<n;i++)v->ptr[i+1]+=v->ptr[i];
+        err=lis_matrix_create(LIS_COMM_WORLD,&v->matrix);if(err)goto done;
+        err=lis_matrix_set_size(v->matrix,0,n);if(err)goto done;
+        err=lis_matrix_set_user(v->matrix,v,sparse_real64_matvec,sparse_real64_matvech);if(err)goto done;
+        err=lis_matrix_set_user_row(v->matrix,sparse_real64_row);if(err)goto done;
+        err=lis_matrix_set_user_row_thread_safe(v->matrix,LIS_TRUE);if(err)goto done;
+        err=lis_matrix_set_user_diagonal(v->matrix,sparse_real64_diagonal);if(err)goto done;
+    }
+    *out=v;*matrix=v->matrix;v=NULL;err=LIS_SUCCESS;
+    goto done;
+invalid:
+    err=LIS_ERR_ILL_ARG;
+done:
+    lis_free(e);
+    lis_matrix_split_triangular_topology_destroy(topology);
+    lis_sparse_real64_view_destroy(v);
+    return err;
+#endif
+}
+
+LIS_INT lis_sparse_real64_view_update(LIS_SPARSE_REAL64_VIEW v,
+    const double *values,const double *diagonal,const double *upper)
+{
+    LIS_UNSIGNED_INT vg;
+    LIS_INT err;
+    if(!v || !sparse_finite(values,v->nnz))return LIS_ERR_ILL_ARG;
+    err=lis_matrix_get_generation(v->matrix,NULL,&vg);if(err)return err;
+    if(vg==(LIS_UNSIGNED_INT)-1)return LIS_ERR_ILL_ARG;
+    if(v->split)
+    {
+        if(!sparse_finite(diagonal,v->n) ||
+           (upper && !sparse_finite(upper,v->nnz)))return LIS_ERR_ILL_ARG;
+        return lis_matrix_split_triangular_shared_view_set_values_real64(
+            v->split,diagonal,values,upper);
+    }
+    if(diagonal || upper)return LIS_ERR_ILL_ARG;
+    err=lis_matrix_mark_values_changed(v->matrix);if(err)return err;
+    v->values=values;
+    return LIS_SUCCESS;
 }
