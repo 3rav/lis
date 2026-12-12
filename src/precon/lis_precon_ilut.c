@@ -144,7 +144,7 @@ static LIS_INT lis_ilutp_pack_fp32(LIS_PRECON pc)
     for(f=0;f<2;f++)
     {
         LIS_MATRIX_ILU a=factors[f];
-        if(!a || !a->nnz || !a->index || !a->value ||
+        if(!a || a->chunk || !a->nnz || !a->index || !a->value ||
            a->n!=pc->D->n){err=LIS_ERR_ILL_ARG;goto fail;}
         for(i=0;i<a->n;i++)
         {
@@ -303,7 +303,8 @@ lis_precon_refresh_half_ilut(
 		precon->U==NULL ||
 		precon->D==NULL ||
 		precon->L->bs!=1 ||
-		precon->U->bs!=1 )
+		precon->U->bs!=1 ||
+		precon->L->chunk || precon->U->chunk )
 	{
 		return LIS_SUCCESS;
 	}

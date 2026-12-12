@@ -330,6 +330,10 @@ lis_precon_create_ilutp_csr(LIS_SOLVER solver,LIS_PRECON precon)
     LIS_REAL drop,rate,tau,pivot_tol,rowmax,rowsum,tolnorm,maxval,v;
     LIS_INT swapcol,swaps=0;
     LIS_INT full=solver->ilutp_full;
+    /* FP32 compression releases individual numerical rows; keep that
+     * path on legacy storage. Fixed-pattern symbolic factors are separate. */
+    const int arena_enabled=solver->ilutp_enabled==LIS_ILUTP_FP64;
+    LIS_ILU_ARENA_CURSOR lower_arena={0},upper_arena={0};
     uint64_t fill_used=0,fill_limit=0;
 #ifdef _OPENMP
     /* Existing ILU triangular kernels partition factors by OpenMP rank. */
@@ -482,6 +486,7 @@ lis_precon_create_ilutp_csr(LIS_SOLVER solver,LIS_PRECON precon)
     err=lis_vector_duplicate(A,&D);
     if(err) goto cleanup;
 
+    lower_arena.target=upper_arena.target=(size_t)(n<4096?n:4096);
     for(i=0;i<n;i++)
     {
         stamp=i+1;
@@ -652,15 +657,23 @@ lis_precon_create_ilutp_csr(LIS_SOLVER solver,LIS_PRECON precon)
             m++;
         }
         kept=full ? m : lis_ilutp_keep_largest(entries,m,cap);
-        L->nnz[i]=kept;
         if(kept)
         {
-            L->index[i]=(LIS_INT *)malloc((size_t)kept*sizeof(LIS_INT));
-            L->value[i]=(LIS_SCALAR *)malloc((size_t)kept*sizeof(LIS_SCALAR));
-            if(!L->index[i] || !L->value[i])
+            if(arena_enabled)
             {
-                err=LIS_OUT_OF_MEMORY;
-                goto cleanup;
+                err=lis_matrix_ilu_arena_row(L,&lower_arena,i,kept);
+                if(err) goto cleanup;
+            }
+            else
+            {
+                L->nnz[i]=kept;
+                L->index[i]=(LIS_INT *)malloc((size_t)kept*sizeof(LIS_INT));
+                L->value[i]=(LIS_SCALAR *)malloc((size_t)kept*sizeof(LIS_SCALAR));
+                if(!L->index[i] || !L->value[i])
+                {
+                    err=LIS_OUT_OF_MEMORY;
+                    goto cleanup;
+                }
             }
             for(t=0;t<kept;t++)
             {
@@ -681,15 +694,23 @@ lis_precon_create_ilutp_csr(LIS_SOLVER solver,LIS_PRECON precon)
             m++;
         }
         kept=full ? m : lis_ilutp_keep_largest(entries,m,cap);
-        U->nnz[i]=kept;
         if(kept)
         {
-            U->index[i]=(LIS_INT *)malloc((size_t)kept*sizeof(LIS_INT));
-            U->value[i]=(LIS_SCALAR *)malloc((size_t)kept*sizeof(LIS_SCALAR));
-            if(!U->index[i] || !U->value[i])
+            if(arena_enabled)
             {
-                err=LIS_OUT_OF_MEMORY;
-                goto cleanup;
+                err=lis_matrix_ilu_arena_row(U,&upper_arena,i,kept);
+                if(err) goto cleanup;
+            }
+            else
+            {
+                U->nnz[i]=kept;
+                U->index[i]=(LIS_INT *)malloc((size_t)kept*sizeof(LIS_INT));
+                U->value[i]=(LIS_SCALAR *)malloc((size_t)kept*sizeof(LIS_SCALAR));
+                if(!U->index[i] || !U->value[i])
+                {
+                    err=LIS_OUT_OF_MEMORY;
+                    goto cleanup;
+                }
             }
             for(t=0;t<kept;t++)
             {
