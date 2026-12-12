@@ -40,6 +40,7 @@
 #include <string.h>
 #include <stdarg.h>
 #include <stdint.h>
+#include <math.h>
 #ifdef _OPENMP
 	#include <omp.h>
 #endif
@@ -275,6 +276,73 @@ LIS_INT lis_matrix_ilu_arena_row(LIS_MATRIX_ILU A,
     A->nnz[row]=count;
     cursor->used+=(size_t)count;
     return LIS_SUCCESS;
+}
+
+
+void lis_matrix_ilu_export_destroy(LIS_ILU_CSR_EXPORT *out)
+{
+    if(!out) return;
+    lis_free(out->ptr);
+    lis_free(out->index);
+    lis_free(out->value);
+    memset(out,0,sizeof(*out));
+}
+
+#undef __FUNC__
+#define __FUNC__ "lis_matrix_ilu_export_csr"
+LIS_INT lis_matrix_ilu_export_csr(LIS_MATRIX_ILU A,int upper,
+    LIS_ILU_CSR_EXPORT *out)
+{
+#if defined(_COMPLEX) || defined(USE_COMPLEX)
+    (void)A; (void)upper; (void)out;
+    return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_ILU_CSR_EXPORT p={0};
+    LIS_INT i,j,col,rc=LIS_ERR_ILL_ARG;
+    size_t total=0,pos=0;
+    uint64_t imax=sizeof(LIS_INT)==4?INT32_MAX:INT64_MAX;
+    if(!out || out->n || out->ptr || out->index || out->value ||
+       !A || A->n<=0 || A->bs!=1 || !A->nnz || !A->index || !A->value ||
+       (upper!=0 && upper!=1) ||
+       (size_t)A->n>SIZE_MAX/sizeof(LIS_INT)-1)
+        return LIS_ERR_ILL_ARG;
+    for(i=0;i<A->n;i++) {
+        if(A->nnz[i]<0 || A->nnz[i]>=A->n ||
+           (A->nnz[i] && (!A->index[i] || !A->value[i])) ||
+           (uint64_t)A->nnz[i]>imax-total ||
+           (size_t)A->nnz[i]>SIZE_MAX-total)
+            return LIS_ERR_ILL_ARG;
+        total+=(size_t)A->nnz[i];
+        for(j=0;j<A->nnz[i];j++) {
+            col=A->index[i][j];
+            if(col<0 || col>=A->n || (upper?col<=i:col>=i) ||
+               !isfinite((double)A->value[i][j]))
+                return LIS_ERR_ILL_ARG;
+        }
+    }
+    if(total>SIZE_MAX/sizeof(LIS_INT) || total>SIZE_MAX/sizeof(LIS_SCALAR))
+        return LIS_OUT_OF_MEMORY;
+    p.n=A->n;
+    p.nnz=(LIS_INT)total;
+    p.ptr=(LIS_INT *)lis_malloc(((size_t)p.n+1)*sizeof(LIS_INT),"ILU export row offsets");
+    p.index=(LIS_INT *)lis_malloc((total?total:1)*sizeof(LIS_INT),"ILU export indices");
+    p.value=(LIS_SCALAR *)lis_malloc((total?total:1)*sizeof(LIS_SCALAR),"ILU export values");
+    if(!p.ptr || !p.index || !p.value) { rc=LIS_OUT_OF_MEMORY; goto done; }
+    p.ptr[0]=0;
+    for(i=0;i<A->n;i++) {
+        if(A->nnz[i]) {
+            memcpy(p.index+pos,A->index[i],(size_t)A->nnz[i]*sizeof(LIS_INT));
+            memcpy(p.value+pos,A->value[i],(size_t)A->nnz[i]*sizeof(LIS_SCALAR));
+        }
+        pos+=(size_t)A->nnz[i];
+        p.ptr[i+1]=(LIS_INT)pos;
+    }
+    *out=p;
+    return LIS_SUCCESS;
+done:
+    lis_matrix_ilu_export_destroy(&p);
+    return rc;
+#endif
 }
 
 

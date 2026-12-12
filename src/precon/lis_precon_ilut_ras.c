@@ -450,6 +450,23 @@ lis_precon_create_ilut_ras(LIS_SOLVER solver, LIS_PRECON precon)
             !solver->ilut_schur && solver->precon_half_mode==LIS_PRECON_HALF_OFF;
     }
 #endif
+    if(s->direct_view) {
+        /* Validate once before graph expansion workers read the outer CSR. */
+        if(A->nnz<0 || A->ptr[0]!=0 || A->ptr[n]!=A->nnz ||
+           (size_t)n>SIZE_MAX/sizeof(LIS_INT) ||
+           (size_t)n>SIZE_MAX/sizeof(LIS_SCALAR)) return LIS_ERR_ILL_ARG;
+        for(i=0;i<n;i++) {
+            LIS_INT prev=-1;
+            if(A->ptr[i]<0 || A->ptr[i+1]<A->ptr[i] ||
+               A->ptr[i+1]>A->nnz) return LIS_ERR_ILL_ARG;
+            for(k=A->ptr[i];k<A->ptr[i+1];k++) {
+                LIS_INT col=A->index[k];
+                if(col<=prev || col>=n || !isfinite((double)A->value[k]))
+                    return LIS_ERR_ILL_ARG;
+                prev=col;
+            }
+        }
+    }
     s->owner=(LIS_INT *)lis_malloc((size_t)n*sizeof(LIS_INT),"RAS owners");
     s->parts=(struct LIS_ILUT_RAS_PART *)lis_malloc(
         (size_t)s->ndomains*sizeof(*s->parts),"RAS subdomains");
@@ -560,6 +577,7 @@ lis_psolve_ilut_ras(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
         return LIS_ERR_ILL_ARG;
     if(s->direct_view && (B->precision!=LIS_PRECISION_DEFAULT ||
        X->precision!=LIS_PRECISION_DEFAULT)) return LIS_ERR_NOT_IMPLEMENTED;
+    if(s->direct_view && (B==X || B->value==X->value)) return LIS_ERR_ILL_ARG;
     err=lis_vector_set_all((LIS_SCALAR)0.0,X);
     if(err) return err;
     /* The owner cores are disjoint, so each worker writes a separate

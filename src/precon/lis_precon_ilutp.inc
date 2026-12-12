@@ -806,7 +806,7 @@ LIS_INT lis_precon_create_ilutp_view(LIS_SOLVER solver,LIS_PRECON precon,
        solver->precon_half_mode!=LIS_PRECON_HALF_OFF ||
        (!solver->ilutp_full && solver->ilutp_threshold==0.0) ||
        A->nprocs!=1 || A->matrix_type!=LIS_MATRIX_CSR ||
-       !A->ptr || !A->index || !A->value || n>A->n ||
+       !A->ptr || !A->index || !A->value || n>A->n || A->nnz<0 ||
        A->ptr[0]!=0 || A->ptr[A->n]!=A->nnz)
         return LIS_ERR_NOT_IMPLEMENTED;
     for(i=0;i<n;i++) {
@@ -820,7 +820,10 @@ LIS_INT lis_precon_create_ilutp_view(LIS_SOLVER solver,LIS_PRECON precon,
             if(col<=prev || col>=A->n || !isfinite((double)A->value[k]))
                 return LIS_ERR_ILL_ARG;
             prev=col;
-            if(lis_ilutp_view_find(map,n,col)>=0) count++;
+            if(lis_ilutp_view_find(map,n,col)>=0) {
+                if(count>=A->nnz) return LIS_ERR_ILL_ARG;
+                count++;
+            }
         }
     }
     return lis_precon_create_ilutp_csr_core(solver,precon,map,n,count);

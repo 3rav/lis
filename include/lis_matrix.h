@@ -351,6 +351,16 @@ extern LIS_MATRIX_USER_GET_ROWS_BATCH lis_matrix_user_batch_lookup(LIS_MATRIX A)
 	} LIS_ILU_ARENA_CURSOR;
 	extern LIS_INT lis_matrix_ilu_arena_row(LIS_MATRIX_ILU A,
 	    LIS_ILU_ARENA_CURSOR *cursor,LIS_INT row,LIS_INT count);
+	/* Owned compact snapshot; row order is preserved, not re-sorted.
+	 * Output must be zero initialized; use destroy on every successful export. */
+	typedef struct {
+		LIS_INT n,nnz;
+		LIS_INT *ptr,*index;
+		LIS_SCALAR *value;
+	} LIS_ILU_CSR_EXPORT;
+	extern LIS_INT lis_matrix_ilu_export_csr(LIS_MATRIX_ILU A,int upper,
+	    LIS_ILU_CSR_EXPORT *out);
+	extern void lis_matrix_ilu_export_destroy(LIS_ILU_CSR_EXPORT *out);
 	extern LIS_INT lis_matrix_ilu_create(LIS_INT n, LIS_INT bs, LIS_MATRIX_ILU *A);
 	extern LIS_INT lis_matrix_ilu_setCR(LIS_MATRIX_ILU A);
 	extern LIS_INT lis_matrix_ilu_setVR(LIS_MATRIX_ILU A);
