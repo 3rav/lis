@@ -1,0 +1,42 @@
+# Contiguous real64 arrays with AUTO sessions
+
+Finite-element applications often own the right-hand side and solution
+as ordinary C double arrays. The optional helper in
+`lis_matrix_materialize.h` removes the need to construct and marshal
+LIS_VECTOR objects on every call:
+
+```c
+/* A is an assembled matrix with n equations; lis_initialize was called. */
+LIS_MATRIX_AUTO_SESSION session = NULL;
+LIS_SOLVER solver = NULL;
+char options[] = "-i gmres -p jacobi -scale none -tol 1e-10";
+LIS_INT rc = lis_matrix_auto_session_create(&session);
+if (!rc) rc = lis_matrix_auto_session_get_solver(session, &solver);
+if (!rc) rc = lis_solver_set_option(options, solver);
+if (!rc) rc = lis_matrix_auto_session_solve_real64(
+    session, A, rhs, rhs, n, NULL, NULL);
+/* Only on success does rhs contain the solution. */
+lis_matrix_auto_session_destroy(session);
+```
+
+For repeated solves, keep the session, update the source matrix using its
+normal generation protocol, and pass the next RHS. The two work vectors
+belong to the session; resizing retires sequence state before releasing
+old vector storage. A zero initial guess is used for every array solve;
+Krylov recycling is governed by the existing sequence policy.
+
+Separate output arrays and overlapping input/output arrays are supported.
+On argument, allocation, solve, nonconvergence or export failure, the
+application solution and optional policy/action outputs remain unchanged.
+The return value includes numerical solver status; a successful underlying
+API call alone is insufficient to publish the solution. This is not an
+extra physical residual certification. Inspect the borrowed solver for
+diagnostics and configure its convergence criterion as appropriate.
+
+This initial API is restricted to non-MPI real-double configurations with
+default solver precision and no scaling. Matrix and session ownership,
+source lifetime, generation tracking and thread-safety requirements are
+the same as for the underlying AUTO session. Reset or destroy the session
+before destroying a source matrix; do not destroy its borrowed solver.
+Reset drops reusable solver/cache state but retains the two array work
+vectors until a resize or destruction.

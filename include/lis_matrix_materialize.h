@@ -151,6 +151,28 @@ LIS_INT lis_matrix_auto_session_solve(
     LIS_INT *action);
 
 /*
+ * Contiguous application-owned real64 arrays for the single-matrix session.
+ * The session retains two internal vectors and starts each solve at zero;
+ * preconditioner and Krylov recycling state follow the normal AUTO policy.
+ * rhs and solution each have length entries (the matrix dimension).
+ * They may alias, including rhs==solution for an in-place solve.
+ * No application array is retained. The solution and optional policy/action
+ * outputs are written only after API success, solver convergence and a
+ * successful finite, lossless real64 export. Output integers must not
+ * overlap the arrays or each other. A nonconverged solver status is returned
+ * directly; the underlying solver diagnostics remain available.
+ *
+ * Initially supported on non-MPI, real-double builds, with default solver
+ * precision and no scaling. The usual source lifetime/generation and
+ * nonconcurrent-use rules apply. This is not an additional physical-residual
+ * certification; the underlying solver's convergence contract applies.
+ */
+LIS_INT lis_matrix_auto_session_solve_real64(
+    LIS_MATRIX_AUTO_SESSION session, LIS_MATRIX source,
+    const double *rhs, double *solution, LIS_INT length,
+    LIS_INT *policy, LIS_INT *action);
+
+/*
  * Separate physical operator and preconditioning matrix. For distinct
  * inputs this path supports single-process, unscaled, default precision
  * GMRES/FGMRES with Jacobi, ILUT or MFAMG; MFAMG_ILUTP requires FGMRES.
