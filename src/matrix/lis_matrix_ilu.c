@@ -39,6 +39,7 @@
 #endif
 #include <string.h>
 #include <stdarg.h>
+#include <stdint.h>
 #ifdef _OPENMP
 	#include <omp.h>
 #endif
@@ -171,6 +172,7 @@ LIS_INT lis_matrix_ilu_setVR(LIS_MATRIX_ILU A)
 LIS_INT lis_matrix_ilu_destroy(LIS_MATRIX_ILU A)
 {
 	LIS_INT i,j;
+	void *c,*next;
 
 	LIS_DEBUG_FUNC_IN;
 
@@ -188,6 +190,15 @@ LIS_INT lis_matrix_ilu_destroy(LIS_MATRIX_ILU A)
 				if( A->nnz[i]>0 ) free(A->values[i]);
 			}
 			lis_free2(5,A->bsz,A->nnz,A->index,A->values,A->nnz_ma);
+		}
+		else if( A->chunk )
+		{
+			for(c=A->chunk;c!=NULL;c=next)
+			{
+				next = *(void **)c;
+				lis_free(c);
+			}
+			lis_free2(4,A->nnz,A->index,A->value,A->nnz_ma);
 		}
 		else
 		{
@@ -208,6 +219,65 @@ LIS_INT lis_matrix_ilu_destroy(LIS_MATRIX_ILU A)
 	return LIS_SUCCESS;
 }
 
+/* The first member is compatible with the factor chunk-chain destructor.
+ * Union alignment also covers long-double and wide-index configurations. */
+typedef union {
+    void *next;
+    LIS_SCALAR scalar_alignment;
+    LIS_INT index_alignment;
+} LIS_ILU_ARENA_HEADER;
+
+#undef __FUNC__
+#define __FUNC__ "lis_matrix_ilu_arena_row"
+LIS_INT lis_matrix_ilu_arena_row(LIS_MATRIX_ILU A,
+    LIS_ILU_ARENA_CURSOR *cursor,LIS_INT row,LIS_INT count)
+{
+    size_t slots,offset,pad,bytes,used;
+    LIS_ILU_ARENA_HEADER *chunk;
+    char *raw;
+
+    if(!A || !cursor || A->bs!=1 || A->bsz || A->nnz_ma ||
+       !A->nnz || !A->index || !A->value || row<0 || row>=A->n ||
+       count<0 || count>A->n || A->nnz[row] || A->index[row] ||
+       A->value[row] || cursor->used>cursor->capacity)
+        return LIS_ERR_ILL_ARG;
+    if(count==0) return LIS_SUCCESS;
+
+    if(!cursor->values || (size_t)count>cursor->capacity-cursor->used)
+    {
+        slots=cursor->target?cursor->target:4096;
+        if(slots<(size_t)count) slots=(size_t)count;
+        if(slots>(SIZE_MAX-sizeof(*chunk))/sizeof(LIS_SCALAR))
+            return LIS_OUT_OF_MEMORY;
+        offset=sizeof(*chunk)+slots*sizeof(LIS_SCALAR);
+        pad=(sizeof(LIS_INT)-offset%sizeof(LIS_INT))%sizeof(LIS_INT);
+        if(offset>SIZE_MAX-pad) return LIS_OUT_OF_MEMORY;
+        offset+=pad;
+        if(slots>(SIZE_MAX-offset)/sizeof(LIS_INT))
+            return LIS_OUT_OF_MEMORY;
+        bytes=offset+slots*sizeof(LIS_INT);
+        chunk=(LIS_ILU_ARENA_HEADER *)lis_malloc(bytes,"ILU scalar factor arena");
+        if(!chunk) {
+            LIS_SETERR_MEM(bytes);
+            return LIS_OUT_OF_MEMORY;
+        }
+        raw=(char *)chunk;
+        chunk->next=A->chunk;
+        A->chunk=chunk;
+        cursor->values=(LIS_SCALAR *)(raw+sizeof(*chunk));
+        cursor->indices=(LIS_INT *)(raw+offset);
+        cursor->capacity=slots;
+        cursor->used=0;
+    }
+    used=cursor->used;
+    A->index[row]=cursor->indices+used;
+    A->value[row]=cursor->values+used;
+    A->nnz[row]=count;
+    cursor->used+=(size_t)count;
+    return LIS_SUCCESS;
+}
+
+
 #undef __FUNC__
 #define __FUNC__ "lis_matrix_ilu_create"
 LIS_INT lis_matrix_ilu_premalloc(LIS_INT nnzrow, LIS_MATRIX_ILU A)
@@ -217,6 +287,7 @@ LIS_INT lis_matrix_ilu_premalloc(LIS_INT nnzrow, LIS_MATRIX_ILU A)
 
 	LIS_DEBUG_FUNC_IN;
 
+	if( A->chunk ) return LIS_ERR_NOT_IMPLEMENTED;
 	n = A->n;
 
 	nnz_ma = (LIS_INT *)lis_malloc( n*sizeof(LIS_INT),"lis_matrix_ilu_premalloc::nnz_ma" );
@@ -263,6 +334,7 @@ LIS_INT lis_matrix_ilu_realloc(LIS_INT row, LIS_INT nnz, LIS_MATRIX_ILU A)
 	LIS_DEBUG_FUNC_IN;
 
 
+	if( A->chunk ) return LIS_ERR_NOT_IMPLEMENTED;
 	A->index[row] = (LIS_INT *)realloc(A->index[row],nnz*sizeof(LIS_INT));
 	if( A->index[row]==NULL )
 	{

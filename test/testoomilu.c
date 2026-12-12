@@ -66,6 +66,49 @@ static int test_vr(size_t base)
     return 0;
 }
 
+
+static int test_arena(size_t base)
+{
+    LIS_MATRIX_ILU A=NULL;
+    LIS_ILU_ARENA_CURSOR cursor={0};
+    LIS_INT rc,i;
+    size_t held;
+    CHECK(lis_matrix_ilu_create(7,1,&A)==LIS_SUCCESS);
+    CHECK(lis_matrix_ilu_setCR(A)==LIS_SUCCESS);
+    held=lis_test_oom_live();
+    cursor.target=3;
+    lis_test_oom_begin(1);
+    rc=lis_matrix_ilu_arena_row(A,&cursor,0,2);
+    lis_test_oom_end();
+    CHECK(rc==LIS_OUT_OF_MEMORY && A->chunk==NULL);
+    CHECK(!A->nnz[0] && !A->index[0] && !A->value[0]);
+    CHECK(lis_test_oom_live()==held);
+    CHECK(lis_matrix_ilu_arena_row(A,&cursor,0,2)==LIS_SUCCESS);
+    CHECK(lis_matrix_ilu_arena_row(A,&cursor,1,1)==LIS_SUCCESS);
+    CHECK(lis_test_oom_live()==held+1);
+    CHECK(A->index[1]==A->index[0]+2 && A->value[1]==A->value[0]+2);
+    A->index[0][0]=3; A->value[0][0]=(LIS_SCALAR)1.25;
+    lis_test_oom_begin(1);
+    rc=lis_matrix_ilu_arena_row(A,&cursor,2,4);
+    lis_test_oom_end();
+    CHECK(rc==LIS_OUT_OF_MEMORY && !A->nnz[2]);
+    CHECK(lis_test_oom_live()==held+1);
+    CHECK(A->index[0][0]==3 && A->value[0][0]==(LIS_SCALAR)1.25);
+    CHECK(lis_matrix_ilu_arena_row(A,&cursor,2,4)==LIS_SUCCESS);
+    for(i=0;i<4;i++) {
+        A->index[2][i]=i;
+        A->value[2][i]=(LIS_SCALAR)(2+i);
+    }
+    CHECK(lis_test_oom_live()==held+2);
+    CHECK(lis_matrix_ilu_realloc(2,5,A)==LIS_ERR_NOT_IMPLEMENTED);
+    CHECK(lis_matrix_ilu_premalloc(2,A)==LIS_ERR_NOT_IMPLEMENTED);
+    CHECK(A->index[0][0]==3 && A->value[0][0]==(LIS_SCALAR)1.25);
+    CHECK(lis_matrix_ilu_destroy(A)==LIS_SUCCESS);
+    CHECK(lis_test_oom_live()==base);
+    puts("ILU scalar arena: rollover, OOM, retry and destruction passed");
+    return 0;
+}
+
 int main(int argc,char **argv)
 {
     size_t base;
@@ -73,6 +116,7 @@ int main(int argc,char **argv)
     base=lis_test_oom_live();
     if( test_create(base)!=0 ) return 1;
     if( test_vr(base)!=0 ) return 1;
+    if( test_arena(base)!=0 ) return 1;
     puts("NATIVE_ILU_OOM_TESTS_PASSED");
     return lis_finalize()!=LIS_SUCCESS;
 }

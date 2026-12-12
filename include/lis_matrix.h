@@ -341,6 +341,16 @@ extern LIS_MATRIX_USER_GET_ROWS_BATCH lis_matrix_user_batch_lookup(LIS_MATRIX A)
 /* ILU             */
 /*******************/
 
+	/* Internal append-only scalar-factor allocator. Each cursor is owned
+	 * by one factor-building thread; do not mix arena and per-row storage.
+	 * The factor owns all chunks immediately, including on setup failure. */
+	typedef struct {
+		size_t target,capacity,used;
+		LIS_SCALAR *values;
+		LIS_INT *indices;
+	} LIS_ILU_ARENA_CURSOR;
+	extern LIS_INT lis_matrix_ilu_arena_row(LIS_MATRIX_ILU A,
+	    LIS_ILU_ARENA_CURSOR *cursor,LIS_INT row,LIS_INT count);
 	extern LIS_INT lis_matrix_ilu_create(LIS_INT n, LIS_INT bs, LIS_MATRIX_ILU *A);
 	extern LIS_INT lis_matrix_ilu_setCR(LIS_MATRIX_ILU A);
 	extern LIS_INT lis_matrix_ilu_setVR(LIS_MATRIX_ILU A);

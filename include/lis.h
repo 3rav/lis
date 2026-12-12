@@ -916,6 +916,7 @@ struct LIS_MATRIX_ILU_STRUCT
 	LIS_INT **index;
 	LIS_SCALAR **value;
 	LIS_SCALAR ***values;
+	void *chunk;
 };
 typedef struct LIS_MATRIX_ILU_STRUCT *LIS_MATRIX_ILU;
 
