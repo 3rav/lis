@@ -509,6 +509,7 @@ lis_precon_create_ilutp_csr_core(LIS_SOLVER solver,LIS_PRECON precon,
     if(err) goto cleanup;
 
     lower_arena.target=upper_arena.target=(size_t)(n<4096?n:4096);
+    lower_arena.deferred=upper_arena.deferred=1;
     for(i=0;i<n;i++)
     {
         stamp=i+1;
@@ -762,6 +763,8 @@ lis_precon_create_ilutp_csr_core(LIS_SOLVER solver,LIS_PRECON precon,
             U->index[i][j]=col;
         }
 
+    lis_matrix_ilu_arena_finish(&lower_arena);
+    lis_matrix_ilu_arena_finish(&upper_arena);
     precon->L=L; L=NULL;
     precon->U=U; U=NULL;
     precon->D=D; D=NULL;
@@ -769,6 +772,8 @@ lis_precon_create_ilutp_csr_core(LIS_SOLVER solver,LIS_PRECON precon,
     precon->ilutp_swap_count=swaps;
 
 cleanup:
+    lis_matrix_ilu_arena_finish(&lower_arena);
+    lis_matrix_ilu_arena_finish(&upper_arena);
     lis_matrix_ilu_destroy(L);
     lis_matrix_ilu_destroy(U);
     lis_vector_destroy(D);

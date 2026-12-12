@@ -264,6 +264,7 @@ extern void lis_precon_operator_row_source_destroy(
 	    LIS_ILUTP_BLOCK_EXPORT *out);
 	extern void lis_ilutp_ras_export_destroy(LIS_ILUTP_BLOCK_EXPORT *out);
 	extern LIS_INT lis_psolve_ilut_ras(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X);
+	extern LIS_INT lis_psolveh_ilut_ras(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X);
 	extern void lis_precon_ilut_ras_destroy(struct LIS_ILUT_RAS_STRUCT *ras);
 
 /********************/

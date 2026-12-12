@@ -45,6 +45,11 @@ LIS_INT lis_psolve_ilut_ras(LIS_SOLVER solver,LIS_VECTOR b,LIS_VECTOR x)
     (void)solver; (void)b; (void)x;
     return LIS_ERR_NOT_IMPLEMENTED;
 }
+LIS_INT lis_psolveh_ilut_ras(LIS_SOLVER solver,LIS_VECTOR b,LIS_VECTOR x)
+{
+    (void)solver; (void)b; (void)x;
+    return LIS_ERR_NOT_IMPLEMENTED;
+}
 void lis_precon_ilut_ras_destroy(struct LIS_ILUT_RAS_STRUCT *s)
 {
     (void)s;
@@ -129,6 +134,77 @@ void lis_precon_ilut_ras_destroy(struct LIS_ILUT_RAS_STRUCT *s)
     lis_free(s);
 }
 
+/* Exact graph layers from a sorted core. Expand a sparse list instead of
+ * scanning n rows and allocating n markers per direct domain. For a dense
+ * candidate list use a one-byte marker array to bound temporary payload. */
+static int lis_ras_compare_index(const void *a,const void *b)
+{
+    LIS_INT x=*(const LIS_INT *)a,y=*(const LIS_INT *)b;
+    return (x>y)-(x<y);
+}
+
+static LIS_INT lis_ras_direct_map(struct LIS_ILUT_RAS_STRUCT *s,
+    struct LIS_ILUT_RAS_PART *p)
+{
+    LIS_MATRIX A=s->A;
+    LIS_INT count=p->end-p->start,i,j,k,d,next_count;
+    LIS_INT *map=NULL,*next=NULL;
+    unsigned char *mark=NULL;
+    size_t entries,pos,degree,limit=(size_t)s->n;
+    if(count<=0 || limit>SIZE_MAX/sizeof(*map)) return LIS_ERR_ILL_ARG;
+    map=(LIS_INT *)lis_malloc((size_t)count*sizeof(*map),"RAS direct core map");
+    if(!map) return LIS_OUT_OF_MEMORY;
+    for(i=0;i<count;i++) map[i]=p->start+i;
+    for(d=0;d<s->overlap;d++) {
+        if(count==s->n) break;
+        entries=(size_t)count;
+        for(i=0;i<count;i++) {
+            j=map[i];
+            degree=(size_t)(A->ptr[j+1]-A->ptr[j]);
+            if(degree>limit-entries) { entries=limit+1; break; }
+            entries+=degree;
+        }
+        next_count=0;
+        if(entries>limit) {
+            mark=(unsigned char *)lis_malloc(limit,"RAS dense overlap markers");
+            if(!mark) goto oom;
+            memset(mark,0,limit);
+            for(i=0;i<count;i++) {
+                j=map[i];
+                mark[j]=1;
+                for(k=A->ptr[j];k<A->ptr[j+1];k++) mark[A->index[k]]=1;
+            }
+            for(i=0;i<s->n;i++) next_count+=mark[i]!=0;
+            next=(LIS_INT *)lis_malloc((size_t)next_count*sizeof(*next),"RAS dense overlap map");
+            if(!next) goto oom;
+            j=0;
+            for(i=0;i<s->n;i++) if(mark[i]) next[j++]=i;
+            lis_free(mark);mark=NULL;
+        } else {
+            next=(LIS_INT *)lis_malloc(entries*sizeof(*next),"RAS sparse overlap map");
+            if(!next) goto oom;
+            pos=0;
+            for(i=0;i<count;i++) {
+                j=map[i];next[pos++]=j;
+                for(k=A->ptr[j];k<A->ptr[j+1];k++) next[pos++]=A->index[k];
+            }
+            qsort(next,pos,sizeof(*next),lis_ras_compare_index);
+            for(pos=0;pos<entries;pos++)
+                if(!next_count || next[pos]!=next[next_count-1])
+                    next[next_count++]=next[pos];
+        }
+        lis_free(map);map=next;next=NULL;
+        if(next_count==count) break;
+        count=next_count;
+    }
+    p->global=map;p->nlocal=count;
+    return LIS_SUCCESS;
+oom:
+    lis_free(map);lis_free(next);lis_free(mark);
+    return LIS_OUT_OF_MEMORY;
+}
+
+
 static LIS_INT
 lis_ilut_ras_make_subdomain(LIS_SOLVER outer, struct LIS_ILUT_RAS_STRUCT *s,
                             struct LIS_ILUT_RAS_PART *p)
@@ -138,17 +214,13 @@ lis_ilut_ras_make_subdomain(LIS_SOLVER outer, struct LIS_ILUT_RAS_STRUCT *s,
     LIS_INT *selected=NULL,*local=NULL;
     LIS_INT new_start=p->start,new_end=p->end;
 
-    if(s->direct_view && s->overlap==0) {
-        /* No whole-matrix selection/lookup arrays for a contiguous core. */
-        p->nlocal=new_end-new_start;
-        p->global=(LIS_INT *)lis_malloc((size_t)p->nlocal*sizeof(LIS_INT),"RAS direct core map");
-        if(!p->global) { err=LIS_OUT_OF_MEMORY; goto done; }
-        for(i=0;i<p->nlocal;i++) p->global[i]=new_start+i;
+    if(s->direct_view) {
+        err=lis_ras_direct_map(s,p);
+        if(err) goto done;
     } else {
     selected=(LIS_INT *)lis_malloc((size_t)n*sizeof(LIS_INT),"RAS selection");
-    if(!s->direct_view)
-        local=(LIS_INT *)lis_malloc((size_t)n*sizeof(LIS_INT),"RAS global lookup");
-    if(!selected || (!s->direct_view && !local)) { err=LIS_OUT_OF_MEMORY; goto done; }
+    local=(LIS_INT *)lis_malloc((size_t)n*sizeof(LIS_INT),"RAS global lookup");
+    if(!selected || !local) { err=LIS_OUT_OF_MEMORY; goto done; }
     memset(selected,0,(size_t)n*sizeof(LIS_INT));
     for(i=new_start;i<new_end;i++) selected[i]=1;
     for(depth=1;depth<=s->overlap;depth++)
@@ -452,7 +524,7 @@ lis_precon_create_ilut_ras(LIS_SOLVER solver, LIS_PRECON precon)
         return LIS_ERR_NOT_IMPLEMENTED;
     }
     if(solver->ilut_ras_overlap<0 || solver->ilut_ras_overlap>2 ||
-       solver->ilut_ras_domains<2 || solver->ilut_ras_domains>16 ||
+       solver->ilut_ras_domains<2 || solver->ilut_ras_domains>4096 ||
        solver->ilut_ras_domains>n)
         return LIS_ERR_ILL_ARG;
     if(solver->ilutp_full && !solver->ilutp_enabled)
@@ -505,7 +577,13 @@ lis_precon_create_ilut_ras(LIS_SOLVER solver, LIS_PRECON precon)
             }
         }
     }
-    s->owner=(LIS_INT *)lis_malloc((size_t)n*sizeof(LIS_INT),"RAS owners");
+    /* Preserve the legacy limit and Schur policy. Direct mode can use
+     * more logical domains, independent of the actual worker count. */
+    if(!s->direct_view && s->ndomains>16) return LIS_ERR_NOT_IMPLEMENTED;
+    if((size_t)n>SIZE_MAX/sizeof(LIS_INT) ||
+       (size_t)s->ndomains>SIZE_MAX/sizeof(*s->parts)) return LIS_OUT_OF_MEMORY;
+    if(!s->direct_view)
+        s->owner=(LIS_INT *)lis_malloc((size_t)n*sizeof(LIS_INT),"RAS owners");
     s->parts=(struct LIS_ILUT_RAS_PART *)lis_malloc(
         (size_t)s->ndomains*sizeof(*s->parts),"RAS subdomains");
     /*
@@ -514,7 +592,7 @@ lis_precon_create_ilut_ras(LIS_SOLVER solver, LIS_PRECON precon)
      */
     if(s->parts)
         memset(s->parts,0,(size_t)s->ndomains*sizeof(*s->parts));
-    if(!s->owner || !s->parts) return LIS_OUT_OF_MEMORY;
+    if((!s->direct_view && !s->owner) || !s->parts) return LIS_OUT_OF_MEMORY;
     /*
      * Use identical integer partition boundaries for owner mapping and
      * extracted core domains. floor(i*ndomains/n) is NOT equivalent
@@ -530,7 +608,7 @@ lis_precon_create_ilut_ras(LIS_SOLVER solver, LIS_PRECON precon)
             struct LIS_ILUT_RAS_PART *p=&s->parts[d];
             p->start=d*block+(d*rem)/s->ndomains;
             p->end=(d+1)*block+((d+1)*rem)/s->ndomains;
-            for(i=p->start;i<p->end;i++) s->owner[i]=d;
+            if(s->owner) for(i=p->start;i<p->end;i++) s->owner[i]=d;
         }
     }
     /*
@@ -603,6 +681,80 @@ static LIS_INT lis_ilut_ras_apply_direct(struct LIS_ILUT_RAS_PART *p,
     }
     return LIS_SUCCESS;
 }
+
+/* M = sum R_core^T Q U^-1 L^-1 R_domain.
+ * M^T restricts RHS to core, solves U^T then L^T, and scatters
+ * the complete domain. Overlaps are accumulated in fixed domain order
+ * after the parallel local solves, avoiding races and nondeterminism. */
+static LIS_INT lis_ilut_ras_adjoint_direct(struct LIS_ILUT_RAS_PART *p,LIS_VECTOR B)
+{
+    LIS_INT i,j,g,n=p->nlocal;
+    LIS_SCALAR *w=p->direct_work;
+    LIS_PRECON pc=p->pc;
+    LIS_MATRIX_ILU L=pc->L,U=pc->U;
+    for(i=0;i<n;i++) {
+        g=p->global[pc->ilutp_colperm[i]];
+        w[i]=(g>=p->start && g<p->end)?B->value[g]:0;
+    }
+    for(i=0;i<n;i++) {
+        w[i]*=pc->D->value[i];
+        for(j=0;j<U->nnz[i];j++)
+            w[U->index[i][j]]-=U->value[i][j]*w[i];
+    }
+    for(i=n;i-->0;)
+        for(j=0;j<L->nnz[i];j++)
+            w[L->index[i][j]]-=L->value[i][j]*w[i];
+    for(i=0;i<n;i++)
+        if(!isfinite((double)w[i])) return LIS_BREAKDOWN;
+    return LIS_SUCCESS;
+}
+
+LIS_INT lis_psolveh_ilut_ras(LIS_SOLVER solver,LIS_VECTOR B,LIS_VECTOR X)
+{
+    struct LIS_ILUT_RAS_STRUCT *s;
+    LIS_INT d,i,err;
+#ifdef _OPENMP
+    int workers;
+#endif
+    if(!solver || !solver->precon || !(s=solver->precon->ilut_ras) ||
+       !B || !X || !B->value || !X->value || B->n!=s->n || X->n!=s->n)
+        return LIS_ERR_ILL_ARG;
+    if(!s->direct_view || s->ngamma || B->precision!=LIS_PRECISION_DEFAULT ||
+       X->precision!=LIS_PRECISION_DEFAULT) return LIS_ERR_NOT_IMPLEMENTED;
+#ifdef _OPENMP
+    workers=omp_get_max_threads();
+    if(workers>s->ndomains) workers=(int)s->ndomains;
+    #pragma omp parallel for schedule(static) num_threads(workers) if(workers>1)
+#endif
+    for(d=0;d<s->ndomains;d++)
+        s->parts[d].parallel_error=lis_ilut_ras_adjoint_direct(&s->parts[d],B);
+    for(d=0;d<s->ndomains;d++)
+        if(s->parts[d].parallel_error) return s->parts[d].parallel_error;
+    /* All reads of B completed: aliased input/output is safe here. */
+    err=lis_vector_set_all((LIS_SCALAR)0.0,X);
+    if(err) return err;
+    if(s->overlap==0) {
+        /* No duplicate destinations. Keep the zero-overlap scatter parallel. */
+#ifdef _OPENMP
+        #pragma omp parallel for private(i) schedule(static) num_threads(workers) if(workers>1)
+#endif
+        for(d=0;d<s->ndomains;d++) {
+            struct LIS_ILUT_RAS_PART *p=&s->parts[d];
+            for(i=0;i<p->nlocal;i++) X->value[p->global[i]]=p->direct_work[i];
+        }
+    } else {
+        for(d=0;d<s->ndomains;d++) {
+            struct LIS_ILUT_RAS_PART *p=&s->parts[d];
+            for(i=0;i<p->nlocal;i++) {
+                LIS_INT g=p->global[i];
+                X->value[g]+=p->direct_work[i];
+                if(!isfinite((double)X->value[g])) return LIS_BREAKDOWN;
+            }
+        }
+    }
+    return LIS_SUCCESS;
+}
+
 
 LIS_INT
 lis_psolve_ilut_ras(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)

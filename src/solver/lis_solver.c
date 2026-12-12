@@ -6246,15 +6246,16 @@ LIS_INT lis_solver_set_option2(char* arg1, char *arg2, LIS_SOLVER solver)
 	   strcmp(arg1,"-ilut_ras_domains")==0 ||
 	   strcmp(arg1,"-ilut_schur")==0)
 	{
-		int value=0;
-		char extra;
-		if(arg2==NULL || sscanf(arg2,"%d %c",&value,&extra)!=1 ||
+		long value=0;
+		char *end=NULL;
+		if(arg2) value=strtol(arg2,&end,10);
+		if(!arg2 || end==arg2 || *end!='\0' ||
 		   (strcmp(arg1,"-ilut_ras_overlap")==0 && (value<0 || value>2)) ||
-		   (strcmp(arg1,"-ilut_ras_domains")==0 && (value<2 || value>16)) ||
+		   (strcmp(arg1,"-ilut_ras_domains")==0 && (value<2 || value>4096)) ||
 		   (strcmp(arg1,"-ilut_schur")==0 && (value<0 || value>1)))
 		{
 			LIS_SETERR(LIS_ERR_ILL_ARG,
-			   "invalid ILUT RAS option (overlap 0..2, domains 2..16, schur 0/1)");
+			   "invalid ILUT RAS option (overlap 0..2, domains 2..4096; legacy max 16, schur 0/1)");
 			LIS_DEBUG_FUNC_OUT;
 			return LIS_ERR_ILL_ARG;
 		}

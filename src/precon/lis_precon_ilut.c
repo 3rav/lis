@@ -2096,11 +2096,7 @@ LIS_INT lis_psolveh_ilut_csr(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 		return LIS_ERR_ILL_ARG;
 	}
 	if(solver && solver->precon && solver->precon->ilut_ras)
-	{
-		LIS_SETERR(LIS_ERR_NOT_IMPLEMENTED,
-		    "ILUT RAS adjoint apply has not been implemented");
-		return LIS_ERR_NOT_IMPLEMENTED;
-	}
+		return lis_psolveh_ilut_ras(solver,B,X);
 	if(solver && solver->precon && solver->precon->ilut_perm &&
 	   !solver->precon->ilut_apply_active)
 		return lis_ilut_ordered_apply(solver,B,X,1);

@@ -345,12 +345,19 @@ extern LIS_MATRIX_USER_GET_ROWS_BATCH lis_matrix_user_batch_lookup(LIS_MATRIX A)
 	/* Internal append-only scalar-factor allocator. Each cursor is owned
 	 * by one factor-building thread, rows must be disjoint, and the same
 	 * factor may not mix arena and per-row storage. Destroy after joining.
-	 * The factor owns all chunks immediately, including on setup failure. */
+	 * Default mode attaches immediately. With deferred=1 the cursor owns
+	 * its private chain until finish; finish every cursor (also on failure)
+	 * before destroying or publishing the factor. Never reuse a finished
+	 * cursor without initialization. */
 	typedef struct {
 		size_t target,capacity,used;
 		LIS_SCALAR *values;
 		LIS_INT *indices;
+		void *head,*tail;
+		LIS_MATRIX_ILU owner;
+		int deferred;
 	} LIS_ILU_ARENA_CURSOR;
+	extern void lis_matrix_ilu_arena_finish(LIS_ILU_ARENA_CURSOR *cursor);
 	extern LIS_INT lis_matrix_ilu_arena_row(LIS_MATRIX_ILU A,
 	    LIS_ILU_ARENA_CURSOR *cursor,LIS_INT row,LIS_INT count);
 	/* Owned compact snapshot; row order is preserved, not re-sorted.

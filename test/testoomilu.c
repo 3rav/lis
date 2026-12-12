@@ -208,6 +208,53 @@ static int test_direct_ras_oom(size_t base)
 }
 #endif
 
+
+static int test_private_arena(size_t base)
+{
+    LIS_MATRIX_ILU A=NULL;
+    LIS_ILU_ARENA_CURSOR c[4]={{0}};
+    LIS_INT errors[4]={0},i,j,rc;
+    size_t held;
+    CHECK(lis_matrix_ilu_create(16,1,&A)==LIS_SUCCESS);
+    CHECK(lis_matrix_ilu_setCR(A)==LIS_SUCCESS);
+    held=lis_test_oom_live();
+    /* Independent cursors may fill disjoint rows without touching A->chunk. */
+    for(i=0;i<4;i++){c[i].target=3;c[i].deferred=1;}
+#ifdef _OPENMP
+    #pragma omp parallel for private(j,rc) schedule(static)
+#endif
+    for(i=0;i<4;i++) {
+        for(j=0;j<4;j++) {
+            LIS_INT row=4*i+j;
+            rc=lis_matrix_ilu_arena_row(A,&c[i],row,2);
+            if(rc){errors[i]=rc;break;}
+            A->index[row][0]=row;
+            A->value[row][0]=(LIS_SCALAR)(row+1);
+        }
+    }
+    CHECK(!A->chunk);
+    for(i=0;i<4;i++) lis_matrix_ilu_arena_finish(&c[i]);
+    for(i=0;i<4;i++) CHECK(!errors[i]);
+    for(i=0;i<16;i++) CHECK(A->index[i][0]==i && A->value[i][0]==(LIS_SCALAR)(i+1));
+    CHECK(lis_test_oom_live()==held+16);
+    CHECK(lis_matrix_ilu_destroy(A)==LIS_SUCCESS);
+    CHECK(lis_test_oom_live()==base);
+    /* Failure after a successful private allocation: attach before cleanup. */
+    CHECK(lis_matrix_ilu_create(4,1,&A)==LIS_SUCCESS);
+    CHECK(lis_matrix_ilu_setCR(A)==LIS_SUCCESS);
+    c[0].target=2;c[0].deferred=1;
+    CHECK(lis_matrix_ilu_arena_row(A,&c[0],0,2)==LIS_SUCCESS);
+    lis_test_oom_begin(1);
+    rc=lis_matrix_ilu_arena_row(A,&c[0],1,2);
+    lis_test_oom_end();
+    CHECK(rc==LIS_OUT_OF_MEMORY && !A->chunk);
+    lis_matrix_ilu_arena_finish(&c[0]);
+    CHECK(lis_matrix_ilu_destroy(A)==LIS_SUCCESS);
+    CHECK(lis_test_oom_live()==base);
+    puts("Private factor arena: disjoint cursors and OOM cleanup passed");
+    return 0;
+}
+
 int main(int argc,char **argv)
 {
     size_t base;
@@ -216,6 +263,7 @@ int main(int argc,char **argv)
     if( test_create(base)!=0 ) return 1;
     if( test_vr(base)!=0 ) return 1;
     if( test_arena(base)!=0 ) return 1;
+    if( test_private_arena(base)!=0 ) return 1;
 #if !defined(_COMPLEX) && !defined(USE_COMPLEX)
     if( test_factor_export(base)!=0 ) return 1;
 #endif
