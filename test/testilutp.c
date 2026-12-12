@@ -1436,6 +1436,27 @@ done:
 #if !defined(USE_MPI)
 /* Compare both RAS architectures and the compact export against dense
  * independent domain solves. Run again with LIS_ILUTP_RAS_VIEW=1. */
+static int same_factor_rows(const LIS_ILU_CSR_EXPORT *a,const LIS_ILU_CSR_EXPORT *b)
+{
+    size_t n=(size_t)a->n,nnz=(size_t)a->nnz;
+    return a->n==b->n && a->nnz==b->nnz &&
+        !memcmp(a->ptr,b->ptr,(n+1)*sizeof(*a->ptr)) &&
+        !memcmp(a->index,b->index,nnz*sizeof(*a->index)) &&
+        !memcmp(a->value,b->value,nnz*sizeof(*a->value));
+}
+static int same_domain_factors(const LIS_ILUTP_BLOCK_EXPORT *a,
+    const LIS_ILUTP_BLOCK_EXPORT *b)
+{
+    size_t n=(size_t)a->n;
+    return a->n==b->n && a->factor_epoch!=b->factor_epoch &&
+        !memcmp(a->global,b->global,n*sizeof(*a->global)) &&
+        !memcmp(a->row_perm,b->row_perm,n*sizeof(*a->row_perm)) &&
+        !memcmp(a->col_perm,b->col_perm,n*sizeof(*a->col_perm)) &&
+        !memcmp(a->diag,b->diag,n*sizeof(*a->diag)) &&
+        !memcmp(a->row_scale,b->row_scale,n*sizeof(*a->row_scale)) &&
+        !memcmp(a->col_scale,b->col_scale,n*sizeof(*a->col_scale)) &&
+        same_factor_rows(&a->L,&b->L) && same_factor_rows(&a->U,&b->U);
+}
 static int check_ras_domain_export(int view,int scaled,int full)
 {
     enum { M=9 };
@@ -1443,7 +1464,7 @@ static int check_ras_domain_export(int view,int scaled,int full)
     LIS_VECTOR b=NULL,x=NULL;
     LIS_SOLVER solver=NULL;
     LIS_PRECON pc=NULL;
-    LIS_ILUTP_BLOCK_EXPORT v={0};
+    LIS_ILUTP_BLOCK_EXPORT v={0},reference[3]={{0}};
     LIS_INT *ptr=NULL,*ind=NULL;
     LIS_SCALAR *val=NULL;
     double mat[M][M],dense[M][M+1],work[M],expected[M],packed[M],tmp;
@@ -1540,6 +1561,7 @@ static int check_ras_domain_export(int view,int scaled,int full)
                 q=v.col_perm[i];g=v.global[v.row_perm[q]];
                 if(g>=v.core_begin && g<v.core_end) packed[g]=work[i]*v.col_scale[q];
             }
+            if(expect_direct && !full) { reference[d]=v; memset(&v,0,sizeof(v)); }
             lis_ilutp_ras_export_destroy(&v);
         }
         for(i=0;i<M;i++)
@@ -1547,6 +1569,21 @@ static int check_ras_domain_export(int view,int scaled,int full)
                (full && (!isfinite(expected[i]) || fabs(expected[i]-(double)x->value[i])>1e-10)) ||
                fabs(packed[i]-(double)x->value[i])>1e-12)
                 goto done;
+        if(expect_direct && !full) {
+            /* Rebuild on the exact same matrix with the legacy architecture.
+             * A new factor epoch is required even if every byte agrees. */
+            solver->precon=NULL;
+            lis_precon_destroy(pc);pc=NULL;
+            if(lis_solver_set_option("-ilut_ras_view 0",solver) ||
+               lis_precon_create(solver,&pc)) goto done;
+            solver->precon=pc;
+            for(d=0;d<3;d++) {
+                if(lis_ilutp_ras_export_domain(solver,d,&v) || v.direct ||
+                   !same_domain_factors(&v,&reference[d])) goto done;
+                lis_ilutp_ras_export_destroy(&reference[d]);
+                lis_ilutp_ras_export_destroy(&v);
+            }
+        }
         previous_epoch=epoch;
         /* Marking a different generation must prevent stale snapshot export. */
         A->value_generation++;
@@ -1559,6 +1596,7 @@ static int check_ras_domain_export(int view,int scaled,int full)
     fail=0;
 done:
     lis_ilutp_ras_export_destroy(&v);
+    for(d=0;d<3;d++) lis_ilutp_ras_export_destroy(&reference[d]);
     if(solver) solver->precon=NULL;
     if(pc) lis_precon_destroy(pc);
     if(solver) lis_solver_destroy(solver);

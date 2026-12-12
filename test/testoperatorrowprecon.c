@@ -349,6 +349,7 @@ static int check_iluk_local_workspace(int bs)
         /* The existing ILU(k) partition contract requires a full team. */
         if(actual!=teams[t]) {
             if(t==0) goto done;
+            printf("SKIP requested team=%d actual=%d\n",teams[t],actual);
             continue;
         }
         for(fill=0;fill<=2;fill++) {
@@ -429,6 +430,7 @@ static int check_iluc_local_workspace(void)
         }
         if(actual!=teams[t]) {
             if(t==0) goto done;
+            printf("SKIP requested team=%d actual=%d\n",teams[t],actual);
             continue;
         }
         if(lis_matrix_create(LIS_COMM_WORLD,&A) ||
@@ -490,6 +492,39 @@ done:
     return rc;
 }
 
+/* A nested call can request two ranks and receive one. It must fail
+ * rather than publish factors for just the first logical block. */
+static int check_short_omp_team(LIS_MATRIX A,const char *method)
+{
+    LIS_SOLVER solver=NULL;
+    LIS_PRECON pc=NULL;
+    LIS_INT err=LIS_SUCCESS;
+    int old_threads=omp_get_max_threads(),old_dynamic=omp_get_dynamic();
+    int old_nested=omp_get_nested();
+    char opt[96];
+    if(lis_solver_create(&solver)) return 1;
+    snprintf(opt,sizeof(opt),"-i gmres -p %s -scale none",method);
+    if(lis_solver_set_matrix(A,solver) || lis_solver_set_option(opt,solver)) {
+        lis_solver_destroy(solver); return 1;
+    }
+    omp_set_dynamic(0);
+    omp_set_nested(0);
+    #pragma omp parallel num_threads(2)
+    {
+        #pragma omp single
+        {
+            omp_set_num_threads(2);
+            err=lis_precon_create(solver,&pc);
+        }
+    }
+    omp_set_nested(old_nested);
+    omp_set_num_threads(old_threads);
+    omp_set_dynamic(old_dynamic);
+    if(pc && !err) lis_precon_destroy(pc);
+    lis_solver_destroy(solver);
+    return err!=LIS_ERR_NOT_IMPLEMENTED;
+}
+
 #endif
 
 int main(int argc,char **argv)
@@ -525,7 +560,8 @@ int main(int argc,char **argv)
     if(check_csr_operator_paths(1)) goto done;
 #if defined(_OPENMP) && !defined(USE_MPI)
     if(check_iluk_local_workspace(1) || check_iluk_local_workspace(2) ||
-       check_iluc_local_workspace()) goto done;
+       check_iluc_local_workspace() || check_short_omp_team(C,"ilu") ||
+       check_short_omp_team(C,"iluc")) goto done;
 #endif
 
     printf("LIS_OPERATOR_ROW_PRECON PASSED\n");
