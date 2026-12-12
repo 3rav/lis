@@ -454,6 +454,48 @@ done:
 #endif
 }
 
+static int check_certified_auto(void)
+{
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
+    return 0;
+#else
+    LIS_MATRIX A=NULL;
+    LIS_MATRIX_AUTO_SESSION s=NULL;
+    LIS_AUTO_CERTIFIED_REPORT report;
+    LIS_FALLBACK_STAGE stage={"-i fgmres -p jacobi -scale none -tol 1e-12",20};
+    double b[2]={2,8},x[2]={99,99},bad[2]={2,NAN};
+    int failed=1;
+    if(sizeof(LIS_SCALAR)!=sizeof(double))return 0;
+    if(recovery_matrix(&A,2,4) || lis_matrix_auto_session_create(&s) ||
+       lis_matrix_auto_session_configure_class(s,LIS_AUTO_CLASS_GENERAL,1e-12,1,2))
+        goto done;
+    if(lis_matrix_auto_session_solve_certified_real64(s,A,b,x,2,1e-10,
+          0,NULL,0,&report)==LIS_SUCCESS || x[0]!=99 || x[1]!=99 ||
+       report.accepted_path!=LIS_AUTO_CERTIFIED_NONE)goto done;
+    if(sizeof(LIS_INT)==4)
+    {
+        if(lis_matrix_auto_session_solve_certified_real64(s,A,b,x,2,1e-10,
+               1,&stage,20,&report) ||
+           report.accepted_path!=LIS_AUTO_CERTIFIED_FALLBACK ||
+           !report.fallback_called || report.physical_residual>1e-10 ||
+           fabs(x[0]-1)>1e-8 || fabs(x[1]-2)>1e-8)goto done;
+    }
+    if(lis_matrix_auto_session_configure_class(s,LIS_AUTO_CLASS_SPD,1e-12,20,2) ||
+       lis_matrix_auto_session_solve_certified_real64(s,A,b,b,2,1e-10,0,NULL,0,&report) ||
+       report.accepted_path!=LIS_AUTO_CERTIFIED_PRIMARY ||
+       fabs(b[0]-1)>1e-8 || fabs(b[1]-2)>1e-8)goto done;
+    x[0]=x[1]=99;
+    if(lis_matrix_auto_session_solve_certified_real64(s,A,bad,x,2,1e-10,0,NULL,0,&report)!=LIS_ERR_ILL_ARG ||
+       x[0]!=99 || x[1]!=99)goto done;
+    failed=0;
+done:
+    lis_matrix_auto_session_destroy(s);
+    if(A)lis_matrix_destroy(A);
+    printf("CERTIFIED_AUTO_RECOVERY %s\n",failed?"FAIL":"PASS");
+    return failed;
+#endif
+}
+
 int main(int argc,char **argv)
 {
     TEST_CONTEXT ctx={1.0,0,-1,NULL,0},ctx2={2.0,0,-1,NULL,0};
@@ -470,7 +512,7 @@ int main(int argc,char **argv)
 
     err=lis_initialize(&argc,&argv);
     if(err) return 1;
-    if(check_final_recovery_status() || check_real64_arrays() || check_affine2_arrays() || check_managed_split_arrays())goto done;
+    if(check_final_recovery_status() || check_real64_arrays() || check_affine2_arrays() || check_managed_split_arrays() || check_certified_auto())goto done;
 
     err=test_make_user(&ctx,&A);if(err)goto done;
     err=test_make_user(&ctx2,&B);if(err)goto done;

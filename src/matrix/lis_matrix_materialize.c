@@ -15,6 +15,7 @@
 #include <limits.h>
 #include <string.h>
 #include <math.h>
+#include <stdio.h>
 #ifdef USE_MPI
 #include <mpi.h>
 #endif
@@ -2114,4 +2115,163 @@ void lis_split_auto_session_destroy(LIS_SPLIT_AUTO_SESSION s)
     lis_matrix_auto_session_destroy(s->inner);
     split_auto_drop_matrix(s);
     lis_free(s);
+}
+
+/* Typed conservative profile selection, without guessing matrix properties. */
+LIS_INT lis_matrix_auto_session_configure_class(LIS_MATRIX_AUTO_SESSION s,
+    LIS_INT matrix_class,LIS_REAL tolerance,LIS_INT maxiter,LIS_INT restart)
+{
+    char options[256];
+    const char *method,*pc;
+    int n;
+    if(!s || !s->solver || maxiter<=0 || restart<=0 ||
+       !isfinite((double)tolerance) || tolerance<=0)
+        return LIS_ERR_ILL_ARG;
+    switch(matrix_class)
+    {
+    case LIS_AUTO_CLASS_GENERAL: method="fgmres";pc="none";break;
+    case LIS_AUTO_CLASS_SPD: method="cg";pc="jacobi";break;
+    case LIS_AUTO_CLASS_SYMMETRIC_INDEFINITE: method="minres";pc="none";break;
+    default:return LIS_ERR_ILL_ARG;
+    }
+    n=snprintf(options,sizeof(options),
+        "-i %s -p %s -scale none -tol %.17g -maxiter %lld -restart %lld",
+        method,pc,(double)tolerance,(long long)maxiter,(long long)restart);
+    if(n<0 || (size_t)n>=sizeof(options))return LIS_ERR_ILL_ARG;
+    return lis_solver_set_option_replace_if_changed(options,s->solver,NULL);
+}
+
+LIS_INT lis_split_auto_session_configure_class(LIS_SPLIT_AUTO_SESSION s,
+    LIS_INT matrix_class,LIS_REAL tolerance,LIS_INT maxiter,LIS_INT restart)
+{
+    if(!s)return LIS_ERR_ILL_ARG;
+    return lis_matrix_auto_session_configure_class(s->inner,matrix_class,
+        tolerance,maxiter,restart);
+}
+
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX) && !defined(_LONG__DOUBLE)
+static LIS_INT auto_certify_physical(LIS_MATRIX A,const double *rhs,
+    LIS_VECTOR trial,LIS_VECTOR ax,LIS_REAL tol,LIS_REAL *relative)
+{
+    LIS_INT i,err;
+    long double rn=0,bn=0,q;
+    *relative=(LIS_REAL)HUGE_VAL;
+    err=lis_matvec(A,trial,ax);if(err)return err;
+    for(i=0;i<A->n;i++)
+    {
+        if(!isfinite((double)trial->value[i]) ||
+           !isfinite((double)ax->value[i]) || !isfinite(rhs[i]))
+            return LIS_BREAKDOWN;
+        rn=hypotl(rn,(long double)rhs[i]-(long double)ax->value[i]);
+        bn=hypotl(bn,(long double)rhs[i]);
+    }
+    if(!isfinite(rn) || !isfinite(bn))return LIS_BREAKDOWN;
+    q=bn>0?rn/bn:rn;
+    if(!isfinite(q) || !isfinite((double)q))return LIS_BREAKDOWN;
+    *relative=(LIS_REAL)q;
+    return q<=tol?LIS_SUCCESS:LIS_MAXITER;
+}
+#endif
+
+LIS_INT lis_matrix_auto_session_solve_certified_real64(
+    LIS_MATRIX_AUTO_SESSION session,LIS_MATRIX source,
+    const double *rhs,double *solution,LIS_INT length,
+    LIS_REAL physical_tol,LIS_INT count,const LIS_FALLBACK_STAGE *stages,
+    LIS_INT fallback_budget,LIS_AUTO_CERTIFIED_REPORT *report)
+{
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
+    (void)session;(void)source;(void)rhs;(void)solution;(void)length;
+    (void)physical_tol;(void)count;(void)stages;(void)fallback_budget;(void)report;
+    return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_AUTO_CERTIFIED_REPORT r;
+    LIS_VECTOR trial=NULL,ax=NULL;
+    LIS_MATRIX csr=NULL;
+    LIS_MATRIX_CSR_CACHE cache=NULL;
+    LIS_SOLVER solver;
+    LIS_INT err=LIS_ERR_ILL_ARG,i;
+    int entered_primary=0;
+    if(!report)return LIS_ERR_ILL_ARG;
+    memset(&r,0,sizeof(r));
+    r.struct_size=(uint32_t)sizeof(r);r.version=LIS_AUTO_CERTIFIED_REPORT_VERSION;
+    r.primary_status=r.primary_certificate=r.fallback_status=LIS_ERR_ILL_ARG;
+    r.fallback.accepted_stage=-1;
+    r.physical_residual=(LIS_REAL)HUGE_VAL;
+    if(!session || !(solver=session->solver) || !source || !rhs || !solution ||
+       source->label!=LIS_LABEL_MATRIX || length<=0 || source->n!=length ||
+       source->gn!=length || source->nprocs!=1 || source->is_scaled ||
+       source->np<length || source->pad<0 ||
+       (uintmax_t)source->np+(uintmax_t)source->pad >
+           (uintmax_t)(sizeof(LIS_INT)==4?INT_MAX:LLONG_MAX) ||
+       (uintmax_t)source->np+(uintmax_t)source->pad>SIZE_MAX/sizeof(LIS_SCALAR) ||
+       !isfinite((double)physical_tol) || physical_tol<=0 ||
+       count<0 || count>LIS_FALLBACK_MAX_STAGES ||
+       (count>0 && (!stages || fallback_budget<=0)) ||
+       (count==0 && fallback_budget!=0))
+        goto done;
+    if(sizeof(LIS_SCALAR)!=sizeof(double))
+    {err=LIS_ERR_NOT_IMPLEMENTED;goto done;}
+    for(i=0;i<length;i++)if(!isfinite(rhs[i]))goto done;
+    if(count)
+    {
+        if(sizeof(LIS_INT)!=4 || !lis_matrix_policy_has_row_access(source,0) ||
+           solver->nullspace_dim || solver->left_nullspace_dim ||
+           solver->near_nullspace_dim || solver->monitor || solver->convergence)
+        {err=LIS_ERR_NOT_IMPLEMENTED;goto done;}
+        for(i=0;i<count;i++)if(stages[i].maxiter<=0)goto done;
+    }
+    err=lis_vector_duplicate(source,&trial);if(err)goto done;
+    err=lis_vector_duplicate(source,&ax);if(err)goto done;
+    entered_primary=1;
+    err=lis_matrix_auto_session_solve_real64(session,source,rhs,
+        (double *)trial->value,length,NULL,NULL);
+    r.primary_status=err;
+    if(!err)
+    {
+        err=auto_certify_physical(source,rhs,trial,ax,physical_tol,&r.physical_residual);
+        r.primary_certificate=err;
+        if(!err){r.accepted_path=LIS_AUTO_CERTIFIED_PRIMARY;goto publish;}
+    }
+    if(err!=LIS_MAXITER && err!=LIS_BREAKDOWN)goto done;
+    /* Retire unsuccessful primary state even if the caller disabled fallback. */
+    {
+        LIS_INT reset=lis_matrix_auto_session_reset(session);
+        if(reset){err=reset;goto done;}
+    }
+    if(!count)goto done;
+    err=lis_matrix_materialize_csr_cached(source,&cache,&csr,NULL);
+    if(err)goto done;
+    r.fallback_called=LIS_TRUE;
+    err=lis_solve_fallback_real64(csr,rhs,(double *)trial->value,length,
+        count,stages,fallback_budget,physical_tol,&r.fallback);
+    r.fallback_status=err;
+    if(err)goto done;
+    err=auto_certify_physical(source,rhs,trial,ax,physical_tol,&r.physical_residual);
+    if(err)goto done;
+    r.accepted_path=LIS_AUTO_CERTIFIED_FALLBACK;
+publish:
+    err=lis_vector_export_real64(trial,solution,length,1,LIS_VECTOR_REAL64_REJECT_LOSS);
+    if(err)r.accepted_path=LIS_AUTO_CERTIFIED_NONE;
+done:
+    /* If the independent check itself fails with an API error, retire
+     * the now-untrusted sequence as well. Preserve the actual error. */
+    if(err && entered_primary && session && session->has_selection)
+        (void)lis_matrix_auto_session_reset(session);
+    if(ax)lis_vector_destroy(ax);
+    if(trial)lis_vector_destroy(trial);
+    lis_matrix_csr_cache_destroy(cache);
+    r.return_code=err;*report=r;
+    return err;
+#endif
+}
+
+LIS_INT lis_split_auto_session_solve_certified(
+    LIS_SPLIT_AUTO_SESSION s,const double *rhs,double *solution,
+    LIS_INT length,LIS_REAL physical_tol,LIS_INT count,
+    const LIS_FALLBACK_STAGE *stages,LIS_INT fallback_budget,
+    LIS_AUTO_CERTIFIED_REPORT *report)
+{
+    if(!s || !s->matrix)return LIS_ERR_ILL_ARG;
+    return lis_matrix_auto_session_solve_certified_real64(s->inner,s->matrix,
+        rhs,solution,length,physical_tol,count,stages,fallback_budget,report);
 }
