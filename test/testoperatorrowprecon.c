@@ -3,6 +3,9 @@
 #include "lis_esolver.h"
 #include <math.h>
 #include <stdio.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 #ifdef _COMPLEX
 #include <complex.h>
 #endif
@@ -298,6 +301,106 @@ done:
     return rc;
 }
 
+
+#if defined(_OPENMP) && !defined(USE_MPI)
+/* Independent dense level-of-fill reference for irregular block boundaries.
+ * A star plus a path produces genuine symbolic fill within nontrivial blocks. */
+static int check_iluk_local_workspace(void)
+{
+    enum { N=11, INF=100 };
+    static const int teams[]={1,2,3,4,8,12};
+    LIS_MATRIX A=NULL;
+    LIS_SOLVER solver=NULL;
+    LIS_PRECON pc=NULL;
+    int pattern[N][N],level[N][N],seen[N];
+    int i,j,k,t,fill,block,is,ie,count,actual,rc=1;
+    int old_threads=omp_get_max_threads(),old_dynamic=omp_get_dynamic();
+
+    omp_set_dynamic(0);
+    if(lis_matrix_create(LIS_COMM_WORLD,&A) ||
+       lis_matrix_set_size(A,0,N)) goto done;
+    for(i=0;i<N;i++) for(j=0;j<N;j++) {
+        pattern[i][j]=(i==j || i==0 || j==0 ||
+                       i==j+1 || j==i+1 ||
+                       (i%3==0 && j%3==0));
+        if(pattern[i][j] &&
+           lis_matrix_set_value(LIS_INS_VALUE,i,j,
+                                (LIS_SCALAR)(i==j?32.0:-1.0),A)) goto done;
+    }
+    if(lis_matrix_set_type(A,LIS_MATRIX_CSR) ||
+       lis_matrix_assemble(A) ||
+       lis_solver_create(&solver) ||
+       lis_solver_set_matrix(A,solver) ||
+       lis_solver_set_option("-i gmres -p ilu -scale none",solver)) goto done;
+
+    for(t=0;t<(int)(sizeof(teams)/sizeof(teams[0]));t++) {
+        omp_set_num_threads(teams[t]);
+        actual=0;
+        #pragma omp parallel
+        {
+            #pragma omp single
+            actual=omp_get_num_threads();
+        }
+        /* The existing ILU(k) partition contract requires a full team. */
+        if(actual!=teams[t]) {
+            if(t==0) goto done;
+            continue;
+        }
+        for(fill=0;fill<=2;fill++) {
+            solver->options[LIS_OPTIONS_FILL]=fill;
+            if(lis_precon_psd_create(solver,&pc) || !pc || !pc->L || !pc->U)
+                goto done;
+            for(i=0;i<N;i++) for(j=0;j<N;j++) level[i][j]=INF;
+            for(block=0;block<actual;block++) {
+                /* Independent quotient/remainder partition, not LIS_GET_ISIE. */
+                is=block*(N/actual)+(block<N%actual?block:N%actual);
+                ie=is+N/actual+(block<N%actual);
+                for(i=is;i<ie;i++) for(j=is;j<ie;j++)
+                    if(pattern[i][j]) level[i][j]=0;
+                for(i=is;i<ie;i++)
+                    for(k=is;k<i;k++) if(level[i][k]<=fill)
+                        for(j=k+1;j<ie;j++) if(j!=i && level[k][j]<=fill) {
+                            int cand=level[i][k]+level[k][j]+1;
+                            if(cand<level[i][j]) level[i][j]=cand;
+                        }
+                for(i=is;i<ie;i++) {
+                    int which;
+                    for(which=0;which<2;which++) {
+                        LIS_MATRIX_ILU f=which?pc->U:pc->L;
+                        count=0;
+                        for(j=0;j<N;j++) seen[j]=0;
+                        for(j=0;j<f->nnz[i];j++) {
+                            LIS_INT col=f->index[i][j];
+                            if(col<is || col>=ie || seen[col] ||
+                               (which?col<=i:col>=i) || level[i][col]>fill)
+                                goto done;
+                            seen[col]=1;
+                        }
+                        for(j=is;j<ie;j++)
+                            if((which?j>i:j<i) && level[i][j]<=fill) {
+                                if(!seen[j]) goto done;
+                                count++;
+                            }
+                        if(count!=f->nnz[i]) goto done;
+                    }
+                }
+            }
+            lis_precon_destroy(pc); pc=NULL;
+        }
+    }
+    rc=0;
+done:
+    if(pc) lis_precon_destroy(pc);
+    if(solver) lis_solver_destroy(solver);
+    if(A) lis_matrix_destroy(A);
+    omp_set_num_threads(old_threads);
+    omp_set_dynamic(old_dynamic);
+    if(rc) fprintf(stderr,"ILU(k) local workspace symbolic reference failed\n");
+    else puts("ILU(k) local workspace symbolic reference passed");
+    return rc;
+}
+#endif
+
 int main(int argc,char **argv)
 {
     USER_CTX actx={0},bctx={1};
@@ -329,6 +432,9 @@ int main(int argc,char **argv)
 
     if(check_csr_operator_paths(0)) goto done;
     if(check_csr_operator_paths(1)) goto done;
+#if defined(_OPENMP) && !defined(USE_MPI)
+    if(check_iluk_local_workspace()) goto done;
+#endif
 
     printf("LIS_OPERATOR_ROW_PRECON PASSED\n");
     rc=0;
