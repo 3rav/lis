@@ -422,20 +422,24 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 	index  = NULL;
 	value  = NULL;
 	rows   = NULL;
+	D = NULL;
+	tmp = w = z = NULL;
+	iw = wc = wl = iz = zc = zl = NULL;
+	row_err = LIS_SUCCESS;
 
 
 	err = lis_matrix_ilu_create(n,1,&L);
-	if( err ) return err;
+	if( err ) goto setup_fail;
 	err = lis_matrix_ilu_create(n,1,&U);
-	if( err ) return err;
+	if( err ) goto setup_fail;
 	err = lis_matrix_ilu_setCR(L);
-	if( err ) return err;
+	if( err ) goto setup_fail;
 	err = lis_matrix_ilu_setCR(U);
-	if( err ) return err;
+	if( err ) goto setup_fail;
 	err = lis_vector_duplicate(A,&D);
 	if( err )
 	{
-		return err;
+		goto setup_fail;
 	}
 
 	/* Factor scratch lists use disjoint [is,ie) slices. */
@@ -443,56 +447,56 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 	if( tmp==NULL )
 	{
 		LIS_SETERR_MEM(n*sizeof(LIS_SCALAR));
-		return LIS_OUT_OF_MEMORY;
+		{ err=LIS_OUT_OF_MEMORY; goto setup_fail; }
 	}
 	w   = (LIS_SCALAR *)lis_malloc(n*sizeof(LIS_SCALAR),"lis_precon_create_iluc_csr::w");
 	if( w==NULL )
 	{
 		LIS_SETERR_MEM(n*sizeof(LIS_SCALAR));
-		return LIS_OUT_OF_MEMORY;
+		{ err=LIS_OUT_OF_MEMORY; goto setup_fail; }
 	}
 	z   = (LIS_SCALAR *)lis_malloc(n*sizeof(LIS_SCALAR),"lis_precon_create_iluc_csr::z");
 	if( z==NULL )
 	{
 		LIS_SETERR_MEM(n*sizeof(LIS_SCALAR));
-		return LIS_OUT_OF_MEMORY;
+		{ err=LIS_OUT_OF_MEMORY; goto setup_fail; }
 	}
 
 	iw   = (LIS_INT *)lis_malloc(n*sizeof(LIS_INT),"lis_precon_create_iluc_csr::iw");
 	if( iw==NULL )
 	{
 		LIS_SETERR_MEM(n*sizeof(LIS_INT));
-		return LIS_OUT_OF_MEMORY;
+		{ err=LIS_OUT_OF_MEMORY; goto setup_fail; }
 	}
 	wc   = (LIS_INT *)lis_malloc(n*sizeof(LIS_INT),"lis_precon_create_iluc_csr::wc");
 	if( wc==NULL )
 	{
 		LIS_SETERR_MEM(n*sizeof(LIS_INT));
-		return LIS_OUT_OF_MEMORY;
+		{ err=LIS_OUT_OF_MEMORY; goto setup_fail; }
 	}
 	wl   = (LIS_INT *)lis_malloc(n*sizeof(LIS_INT),"lis_precon_create_iluc_csr::wl");
 	if( wl==NULL )
 	{
 		LIS_SETERR_MEM(n*sizeof(LIS_INT));
-		return LIS_OUT_OF_MEMORY;
+		{ err=LIS_OUT_OF_MEMORY; goto setup_fail; }
 	}
 	iz   = (LIS_INT *)lis_malloc(n*sizeof(LIS_INT),"lis_precon_create_iluc_csr::iz");
 	if( iz==NULL )
 	{
 		LIS_SETERR_MEM(n*sizeof(LIS_INT));
-		return LIS_OUT_OF_MEMORY;
+		{ err=LIS_OUT_OF_MEMORY; goto setup_fail; }
 	}
 	zc   = (LIS_INT *)lis_malloc(n*sizeof(LIS_INT),"lis_precon_create_iluc_csr::zc");
-	if( wc==NULL )
+	if( zc==NULL )
 	{
 		LIS_SETERR_MEM(n*sizeof(LIS_INT));
-		return LIS_OUT_OF_MEMORY;
+		{ err=LIS_OUT_OF_MEMORY; goto setup_fail; }
 	}
 	zl   = (LIS_INT *)lis_malloc(n*sizeof(LIS_INT),"lis_precon_create_iluc_csr::zl");
-	if( wl==NULL )
+	if( zl==NULL )
 	{
 		LIS_SETERR_MEM(n*sizeof(LIS_INT));
-		return LIS_OUT_OF_MEMORY;
+		{ err=LIS_OUT_OF_MEMORY; goto setup_fail; }
 	}
 
 	if( (A->matrix_type==LIS_MATRIX_USER || A->matrix_type==LIS_MATRIX_OPERATOR) )
@@ -510,7 +514,7 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 
 		if( err )
 		{
-			return err;
+			goto setup_fail;
 		}
 
 		lfil =
@@ -605,13 +609,21 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 
 		if( err )
 		{
-			return err;
+			goto setup_fail;
 		}
 	}
 
 
 	#pragma omp parallel private(i,ii,j,jj,k,kk,l,ll,is,ie,my_rank,cz,cw,toldd,t,nnz,len,get_err,row,row_scale,rt,val)
 	{
+		get_err=LIS_SUCCESS;
+		if(omp_get_num_threads()!=nprocs)
+		{
+			#pragma omp single
+			{ row_err=LIS_ERR_NOT_IMPLEMENTED; }
+		}
+		else
+		{
 		my_rank  = omp_get_thread_num();
 		if( (A->matrix_type==LIS_MATRIX_USER || A->matrix_type==LIS_MATRIX_OPERATOR) ) row = &rows[my_rank];
 		LIS_GET_ISIE(my_rank,nprocs,n,is,ie);
@@ -695,13 +707,6 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 						row,
 						k);
 
-				if(
-					get_err
-					&&
-					row_err==LIS_SUCCESS)
-				{
-					row_err = get_err;
-				}
 			}
 
 			if( get_err )
@@ -723,6 +728,7 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 				if( jj<=k ) continue;
 				if( jj<is || jj>=ie ) continue;
 
+				if(zc[jj] || cz>=ie-is) { get_err=LIS_ERR_ILL_ARG; break; }
 				z[jj] =
 					row->value[j];
 
@@ -742,6 +748,7 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 					if( jj>n-1 ) continue;
 				#endif
 
+				if(zc[jj] || cz>=ie-is) { get_err=LIS_ERR_ILL_ARG; break; }
 				z[jj] =
 					A->U->value[j];
 
@@ -750,16 +757,19 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 			}
 		}
 
+		if(get_err) break;
 		/* w_j = a_jk (j>k) */
 		for(j=ptr[k];j<ptr[k+1];j++)
 		{
 			jj       = index[j];
 			if( jj<is || jj>=ie ) continue;
+			if(wc[jj] || cw>=ie-is) { get_err=LIS_ERR_ILL_ARG; break; }
 			w[jj]    = value[j];
 			iw[is+cw++] = jj;
 			wc[jj]   = 1;
 		}
 
+		if(get_err) break;
 		/* z_j = z_j - l_ki*u_ij */
 		i = wl[k];
 		while( i>=is )
@@ -892,6 +902,7 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 		{
 			U->index[k] = (LIS_INT *)malloc(len*sizeof(LIS_INT));
 			U->value[k] = (LIS_SCALAR *)malloc(len*sizeof(LIS_SCALAR));
+			if(!U->index[k] || !U->value[k]) { get_err=LIS_OUT_OF_MEMORY; break; }
 		}
 		for(j=0;j<len;j++)
 		{
@@ -924,6 +935,7 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 		{
 			L->index[k] = (LIS_INT *)malloc(len*sizeof(LIS_INT));
 			L->value[k] = (LIS_SCALAR *)malloc(len*sizeof(LIS_SCALAR));
+			if(!L->index[k] || !L->value[k]) { get_err=LIS_OUT_OF_MEMORY; break; }
 		}
 		for(j=0;j<len;j++)
 		{
@@ -951,6 +963,12 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 			wl[jj] = k;
 		}
 	}
+	if(get_err)
+	{
+		#pragma omp critical(lis_precon_row_error)
+		{ if(row_err==LIS_SUCCESS) row_err=get_err; }
+	}
+		}
 	}
 
 	if( (A->matrix_type==LIS_MATRIX_USER || A->matrix_type==LIS_MATRIX_OPERATOR) )
@@ -963,30 +981,8 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 
 		lis_free(rows);
 
-		if( row_err )
-		{
-			lis_free2(
-				12,
-				tmp,
-				w,
-				z,
-				iw,
-				wc,
-				wl,
-				iz,
-				zc,
-				zl,
-				ptr,
-				index,
-				value);
-
-			lis_matrix_ilu_destroy(L);
-			lis_matrix_ilu_destroy(U);
-			lis_vector_destroy(D);
-
-			return row_err;
-		}
 	}
+	if(row_err) { err=row_err; goto setup_fail; }
 
 	precon->L  = L;
 	precon->U  = U;
@@ -996,6 +992,12 @@ LIS_INT lis_precon_create_iluc_csr(LIS_SOLVER solver, LIS_PRECON precon)
 
 	LIS_DEBUG_FUNC_OUT;
 	return LIS_SUCCESS;
+setup_fail:
+	lis_free2(12,tmp,w,z,iw,wc,wl,iz,zc,zl,ptr,index,value);
+	lis_matrix_ilu_destroy(L);
+	lis_matrix_ilu_destroy(U);
+	lis_vector_destroy(D);
+	return err;
 #else
 	LIS_INT err,get_err;
 	LIS_INT	i,j,k,l,ii,jj,kk,ll;
