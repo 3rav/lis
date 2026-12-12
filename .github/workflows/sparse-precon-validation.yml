@@ -1,0 +1,52 @@
+name: Sparse preconditioner modernization qualification
+on:
+  push:
+    branches: ['perf/sparse-precon-validation']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [serial, openmp, sanitizer, int64]
+    env:
+      OMP_NUM_THREADS: '2'
+      OMP_DYNAMIC: 'FALSE'
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure and build
+        shell: bash
+        run: |
+          set -euo pipefail
+          flags='-O2 -g'
+          extra='--enable-omp'
+          link=''
+          case '${{ matrix.profile }}' in
+            serial) extra='--disable-omp';;
+            sanitizer) flags='-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all'; link='-no-pie';;
+            int64) extra='--enable-omp --enable-longlong';;
+          esac
+          ./configure --enable-test --enable-oom-tests --disable-fortran --disable-f90 --disable-saamg --disable-mpi --disable-shared --enable-static $extra CFLAGS="$flags" LDFLAGS="$flags $link"
+          make -j2
+      - name: Targeted regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./test/testoperatorrowprecon
+          ./test/testiluctopk
+          ./test/testoomilu
+          ./test/testilutp
+          LIS_ILUTP_RAS_VIEW=1 ./test/testilutp
+          ./test/testmfamggalerkin
+          ./test/testmfamg
+          LIS_MFAMG_GALERKIN_CACHE=1 ./test/testmfamg
+          LIS_MFAMG_GALERKIN_CACHE=1 ./test/testmfamgvcycle
+          LIS_MFAMG_GALERKIN_CACHE=1 ./test/testca_mfamg_profiles.sh
+      - name: Full regression suite
+        run: make -j2 check
