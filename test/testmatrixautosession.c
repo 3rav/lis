@@ -256,6 +256,8 @@ static int check_real64_arrays(void)
     double inplace[3]={4,9,16}, small[2]={6,8};
     double saved[3], saved_rhs[3];
     LIS_INT p=123,a=456,i,rc;
+    LIS_AUTO_REAL64_REPORT report;
+    size_t owned,limit;
     int failed=1;
     char opts[]="-i gmres -p jacobi -restart 5 -maxiter 30 -tol 1e-11 -scale none";
     char limited[]="-i gmres -p none -restart 2 -maxiter 1 -tol 1e-14 -scale none";
@@ -272,8 +274,29 @@ static int check_real64_arrays(void)
     ARRAY_CHECK(!lis_matrix_auto_session_get_solver(session,&solver));
     ARRAY_CHECK(!lis_solver_set_option_replace(opts,solver));
 
+    ARRAY_CHECK(lis_matrix_auto_session_get_real64_report(session,&report,sizeof(report))==LIS_ERR_ILL_ARG);
+    ARRAY_CHECK(!lis_matrix_auto_session_set_array_workspace_limit(session,1));
+    ARRAY_CHECK(lis_matrix_auto_session_solve_real64(session,A,rhs,x,3,&p,&a)==LIS_OUT_OF_MEMORY);
+    ARRAY_CHECK(x[0]==-7 && x[1]==-7 && x[2]==-7 && p==123 && a==456);
+    ARRAY_CHECK(!lis_matrix_auto_session_get_real64_report(session,&report,sizeof(report)));
+    ARRAY_CHECK(report.stage==LIS_AUTO_REAL64_STAGE_PREPARE &&
+        report.return_code==LIS_OUT_OF_MEMORY && !report.solver_called && !report.output_committed);
+    ARRAY_CHECK(!lis_matrix_auto_session_get_array_workspace(session,&owned,&limit) && owned==0 && limit==1);
+    ARRAY_CHECK(!lis_matrix_auto_session_set_array_workspace_limit(session,0));
+    ARRAY_CHECK(!lis_matrix_auto_session_begin_trial(session));
+    ARRAY_CHECK(lis_matrix_auto_session_begin_trial(session)==LIS_ERR_ILL_ARG);
     memcpy(saved_rhs,rhs,sizeof(rhs));
     ARRAY_CHECK(!lis_matrix_auto_session_solve_real64(session,A,rhs,x,3,&p,&a));
+    ARRAY_CHECK(!lis_matrix_auto_session_get_real64_report(session,&report,sizeof(report)));
+    ARRAY_CHECK(report.version==LIS_AUTO_REAL64_REPORT_VERSION &&
+        report.stage==LIS_AUTO_REAL64_STAGE_COMPLETE && report.output_committed &&
+        report.diagnostics_available && report.solver.status==LIS_SUCCESS);
+    ARRAY_CHECK(!lis_matrix_auto_session_get_array_workspace(session,&owned,&limit) && owned>1 && limit==0);
+    ARRAY_CHECK(lis_matrix_auto_session_set_array_workspace_limit(session,1)==LIS_OUT_OF_MEMORY);
+    ARRAY_CHECK(!lis_matrix_auto_session_commit_trial(session));
+    ARRAY_CHECK(!lis_matrix_auto_session_begin_trial(session));
+    ARRAY_CHECK(!lis_matrix_auto_session_rollback_trial(session));
+    ARRAY_CHECK(lis_matrix_auto_session_rollback_trial(session)==LIS_ERR_ILL_ARG);
     ARRAY_CHECK(!memcmp(rhs,saved_rhs,sizeof(rhs)));
     ARRAY_CHECK(p==LIS_MATRIX_POLICY_DIRECT && a==LIS_MATRIX_POLICY_ACTION_DIRECT);
     for(i=0;i<3;i++) ARRAY_CHECK(fabs(x[i]-(double)(i+1))<1e-8);
@@ -289,6 +312,8 @@ static int check_real64_arrays(void)
     ARRAY_CHECK(!lis_solver_set_option_replace(limited,solver));
     rc=lis_matrix_auto_session_solve_real64(session,A,rhs,x,3,&p,&a);
     ARRAY_CHECK(rc!=LIS_SUCCESS);
+    ARRAY_CHECK(!lis_matrix_auto_session_get_real64_report(session,&report,sizeof(report)));
+    ARRAY_CHECK(report.return_code==rc && report.solver_called && !report.output_committed);
     ARRAY_CHECK(!memcmp(x,saved,sizeof(x)) && p==123 && a==456);
     memcpy(saved,inplace,sizeof(inplace));
     rc=lis_matrix_auto_session_solve_real64(session,A,inplace,inplace,3,&p,&a);
