@@ -16,6 +16,73 @@ typedef struct {
     int c_version;
 } lis_opencl_device;
 
+/* Reported global-memory cache is not necessarily the last-level cache.
+ * Auto is an explicit experimental budget request, not a speed estimate.
+ * Use half the reported size, capped at 64 MiB, only for a GPU with
+ * internally plausible cache properties. No vendor/model assumptions. */
+static inline uint64_t lis_opencl_sell_budget(const lis_cl_api *cl,cl_device_id device,
+    const char *request,int verbose)
+{
+    uint64_t kib=0,budget=0;
+    cl_ulong bytes=0;
+    cl_uint line=0;
+    cl_device_type type=0;
+    cl_device_mem_cache_type cache=CL_NONE;
+    if(!request || !*request)return 0;
+    if(!strcmp(request,"auto")){
+        if(cl && cl->clGetDeviceInfo && device &&
+           cl->clGetDeviceInfo(device,CL_DEVICE_TYPE,sizeof(type),&type,NULL)==CL_SUCCESS &&
+           (type&CL_DEVICE_TYPE_GPU) &&
+           cl->clGetDeviceInfo(device,CL_DEVICE_GLOBAL_MEM_CACHE_TYPE,sizeof(cache),&cache,NULL)==CL_SUCCESS &&
+           (cache==CL_READ_ONLY_CACHE || cache==CL_READ_WRITE_CACHE) &&
+           cl->clGetDeviceInfo(device,CL_DEVICE_GLOBAL_MEM_CACHE_SIZE,sizeof(bytes),&bytes,NULL)==CL_SUCCESS &&
+           cl->clGetDeviceInfo(device,CL_DEVICE_GLOBAL_MEM_CACHELINE_SIZE,sizeof(line),&line,NULL)==CL_SUCCESS &&
+           line && !(line&(line-1)) && bytes>=UINT64_C(128)*1024 && bytes>=line){
+            budget=(uint64_t)bytes/2;
+            if(budget>UINT64_C(64)*1024*1024)budget=UINT64_C(64)*1024*1024;
+        }
+        if(verbose)fprintf(stderr,"LIS OpenCL: SELL cache hint reported_bytes=%llu line_bytes=%u budget_bytes=%llu\n",
+            (unsigned long long)bytes,(unsigned)line,(unsigned long long)budget);
+        return budget;
+    }
+    for(;*request;++request){
+        if(*request<'0' || *request>'9')return 0;
+        kib=10*kib+(unsigned)(*request-'0');
+        if(kib>262144)return 0;
+    }
+    return kib*1024;
+}
+
+/* In-order dispatches with explicit event dependencies. A failed
+ * enqueue or completion rejects the entire operation, not a CSR retry.
+ * Tiled mode intentionally synchronizes once per product to establish
+ * successful completion even for callers without an output event. */
+static inline int lis_opencl_sell_launch_tiles(const lis_cl_api *cl,cl_command_queue queue,
+    cl_kernel kernel,const size_t *first,const size_t *rows,int count,cl_event *completion)
+{
+    cl_event prev=NULL,next=NULL;
+    cl_int err,status;
+    int i,ok=1;
+    if(!cl || !queue || !kernel || !first || !rows || count<2 || count>64 ||
+       (completion && *completion))return 0;
+    for(i=0;i<count;++i){
+        err=cl->clEnqueueNDRangeKernel(queue,kernel,1,&first[i],&rows[i],NULL,
+            prev?1:0,prev?&prev:NULL,&next);
+        if(prev && cl->clReleaseEvent(prev)!=CL_SUCCESS)ok=0;
+        prev=next;next=NULL;
+        if(err!=CL_SUCCESS || !prev || !ok){ok=0;break;}
+    }
+    if(ok){
+        err=cl->clWaitForEvents?cl->clWaitForEvents(1,&prev):cl->clFinish(queue);
+        if(err!=CL_SUCCESS ||
+           cl->clGetEventInfo(prev,CL_EVENT_COMMAND_EXECUTION_STATUS,sizeof(status),&status,NULL)!=CL_SUCCESS ||
+           status!=CL_COMPLETE)ok=0;
+    }
+    if(ok && completion){*completion=prev;return 1;}
+    if(prev && cl->clReleaseEvent(prev)!=CL_SUCCESS)ok=0;
+    return ok;
+}
+
 static unsigned lis_opencl_language_bit(unsigned major, unsigned minor)
 {
     if (major == 3 && minor == 1) return LIS_CL_C31;

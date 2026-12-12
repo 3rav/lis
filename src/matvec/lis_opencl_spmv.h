@@ -196,6 +196,8 @@ static int lis_opencl_sell_prepare(lis_opencl_state *s,int n)
         if(err!=CL_SUCCESS || !s->sell_buffers[i]) goto fail;
     }
     s->sell_slots=m.slots;
+    if(s->sell_llc_budget)
+        lis_sell_tiles_plan(&s->sell_tiles,n,s->sell_c,m.slots,m.offset,sizeof(double),s->sell_llc_budget);
     /* Transfer host ownership only after all four device buffers succeed. */
     s->sell_csr_to_slot=m.csr_to_sell; m.csr_to_sell=NULL;
     s->sell_host_values=m.value; m.value=NULL;
@@ -210,6 +212,25 @@ fail:
     return 0;
 }
 
+/* After exact mirror restoration the layout is still authoritative;
+ * rebuild the small solve-local plan from its offsets. A rejected
+ * scratch allocation simply leaves a monolithic kernel. A read error
+ * rejects the operation. No plan is stored in the idle cache. */
+static inline int lis_opencl_sell_plan_cached(lis_opencl_state *s,int n)
+{
+    size_t bytes;int *offset;
+    if(!s->sell_llc_budget || s->sell_tiles.checked)return 1;
+    s->sell_tiles.checked=1;
+    bytes=((size_t)(1+(n-1)/s->sell_c)+1)*sizeof(int);
+    if(bytes>LIS_SELL_OFFSET_READ_MAX)return 1;
+    offset=malloc(bytes);if(!offset)return 1;
+    if(s->cl.clEnqueueReadBuffer(s->queue,s->sell_buffers[0],CL_TRUE,0,bytes,offset,0,NULL,NULL)!=CL_SUCCESS){
+        free(offset);return 0;
+    }
+    lis_sell_tiles_plan(&s->sell_tiles,n,s->sell_c,s->sell_slots,offset,sizeof(double),s->sell_llc_budget);
+    free(offset);return 1;
+}
+
 /* Return 0 only for preparation failure; -1 after an attempted enqueue. */
 static int lis_opencl_sell_device(lis_opencl_state *s,int n,cl_mem x,cl_mem y,cl_event *completion)
 {
@@ -218,6 +239,7 @@ static int lis_opencl_sell_device(lis_opencl_state *s,int n,cl_mem x,cl_mem y,cl
     int i;
     cl_kernel k;
     if(!lis_opencl_sell_prepare(s,n)) return 0;
+    if(!lis_opencl_sell_plan_cached(s,n))return -1;
     k=s->sell_kernel;
     if(s->sell_local)
         global=((global+s->sell_local-1)/s->sell_local)*s->sell_local;
@@ -228,7 +250,11 @@ static int lis_opencl_sell_device(lis_opencl_state *s,int n,cl_mem x,cl_mem y,cl
            !=CL_SUCCESS) goto fail;
     if(s->cl.clSetKernelArg(k,6,sizeof(x),&x)!=CL_SUCCESS ||
        s->cl.clSetKernelArg(k,7,sizeof(y),&y)!=CL_SUCCESS) goto fail;
-    if(s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&global,
+    if(s->sell_llc_budget && s->sell_tiles.count>1){
+        if(!lis_opencl_sell_launch_tiles(&s->cl,s->queue,k,s->sell_tiles.first,
+            s->sell_tiles.rows,s->sell_tiles.count,completion))return -1;
+        ++s->sell_tiled_calls;s->sell_tile_launches+=(size_t)s->sell_tiles.count;
+    }else if(s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&global,
            s->sell_local?&s->sell_local:NULL,0,NULL,completion)!=CL_SUCCESS) return -1;
     ++s->sell_calls;
     return 1;
