@@ -266,6 +266,70 @@ done:
 #endif
 }
 
+static int check_metric_frequency(void)
+{
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
+    return 0;
+#else
+    LIS_MATRIX K=NULL,M=NULL;
+    LIS_GESOLVE_MATRIX_SESSION s=NULL;
+    LIS_GESOLVE_KRYLOV_CONFIG c={0};
+    const double diagonal[6]={3,3,5,6,7,8};
+    const double mass[6]={2,2,1,1,1,1};
+    const double seed[6]={1,2,3,4,5,6};
+    double lambda[2],phi[12],resid[2],dot=0,norm[2]={0,0};
+    LIS_INT i,available;
+    int failed=1;
+    if(sizeof(LIS_SCALAR)!=sizeof(double))
+        return 0;
+    if(lis_matrix_create(LIS_COMM_WORLD,&K) ||
+       lis_matrix_create(LIS_COMM_WORLD,&M) ||
+       lis_matrix_set_size(K,0,6) || lis_matrix_set_size(M,0,6))
+        goto done;
+    for(i=0;i<6;i++)
+    {
+        if(lis_matrix_set_value(LIS_INS_VALUE,i,i,(LIS_SCALAR)diagonal[i],K) ||
+           lis_matrix_set_value(LIS_INS_VALUE,i,i,(LIS_SCALAR)mass[i],M))
+            goto done;
+    }
+    if(lis_matrix_set_value(LIS_INS_VALUE,0,1,(LIS_SCALAR)-1,K) ||
+       lis_matrix_set_value(LIS_INS_VALUE,1,0,(LIS_SCALAR)-1,K) ||
+       lis_matrix_set_type(K,LIS_MATRIX_CSR) || lis_matrix_assemble(K) ||
+       lis_matrix_set_type(M,LIS_MATRIX_CSR) || lis_matrix_assemble(M) ||
+       lis_gesolve_matrix_session_create(&s))
+        goto done;
+    c.struct_size=sizeof(c);
+    c.version=LIS_GESOLVE_KRYLOV_CONFIG_VERSION;
+    c.transform=LIS_EIGEN_TRANSFORM_SHIFT_INVERT;
+    c.nev=2;c.ncv=4;c.maxiter=700;
+    c.shift=0;c.tolerance=1e-8;c.inner_tolerance=1e-10;
+    c.hard_locking=1;c.which="LM";
+    c.linear_options="-i cg -p none -tol 1e-13 -maxiter 100 -scale none";
+    if(lis_gesolve_matrix_session_configure_krylov(s,&c) ||
+       lis_gesolve_matrix_session_solve_real64(s,K,M,seed,6,NULL,NULL) ||
+       lis_gesolve_matrix_session_export_metric_real64(s,K,M,2,6,6,
+           LIS_GESOLVE_EXPORT_ASCENDING,1e-6,0,LIS_GESOLVE_METRIC_B,
+           1e-6,1,lambda,phi,resid,&available))
+        goto done;
+    for(i=0;i<6;i++)
+    {
+        dot+=mass[i]*phi[i]*phi[6+i];
+        norm[0]+=mass[i]*phi[i]*phi[i];
+        norm[1]+=mass[i]*phi[6+i]*phi[6+i];
+    }
+    if(available!=2 || fabs(lambda[0]-1)>1e-5 || fabs(lambda[1]-2)>1e-5 ||
+       fabs(dot)>1e-6 || fabs(norm[0]-1)>1e-6 || fabs(norm[1]-1)>1e-6)
+        goto done;
+    failed=0;
+done:
+    lis_gesolve_matrix_session_destroy(s);
+    if(M)lis_matrix_destroy(M);
+    if(K)lis_matrix_destroy(K);
+    printf("METRIC_FREQUENCY %s\n",failed?"FAIL":"PASS");
+    return failed;
+#endif
+}
+
 int main(int argc,char **argv)
 {
     ROW_CONTEXT ctx={6,-1,0,0},bctx={6,-1,0,0};
@@ -281,7 +345,11 @@ int main(int argc,char **argv)
     bctx.scale=(LIS_REAL)0.5;
     if(lis_initialize(&argc,&argv))return 1;
     if(check_real64_seed_override()){lis_finalize();return 1;}
-    if(check_typed_krylov_buckling()){lis_finalize();return 1;}
+    if(check_typed_krylov_buckling() || check_metric_frequency())
+    {
+        lis_finalize();
+        return 1;
+    }
     err=make_user(&ctx,&A);if(err)goto done;
     err=make_identity(ctx.n,&B);if(err)goto done;
     err=lis_vector_duplicate(B,&x);if(err)goto done;

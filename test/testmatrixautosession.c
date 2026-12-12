@@ -832,6 +832,16 @@ int main(int argc,char **argv)
           LIS_MATRIX_POLICY_CACHED_CSR,LIS_MATRIX_MATERIALIZE_REUSE,
           "options-direct-to-csr"))goto done;
 
+    /* Trial rollback must retire numerical state but keep the unchanged
+     * materialization. A value change must refresh, not rebuild, CSR. */
+    err=lis_matrix_auto_session_begin_trial(session);if(err)goto done;
+    err=lis_matrix_auto_session_rollback_trial(session);if(err)goto done;
+    if(solver->sequence_precon!=NULL)goto done;
+    if(test_solve(session,solver,A,b,x,truth,
+          LIS_MATRIX_POLICY_CACHED_CSR,LIS_MATRIX_MATERIALIZE_REUSE,
+          "rollback-csr-reuse"))goto done;
+    err=lis_matrix_auto_session_begin_trial(session);if(err)goto done;
+    err=lis_matrix_auto_session_rollback_trial(session);if(err)goto done;
     /* Failure leaves policy/action unchanged, even with invalid inputs. */
     policy=1234;action=5678;
     err=lis_matrix_auto_session_solve(session,NULL,b,x,&policy,&action);

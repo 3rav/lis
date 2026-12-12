@@ -2156,6 +2156,8 @@ extern void lis_gesolve_matrix_session_destroy(
      * Budget rejection returns NULL through the normal OOM path.
      * Query includes reserved bytes and the high-water reservation count.
      * Peak and rejection count reset to current/zero on successful set.
+     * An accounting invariant failure disables the limit and causes stats
+     * and set to return LIS_ERR_ILL_ARG until finalization.
      */
     extern LIS_INT lis_memory_set_payload_limit(size_t limit);
     extern LIS_INT lis_memory_get_payload_stats(size_t *reserved,
