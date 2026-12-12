@@ -412,3 +412,92 @@ done:
     if(!ok)s->disabled=1;
     return ok;
 }
+
+/* Solve-local traversal only; CSR coefficients, within-row accumulation,
+ * output indices and factor-cache keys are unchanged. */
+#define LIS_PRECON_ORDER_BYTES (UINT64_C(16)*1024*1024)
+#define LIS_PRECON_ORDER_WINDOW 128
+typedef struct { int row,key; } lis_precon_order_row;
+static inline int lis_precon_order_compare(const void *pa,const void *pb)
+{
+    const lis_precon_order_row *a=pa,*b=pb;
+    if(a->key!=b->key)return a->key>b->key?-1:1;
+    return (a->row>b->row)-(a->row<b->row);
+}
+static inline int lis_precon_order_build(int n,int nnz,const int *p,const int *j,int *order)
+{
+    lis_precon_order_row local[LIS_PRECON_ORDER_WINDOW];
+    int base,count,i,k;
+    if(n<=0 || nnz<=0 || !p || !j || !order || p[0]!=0 || p[n]!=nnz)return 0;
+    for(i=0;i<n;++i)if(p[i]<0 || p[i]>p[i+1] || p[i+1]>nnz)return 0;
+    for(base=0;base<n;base+=count){
+        count=n-base<LIS_PRECON_ORDER_WINDOW?n-base:LIS_PRECON_ORDER_WINDOW;
+        for(i=0;i<count;++i){
+            int row=base+i,len=p[row+1]-p[row];uint64_t sum=0;
+            for(k=p[row];k<p[row+1];++k){
+                if(j[k]<0 || j[k]>=n)return 0;
+                sum+=(uint64_t)j[k];
+            }
+            local[i]=(lis_precon_order_row){row,len?(int)(sum/(uint64_t)len):row};
+        }
+        qsort(local,(size_t)count,sizeof(*local),lis_precon_order_compare);
+        for(i=0;i<count;++i)order[base+i]=local[i].row;
+    }
+    return 1;
+}
+/* Returns 1 with an owned map, 0 for optional budget/allocation rejection,
+ * -1 for failed readback or malformed structure. Values are never read. */
+static inline int lis_opencl_precon_order_prepare(lis_opencl_state *s,int n,int nnz,
+    const int *p,const int *j,cl_mem dp,cl_mem dj,uint64_t room,cl_mem *map)
+{
+    uint64_t bytes,readbytes=0,limit;
+    int *hp=NULL,*hj=NULL,*order=NULL,rc=0;
+    cl_int err;
+    if(!s->precon_order_enabled || n<=0 || nnz<=0 || !map || *map)return 0;
+    if((p==NULL)!=(j==NULL))return -1;
+    bytes=(uint64_t)n*sizeof(int);
+    if(!p)readbytes=((uint64_t)n+1+(uint64_t)nnz)*sizeof(int);
+    limit=room<LIS_PRECON_ORDER_BYTES?room:LIS_PRECON_ORDER_BYTES;
+    if(s->precon_order_bytes>limit || 2*bytes+readbytes>limit-s->precon_order_bytes)return 0;
+    if(!s->precon_order_checked){
+        s->precon_order_checked=1;
+        s->precon_order_kernel=lis_opencl_optional_kernel(s,"lis_precon_ordered_spmv",&err);
+    }
+    if(!s->precon_order_kernel)return 0;
+    if(!p){
+        if(!dp || !dj)return -1;
+        hp=malloc(((size_t)n+1)*sizeof(int));hj=malloc((size_t)nnz*sizeof(int));
+        if(!hp || !hj)goto done;
+        if(s->cl.clEnqueueReadBuffer(s->queue,dp,CL_TRUE,0,((size_t)n+1)*sizeof(int),hp,0,NULL,NULL)!=CL_SUCCESS ||
+           s->cl.clEnqueueReadBuffer(s->queue,dj,CL_TRUE,0,(size_t)nnz*sizeof(int),hj,0,NULL,NULL)!=CL_SUCCESS){rc=-1;goto done;}
+        p=hp;j=hj;
+    }
+    order=malloc((size_t)bytes);if(!order)goto done;
+    if(!lis_precon_order_build(n,nnz,p,j,order)){rc=-1;goto done;}
+    *map=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,(size_t)bytes,order,&err);
+    if(err!=CL_SUCCESS || !*map){
+        if(*map)s->cl.clReleaseMemObject(*map);
+        *map=NULL;goto done;
+    }
+    s->precon_order_bytes+=bytes;rc=1;
+done:
+    free(hp);free(hj);free(order);return rc;
+}
+static inline int lis_opencl_precon_order_apply(lis_opencl_state *s,int kind,int n,
+    cl_mem p,cl_mem j,cl_mem a,cl_mem x,cl_mem y,cl_mem map)
+{
+    cl_kernel k=s->precon_order_kernel;cl_int rows=n;size_t g=(size_t)n;
+    if(!k || n<=0 || !p || !j || !a || !x || !y || x==y || !map)return 0;
+    if(s->cl.clSetKernelArg(k,0,sizeof(rows),&rows)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,1,sizeof(p),&p)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,2,sizeof(j),&j)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,3,sizeof(a),&a)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,4,sizeof(x),&x)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,5,sizeof(y),&y)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,6,sizeof(map),&map)!=CL_SUCCESS ||
+       lis_opencl_optional_enqueue(s,k,&g,NULL)!=CL_SUCCESS)return 0;
+    if(!(s->precon_order_seen&kind) && lis_opencl_verbose())
+        fprintf(stderr,"LIS OpenCL: preconditioner column order applied=%s\n",
+            kind==1?"ISAI":kind==2?"FSAI":"MFAMG");
+    s->precon_order_seen|=kind;return 1;
+}

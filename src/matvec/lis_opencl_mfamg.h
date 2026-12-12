@@ -413,6 +413,9 @@ static inline int lis_opencl_amg_setup(lis_opencl_state *s,
         l->idx=lis_opencl_const_buffer(s,(size_t)a->nnz*sizeof(int),a->idx);
         l->val=lis_opencl_const_buffer(s,(size_t)a->nnz*sizeof(double),a->val);
         if(!l->ptr || !l->idx || !l->val) goto done;
+        if(!p->cmd_policy && !(terminal && v->star_core) &&
+           lis_opencl_precon_order_prepare(s,a->n,a->nnz,a->ptr,a->idx,
+               l->ptr,l->idx,LIS_PRECON_ORDER_BYTES,&l->row_order)<0)goto done;
         if(terminal && v->star_core) {
             if(!lis_opencl_star_setup(s,v,a->n)) goto done;
             break;
@@ -447,6 +450,8 @@ static inline int lis_opencl_amg_spmv(lis_opencl_state *s,
     cl_kernel k=s->kernel;
     cl_int n=l->n;
     size_t global=(size_t)n;
+    if(l->row_order && !s->amg.cmd_recording)
+        return lis_opencl_precon_order_apply(s,4,n,l->ptr,l->idx,l->val,x,l->ax,l->row_order);
     return s->cl.clSetKernelArg(k,0,sizeof(n),&n)==CL_SUCCESS &&
         s->cl.clSetKernelArg(k,1,sizeof(l->ptr),&l->ptr)==CL_SUCCESS &&
         s->cl.clSetKernelArg(k,2,sizeof(l->idx),&l->idx)==CL_SUCCESS &&

@@ -185,6 +185,7 @@ static void lis_opencl_ilu_destroy_owned(lis_opencl_state *s,lis_opencl_ilu *p)
         for(int j=0;j<3;++j)if(p->isai_csr[k][j])s->cl.clReleaseMemObject(p->isai_csr[k][j]);
         if(p->isai_tmp[k])s->cl.clReleaseMemObject(p->isai_tmp[k]);
         if(p->isai_scale[k])s->cl.clReleaseMemObject(p->isai_scale[k]);
+        if(p->isai_order[k])s->cl.clReleaseMemObject(p->isai_order[k]);
     }
     if(p->isai_enabled && lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: native ISAI applications=%zu spmv_launches=%zu\n",p->isai_applies,p->isai_launches);
     memset(p,0,sizeof(*p));
@@ -217,6 +218,7 @@ static void lis_opencl_fsai_destroy(lis_opencl_state *s)
     int i,j;
     for(i=0;i<2;++i)for(j=0;j<3;++j)if(s->fsai.csr[i][j])
         s->cl.clReleaseMemObject(s->fsai.csr[i][j]);
+    for(i=0;i<2;++i)if(s->fsai.order[i])s->cl.clReleaseMemObject(s->fsai.order[i]);
     if(s->fsai.tmp)s->cl.clReleaseMemObject(s->fsai.tmp);
     if(s->fsai.kernel)s->cl.clReleaseKernel(s->fsai.kernel);
     if(s->fsai.ready && lis_opencl_verbose())
@@ -247,7 +249,7 @@ static void lis_opencl_amg_destroy(lis_opencl_state *s)
         lis_opencl_amg_level *l=&p->level[i];
         cl_mem mem[]={l->ptr,l->idx,l->val,l->diag,l->prolong_ptr,l->prolong_cols,
             l->prolong,l->restrict_ptr,l->restrict_rows,l->restrict_val,l->rhs,l->x,l->ax,
-            l->block_lu,l->block_pivots,l->block_valid};
+            l->block_lu,l->block_pivots,l->block_valid,l->row_order};
         for(j=0;j<(int)(sizeof(mem)/sizeof(mem[0]));++j)
             if(mem[j]) s->cl.clReleaseMemObject(mem[j]);
     }
@@ -369,6 +371,7 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
     lis_opencl_amg_destroy(s);
     lis_opencl_sell_invalidate(s);
     if(s->sell_kernel)s->cl.clReleaseKernel(s->sell_kernel);
+    if(s->precon_order_kernel)s->cl.clReleaseKernel(s->precon_order_kernel);
     for (i = 0; i < 5; ++i)
         if (s->buffers[i]) s->cl.clReleaseMemObject(s->buffers[i]);
     for (i = 0; i < 2; ++i)
@@ -549,6 +552,10 @@ static int lis_opencl_state_init_ordinal_impl(lis_opencl_state *s,long requested
     {
         const char *policy=getenv("LIS_OPENCL_SPMV");
         const char *reduce=getenv("LIS_OPENCL_REDUCE");
+#if !defined(USE_MPI)
+        const char *order=getenv("LIS_OPENCL_PRECON_ORDER");
+        s->precon_order_enabled=order && !strcmp(order,"column") && !getenv("LIS_OPENCL_DEVICES");
+#endif
         s->subgroup_policy=0;
         if(reduce && (!strcmp(reduce,"subgroup") || !strcmp(reduce,"auto"))) s->subgroup_policy=1;
         else if(reduce && strcmp(reduce,"portable")) {
