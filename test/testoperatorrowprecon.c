@@ -347,7 +347,7 @@ static int check_iluk_local_workspace(int bs)
             #pragma omp single
             actual=omp_get_num_threads();
         }
-        /* The existing ILU(k) partition contract requires a full team. */
+        /* Reference the requested logical partition, not a short team. */
         if(actual!=teams[t]) {
             if(t==0) goto done;
             printf("SKIP requested team=%d actual=%d\n",teams[t],actual);
@@ -493,8 +493,7 @@ done:
     return rc;
 }
 
-/* A nested call can request two ranks and receive one. It must fail
- * rather than publish factors for just the first logical block. */
+/* The factor partition is independent of the actual worker team. */
 static int check_worker_count_apply(LIS_MATRIX A,const char *method)
 {
     LIS_SOLVER solver=NULL;
@@ -611,21 +610,26 @@ done:
 }
 #endif
 
+/* Run the same setup with two requested workers, then inside a
+ * serialized nested region. Compare every coefficient and apply result. */
 static int check_short_omp_team(LIS_MATRIX A,const char *method)
 {
     LIS_SOLVER solver=NULL;
-    LIS_PRECON pc=NULL;
-    LIS_INT err=LIS_SUCCESS;
+    LIS_PRECON pc=NULL,ref=NULL;
+    LIS_VECTOR b=NULL,x=NULL,y=NULL;
+    LIS_INT err=LIS_SUCCESS,i,j,k;
+    int adj,rc=1;
     int old_threads=omp_get_max_threads(),old_dynamic=omp_get_dynamic();
     int old_nested=omp_get_nested();
     char opt[96];
-    if(lis_solver_create(&solver)) return 1;
-    snprintf(opt,sizeof(opt),"-i gmres -p %s -scale none",method);
-    if(lis_solver_set_matrix(A,solver) || lis_solver_set_option(opt,solver)) {
-        lis_solver_destroy(solver); return 1;
-    }
     omp_set_dynamic(0);
     omp_set_nested(0);
+    omp_set_num_threads(2);
+    if(lis_solver_create(&solver) || lis_vector_duplicate(A,&b) ||
+       lis_vector_duplicate(A,&x) || lis_vector_duplicate(A,&y)) goto done;
+    snprintf(opt,sizeof(opt),"-i gmres -p %s -scale none",method);
+    if(lis_solver_set_matrix(A,solver) || lis_solver_set_option(opt,solver) ||
+       lis_precon_create(solver,&ref) || !ref) goto done;
     #pragma omp parallel num_threads(2)
     {
         #pragma omp single
@@ -634,12 +638,42 @@ static int check_short_omp_team(LIS_MATRIX A,const char *method)
             err=lis_precon_create(solver,&pc);
         }
     }
+    if(err || !pc || !pc->L || !pc->U || !pc->D ||
+       pc->L->factor_blocks!=2 || pc->U->factor_blocks!=2) goto done;
+    for(i=0;i<A->n;i++) {
+        if(!near_scalar(pc->D->value[i],ref->D->value[i])) goto done;
+        b->value[i]=(LIS_SCALAR)(i+1);
+        for(k=0;k<2;k++) {
+            LIS_MATRIX_ILU a=k?pc->U:pc->L, f=k?ref->U:ref->L;
+            if(a->nnz[i]!=f->nnz[i]) goto done;
+            for(j=0;j<a->nnz[i];j++)
+                if(a->index[i][j]!=f->index[i][j] ||
+                   !near_scalar(a->value[i][j],f->value[i][j])) goto done;
+        }
+    }
+    for(adj=0;adj<2;adj++) {
+        solver->precon=ref;
+        err=adj?lis_psolveh(solver,b,x):lis_psolve(solver,b,x);
+        if(err) goto done;
+        solver->precon=pc;
+        err=adj?lis_psolveh(solver,b,y):lis_psolve(solver,b,y);
+        if(err) goto done;
+        for(i=0;i<A->n;i++) if(!near_scalar(x->value[i],y->value[i])) goto done;
+    }
+    rc=0;
+done:
+    if(solver) solver->precon=NULL;
+    if(pc) lis_precon_destroy(pc);
+    if(ref) lis_precon_destroy(ref);
+    if(solver) lis_solver_destroy(solver);
+    if(b) lis_vector_destroy(b);
+    if(x) lis_vector_destroy(x);
+    if(y) lis_vector_destroy(y);
     omp_set_nested(old_nested);
     omp_set_num_threads(old_threads);
     omp_set_dynamic(old_dynamic);
-    if(pc && !err) lis_precon_destroy(pc);
-    lis_solver_destroy(solver);
-    return err!=LIS_ERR_NOT_IMPLEMENTED;
+    printf("Logical setup with serialized nested team %s %s\n",method,rc?"FAIL":"PASS");
+    return rc;
 }
 
 #endif

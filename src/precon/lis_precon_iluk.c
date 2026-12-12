@@ -758,17 +758,11 @@ LIS_INT lis_symbolic_fact_csr(LIS_SOLVER solver, LIS_PRECON precon)
 
 	row_err = LIS_SUCCESS;
 
-	#pragma omp parallel private(i,j,k,is,ie,my_rank,incl,incu,col,jpiv,it,ip,kmin,jmin,get_err,row)
+	/* Logical blocks do not depend on the number of workers granted. */
+	#pragma omp parallel for schedule(static) private(i,j,k,is,ie,my_rank,incl,incu,col,jpiv,it,ip,kmin,jmin,get_err,row)
+	for(my_rank=0;my_rank<nprocs;my_rank++)
 	{
 		get_err = LIS_SUCCESS;
-		if(omp_get_num_threads()!=nprocs)
-		{
-			#pragma omp single
-			row_err = LIS_ERR_NOT_IMPLEMENTED;
-		}
-		else
-		{
-		my_rank  = omp_get_thread_num();
 		row = &rows[my_rank];
 		LIS_GET_ISIE(my_rank,nprocs,n,is,ie);
 
@@ -927,7 +921,6 @@ LIS_INT lis_symbolic_fact_csr(LIS_SOLVER solver, LIS_PRECON precon)
 		{
 			#pragma omp critical(lis_precon_row_error)
 			if(row_err==LIS_SUCCESS) row_err=get_err;
-		}
 		}
 	}
 
@@ -2243,17 +2236,11 @@ LIS_INT lis_symbolic_fact_bsr(LIS_SOLVER solver, LIS_PRECON precon)
 	}
 
 	row_err = LIS_SUCCESS;
-	#pragma omp parallel private(i,j,k,is,ie,my_rank,incl,incu,col,jpiv,it,ip,kmin,jmin,get_err)
+	/* Logical blocks do not depend on the number of workers granted. */
+	#pragma omp parallel for schedule(static) private(i,j,k,is,ie,my_rank,incl,incu,col,jpiv,it,ip,kmin,jmin,get_err)
+	for(my_rank=0;my_rank<nprocs;my_rank++)
 	{
 		get_err = LIS_SUCCESS;
-		if(omp_get_num_threads()!=nprocs)
-		{
-			#pragma omp single
-			row_err = LIS_ERR_NOT_IMPLEMENTED;
-		}
-		else
-		{
-		my_rank  = omp_get_thread_num();
 		LIS_GET_ISIE(my_rank,nprocs,nr,is,ie);
 
 		for(i=is;i<ie;i++) iw[i]=-1;
@@ -2370,7 +2357,6 @@ LIS_INT lis_symbolic_fact_bsr(LIS_SOLVER solver, LIS_PRECON precon)
 		{
 			#pragma omp critical(lis_precon_row_error)
 			if(row_err==LIS_SUCCESS) row_err=get_err;
-		}
 		}
 	}
 
