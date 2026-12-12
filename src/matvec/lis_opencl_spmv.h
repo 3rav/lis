@@ -201,6 +201,7 @@ static int lis_opencl_sell_prepare(lis_opencl_state *s,int n)
     /* Transfer host ownership only after all four device buffers succeed. */
     s->sell_csr_to_slot=m.csr_to_sell; m.csr_to_sell=NULL;
     s->sell_host_values=m.value; m.value=NULL;
+    if(s->block_llc_budget){s->sell_host_offsets=m.offset;m.offset=NULL;}
     s->sell_values_dirty=0;
     ++s->sell_builds;
     lis_sell_free(&m);
@@ -635,6 +636,93 @@ static inline int lis_opencl_csr_spmv_cached(lis_opencl_state *s,int n,int nnz,
 /* Private block device primitive; caller owns a valid uploaded square CSR
  * and distinct row-major buffers of n*nrhs doubles. A completion event
  * is mandatory for the staged transaction. No scalar fallback here. */
+/* Reserve at most half the existing block workspace budget for the
+ * shared SELL packer. No separate cache or cross-solve publication.
+ * A preparation rejection leaves the CSR block path authoritative. */
+static inline void lis_opencl_block_sell_budget(lis_opencl_state *s,uint64_t estimate)
+{
+    const char *on=getenv("LIS_OPENCL_BLOCK_SELL"),*policy=getenv("LIS_OPENCL_SPMV");
+    s->block_sell_allowed=0;
+#if !defined(USE_MPI)
+    s->block_sell_allowed=on && !strcmp(on,"1") && policy && !strcmp(policy,"sell") &&
+        !getenv("LIS_OPENCL_DEVICES") && estimate<=UINT64_C(128)*1024*1024;
+#else
+    (void)on;(void)policy;(void)estimate;
+#endif
+    if(!s->block_sell_allowed && s->sell_buffers[3])lis_opencl_sell_invalidate(s);
+}
+/* An explicit dependency chain carries errors from any earlier tile to
+ * the final completion event. Never fall back after an enqueue attempt.
+ * All intermediate event references are released, including error paths. */
+static inline int lis_opencl_sell_spmm_tiles(lis_opencl_state *s,cl_kernel k,int n,
+    int nrhs,size_t global,cl_event *event)
+{
+    int i,ok=1;size_t groups=((size_t)nrhs+3)/4;
+    cl_event prev=NULL,next=NULL;
+    if(s->block_llc_budget && !s->sell_host_offsets && !s->block_tile_nrhs){
+        size_t bytes=((size_t)(1+(n-1)/s->sell_c)+1)*sizeof(int);
+        if(bytes<=LIS_SELL_OFFSET_READ_MAX){
+            int *offset=malloc(bytes);
+            if(offset){
+                if(s->cl.clEnqueueReadBuffer(s->queue,s->sell_buffers[0],CL_TRUE,0,bytes,offset,0,NULL,NULL)!=CL_SUCCESS){
+                    free(offset);return 0;
+                }
+                s->sell_host_offsets=offset;
+            }
+        }
+        if(!s->sell_host_offsets)s->block_tile_nrhs=nrhs;
+    }
+    if(s->block_llc_budget && s->sell_host_offsets && s->block_tile_nrhs!=nrhs){
+        s->block_tile_count=lis_sell_tile_plan(n,s->sell_c,s->sell_slots,s->sell_host_offsets,
+            nrhs,s->block_llc_budget,s->block_tiles);
+        s->block_tile_nrhs=nrhs;
+    }
+    if(s->block_tile_count<2)
+        return s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&global,NULL,0,NULL,event)==CL_SUCCESS && *event;
+    for(i=0;i<s->block_tile_count;++i){
+        size_t start=s->block_tiles[i].first*groups,len=s->block_tiles[i].rows*groups;
+        cl_int err=s->cl.clEnqueueNDRangeKernel(s->queue,k,1,&start,&len,NULL,
+            prev?1:0,prev?&prev:NULL,&next);
+        if(prev && s->cl.clReleaseEvent(prev)!=CL_SUCCESS)ok=0;
+        prev=next;next=NULL;
+        if(err!=CL_SUCCESS || !prev || !ok){ok=0;break;}
+    }
+    if(!ok){
+        if(prev)s->cl.clReleaseEvent(prev);
+        return 0;
+    }
+    *event=prev;
+    ++s->block_tiled_calls;s->block_tile_launches+=(size_t)s->block_tile_count;
+    if(lis_opencl_verbose() && s->block_tiled_calls==1)
+        fprintf(stderr,"LIS OpenCL: Block SELL LLC tiles=%d budget_bytes=%llu rhs=%d\n",
+            s->block_tile_count,(unsigned long long)s->block_llc_budget,nrhs);
+    return 1;
+}
+static inline int lis_opencl_sell_spmm4_device(lis_opencl_state *s,int n,int nrhs,
+    cl_mem x,cl_mem y,size_t global,cl_event *event)
+{
+    cl_kernel k=NULL;cl_int err,c=s->sell_c;int i,result=0;
+    if(!lis_opencl_sell_prepare(s,n))return 0;
+    k=lis_opencl_optional_kernel(s,"lis_sell_spmm4",&err);
+    if(!k || err!=CL_SUCCESS)goto done;
+    if(s->cl.clSetKernelArg(k,0,sizeof(cl_int),&n)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,1,sizeof(cl_int),&nrhs)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,2,sizeof(cl_int),&c)!=CL_SUCCESS)goto done;
+    for(i=0;i<4;++i)
+        if(s->cl.clSetKernelArg(k,(cl_uint)i+3,sizeof(cl_mem),&s->sell_buffers[i])!=CL_SUCCESS)goto done;
+    if(s->cl.clSetKernelArg(k,7,sizeof(x),&x)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,8,sizeof(y),&y)!=CL_SUCCESS)goto done;
+    /* After an enqueue attempt, reject rather than overwrite a possibly
+     * partial output. Caller owns any returned event even on failure. */
+    result=-1;
+    if(!lis_opencl_sell_spmm_tiles(s,k,n,nrhs,global,event))goto done;
+    result=1;
+done:
+    if(k && s->cl.clReleaseKernel(k)!=CL_SUCCESS)result=-1;
+    if(result==1)++s->block_sell_calls;
+    else if(result==0){lis_opencl_sell_invalidate(s);s->sell_attempted=1;}
+    return result;
+}
 static inline int lis_opencl_spmm4_device(lis_opencl_state *s,int n,int nrhs,
     cl_mem x,cl_mem y,cl_event *event)
 {
@@ -647,6 +735,11 @@ static inline int lis_opencl_spmm4_device(lis_opencl_state *s,int n,int nrhs,
     groups=((size_t)nrhs+3)/4;
     if((size_t)n>SIZE_MAX/groups)return 0;
     global=(size_t)n*groups;
+    if(s->block_sell_allowed && s->spmv_policy==4){
+        int result=lis_opencl_sell_spmm4_device(s,n,nrhs,x,y,global,event);
+        if(result)return result>0;
+        ++s->block_sell_fallbacks;
+    }
     k=lis_opencl_optional_kernel(s,"lis_csr_spmm4",&err);
     if(!k || err!=CL_SUCCESS)goto done;
     if(s->cl.clSetKernelArg(k,0,sizeof(cl_int),&n)!=CL_SUCCESS ||
@@ -671,11 +764,13 @@ static inline int lis_opencl_csr_spmm_staged(lis_opencl_state *s,int n,int nnz,i
     size_t sizes[5],count;int i,ok=0;size_t j;
     cl_event event=NULL;cl_int status;
     const uint64_t cap=UINT64_C(256)*1024*1024;
+    uint64_t estimate;
     if(!s || s->disabled || n<=0 || n==INT_MAX || nnz<=0 || nrhs<2 || nrhs>32 ||
        !ptr || !idx || !val || !x || !y || x==y ||
        sizeof(int)!=sizeof(cl_int) || sizeof(double)!=sizeof(cl_double))return 0;
-    if(2*((uint64_t)(n+1)*sizeof(int)+(uint64_t)nnz*(sizeof(int)+sizeof(double)))+
-       5*(uint64_t)n*nrhs*sizeof(double)>cap)return 0;
+    estimate=2*((uint64_t)(n+1)*sizeof(int)+(uint64_t)nnz*(sizeof(int)+sizeof(double)))+
+       5*(uint64_t)n*nrhs*sizeof(double);
+    if(estimate>cap)return 0;
     count=(size_t)n*nrhs;
     if(ptr[0]!=0 || ptr[n]!=nnz)return 0;
     for(i=0;i<n;++i)if(ptr[i]<0 || ptr[i]>ptr[i+1] || ptr[i+1]>nnz)return 0;
@@ -683,6 +778,9 @@ static inline int lis_opencl_csr_spmm_staged(lis_opencl_state *s,int n,int nnz,i
     for(j=0;j<count;++j)if(!isfinite(x[j]))return 0;
     sizes[0]=((size_t)n+1)*sizeof(int);sizes[1]=(size_t)nnz*sizeof(int);
     sizes[2]=(size_t)nnz*sizeof(double);sizes[3]=sizes[4]=count*sizeof(double);
+    for(i=0;i<5;++i)if(s->sizes[i]!=sizes[i])estimate+=2*(uint64_t)s->sizes[i];
+    if(estimate>cap)return 0;
+    lis_opencl_block_sell_budget(s,estimate);
     if(!lis_opencl_state_init(s))goto done;
     s->staged_structure_valid=0;
     for(i=0;i<5;++i)if(!lis_opencl_reserve(s,i,sizes[i]))goto done;
@@ -700,4 +798,61 @@ done:
     if(event)s->cl.clReleaseEvent(event);
     if(!ok)s->disabled=1;
     return ok;
+}
+
+/* Returns 1 with an owned map, 0 for optional budget/allocation rejection,
+ * -1 for failed readback or malformed structure. Values are never read. */
+static inline int lis_opencl_precon_order_prepare(lis_opencl_state *s,int n,int nnz,
+    const int *p,const int *j,cl_mem dp,cl_mem dj,uint64_t room,cl_mem *map)
+{
+    uint64_t bytes,readbytes=0,limit;
+    int *hp=NULL,*hj=NULL,*order=NULL,rc=0;
+    cl_int err;
+    if(!s->precon_order_enabled || n<=0 || nnz<=0 || !map || *map)return 0;
+    if((p==NULL)!=(j==NULL))return -1;
+    bytes=(uint64_t)n*sizeof(int);
+    if(!p)readbytes=((uint64_t)n+1+(uint64_t)nnz)*sizeof(int);
+    limit=room<LIS_PRECON_ORDER_BYTES?room:LIS_PRECON_ORDER_BYTES;
+    if(s->precon_order_bytes>limit || 2*bytes+readbytes>limit-s->precon_order_bytes)return 0;
+    if(!s->precon_order_checked){
+        s->precon_order_checked=1;
+        s->precon_order_kernel=lis_opencl_optional_kernel(s,"lis_precon_ordered_spmv",&err);
+    }
+    if(!s->precon_order_kernel)return 0;
+    if(!p){
+        if(!dp || !dj)return -1;
+        hp=malloc(((size_t)n+1)*sizeof(int));hj=malloc((size_t)nnz*sizeof(int));
+        if(!hp || !hj)goto done;
+        if(s->cl.clEnqueueReadBuffer(s->queue,dp,CL_TRUE,0,((size_t)n+1)*sizeof(int),hp,0,NULL,NULL)!=CL_SUCCESS ||
+           s->cl.clEnqueueReadBuffer(s->queue,dj,CL_TRUE,0,(size_t)nnz*sizeof(int),hj,0,NULL,NULL)!=CL_SUCCESS){rc=-1;goto done;}
+        p=hp;j=hj;
+    }
+    order=malloc((size_t)bytes);if(!order)goto done;
+    if(!lis_precon_order_build(n,nnz,p,j,order)){rc=-1;goto done;}
+    *map=s->cl.clCreateBuffer(s->context,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,(size_t)bytes,order,&err);
+    if(err!=CL_SUCCESS || !*map){
+        if(*map)s->cl.clReleaseMemObject(*map);
+        *map=NULL;goto done;
+    }
+    s->precon_order_bytes+=bytes;rc=1;
+done:
+    free(hp);free(hj);free(order);return rc;
+}
+static inline int lis_opencl_precon_order_apply(lis_opencl_state *s,int kind,int n,
+    cl_mem p,cl_mem j,cl_mem a,cl_mem x,cl_mem y,cl_mem map)
+{
+    cl_kernel k=s->precon_order_kernel;cl_int rows=n;size_t g=(size_t)n;
+    if(!k || n<=0 || !p || !j || !a || !x || !y || x==y || !map)return 0;
+    if(s->cl.clSetKernelArg(k,0,sizeof(rows),&rows)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,1,sizeof(p),&p)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,2,sizeof(j),&j)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,3,sizeof(a),&a)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,4,sizeof(x),&x)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,5,sizeof(y),&y)!=CL_SUCCESS ||
+       s->cl.clSetKernelArg(k,6,sizeof(map),&map)!=CL_SUCCESS ||
+       lis_opencl_optional_enqueue(s,k,&g,NULL)!=CL_SUCCESS)return 0;
+    if(!(s->precon_order_seen&kind) && lis_opencl_verbose())
+        fprintf(stderr,"LIS OpenCL: preconditioner column order applied=%s\n",
+            kind==1?"ISAI":kind==2?"FSAI":"MFAMG");
+    s->precon_order_seen|=kind;return 1;
 }

@@ -210,12 +210,14 @@ static inline int lis_fp32_ilu_apply(void *ctx,lis_opencl_fp32_state *owner,int 
  * layouts remain excluded by the native exporter. */
 typedef struct {
     int n,nc,block_size,block_count;float omega;
-    cl_mem ptr,idx,val,diag,pp,pi,pv,rp,ri,rv,b,x,ax,lu,piv,valid;
+    cl_mem ptr,idx,val,diag,pp,pi,pv,rp,ri,rv,b,x,ax,lu,piv,valid,row_order;
 } lis_fp32_amg_level;
 typedef struct {
     const lis_opencl_mfamg_view *view;
     lis_fp32_amg_level level[LIS_OPENCL_MFAMG_MAX_LEVELS];
-    cl_kernel smooth,block;
+    cl_kernel smooth,block,ordered;
+    uint64_t order_bytes;
+    size_t order_calls;
 } lis_opencl_fp32_amg;
 static inline void lis_fp32_amg_drop(void *ctx,lis_opencl_fp32_state *owner)
 {
@@ -223,12 +225,14 @@ static inline void lis_fp32_amg_drop(void *ctx,lis_opencl_fp32_state *owner)
     if(!p)return;if(s->queue)s->cl.clFinish(s->queue);
     for(i=0;i<LIS_OPENCL_MFAMG_MAX_LEVELS;++i) {
         lis_fp32_amg_level *l=&p->level[i];
-        cl_mem m[]={l->ptr,l->idx,l->val,l->diag,l->pp,l->pi,l->pv,l->rp,l->ri,l->rv,l->b,l->x,l->ax,l->lu,l->piv,l->valid};
+        cl_mem m[]={l->ptr,l->idx,l->val,l->diag,l->pp,l->pi,l->pv,l->rp,l->ri,l->rv,l->b,l->x,l->ax,l->lu,l->piv,l->valid,l->row_order};
         for(j=0;j<(int)(sizeof(m)/sizeof(*m));++j) if(m[j])s->cl.clReleaseMemObject(m[j]);
         memset(l,0,sizeof(*l));
     }
     if(p->smooth)s->cl.clReleaseKernel(p->smooth);p->smooth=NULL;
     if(p->block)s->cl.clReleaseKernel(p->block);p->block=NULL;
+    if(p->ordered)s->cl.clReleaseKernel(p->ordered);p->ordered=NULL;
+    p->order_bytes=0;
 }
 static inline double lis_fp32_half_value(uint16_t h)
 {
@@ -324,6 +328,22 @@ static inline cl_mem lis_fp32_amg_diagonal(lis_opencl_state *s,const lis_opencl_
 done:
     free(diag);return out;
 }
+/* The same deterministic host traversal as FP64. No reordering of
+ * transfers, smoother dependencies or coarse solves. Allocation failure
+ * is optional; malformed CSR is a failed setup. */
+static inline int lis_fp32_amg_order_prepare(lis_opencl_state *s,lis_opencl_fp32_amg *p,
+    lis_fp32_amg_level *l,const lis_opencl_mfamg_level_view *a)
+{
+    uint64_t bytes=(uint64_t)a->n*sizeof(int);
+    int *order;
+    if(!p->ordered || p->order_bytes>LIS_PRECON_ORDER_BYTES ||
+       2*bytes>LIS_PRECON_ORDER_BYTES-p->order_bytes)return 1;
+    order=malloc((size_t)bytes);if(!order)return 1;
+    if(!lis_precon_order_build(a->n,a->nnz,a->ptr,a->idx,order)){free(order);return 0;}
+    l->row_order=lis_fp32_buffer(s,(size_t)bytes,order);free(order);
+    if(l->row_order)p->order_bytes+=bytes;
+    return 1;
+}
 static inline int lis_fp32_amg_setup(void *ctx,lis_opencl_fp32_state *owner)
 {
     lis_opencl_fp32_amg *p=ctx;const lis_opencl_mfamg_view *v=p?p->view:NULL;
@@ -332,6 +352,19 @@ static inline int lis_fp32_amg_setup(void *ctx,lis_opencl_fp32_state *owner)
        v->smooth_steps<1 || v->smooth_steps>3 || v->star_core || v->sparse_passes || !lis_opencl_fp32_init(owner)) return 0;
     p->smooth=s->cl.clCreateKernel(s->program,"lis_amg_smooth32",&err);
     if(err!=CL_SUCCESS || !p->smooth)return 0;
+    p->order_calls=0;p->order_bytes=0;
+#if !defined(USE_MPI)
+    {
+        const char *order=getenv("LIS_OPENCL_PRECON_ORDER");
+        if(order && !strcmp(order,"column") && !getenv("LIS_OPENCL_DEVICES")){
+            p->ordered=s->cl.clCreateKernel(s->program,"lis_precon_ordered_spmv32",&err);
+            if(err!=CL_SUCCESS){
+                if(p->ordered)s->cl.clReleaseKernel(p->ordered);
+                p->ordered=NULL;
+            }
+        }
+    }
+#endif
     for(i=0;i<v->nlevels;++i){
         const lis_opencl_mfamg_level_view *a=&v->level[i];lis_fp32_amg_level *l=&p->level[i];
         if(a->n<=0 || !lis_opencl_size_mul(a->n,sizeof(float),&nf))return 0;
@@ -347,6 +380,7 @@ static inline int lis_fp32_amg_setup(void *ctx,lis_opencl_fp32_state *owner)
         l->val=lis_fp32_upload_double(s,a->nnz,a->val);l->diag=lis_fp32_amg_diagonal(s,a);
         l->ax=lis_fp32_buffer(s,nf,NULL);
         if(!l->ptr || !l->idx || !l->val || !l->diag || !l->ax || !lis_fp32_amg_transfer(s,l,a) || !lis_fp32_amg_block_setup(s,l,a))return 0;
+        if(!lis_fp32_amg_order_prepare(s,p,l,a))return 0;
         if(l->block_size && !p->block){p->block=s->cl.clCreateKernel(s->program,"lis_amg_block32",&err);if(err!=CL_SUCCESS || !p->block)return 0;}
     }
     return 0;
@@ -358,10 +392,24 @@ static inline int lis_fp32_csr_buffers(lis_opencl_state *s,int n,cl_mem ptr,cl_m
         LIS_FP32_ARG(s,k,3,val) && LIS_FP32_ARG(s,k,4,x) && LIS_FP32_ARG(s,k,5,y) &&
         s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&global,NULL,0,NULL,NULL)==CL_SUCCESS;
 }
+static inline int lis_fp32_amg_ordered_product(lis_opencl_state *s,lis_opencl_fp32_amg *p,
+    lis_fp32_amg_level *l,cl_mem x)
+{
+    cl_kernel k=p->ordered;cl_int rows=l->n;size_t global=(size_t)rows;
+    if(!l->row_order)return lis_fp32_csr_buffers(s,rows,l->ptr,l->idx,l->val,x,l->ax);
+    if(!k || !x || x==l->ax ||
+       !LIS_FP32_ARG(s,k,0,rows) || !LIS_FP32_ARG(s,k,1,l->ptr) || !LIS_FP32_ARG(s,k,2,l->idx) ||
+       !LIS_FP32_ARG(s,k,3,l->val) || !LIS_FP32_ARG(s,k,4,x) || !LIS_FP32_ARG(s,k,5,l->ax) ||
+       !LIS_FP32_ARG(s,k,6,l->row_order) ||
+       s->cl.clEnqueueNDRangeKernel(s->queue,k,1,NULL,&global,NULL,0,NULL,NULL)!=CL_SUCCESS)return 0;
+    if(!p->order_calls && lis_opencl_verbose())
+        fprintf(stderr,"LIS OpenCL: preconditioner column order applied=MFAMG precision=fp32\n");
+    ++p->order_calls;return 1;
+}
 static inline int lis_fp32_amg_smooth(lis_opencl_state *s,lis_opencl_fp32_amg *p,lis_fp32_amg_level *l,cl_mem b,cl_mem x,int initial)
 {
     cl_int n=l->n,zero=initial;size_t global=n;cl_kernel k=p->smooth;
-    if(!initial && !lis_fp32_csr_buffers(s,n,l->ptr,l->idx,l->val,x,l->ax))return 0;
+    if(!initial && !lis_fp32_amg_ordered_product(s,p,l,x))return 0;
     if(l->block_size){
         cl_int bs=l->block_size;k=p->block;global=l->block_count;
         return LIS_FP32_ARG(s,k,0,n) && LIS_FP32_ARG(s,k,1,bs) && LIS_FP32_ARG(s,k,2,zero) &&
@@ -382,7 +430,7 @@ static inline int lis_fp32_amg_apply(void *ctx,lis_opencl_fp32_state *owner,int 
     for(i=0;i<v->nlevels-1;++i){
         l=&p->level[i];next=&p->level[i+1];b=i?l->b:input;x=i?l->x:output;
         for(j=0;j<v->smooth_steps;++j)if(!lis_fp32_amg_smooth(s,p,l,b,x,j==0))return 0;
-        if(!lis_fp32_csr_buffers(s,l->n,l->ptr,l->idx,l->val,x,l->ax) ||
+        if(!lis_fp32_amg_ordered_product(s,p,l,x) ||
            !lis_opencl_fp32_scale(owner,l->n,-1,l->ax) || !lis_opencl_fp32_axpy(owner,l->n,1,b,l->ax) ||
            !lis_fp32_csr_buffers(s,l->nc,l->rp,l->ri,l->rv,l->ax,next->b))return 0;
     }

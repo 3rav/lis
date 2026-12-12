@@ -11,16 +11,26 @@ typedef struct {
     int batch_hybrid;
 } lis_opencl_tri;
 typedef struct {
+    int n,bs,blocks,levels[2],width[2];
+    int *offset[2];
+    cl_mem order[2],p,j,diag,v,inv;
+    cl_kernel kernel;
+    size_t applies,launches;
+} lis_opencl_block_ilu0_device;
+
+typedef struct {
     lis_opencl_tri tri[2];
     cl_mem diag, in_map, out_map, in_scale, out_scale, work;
     cl_kernel level, map, batch, cooperative;
     cl_kernel tns_kernel;
     cl_mem tns_tmp[3];
     int tns_enabled,tns_degree;
+    int parilut_enabled,parilut_fill,parilut_nnz;
     size_t tns_applies,tns_launches;
     cl_kernel isai_kernel;
-    cl_mem isai_csr[2][3],isai_tmp[2];
-    int isai_enabled,isai_nnz[2];
+    cl_mem isai_csr[2][3],isai_tmp[2],isai_scale[2],isai_order[2];
+    int isai_enabled,isai_nnz[2],isai_storage,isai_lanes;
+    size_t isai_local,isai_payload[2];
     size_t isai_applies,isai_launches;
     int n, ready, batch_hybrid, batch_auto, batch_decided, cooperative_enabled;
     size_t full_local[2],hybrid_local[2],cooperative_local,cooperative_launches;
@@ -43,7 +53,7 @@ typedef struct {
     double omega;
     cl_mem ptr,idx,val,diag,prolong_ptr,prolong_cols,prolong;
     cl_mem restrict_ptr,restrict_rows,restrict_val;
-    cl_mem rhs,x,ax,block_lu,block_pivots,block_valid;
+    cl_mem rhs,x,ax,block_lu,block_pivots,block_valid,row_order;
 } lis_opencl_amg_level;
 typedef struct {
     int ready,nlevels,smooth_steps;
@@ -190,18 +200,40 @@ static inline void lis_opencl_sell_cache_release(lis_cl_api *cl,lis_opencl_sell_
     memset(c,0,sizeof(*c));
 }
 
+/* One optional immutable inverse snapshot. The active ILU owns its buffers
+ * during a trial; an idle context owns them only after certification.
+ * Limit host key plus retained device payload independently of solve scratch. */
+#define LIS_OPENCL_ISAI_CACHE_BYTES (64u*1024u*1024u)
+typedef struct {
+    unsigned char *key;
+    size_t bytes,payload[2];
+    cl_mem csr[2][3],scale[2];
+    int nnz[2],refreshed,refresh_pct,refresh_age;
+} lis_opencl_isai_cache;
+static inline void lis_opencl_isai_cache_release(lis_cl_api *cl,lis_opencl_isai_cache *c)
+{
+    int k,j;
+    for(k=0;k<2;++k) {
+        for(j=0;j<3;++j)if(c->csr[k][j])cl->clReleaseMemObject(c->csr[k][j]);
+        if(c->scale[k])cl->clReleaseMemObject(c->scale[k]);
+    }
+    free(c->key);memset(c,0,sizeof(*c));
+}
+
 typedef struct {
     lis_cl_api cl;
     lis_opencl_profile profile;
     int cache_allowed;
     lis_opencl_tune_snapshot prior_tune;
+    lis_opencl_isai_cache isai_cache,fsai_cache;
     lis_opencl_ilu ilu;
     struct {
-        cl_mem csr[2][3],tmp;
+        cl_mem csr[2][3],tmp,order[2];
         cl_kernel kernel;
-        int n,ready,cap,nnz;
+        int n,ready,cap,nnz,single_stage;
         size_t applies,launches;
     } fsai;
+    lis_opencl_block_ilu0_device block_ilu0;
     lis_opencl_amg amg;
     cl_device_id device;
     cl_context context;
@@ -209,6 +241,9 @@ typedef struct {
     cl_program program, optional_program;
     int optional_checked,optional_enqueued;
     cl_kernel kernel, spmv_group, spmv_vector, sell_kernel;
+    cl_kernel precon_order_kernel;
+    int precon_order_enabled,precon_order_checked,precon_order_seen;
+    uint64_t precon_order_bytes; /* monotonic solve-local admission charge */
     cl_mem sell_buffers[4]; /* offsets, row map, columns, values */
     int sell_attempted,sell_c,sell_sigma,sell_slots,sell_values_dirty,sell_column_order,sell_order_request;
     int *sell_csr_to_slot;
@@ -263,6 +298,12 @@ typedef struct {
     double *result;
     int disabled;
     int api_version, c_version;
-    size_t matrix_uploads,block_spmm_calls;
+    size_t matrix_uploads,block_spmm_calls,block_sell_calls,block_sell_fallbacks;
+    int block_sell_allowed;
+    uint64_t block_llc_budget;
+    int *sell_host_offsets;
+    int block_tile_nrhs,block_tile_count;
+    lis_sell_tile block_tiles[LIS_SELL_MAX_TILES];
+    size_t block_tiled_calls,block_tile_launches;
 } lis_opencl_state;
 

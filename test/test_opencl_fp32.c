@@ -239,6 +239,12 @@ static int test_fp32_preconditioners(void)
     CHECK(lis_opencl_fp32_certified_trial_ex(2,3,3,7,p,j,a,b,NULL,x,1,1e-11,200,3,&it,&res,&ap,
         lis_fp32_amg_setup,lis_fp32_amg_apply,lis_fp32_amg_drop));
     for(i=0;i<3;++i) CHECK(fabs(x[i]-(i+1))<1e-10);
+#if !defined(USE_MPI)
+    if(getenv("LIS_OPENCL_PRECON_ORDER") && !strcmp(getenv("LIS_OPENCL_PRECON_ORDER"),"column")){
+        CHECK(ap.order_calls>0 && !ap.ordered && !ap.level[0].row_order && !ap.order_bytes);
+        puts("PASS: ordered FP32 MFAMG correction and cleanup");
+    }
+#endif
     {
         double lu[]={4,-1,-0.25,3.75,3,0,0,0};
         int piv[]={0,1,0,0},valid[]={1,1};
