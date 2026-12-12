@@ -2728,6 +2728,60 @@ done:
     return ok;
 }
 
+
+static int tile_hint_mode;
+static cl_int CL_API_CALL tile_hint_info(cl_device_id d,cl_device_info key,size_t size,void *out,size_t *actual)
+{
+    cl_device_type type=tile_hint_mode==2?CL_DEVICE_TYPE_CPU:CL_DEVICE_TYPE_GPU;
+    cl_device_mem_cache_type cache=tile_hint_mode==3?CL_NONE:CL_READ_WRITE_CACHE;
+    cl_ulong bytes=tile_hint_mode==4?0:tile_hint_mode==5?UINT64_MAX:UINT64_C(32)*1024*1024;
+    cl_uint line=tile_hint_mode==6?63:64;
+    (void)d;(void)actual;
+    if(tile_hint_mode==1)return CL_INVALID_VALUE;
+#define TILE_INFO(k,v) if(key==(k) && size==sizeof(v)){memcpy(out,&v,sizeof(v));return CL_SUCCESS;}
+    TILE_INFO(CL_DEVICE_TYPE,type)
+    TILE_INFO(CL_DEVICE_GLOBAL_MEM_CACHE_TYPE,cache)
+    TILE_INFO(CL_DEVICE_GLOBAL_MEM_CACHE_SIZE,bytes)
+    TILE_INFO(CL_DEVICE_GLOBAL_MEM_CACHELINE_SIZE,line)
+#undef TILE_INFO
+    return CL_INVALID_VALUE;
+}
+static int test_sell_tile_policy(void)
+{
+    lis_cl_api cl={0};
+    lis_sell_tiles plan={0};
+    const int offsets[]={0,32,64,96,128,160};
+    int i;size_t row=0;
+    cl.clGetDeviceInfo=tile_hint_info;
+    if(lis_opencl_sell_budget(NULL,NULL,"8",0)!=8192 ||
+       lis_opencl_sell_budget(NULL,NULL,NULL,0) ||
+       lis_opencl_sell_budget(NULL,NULL,"0",0) ||
+       lis_opencl_sell_budget(NULL,NULL,"-1",0) ||
+       lis_opencl_sell_budget(NULL,NULL,"262145",0) ||
+       lis_opencl_sell_budget(NULL,NULL," 8",0) ||
+       lis_opencl_sell_budget(NULL,NULL,"auto",0))return 0;
+    for(tile_hint_mode=0;tile_hint_mode<=6;++tile_hint_mode){
+        uint64_t expected=tile_hint_mode==0?UINT64_C(16)*1024*1024:
+                          tile_hint_mode==5?UINT64_C(64)*1024*1024:0;
+        if(lis_opencl_sell_budget(&cl,(cl_device_id)(uintptr_t)1,"auto",0)!=expected)return 0;
+    }
+    if(lis_sell_tiles_plan(&plan,67,16,160,offsets,8,1000)!=5)return 0;
+    for(i=0;i<plan.count;++i){
+        if(plan.first[i]!=row || !plan.rows[i] || (i+1<plan.count && plan.rows[i]%16))return 0;
+        row+=plan.rows[i];
+    }
+    if(row!=67 || lis_sell_tiles_plan(&plan,67,16,160,offsets,4,1000)>=5 ||
+       lis_sell_tiles_plan(&plan,67,16,159,offsets,8,1000) ||
+       lis_sell_tiles_plan(&plan,67,16,160,offsets,8,1) ||
+       lis_sell_tiles_plan(&plan,67,16,160,offsets,8,100000)!=1)return 0;
+    {
+        int p[66];
+        for(i=0;i<66;++i)p[i]=i*32;
+        if(lis_sell_tiles_plan(&plan,65*16,16,p[65],p,8,1000) || plan.count)return 0;
+    }
+    return 1;
+}
+
 static int test_spmv_sell_both_orders(lis_opencl_state *s)
 {
     int saved=s->sell_column_order,ok;
@@ -3446,6 +3500,54 @@ done:
 }
 
 
+
+static clEnqueueNDRangeKernel_t *tile64_real_enqueue;
+static int tile64_enqueues;
+static cl_int CL_API_CALL tile64_fail_second(cl_command_queue q,cl_kernel k,cl_uint d,
+    const size_t *off,const size_t *g,const size_t *l,cl_uint n,const cl_event *wait,cl_event *event)
+{
+    if(++tile64_enqueues==2)return CL_OUT_OF_RESOURCES;
+    return tile64_real_enqueue(q,k,d,off,g,l,n,wait,event);
+}
+static int test_sell_tiles_device(void)
+{
+    enum {N=131,NNZ=N*3};
+    lis_opencl_state s={0};
+    int p[N+1],j[NNZ],i,k,pass,ok=0;
+    double a[NNZ],x[N],y[N],ref[N],before[N];
+    for(i=0;i<N;++i){
+        p[i]=3*i;x[i]=(i%11-5)*.125;
+        for(k=0;k<3;++k){j[3*i+k]=(i+17*k)%N;a[3*i+k]=k+1;}
+    }
+    p[N]=NNZ;s.cache_allowed=1;
+    for(pass=0;pass<4;++pass){
+        if(pass==1)a[0]+=2.;
+        if(pass==2)j[1]=N-1;
+        if(pass==3){
+            s.profile.accepted=1;lis_opencl_sell_cache_publish(&s,1);
+            if(!s.sell_cache.bytes)goto done;
+            lis_opencl_sell_invalidate(&s);
+        }
+        for(i=0;i<N;++i){
+            ref[i]=0;for(k=p[i];k<p[i+1];++k)ref[i]+=a[k]*x[j[k]];
+        }
+        if(!lis_opencl_csr_spmv_cached(&s,N,NNZ,p,j,a,x,y) ||
+           !matches(y,ref,N) || s.sell_tiles.count<2 ||
+           s.sell_tiled_calls!=(size_t)pass+1 || s.sell_tile_launches<2*s.sell_tiled_calls ||
+           s.sell_fallbacks || s.sell_calls!=(size_t)pass+1)goto done;
+    }
+    if(s.sell_builds!=2 || s.sell_refreshes!=1 || s.sell_cache_hits!=1)goto done;
+    memset(y,0xa5,sizeof(y));memcpy(before,y,sizeof(y));
+    tile64_real_enqueue=s.cl.clEnqueueNDRangeKernel;tile64_enqueues=0;
+    s.cl.clEnqueueNDRangeKernel=tile64_fail_second;
+    if(lis_opencl_csr_spmv_cached(&s,N,NNZ,p,j,a,x,y) ||
+       tile64_enqueues!=2 || !s.disabled || s.sell_fallbacks || memcmp(y,before,sizeof(y)))goto done;
+    puts("PASS: tiled FP64 SELL, refresh/rebuild/cache and second enqueue rollback");
+    ok=1;
+done:
+    lis_opencl_state_destroy(&s);return ok;
+}
+
 int main(int argc, char **argv)
 {
     int ptr[] = {0, 2, 2, 4, 5};
@@ -3589,6 +3691,7 @@ int main(int argc, char **argv)
     puts("PASS: FP64 SELL bounded retry policy and scratch limit");
     CHECK(test_sell_tune_evidence());
     puts("PASS: FP64 SELL tuning scale, cancellation, zero and nonfinite evidence");
+    CHECK(test_sell_tile_policy());
     CHECK(test_sell_host_refresh());
     CHECK(test_sell_column_locality());
     puts("PASS: host SELL numeric refresh equals fresh packing (108 updates)");
@@ -3664,6 +3767,9 @@ int main(int argc, char **argv)
     }
     if(argc==2 && !strcmp(argv[1],"--fsai-only")) {
         CHECK(test_fsai_factor(&s));rc=0;goto done;
+    }
+    if(argc==2 && !strcmp(argv[1],"--sell-tiles-only")) {
+        CHECK(test_sell_tiles_device());rc=0;goto done;
     }
     if(argc==2 && !strcmp(argv[1],"--sell-tune-only")) {
         CHECK(test_spmv_sell_tune());rc=0;goto done;

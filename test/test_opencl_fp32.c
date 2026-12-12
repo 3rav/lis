@@ -784,6 +784,56 @@ done:
     lis_sell_free(&layout);lis_sell_free(&typed);return !rc;
 }
 
+
+#if defined(LIS_FP32_CONTEXT_CACHE) && !defined(USE_MPI)
+static clEnqueueNDRangeKernel_t *tile32_real_enqueue;
+static int tile32_enqueues;
+static cl_int CL_API_CALL tile32_fail_second(cl_command_queue q,cl_kernel k,cl_uint d,
+    const size_t *off,const size_t *g,const size_t *l,cl_uint n,const cl_event *wait,cl_event *event)
+{
+    if(++tile32_enqueues==2)return CL_OUT_OF_RESOURCES;
+    return tile32_real_enqueue(q,k,d,off,g,l,n,wait,event);
+}
+static int test_fp32_sell_tiles(void)
+{
+    enum {N=131,NNZ=N*3};
+    lis_opencl_fp32_state f={0};int p[N+1],j[NNZ],i,k,pass,rc=0;
+    float a[NNZ],x[N],y[N],before[N],ref;
+    lis_fp32_cache_clear();
+    for(i=0;i<N;++i){
+        p[i]=3*i;x[i]=(i%11-5)*.125f;
+        for(k=0;k<3;++k){j[3*i+k]=(i+17*k)%N;a[3*i+k]=(float)(k+1);}
+    }
+    p[N]=NNZ;f.inner.cache_allowed=1;
+    for(pass=0;pass<4;++pass){
+        if(pass==1)a[0]+=2.f;
+        if(pass==2)j[1]=N-1;
+        if(pass==3){
+            f.inner.cache_accepted=1;lis_opencl_fp32_destroy(&f);
+            CHECK(lis_fp32_idle.sell_map);
+            f.inner.cache_allowed=1;
+        }
+        CHECK(lis_opencl_fp32_spmv_cached(&f,N,NNZ,p,j,a,x,y));
+        for(i=0;i<N;++i){
+            ref=0.f;for(k=p[i];k<p[i+1];++k)ref+=a[k]*x[j[k]];
+            CHECK(y[i]==ref);
+        }
+        CHECK(f.inner.sell_tiles.count>1 && f.inner.sell_tiled_calls==(size_t)(pass==3?1:pass+1) &&
+              f.inner.sell_tile_launches>=2*f.inner.sell_tiled_calls && !f.inner.sell_fallbacks);
+        if(pass==2)CHECK(f.inner.sell_builds==2 && f.inner.sell_refreshes==1);
+        if(pass==3)CHECK(f.inner.sell_cache_hits==1 && !f.inner.sell_builds);
+    }
+    memset(y,0xa5,sizeof(y));memcpy(before,y,sizeof(y));
+    tile32_real_enqueue=f.inner.cl.clEnqueueNDRangeKernel;tile32_enqueues=0;
+    f.inner.cl.clEnqueueNDRangeKernel=tile32_fail_second;
+    CHECK(!lis_opencl_fp32_spmv_cached(&f,N,NNZ,p,j,a,x,y));
+    CHECK(tile32_enqueues==2 && f.inner.disabled && !memcmp(y,before,sizeof(y)));
+    puts("PASS: tiled FP32 SELL, refresh/rebuild/cache and second enqueue rollback");
+done:
+    lis_opencl_fp32_destroy(&f);lis_fp32_cache_clear();return !rc;
+}
+#endif
+
 int main(int argc,char **argv)
 {
     lis_opencl_fp32_state f={0};
@@ -795,6 +845,11 @@ int main(int argc,char **argv)
     float out[]={99,99};
     int i,rc=0,required=argc==2 && !strcmp(argv[1],"--require-device");
     int unavailable=argc==2 && !strcmp(argv[1],"--require-unavailable");
+#if defined(LIS_FP32_CONTEXT_CACHE) && !defined(USE_MPI)
+    if(argc==2 && !strcmp(argv[1],"--sell-tiles-only")){
+        CHECK(test_fp32_sell_tiles());goto done;
+    }
+#endif
     CHECK(argc==1 || required || unavailable);
     CHECK(test_shared_sell_layout_host());
     CHECK(test_fp32_read_dependency());
