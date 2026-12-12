@@ -311,6 +311,48 @@ done:
 #endif
 }
 
+static int check_affine2_arrays(void)
+{
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
+    return 0;
+#else
+    LIS_MATRIX A=NULL,B=NULL;
+    LIS_MATRIX_AFFINE2_SESSION session=NULL;
+    LIS_SOLVER solver=NULL;
+    double rhs[2]={3,12},next[2]={8,24};
+    LIS_INT err;
+    int failed=1;
+    char options[]="-i gmres -p jacobi -scale none -tol 1e-11 -maxiter 30";
+    if(sizeof(LIS_SCALAR)!=sizeof(double))return 0;
+    if(recovery_matrix(&A,2,4) || recovery_matrix(&B,1,2) ||
+       lis_matrix_affine2_session_create(&session) ||
+       lis_matrix_affine2_session_get_solver(session,&solver) ||
+       lis_solver_set_option_replace(options,solver) ||
+       lis_matrix_affine2_session_bind(session,1,A,1,B) ||
+       lis_matrix_affine2_session_solve_real64(session,rhs,rhs,2,NULL,NULL) ||
+       fabs(rhs[0]-1)>1e-8 || fabs(rhs[1]-2)>1e-8)goto done;
+    if(lis_matrix_affine2_session_bind(session,1,A,2,B) ||
+       lis_matrix_affine2_session_bind(session,1,A,2,B) ||
+       lis_matrix_affine2_session_bind(session,NAN,A,2,B)!=LIS_ERR_ILL_ARG ||
+       lis_matrix_affine2_session_solve_real64(session,next,next,2,NULL,NULL) ||
+       fabs(next[0]-2)>1e-8 || fabs(next[1]-3)>1e-8)goto done;
+    if(lis_matrix_affine2_session_reset(session))goto done;
+    err=lis_matrix_affine2_session_solve_real64(session,rhs,rhs,2,NULL,NULL);
+    if(err!=LIS_ERR_ILL_ARG)goto done;
+    if(lis_matrix_affine2_session_bind(session,1,B,1,A))goto done;
+    rhs[0]=6;rhs[1]=18;
+    if(lis_matrix_affine2_session_solve_real64(session,rhs,rhs,2,NULL,NULL) ||
+       fabs(rhs[0]-2)>1e-8 || fabs(rhs[1]-3)>1e-8)goto done;
+    failed=0;
+done:
+    lis_matrix_affine2_session_destroy(session);
+    if(A)lis_matrix_destroy(A);
+    if(B)lis_matrix_destroy(B);
+    printf("AFFINE2_ARRAY_SESSION %s\n",failed?"FAIL":"PASS");
+    return failed;
+#endif
+}
+
 int main(int argc,char **argv)
 {
     TEST_CONTEXT ctx={1.0,0,-1,NULL,0},ctx2={2.0,0,-1,NULL,0};
@@ -327,7 +369,7 @@ int main(int argc,char **argv)
 
     err=lis_initialize(&argc,&argv);
     if(err) return 1;
-    if(check_final_recovery_status() || check_real64_arrays())goto done;
+    if(check_final_recovery_status() || check_real64_arrays() || check_affine2_arrays())goto done;
 
     err=test_make_user(&ctx,&A);if(err)goto done;
     err=test_make_user(&ctx2,&B);if(err)goto done;
