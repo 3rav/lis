@@ -340,6 +340,56 @@ LIS_INT lis_split_auto_session_rollback_trial(LIS_SPLIT_AUTO_SESSION session);
 LIS_INT lis_split_auto_session_reset(LIS_SPLIT_AUTO_SESSION session);
 void lis_split_auto_session_destroy(LIS_SPLIT_AUTO_SESSION session);
 
+/* Explicit algebraic class hints: do NOT infer SPD from symmetry.
+ * These conservative starting profiles are opt-in and intentionally
+ * independent of application physics. Equivalent profiles retain
+ * sequence state. The caller is responsible for correctness of hints.
+ */
+#define LIS_AUTO_CLASS_GENERAL 0
+#define LIS_AUTO_CLASS_SPD 1
+#define LIS_AUTO_CLASS_SYMMETRIC_INDEFINITE 2
+LIS_INT lis_matrix_auto_session_configure_class(LIS_MATRIX_AUTO_SESSION session,
+    LIS_INT matrix_class,LIS_REAL tolerance,LIS_INT maxiter,LIS_INT restart);
+LIS_INT lis_split_auto_session_configure_class(LIS_SPLIT_AUTO_SESSION session,
+    LIS_INT matrix_class,LIS_REAL tolerance,LIS_INT maxiter,LIS_INT restart);
+
+/* Certified primary AUTO solve, with optional native fallback portfolio.
+ * The primary uses the configured session including its normal retry
+ * policy. fallback_budget is reserved for the native fallback stages
+ * ONLY (not a total primary+fallback iteration or time budget).
+ * After numerical failure or residual rejection, retire primary state
+ * before running the native CSR fallback on a separate materialization.
+ * Non-numerical errors are not retried. Recheck the accepted fallback
+ * against the ORIGINAL source matvec; output stays unchanged on failure.
+ * Certification uses ||b-Ax||2/||b||2, or absolute norm for zero RHS.
+ * This is a residual certificate, not a forward-error guarantee.
+ * Fallback is restricted to real-double int32 non-MPI, row-accessible
+ * input and no bound nullspace or application solver callbacks. Primary
+ * without fallback supports the ordinary array solve configurations.
+ * Caller arrays must not overlap matrix storage or report.
+ */
+#define LIS_AUTO_CERTIFIED_REPORT_VERSION 1u
+#define LIS_AUTO_CERTIFIED_NONE 0
+#define LIS_AUTO_CERTIFIED_PRIMARY 1
+#define LIS_AUTO_CERTIFIED_FALLBACK 2
+typedef struct {
+    uint32_t struct_size,version;
+    LIS_INT return_code,primary_status,primary_certificate;
+    LIS_INT fallback_called,fallback_status,accepted_path;
+    LIS_REAL physical_residual;
+    LIS_FALLBACK_REPORT fallback;
+} LIS_AUTO_CERTIFIED_REPORT;
+LIS_INT lis_matrix_auto_session_solve_certified_real64(
+    LIS_MATRIX_AUTO_SESSION session,LIS_MATRIX source,
+    const double *rhs,double *solution,LIS_INT length,
+    LIS_REAL physical_tol,LIS_INT count,const LIS_FALLBACK_STAGE *stages,
+    LIS_INT fallback_budget,LIS_AUTO_CERTIFIED_REPORT *report);
+LIS_INT lis_split_auto_session_solve_certified(
+    LIS_SPLIT_AUTO_SESSION session,const double *rhs,double *solution,
+    LIS_INT length,LIS_REAL physical_tol,LIS_INT count,
+    const LIS_FALLBACK_STAGE *stages,LIS_INT fallback_budget,
+    LIS_AUTO_CERTIFIED_REPORT *report);
+
 #ifdef __cplusplus
 }
 #endif
