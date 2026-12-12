@@ -16,6 +16,37 @@ typedef struct {
     int c_version;
 } lis_opencl_device;
 
+#define LIS_PRECON_ORDER_BYTES (UINT64_C(16)*1024*1024)
+#define LIS_PRECON_ORDER_WINDOW 128
+typedef struct { int row,key; } lis_precon_order_row;
+static inline int lis_precon_order_compare(const void *pa,const void *pb)
+{
+    const lis_precon_order_row *a=pa,*b=pb;
+    if(a->key!=b->key)return a->key>b->key?-1:1;
+    return (a->row>b->row)-(a->row<b->row);
+}
+static inline int lis_precon_order_build(int n,int nnz,const int *p,const int *j,int *order)
+{
+    lis_precon_order_row local[LIS_PRECON_ORDER_WINDOW];
+    int base,count,i,k;
+    if(n<=0 || nnz<=0 || !p || !j || !order || p[0]!=0 || p[n]!=nnz)return 0;
+    for(i=0;i<n;++i)if(p[i]<0 || p[i]>p[i+1] || p[i+1]>nnz)return 0;
+    for(base=0;base<n;base+=count){
+        count=n-base<LIS_PRECON_ORDER_WINDOW?n-base:LIS_PRECON_ORDER_WINDOW;
+        for(i=0;i<count;++i){
+            int row=base+i,len=p[row+1]-p[row];uint64_t sum=0;
+            for(k=p[row];k<p[row+1];++k){
+                if(j[k]<0 || j[k]>=n)return 0;
+                sum+=(uint64_t)j[k];
+            }
+            local[i]=(lis_precon_order_row){row,len?(int)(sum/(uint64_t)len):row};
+        }
+        qsort(local,(size_t)count,sizeof(*local),lis_precon_order_compare);
+        for(i=0;i<count;++i)order[base+i]=local[i].row;
+    }
+    return 1;
+}
+
 static unsigned lis_opencl_language_bit(unsigned major, unsigned minor)
 {
     if (major == 3 && minor == 1) return LIS_CL_C31;
