@@ -129,5 +129,8 @@ class OfflineTools(unittest.TestCase):
                                           "cpu", "cg", 1e-12, 0)["valid"])
 
 
+from test_opencl_locality import LocalityTests
+
+
 if __name__ == "__main__":
     unittest.main()
