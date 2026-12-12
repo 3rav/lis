@@ -3,6 +3,8 @@
 #define LIS_MATRIX_MATERIALIZE_H
 
 #include "lis.h"
+#include "lis_solver_options.h"
+#include "lis_matrix_split_view.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -151,6 +153,88 @@ LIS_INT lis_matrix_auto_session_solve(
     LIS_INT *action);
 
 /*
+ * Contiguous application-owned real64 arrays for the single-matrix session.
+ * The session retains two internal vectors and starts each solve at zero;
+ * preconditioner and Krylov recycling state follow the normal AUTO policy.
+ * rhs and solution each have length entries (the matrix dimension).
+ * They may alias, including rhs==solution for an in-place solve.
+ * No application array is retained. The solution and optional policy/action
+ * outputs are written only after API success, solver convergence and a
+ * successful finite, lossless real64 export. Output integers must not
+ * overlap the arrays or each other. A nonconverged solver status is returned
+ * directly; the underlying solver diagnostics remain available.
+ *
+ * Initially supported on non-MPI, real-double builds, with default solver
+ * precision and no scaling. The usual source lifetime/generation and
+ * nonconcurrent-use rules apply. This is not an additional physical-residual
+ * certification; the underlying solver's convergence contract applies.
+ */
+LIS_INT lis_matrix_auto_session_solve_real64(
+    LIS_MATRIX_AUTO_SESSION session, LIS_MATRIX source,
+    const double *rhs, double *solution, LIS_INT length,
+    LIS_INT *policy, LIS_INT *action);
+
+/* Last real64-array attempt: distinguish wrapper/API/status/export failure.
+ * Diagnostics are snapshots, not a physical certificate. They are valid
+ * only when diagnostics_available is true. Policy/action are meaningful
+ * only after the underlying AUTO solve API succeeded. The report remains
+ * historical across reset/rollback and is replaced by the next array call.
+ */
+#define LIS_AUTO_REAL64_REPORT_VERSION 1u
+#define LIS_AUTO_REAL64_STAGE_PREFLIGHT 1
+#define LIS_AUTO_REAL64_STAGE_PREPARE   2
+#define LIS_AUTO_REAL64_STAGE_SOLVE     3
+#define LIS_AUTO_REAL64_STAGE_EXPORT    4
+#define LIS_AUTO_REAL64_STAGE_COMPLETE  5
+typedef struct {
+    uint32_t struct_size,version;
+    LIS_INT stage,return_code,solver_called,api_return;
+    LIS_INT diagnostics_available,output_committed;
+    LIS_INT policy,action;
+    LIS_SOLVE_REPORT solver;
+    LIS_SEQUENCE_DIAGNOSTICS sequence;
+} LIS_AUTO_REAL64_REPORT;
+#define LIS_AUTO_REAL64_REPORT_V1_SIZE \
+    (offsetof(LIS_AUTO_REAL64_REPORT,sequence)+sizeof(LIS_SEQUENCE_DIAGNOSTICS))
+LIS_INT lis_matrix_auto_session_get_real64_report(
+    LIS_MATRIX_AUTO_SESSION session,LIS_AUTO_REAL64_REPORT *report,size_t size);
+
+/* Limit only the two owned default-precision array work vectors, including
+ * their struct/payload bytes. Zero means unlimited. During resize both old
+ * and replacement payloads count toward the limit. No global memory cap:
+ * matrix, solver work, preconditioner, other allocations and allocator
+ * overhead are excluded. Lowering below current owned bytes is rejected. */
+LIS_INT lis_matrix_auto_session_set_array_workspace_limit(
+    LIS_MATRIX_AUTO_SESSION session,size_t bytes);
+LIS_INT lis_matrix_auto_session_get_array_workspace(
+    LIS_MATRIX_AUTO_SESSION session,size_t *owned_bytes,size_t *limit_bytes);
+
+/* Optional non-nesting trial lifecycle. Commit retains sequence state;
+ * rollback conservatively resets solver/cache state, not application
+ * matrices, vectors or solver options. The application must restore its
+ * physical state and publish matrix generations before retrying. */
+LIS_INT lis_matrix_auto_session_begin_trial(LIS_MATRIX_AUTO_SESSION session);
+LIS_INT lis_matrix_auto_session_commit_trial(LIS_MATRIX_AUTO_SESSION session);
+LIS_INT lis_matrix_auto_session_rollback_trial(LIS_MATRIX_AUTO_SESSION session);
+
+/*
+ * Sequential multiple-RHS solve using the same AUTO session. Columns
+ * have length entries and are separated by leading dimensions ldb/ldx
+ * (in double elements). Exact in-place aliasing requires ldb==ldx;
+ * otherwise the complete input/output spans must not overlap.
+ * Stops at the first failure: the first *completed columns are committed,
+ * and remaining columns (including the failed column) are unchanged.
+ * Padding is never written. completed is required and must not alias
+ * either array. Invalid batch arguments leave completed unchanged.
+ * Uses the same configuration limits as solve_real64; this is not a
+ * block Krylov method and does not allocate nrhs work vectors.
+ */
+LIS_INT lis_matrix_auto_session_solve_many_real64(
+    LIS_MATRIX_AUTO_SESSION session, LIS_MATRIX source,
+    const double *rhs, size_t ldb, double *solution, size_t ldx,
+    LIS_INT length, LIS_INT nrhs, LIS_INT *completed);
+
+/*
  * Separate physical operator and preconditioning matrix. For distinct
  * inputs this path supports single-process, unscaled, default precision
  * GMRES/FGMRES with Jacobi, ILUT or MFAMG; MFAMG_ILUTP requires FGMRES.
@@ -199,6 +283,62 @@ LIS_INT lis_matrix_auto_session_reset(
 
 void lis_matrix_auto_session_destroy(
     LIS_MATRIX_AUTO_SESSION session);
+
+/*
+ * Owned two-term affine operator and AUTO session for A*alpha+B*beta.
+ * Borrowed operands must remain alive until successful rebind, reset or
+ * destroy. Repeated bind with identical operands updates coefficients
+ * only when changed; publish operand generations normally. A different
+ * operand pair is installed after retiring prior solver state.
+ * Coefficients must be finite. Single-process real-double non-MPI only.
+ * reset releases the bound operator, preserving solver configuration.
+ * No concurrent use; do not destroy the borrowed solver separately.
+ */
+typedef struct LIS_MATRIX_AFFINE2_SESSION_STRUCT *LIS_MATRIX_AFFINE2_SESSION;
+LIS_INT lis_matrix_affine2_session_create(LIS_MATRIX_AFFINE2_SESSION *session);
+LIS_INT lis_matrix_affine2_session_get_solver(LIS_MATRIX_AFFINE2_SESSION session,
+    LIS_SOLVER *solver);
+LIS_INT lis_matrix_affine2_session_bind(LIS_MATRIX_AFFINE2_SESSION session,
+    double alpha,LIS_MATRIX A,double beta,LIS_MATRIX B);
+LIS_INT lis_matrix_affine2_session_solve_real64(LIS_MATRIX_AFFINE2_SESSION session,
+    const double *rhs,double *solution,LIS_INT length,LIS_INT *policy,LIS_INT *action);
+LIS_INT lis_matrix_affine2_session_reset(LIS_MATRIX_AFFINE2_SESSION session);
+void lis_matrix_affine2_session_destroy(LIS_MATRIX_AFFINE2_SESSION session);
+
+/*
+ * Managed real64 split-triangular embedding session. The session owns
+ * topology, USER view, matrix and AUTO solver; application numerical
+ * arrays are borrowed until the next successful update/bind or reset.
+ * Call bind_i32/i64 only on pattern/numbering changes; call update on
+ * each numerical refresh, even if pointers do not change. Same-size bind
+ * preserves the matrix identity. Changing dimension retires old state
+ * before releasing the matrix/view. No concurrent access. Non-MPI
+ * real-double configurations only; options use the underlying solver.
+ */
+typedef struct LIS_SPLIT_AUTO_SESSION_STRUCT *LIS_SPLIT_AUTO_SESSION;
+LIS_INT lis_split_auto_session_create(LIS_SPLIT_AUTO_SESSION *session);
+LIS_INT lis_split_auto_session_get_solver(LIS_SPLIT_AUTO_SESSION session,LIS_SOLVER *solver);
+LIS_INT lis_split_auto_session_bind_i32(LIS_SPLIT_AUTO_SESSION session,
+    int32_t n,int32_t nnz,const int32_t *ptr,const int32_t *index,int32_t origin,
+    const double *diag,const double *lower,const double *upper);
+LIS_INT lis_split_auto_session_bind_i64(LIS_SPLIT_AUTO_SESSION session,
+    int64_t n,int64_t nnz,const int64_t *ptr,const int64_t *index,int64_t origin,
+    const double *diag,const double *lower,const double *upper);
+LIS_INT lis_split_auto_session_update(LIS_SPLIT_AUTO_SESSION session,
+    const double *diag,const double *lower,const double *upper);
+LIS_INT lis_split_auto_session_solve(LIS_SPLIT_AUTO_SESSION session,
+    const double *rhs,double *solution,LIS_INT length);
+LIS_INT lis_split_auto_session_solve_many(LIS_SPLIT_AUTO_SESSION session,
+    const double *rhs,size_t ldb,double *solution,size_t ldx,
+    LIS_INT length,LIS_INT nrhs,LIS_INT *completed);
+LIS_INT lis_split_auto_session_get_report(LIS_SPLIT_AUTO_SESSION session,
+    LIS_AUTO_REAL64_REPORT *report,size_t size);
+LIS_INT lis_split_auto_session_set_workspace_limit(LIS_SPLIT_AUTO_SESSION session,size_t bytes);
+LIS_INT lis_split_auto_session_begin_trial(LIS_SPLIT_AUTO_SESSION session);
+LIS_INT lis_split_auto_session_commit_trial(LIS_SPLIT_AUTO_SESSION session);
+LIS_INT lis_split_auto_session_rollback_trial(LIS_SPLIT_AUTO_SESSION session);
+LIS_INT lis_split_auto_session_reset(LIS_SPLIT_AUTO_SESSION session);
+void lis_split_auto_session_destroy(LIS_SPLIT_AUTO_SESSION session);
 
 #ifdef __cplusplus
 }

@@ -5,6 +5,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdint.h>
 #ifdef _COMPLEX
 #include <complex.h>
 #endif
@@ -243,6 +244,216 @@ done:
     return failed;
 }
 
+/* Application arrays: aliasing, repeated solves, invalid data and resize. */
+static int check_real64_arrays(void)
+{
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
+    return 0;
+#else
+    LIS_MATRIX A=NULL,B=NULL;
+    LIS_MATRIX_AUTO_SESSION session=NULL;
+    LIS_SOLVER solver=NULL;
+    double rhs[3]={2,6,12}, x[3]={-7,-7,-7}, bad[3]={2,NAN,12};
+    double inplace[3]={4,9,16}, small[2]={6,8};
+    double saved[3], saved_rhs[3];
+    LIS_INT p=123,a=456,i,rc;
+    LIS_AUTO_REAL64_REPORT report;
+    size_t owned,limit;
+    int failed=1;
+    char opts[]="-i gmres -p jacobi -restart 5 -maxiter 30 -tol 1e-11 -scale none";
+    char limited[]="-i gmres -p none -restart 2 -maxiter 1 -tol 1e-14 -scale none";
+#define ARRAY_CHECK(e) do { if(!(e)) { fprintf(stderr,"real64 arrays line %d: %s\n",__LINE__,#e); goto done; } } while(0)
+    if(sizeof(LIS_SCALAR)!=sizeof(double)) return 0;
+    ARRAY_CHECK(!lis_matrix_create(LIS_COMM_WORLD,&A));
+    ARRAY_CHECK(!lis_matrix_set_size(A,0,3));
+    for(i=0;i<3;i++)
+        ARRAY_CHECK(!lis_matrix_set_value(LIS_INS_VALUE,i,i,(LIS_SCALAR)(i+2),A));
+    ARRAY_CHECK(!lis_matrix_set_type(A,LIS_MATRIX_CSR));
+    ARRAY_CHECK(!lis_matrix_assemble(A));
+    ARRAY_CHECK(!recovery_matrix(&B,2,4));
+    ARRAY_CHECK(!lis_matrix_auto_session_create(&session));
+    ARRAY_CHECK(!lis_matrix_auto_session_get_solver(session,&solver));
+    ARRAY_CHECK(!lis_solver_set_option_replace(opts,solver));
+
+    ARRAY_CHECK(lis_matrix_auto_session_get_real64_report(session,&report,sizeof(report))==LIS_ERR_ILL_ARG);
+    ARRAY_CHECK(!lis_matrix_auto_session_set_array_workspace_limit(session,1));
+    ARRAY_CHECK(lis_matrix_auto_session_solve_real64(session,A,rhs,x,3,&p,&a)==LIS_OUT_OF_MEMORY);
+    ARRAY_CHECK(x[0]==-7 && x[1]==-7 && x[2]==-7 && p==123 && a==456);
+    ARRAY_CHECK(!lis_matrix_auto_session_get_real64_report(session,&report,sizeof(report)));
+    ARRAY_CHECK(report.stage==LIS_AUTO_REAL64_STAGE_PREPARE &&
+        report.return_code==LIS_OUT_OF_MEMORY && !report.solver_called && !report.output_committed);
+    ARRAY_CHECK(!lis_matrix_auto_session_get_array_workspace(session,&owned,&limit) && owned==0 && limit==1);
+    ARRAY_CHECK(!lis_matrix_auto_session_set_array_workspace_limit(session,0));
+    ARRAY_CHECK(!lis_matrix_auto_session_begin_trial(session));
+    ARRAY_CHECK(lis_matrix_auto_session_begin_trial(session)==LIS_ERR_ILL_ARG);
+    memcpy(saved_rhs,rhs,sizeof(rhs));
+    ARRAY_CHECK(!lis_matrix_auto_session_solve_real64(session,A,rhs,x,3,&p,&a));
+    ARRAY_CHECK(!lis_matrix_auto_session_get_real64_report(session,&report,sizeof(report)));
+    ARRAY_CHECK(report.version==LIS_AUTO_REAL64_REPORT_VERSION &&
+        report.stage==LIS_AUTO_REAL64_STAGE_COMPLETE && report.output_committed &&
+        report.diagnostics_available && report.solver.status==LIS_SUCCESS);
+    ARRAY_CHECK(!lis_matrix_auto_session_get_array_workspace(session,&owned,&limit) && owned>1 && limit==0);
+    ARRAY_CHECK(lis_matrix_auto_session_set_array_workspace_limit(session,1)==LIS_OUT_OF_MEMORY);
+    ARRAY_CHECK(!lis_matrix_auto_session_commit_trial(session));
+    ARRAY_CHECK(!lis_matrix_auto_session_begin_trial(session));
+    ARRAY_CHECK(!lis_matrix_auto_session_rollback_trial(session));
+    ARRAY_CHECK(lis_matrix_auto_session_rollback_trial(session)==LIS_ERR_ILL_ARG);
+    ARRAY_CHECK(!memcmp(rhs,saved_rhs,sizeof(rhs)));
+    ARRAY_CHECK(p==LIS_MATRIX_POLICY_DIRECT && a==LIS_MATRIX_POLICY_ACTION_DIRECT);
+    for(i=0;i<3;i++) ARRAY_CHECK(fabs(x[i]-(double)(i+1))<1e-8);
+    ARRAY_CHECK(!lis_matrix_auto_session_solve_real64(session,A,inplace,inplace,3,NULL,NULL));
+    for(i=0;i<3;i++) ARRAY_CHECK(fabs(inplace[i]-(double)(i+2))<1e-8);
+
+    memcpy(saved,x,sizeof(x));p=123;a=456;
+    ARRAY_CHECK(lis_matrix_auto_session_solve_real64(session,A,bad,x,3,&p,&a)==LIS_ERR_ILL_ARG);
+    ARRAY_CHECK(!memcmp(x,saved,sizeof(x)) && p==123 && a==456);
+    ARRAY_CHECK(lis_matrix_auto_session_solve_real64(session,A,rhs,x,2,&p,&a)==LIS_ERR_ILL_ARG);
+    ARRAY_CHECK(!memcmp(x,saved,sizeof(x)) && p==123 && a==456);
+
+    ARRAY_CHECK(!lis_solver_set_option_replace(limited,solver));
+    rc=lis_matrix_auto_session_solve_real64(session,A,rhs,x,3,&p,&a);
+    ARRAY_CHECK(rc!=LIS_SUCCESS);
+    ARRAY_CHECK(!lis_matrix_auto_session_get_real64_report(session,&report,sizeof(report)));
+    ARRAY_CHECK(report.return_code==rc && report.solver_called && !report.output_committed);
+    ARRAY_CHECK(!memcmp(x,saved,sizeof(x)) && p==123 && a==456);
+    memcpy(saved,inplace,sizeof(inplace));
+    rc=lis_matrix_auto_session_solve_real64(session,A,inplace,inplace,3,&p,&a);
+    ARRAY_CHECK(rc!=LIS_SUCCESS && !memcmp(inplace,saved,sizeof(inplace)));
+
+    ARRAY_CHECK(!lis_solver_set_option_replace(opts,solver));
+    ARRAY_CHECK(!lis_matrix_auto_session_solve_real64(session,B,small,small,2,NULL,NULL));
+    ARRAY_CHECK(fabs(small[0]-3)<1e-8 && fabs(small[1]-2)<1e-8);
+    ARRAY_CHECK(!lis_matrix_auto_session_reset(session));
+    ARRAY_CHECK(!lis_matrix_auto_session_solve_real64(session,A,rhs,x,3,NULL,NULL));
+    for(i=0;i<3;i++) ARRAY_CHECK(fabs(x[i]-(double)(i+1))<1e-8);
+    {
+        double batch[8]={2,6,12,99,4,9,16,98};
+        double result[10]={-1,-1,-1,90,91,-1,-1,-1,92,93};
+        double failure[8]={2,6,12,99,4,NAN,16,98};
+        double before[8];
+        LIS_INT completed=88;
+        ARRAY_CHECK(!lis_matrix_auto_session_solve_many_real64(
+            session,A,batch,4,result,5,3,2,&completed));
+        ARRAY_CHECK(completed==2 && result[3]==90 && result[4]==91 &&
+            result[8]==92 && result[9]==93);
+        for(i=0;i<3;i++)
+            ARRAY_CHECK(fabs(result[i]-(double)(i+1))<1e-8 &&
+                        fabs(result[5+i]-(double)(i+2))<1e-8);
+        ARRAY_CHECK(!lis_matrix_auto_session_solve_many_real64(
+            session,A,batch,4,batch,4,3,2,&completed));
+        ARRAY_CHECK(completed==2 && batch[3]==99 && batch[7]==98);
+        memcpy(before,failure,sizeof(before));
+        ARRAY_CHECK(lis_matrix_auto_session_solve_many_real64(
+            session,A,failure,4,failure,4,3,2,&completed)==LIS_ERR_ILL_ARG);
+        ARRAY_CHECK(completed==1 && !memcmp(failure+4,before+4,4*sizeof(double)));
+        for(i=0;i<3;i++) ARRAY_CHECK(fabs(failure[i]-(double)(i+1))<1e-8);
+        completed=88;
+        ARRAY_CHECK(lis_matrix_auto_session_solve_many_real64(
+            session,A,batch,4,batch+1,4,3,2,&completed)==LIS_ERR_ILL_ARG &&
+            completed==88);
+        ARRAY_CHECK(lis_matrix_auto_session_solve_many_real64(
+            session,A,batch,SIZE_MAX,result,5,3,2,&completed)==LIS_ERR_ILL_ARG &&
+            completed==88);
+    }
+    failed=0;
+done:
+    lis_matrix_auto_session_destroy(session);
+    if(B) lis_matrix_destroy(B);
+    if(A) lis_matrix_destroy(A);
+    printf("AUTO_SESSION_REAL64_ARRAYS %s\n",failed?"FAIL":"PASS");
+    return failed;
+#undef ARRAY_CHECK
+#endif
+}
+
+static int check_affine2_arrays(void)
+{
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
+    return 0;
+#else
+    LIS_MATRIX A=NULL,B=NULL;
+    LIS_MATRIX_AFFINE2_SESSION session=NULL;
+    LIS_SOLVER solver=NULL;
+    double rhs[2]={3,12},next[2]={8,24};
+    LIS_INT err;
+    int failed=1;
+    char options[]="-i gmres -p jacobi -scale none -tol 1e-11 -maxiter 30";
+    if(sizeof(LIS_SCALAR)!=sizeof(double))return 0;
+    if(recovery_matrix(&A,2,4) || recovery_matrix(&B,1,2) ||
+       lis_matrix_affine2_session_create(&session) ||
+       lis_matrix_affine2_session_get_solver(session,&solver) ||
+       lis_solver_set_option_replace(options,solver) ||
+       lis_matrix_affine2_session_bind(session,1,A,1,B) ||
+       lis_matrix_affine2_session_solve_real64(session,rhs,rhs,2,NULL,NULL) ||
+       fabs(rhs[0]-1)>1e-8 || fabs(rhs[1]-2)>1e-8)goto done;
+    if(lis_matrix_affine2_session_bind(session,1,A,2,B) ||
+       lis_matrix_affine2_session_bind(session,1,A,2,B) ||
+       lis_matrix_affine2_session_bind(session,NAN,A,2,B)!=LIS_ERR_ILL_ARG ||
+       lis_matrix_affine2_session_solve_real64(session,next,next,2,NULL,NULL) ||
+       fabs(next[0]-2)>1e-8 || fabs(next[1]-3)>1e-8)goto done;
+    if(lis_matrix_affine2_session_reset(session))goto done;
+    err=lis_matrix_affine2_session_solve_real64(session,rhs,rhs,2,NULL,NULL);
+    if(err!=LIS_ERR_ILL_ARG)goto done;
+    if(lis_matrix_affine2_session_bind(session,1,B,1,A))goto done;
+    rhs[0]=6;rhs[1]=18;
+    if(lis_matrix_affine2_session_solve_real64(session,rhs,rhs,2,NULL,NULL) ||
+       fabs(rhs[0]-2)>1e-8 || fabs(rhs[1]-3)>1e-8)goto done;
+    failed=0;
+done:
+    lis_matrix_affine2_session_destroy(session);
+    if(A)lis_matrix_destroy(A);
+    if(B)lis_matrix_destroy(B);
+    printf("AFFINE2_ARRAY_SESSION %s\n",failed?"FAIL":"PASS");
+    return failed;
+#endif
+}
+
+static int check_managed_split_arrays(void)
+{
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
+    return 0;
+#else
+    LIS_SPLIT_AUTO_SESSION s=NULL;
+    LIS_SOLVER solver=NULL;
+    LIS_AUTO_REAL64_REPORT report;
+    const int32_t p[3]={1,2,2},j[1]={2};
+    const int64_t p3[4]={0,0,0,0},p2[3]={0,0,0};
+    const double d[2]={4,5},d2[2]={5,6},v[1]={-1};
+    const double d3[3]={2,3,4};
+    double b[2]={2,9},b2[2]={3,11},b3[3]={2,6,12},bdiag[2]={5,12};
+    char opts[]="-i gmres -p jacobi -scale none -tol 1e-11 -maxiter 30";
+    int failed=1;
+    if(sizeof(LIS_SCALAR)!=sizeof(double))return 0;
+    if(lis_split_auto_session_create(&s) ||
+       lis_split_auto_session_get_solver(s,&solver) ||
+       lis_solver_set_option_replace(opts,solver) ||
+       lis_split_auto_session_bind_i32(s,2,1,p,j,1,d,v,NULL) ||
+       lis_split_auto_session_solve(s,b,b,2) ||
+       fabs(b[0]-1)>1e-8 || fabs(b[1]-2)>1e-8)goto done;
+    if(lis_split_auto_session_begin_trial(s) ||
+       lis_split_auto_session_update(s,d2,v,NULL) ||
+       lis_split_auto_session_solve(s,b2,b2,2) ||
+       fabs(b2[0]-1)>1e-8 || fabs(b2[1]-2)>1e-8 ||
+       lis_split_auto_session_get_report(s,&report,sizeof(report)) ||
+       !report.output_committed ||
+       lis_split_auto_session_rollback_trial(s))goto done;
+    /* Same-size pattern change followed by a dimension change. */
+    if(lis_split_auto_session_bind_i64(s,2,0,p2,NULL,0,d2,NULL,NULL) ||
+       lis_split_auto_session_solve(s,bdiag,bdiag,2) ||
+       fabs(bdiag[0]-1)>1e-8 || fabs(bdiag[1]-2)>1e-8)goto done;
+    if(lis_split_auto_session_bind_i64(s,3,0,p3,NULL,0,d3,NULL,NULL) ||
+       lis_split_auto_session_solve(s,b3,b3,3) ||
+       fabs(b3[0]-1)>1e-8 || fabs(b3[1]-2)>1e-8 || fabs(b3[2]-3)>1e-8)goto done;
+    if(lis_split_auto_session_reset(s) ||
+       lis_split_auto_session_solve(s,b3,b3,3)!=LIS_ERR_ILL_ARG)goto done;
+    failed=0;
+done:
+    lis_split_auto_session_destroy(s);
+    printf("MANAGED_SPLIT_AUTO_SESSION %s\n",failed?"FAIL":"PASS");
+    return failed;
+#endif
+}
+
 int main(int argc,char **argv)
 {
     TEST_CONTEXT ctx={1.0,0,-1,NULL,0},ctx2={2.0,0,-1,NULL,0};
@@ -259,7 +470,7 @@ int main(int argc,char **argv)
 
     err=lis_initialize(&argc,&argv);
     if(err) return 1;
-    if(check_final_recovery_status())goto done;
+    if(check_final_recovery_status() || check_real64_arrays() || check_affine2_arrays() || check_managed_split_arrays())goto done;
 
     err=test_make_user(&ctx,&A);if(err)goto done;
     err=test_make_user(&ctx2,&B);if(err)goto done;

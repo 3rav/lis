@@ -23,6 +23,7 @@ struct LIS_GESOLVE_MATRIX_SESSION_STRUCT
     LIS_ESOLVER esolver;
     LIS_MATRIX_CSR_CACHE cache_a,cache_b;
     LIS_VECTOR single_vector;
+    LIS_VECTOR array_seed; /* owned until the eigensolver is retired */
     LIS_SCALAR single_evalue;
     LIS_INT computed_nev;
     LIS_INT committed;
@@ -96,6 +97,11 @@ lis_gesolve_session_retire(LIS_GESOLVE_MATRIX_SESSION s,LIS_INT drop_caches)
     if(err) return err;
     lis_esolver_destroy(s->esolver);
     s->esolver=next;
+    if(s->array_seed)
+    {
+        lis_vector_destroy(s->array_seed);
+        s->array_seed=NULL;
+    }
     if(s->single_vector)
     {
         lis_vector_destroy(s->single_vector);
@@ -291,6 +297,11 @@ fail:
         {
             lis_esolver_destroy(s->esolver);
             s->esolver=NULL;
+            if(s->array_seed)
+            {
+                lis_vector_destroy(s->array_seed);
+                s->array_seed=NULL;
+            }
             if(s->single_vector)
             {
                 lis_vector_destroy(s->single_vector);
@@ -379,6 +390,91 @@ lis_gesolve_matrix_session_get_eigenpair(
 }
 
 LIS_INT
+lis_gesolve_matrix_session_solve_real64(
+    LIS_GESOLVE_MATRIX_SESSION s,LIS_MATRIX A,LIS_MATRIX B,
+    const double *seed,LIS_INT length,LIS_INT *policy_A,LIS_INT *policy_B)
+{
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
+    (void)s; (void)A; (void)B; (void)seed; (void)length;
+    (void)policy_A; (void)policy_B;
+    return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_VECTOR x=NULL;
+    LIS_INT err;
+    if(!s || !s->esolver || !A || !B ||
+       A->label!=LIS_LABEL_MATRIX || B->label!=LIS_LABEL_MATRIX ||
+       length<=0 || A->n!=length || B->n!=length ||
+       A->gn!=length || B->gn!=length)
+        return LIS_ERR_ILL_ARG;
+    if(sizeof(LIS_SCALAR)!=sizeof(double))
+        return LIS_ERR_NOT_IMPLEMENTED;
+    err=lis_vector_duplicate(A,&x);
+    if(err) return err;
+    err=seed ? lis_vector_import_real64(x,seed,length,1) :
+               lis_vector_set_all((LIS_SCALAR)1,x);
+    if(!err)
+    {
+        LIS_INT init_ones=s->esolver->options[LIS_EOPTIONS_INITGUESS_ONES];
+        if(seed)
+            s->esolver->options[LIS_EOPTIONS_INITGUESS_ONES]=LIS_FALSE;
+        err=lis_gesolve_matrix_session_solve(s,A,B,x,policy_A,policy_B);
+        /* solve() may replace the configured eigensolver on either
+         * success or failure. Restore the surviving object, if any,
+         * never the borrowed pointer from before the call. */
+        if(s->esolver)
+            s->esolver->options[LIS_EOPTIONS_INITGUESS_ONES]=init_ones;
+    }
+    if(err)
+    {
+        lis_vector_destroy(x);
+        return err;
+    }
+    /* solve() retired the previous eigensolver and its owned seed. */
+    s->array_seed=x;
+    return LIS_SUCCESS;
+#endif
+}
+
+LIS_INT
+lis_gesolve_matrix_session_get_eigenpair_real64(
+    LIS_GESOLVE_MATRIX_SESSION s,LIS_INT mode,
+    double *eigenvalue,double *eigenvector,LIS_INT length)
+{
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
+    (void)s; (void)mode; (void)eigenvalue; (void)eigenvector; (void)length;
+    return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_VECTOR src;
+    double lambda;
+    LIS_INT err;
+    if(!s || !s->committed || !eigenvalue || !eigenvector ||
+       mode<0 || mode>=s->computed_nev || length<=0)
+        return LIS_ERR_ILL_ARG;
+    if(sizeof(LIS_SCALAR)!=sizeof(double))
+        return LIS_ERR_NOT_IMPLEMENTED;
+    if(s->single_vector)
+    {
+        src=s->single_vector;
+        lambda=(double)s->single_evalue;
+    }
+    else
+    {
+        if(!s->esolver || !s->esolver->evector || !s->esolver->evalue)
+            return LIS_ERR_ILL_ARG;
+        src=s->esolver->evector[mode];
+        lambda=(double)s->esolver->evalue[mode];
+    }
+    if(!src || src->n!=length || src->gn!=length || !isfinite(lambda))
+        return LIS_ERR_ILL_ARG;
+    err=lis_vector_export_real64(src,eigenvector,length,1,
+        LIS_VECTOR_REAL64_REJECT_LOSS);
+    if(err) return err;
+    *eigenvalue=lambda;
+    return LIS_SUCCESS;
+#endif
+}
+
+LIS_INT
 lis_gesolve_matrix_session_reset(LIS_GESOLVE_MATRIX_SESSION s)
 {
     LIS_INT err;
@@ -393,6 +489,7 @@ lis_gesolve_matrix_session_destroy(LIS_GESOLVE_MATRIX_SESSION s)
 {
     if(s==NULL) return;
     lis_esolver_destroy(s->esolver);
+    if(s->array_seed) lis_vector_destroy(s->array_seed);
     if(s->single_vector) lis_vector_destroy(s->single_vector);
     lis_matrix_csr_cache_destroy(s->cache_a);
     lis_matrix_csr_cache_destroy(s->cache_b);
