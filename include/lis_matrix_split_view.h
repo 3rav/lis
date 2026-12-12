@@ -156,6 +156,21 @@ LIS_INT lis_matrix_split_triangular_shared_view_set_values_real64(
     const double upper_values[]);
 
 /*
+ * Replace the topology and numerical arrays of an existing real64 shared
+ * view without replacing its LIS_MATRIX. The new topology must have the
+ * same dimension; its pattern and symmetry mode may differ. The view
+ * retains its own reference to the new topology. On failure it retains the
+ * old topology, values and generations. No concurrent access is permitted.
+ * The application must keep the new arrays alive; usual AUTO session
+ * generation rules apply. This is a structural update, not numeric reuse.
+ */
+LIS_INT lis_matrix_split_triangular_shared_view_rebind_real64(
+    LIS_MATRIX_SPLIT_TRIANGULAR_SHARED_VIEW view,
+    LIS_MATRIX_SPLIT_TRIANGULAR_TOPOLOGY topology,
+    const double diag[], const double lower_values[],
+    const double upper_values[]);
+
+/*
  * Direct owned CSR import from the same immutable split topology.
  * Real64 input values are copied to native LIS_SCALAR storage. The matrix
  * owns its CSR arrays independently of the topology and caller arrays.
