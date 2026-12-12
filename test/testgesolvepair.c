@@ -187,6 +187,36 @@ int main(int argc,char **argv)
         session,1,&lambda,out);
     if(err)goto done;
 
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX) && !defined(_LONG__DOUBLE)
+    if(sizeof(LIS_SCALAR)==sizeof(double))
+    {
+        double seed[6]={1,1,1,1,1,1}, values[6], bad[6]={1,1,NAN,1,1,1};
+        double eigenvalue=-99, saved[6];
+        LIS_INT i;
+        /* Test indexed export from existing subspace results. */
+        if(lis_gesolve_matrix_session_get_eigenpair_real64(
+            session,1,&eigenvalue,values,6) ||
+           fabs(eigenvalue-(double)lambda)>1e-12)goto done;
+        for(i=0;i<6;i++)if(fabs(values[i]-(double)out->value[i])>1e-12)goto done;
+        memcpy(saved,values,sizeof(saved));eigenvalue=-99;
+        if(lis_gesolve_matrix_session_get_eigenpair_real64(
+             session,-1,&eigenvalue,values,6)!=LIS_ERR_ILL_ARG ||
+           eigenvalue!=-99 || memcmp(saved,values,sizeof(saved)))goto done;
+        if(lis_gesolve_matrix_session_solve_real64(
+             session,A,B,bad,6,NULL,NULL)!=LIS_ERR_ILL_ARG ||
+           lis_gesolve_matrix_session_get_nev(session,&nev) || nev<2)goto done;
+        if(lis_gesolve_matrix_session_solve_real64(
+             session,A,B,seed,6,NULL,NULL) ||
+           lis_gesolve_matrix_session_get_eigenpair_real64(
+             session,0,&eigenvalue,values,6))goto done;
+        for(i=0;i<6;i++)if(seed[i]!=1)goto done;
+        /* Repeated array solve retires the previous owned seed. */
+        if(lis_gesolve_matrix_session_solve_real64(
+             session,A,B,NULL,6,NULL,NULL) ||
+           lis_gesolve_matrix_session_get_eigenpair_real64(
+             session,0,&eigenvalue,values,6))goto done;
+    }
+#endif
     err=lis_gesolve_matrix_session_reset(session);if(err)goto done;
     if(lis_gesolve_matrix_session_get_report(session,&report)==LIS_SUCCESS)goto done;
     if(lis_gesolve_matrix_session_get_nev(session,&nev)==LIS_SUCCESS)
