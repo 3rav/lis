@@ -970,3 +970,26 @@ This integration reuses the historical advanced FP64 snapshot (`947ecb8c`) and t
 ## Reviewed FP32/mixed integration
 
 The full FP32/mixed modules, adaptive precision selection, bounded CSR/work caches, weighted multi-device partition and qualification tools are reused from the performance reference 1e779c68. See [doc/opencl-fp32.md](doc/opencl-fp32.md) and [doc/opencl-upstream-review.md](doc/opencl-upstream-review.md). The reviewed FP64 host-staged event checks remain in place. No new hardware performance result is implied by integration.
+
+### Physical GPU comparison of explicit SELL orders
+
+`tools/benchmark_opencl_sell_order.py` (Python 3.8+) compares the same
+operator, RHS, C, sigma, precision and certified solver with row/column
+order, balanced AB/BA process pairs and an A/A control. Example:
+
+```sh
+python3 tools/benchmark_opencl_sell_order.py ./test/bench_opencl_native K.mtx \
+  --expect-vendor AMD --expect-device-name '9060 XT' --llc-mib 32 \
+  --cache 1 --rounds 4 --repeats 10 --out sell-rx9060
+```
+
+Set `--rhs` for a real RHS, `--precision mixed` or `fp32` and an
+appropriate tolerance for those paths. Device-name matching is a
+case-insensitive substring, and the complete reported vendor/name/driver
+must agree across sessions. A native binary must emit an actual explicit
+SELL-order witness for every certified solve; CSR fallback or missing
+witness is rejected. Compare both cache modes in separate directories.
+Raw logs and samples, hashes, process medians, within-process quartiles and
+A/A noise are retained. The strict ratio is absent if warm iteration
+counts differ. Results are descriptive, not a significance test or
+hardware cache-hit measurements. The declared LLC size is metadata only.

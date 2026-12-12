@@ -342,6 +342,12 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
     if(lis_opencl_verbose() && (s->sell_calls || s->sell_fallbacks))
         fprintf(stderr,"LIS OpenCL: FP32 SELL launches=%zu builds=%zu refreshes=%zu fallback=%zu cache_hits=%zu\n",
             s->sell_calls,s->sell_builds,s->sell_refreshes,s->sell_fallbacks,s->sell_cache_hits);
+    if(lis_opencl_verbose() && finished && s->cache_accepted && s->sell_calls){
+        const char *policy=getenv("LIS_OPENCL_FP32_SPMV");
+        if(policy && !strcmp(policy,"sell"))
+            fprintf(stderr,"LIS OpenCL: SELL order witness precision=fp32 order=%s launches=%zu fallback=%zu\n",
+                s->sell_column_order?"column":"row",s->sell_calls,s->sell_fallbacks);
+    }
     if(s->sell_kernel)s->cl.clReleaseKernel(s->sell_kernel);
     for (i = 3; i < 5; ++i)
         if (s->buffers[i]) s->cl.clReleaseMemObject(s->buffers[i]);

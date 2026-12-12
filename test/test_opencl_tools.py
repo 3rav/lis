@@ -22,6 +22,7 @@ qualify = load("qualify_opencl")
 tune = load("benchmark_spmv_tune")
 sys.path.insert(0, str(ROOT / "tools"))
 reuse = load("benchmark_opencl_reuse")
+sell_order = load("benchmark_opencl_sell_order")
 
 
 class OfflineTools(unittest.TestCase):
@@ -98,6 +99,21 @@ class OfflineTools(unittest.TestCase):
             path = Path(d) / "test_opencl_csr.exe"
             path.touch()
             self.assertEqual(qualify.executable(Path(d),"test_opencl_csr"),path.resolve())
+
+    def test_native_sell_order_witness(self):
+        gpu = "LIS OpenCL: device type=GPU vendor=test name=GPU driver=test\n"
+        row = "LIS OpenCL: SELL order witness precision=fp64 order=row launches=3 fallback=0\n"
+        self.assertEqual(sell_order.witness(gpu+row*2,"row","fp64",2,"test","GPU")[1],[3,3])
+        for log in (gpu+row, gpu+row.replace("fallback=0","fallback=1")*2,
+                    gpu+row.replace("order=row","order=column")*2,
+                    gpu.replace("type=GPU","type=CPU")+row*2):
+            with self.assertRaises(ValueError):
+                sell_order.witness(log,"row","fp64",2,"test","GPU")
+        plan=sell_order.schedule(4)
+        self.assertEqual([x[0] for x in plan],["ab","ba","aa","ab","ba"])
+        self.assertEqual(sell_order.describe([1.,2.,3.,4.])["median"],2.5)
+        with self.assertRaises(ValueError):
+            sell_order.schedule(3)
 
     def test_structure_cache_sequence(self):
         def case(i, hit):
