@@ -131,6 +131,10 @@ jobs:
           for precision in fp32 mixed; do
             LIS_OPENCL_PRECISION=$precision LIS_OPENCL_FP32_SPMV=sell /tmp/krylov --sell-require-resident > /tmp/sell-$precision.log 2>&1 || { cat /tmp/sell-$precision.log; exit 1; }
             cat /tmp/sell-$precision.log
+            LIS_OPENCL_PRECISION=$precision LIS_OPENCL_SELL_ORDER=column LIS_OPENCL_FP32_SPMV=sell /tmp/krylov --sell-require-resident >/tmp/column-witness-$precision.log 2>&1 || { cat /tmp/column-witness-$precision.log; exit 1; }
+            cat /tmp/column-witness-$precision.log
+            test "$(grep -c 'original residual=.* PASS' /tmp/column-witness-$precision.log)" = 8
+            test "$(grep -Ec '^LIS OpenCL: SELL order witness precision=fp32 order=column launches=[1-9][0-9]* fallback=0$' /tmp/column-witness-$precision.log)" = 8
             test "$(grep -c 'original residual=.* PASS' /tmp/sell-$precision.log)" = 8
             test "$(grep -Ec 'FP32 SELL launches=[1-9][0-9]* builds=[1-9][0-9]* refreshes=[0-9]+ fallback=0 cache_hits=0$' /tmp/sell-$precision.log)" = 8
           done

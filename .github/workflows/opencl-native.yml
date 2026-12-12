@@ -140,6 +140,11 @@ jobs:
           cat /tmp/sell.log
           grep -q '^Resident SELL certifications: 2/2$' /tmp/sell.log
           test "$(grep -Ec 'SELL launches=[1-9][0-9]* builds=1 refreshes=0 fallback=0 ' /tmp/sell.log)" = 2
+          test "$(grep -Ec '^LIS OpenCL: SELL order witness precision=fp64 order=row launches=[1-9][0-9]* fallback=0$' /tmp/sell.log)" = 2
+          LIS_OPENCL_SPMV=sell LIS_OPENCL_SELL_ORDER=column LIS_OPENCL_SELL_CACHE=1 LIS_OPENCL_CONTEXT_CACHE=1 /tmp/opencl-cg --sell-cache --require-resident >/tmp/column-witness.log 2>&1 || { cat /tmp/column-witness.log; exit 1; }
+          cat /tmp/column-witness.log
+          grep -q '^Resident SELL certifications: 5/5$' /tmp/column-witness.log
+          test "$(grep -Ec '^LIS OpenCL: SELL order witness precision=fp64 order=column launches=[1-9][0-9]* fallback=0$' /tmp/column-witness.log)" = 5
           LIS_OPENCL_SELL_CACHE=1 LIS_OPENCL_CONTEXT_CACHE=1 LIS_OPENCL_SPMV=sell /tmp/opencl-cg --sell-cache --require-resident >/tmp/sell-cache.log 2>&1 || { cat /tmp/sell-cache.log; exit 1; }
           cat /tmp/sell-cache.log
           grep -q '^Resident SELL certifications: 5/5$' /tmp/sell-cache.log
