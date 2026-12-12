@@ -12,9 +12,20 @@ typedef struct {
     double *value;
 } lis_sell;
 typedef struct { int row,len; } lis_sell_row;
-/* Read once per OpenCL state. Unknown settings preserve the legacy order. */
-static inline int lis_sell_column_order(const char *order)
-{ return order && !strcmp(order,"column"); }
+/* Read once per OpenCL state. Unknown settings preserve the legacy order.
+ * Auto is a tuning request, not an actual packed layout. */
+enum { LIS_SELL_ORDER_ROW=0,LIS_SELL_ORDER_COLUMN=1,LIS_SELL_ORDER_AUTO=2 };
+static inline int lis_sell_order_policy(const char *order)
+{
+    if(order && !strcmp(order,"column"))return LIS_SELL_ORDER_COLUMN;
+    if(order && !strcmp(order,"auto"))return LIS_SELL_ORDER_AUTO;
+    return LIS_SELL_ORDER_ROW;
+}
+static inline int lis_sell_order_matches(int request,int selected)
+{
+    return (selected==LIS_SELL_ORDER_ROW || selected==LIS_SELL_ORDER_COLUMN) &&
+        (request==LIS_SELL_ORDER_AUTO || request==selected);
+}
 static inline void lis_sell_free(lis_sell *m)
 {
     free(m->offset); free(m->row); free(m->col); free(m->value);

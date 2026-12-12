@@ -2542,7 +2542,7 @@ static int test_context_cache(void)
     c.subgroup_policy=0;c.spmv_policy=5;c.sell_tune_done=c.sell_tune_valid=1;
     c.sell_tune_mode=4;c.sell_tune_c=16;c.sell_tune_sigma=64;
     c.sell_tune_explicit=1;c.sell_tune_requested_c=16;c.sell_tune_requested_sigma=64;
-    c.sell_column_order=1;
+    c.sell_column_order=1;c.sell_order_request=LIS_SELL_ORDER_AUTO;
     c.sell_tune_uploads=c.matrix_uploads;c.profile.accepted=0;
     lis_opencl_cache_put_impl(&c,1,3);
     if(!c.context || lis_opencl_idle.context)goto done;
@@ -2550,7 +2550,8 @@ static int test_context_cache(void)
     lis_opencl_cache_put_impl(&c,1,3);
     if(c.context || !lis_opencl_idle.tune.valid || lis_opencl_idle.tune.key_mode!=3 ||
        lis_opencl_idle.tune.mode!=4 || lis_opencl_idle.tune.sell_c!=16 ||
-       lis_opencl_idle.tune.sell_sigma!=64 || lis_opencl_idle.tune.sell_column_order!=1 || !lis_opencl_idle.tune.shadow[2])goto done;
+       lis_opencl_idle.tune.sell_sigma!=64 || lis_opencl_idle.tune.sell_column_order!=1 ||
+       lis_opencl_idle.tune.sell_order_request!=LIS_SELL_ORDER_AUTO || !lis_opencl_idle.tune.shadow[2])goto done;
     b.device=(cl_device_id)(uintptr_t)5;b.api_version=c.api_version;b.c_version=c.c_version;
     if(lis_opencl_cache_take_impl(&b,1) || !lis_opencl_idle.context)goto done;
     b.device=c.device;b.api_version=c.api_version+1;
@@ -2812,8 +2813,14 @@ static int test_sell_column_locality(void)
     lis_sell legacy={0},m={0},layout={0};
     int ptr[N+1],idx[CAP],i,j,nnz=0,c,sigma,ok=0;
     double val[CAP],x[NP];
-    if(lis_sell_column_order(NULL) || lis_sell_column_order("row") ||
-       lis_sell_column_order("COLUMN") || !lis_sell_column_order("column"))return 0;
+    if(lis_sell_order_policy(NULL)!=LIS_SELL_ORDER_ROW ||
+       lis_sell_order_policy("row")!=LIS_SELL_ORDER_ROW ||
+       lis_sell_order_policy("COLUMN")!=LIS_SELL_ORDER_ROW ||
+       lis_sell_order_policy("column")!=LIS_SELL_ORDER_COLUMN ||
+       lis_sell_order_policy("auto")!=LIS_SELL_ORDER_AUTO ||
+       !lis_sell_order_matches(LIS_SELL_ORDER_AUTO,0) || !lis_sell_order_matches(LIS_SELL_ORDER_AUTO,1) ||
+       lis_sell_order_matches(LIS_SELL_ORDER_AUTO,2) || lis_sell_order_matches(LIS_SELL_ORDER_ROW,1) ||
+       lis_sell_order_matches(LIS_SELL_ORDER_COLUMN,0))return 0;
     for(i=0;i<NP;++i)x[i]=(double)(i%31-15);
     for(i=0;i<N;++i){
         int base=(i%2)*512;

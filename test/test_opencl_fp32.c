@@ -692,17 +692,18 @@ static int test_persistent_sell_tuning(void)
 {
     enum {N=128,NNZ=2*N};
     lis_opencl_fp32_state f={0};
-    int p[N+1],j[NNZ],i,k,pass,rc=0,choice=-1;
+    int p[N+1],j[NNZ],i,k,pass,rc=0,choice=-1,order=-1;
     float a[NNZ],x[N],y[N],ref;
-    const int hits[]={0,1,0,1,0,0,0,1,0,0,0,1,0,1};
+    const int hits[]={0,1,0,1,0,0,0,1,0,0,0,1,0,1,0,1,0,1};
     lis_fp32_cache_clear();
     for(i=0;i<N;++i){
         p[i]=2*i;j[2*i]=i;j[2*i+1]=(i+1)%N;
         a[2*i]=4.f;a[2*i+1]=-1.f;x[i]=(float)(i%11-5);
     }
     p[N]=NNZ;
-    for(pass=0;pass<14;++pass){
-        CHECK(!test_sell_env("LIS_OPENCL_SELL_ORDER",pass>=10 && pass<12?"column":"row"));
+    for(pass=0;pass<18;++pass){
+        const char *request=pass>=14 && pass<16?"auto":pass>=10 && pass<12?"column":"row";
+        CHECK(!test_sell_env("LIS_OPENCL_SELL_ORDER",request));
         CHECK(!test_sell_env("LIS_OPENCL_SELL_C",pass>=6?"16":"32"));
         CHECK(!test_sell_env("LIS_OPENCL_SELL_SIGMA","64"));
         CHECK(!test_sell_env("LIS_OPENCL_SELL_TUNE_CACHE",pass==8?"0":"1"));
@@ -719,8 +720,10 @@ static int test_persistent_sell_tuning(void)
         CHECK(f.inner.sell_tune_hits==(size_t)hits[pass]);
         CHECK(f.inner.sell_tune_runs==(size_t)!hits[pass]);
         CHECK(f.inner.sell_tune_valid && !f.inner.sell_fallbacks);
-        if(hits[pass])CHECK(f.inner.sell_tune_choice==choice);
-        choice=f.inner.sell_tune_choice;
+        CHECK(f.inner.sell_order_request==lis_sell_order_policy(request) &&
+              lis_sell_order_matches(f.inner.sell_order_request,f.inner.sell_column_order));
+        if(hits[pass])CHECK(f.inner.sell_tune_choice==choice && f.inner.sell_column_order==order);
+        choice=f.inner.sell_tune_choice;order=f.inner.sell_column_order;
         f.inner.cache_accepted=pass!=4;
         lis_opencl_fp32_destroy(&f);
         if(pass==4 || pass==8)CHECK(!lis_fp32_idle.tune_valid);

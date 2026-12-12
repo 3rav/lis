@@ -145,8 +145,13 @@ without measured, certified CPU/GPU timings.
 Set `LIS_OPENCL_SELL_ORDER=column` with FP64 `LIS_OPENCL_SPMV=sell` or
 FP32 `LIS_OPENCL_FP32_SPMV=sell` (including mixed-precision inner solves).
 The corresponding `sell-tune` policies measure the requested order against
-their existing CSR candidates; they do not yet search both row orders in
-one solve. Unset, `row`, or unrecognized values preserve the legacy order.
+their existing CSR candidates. With `LIS_OPENCL_SELL_ORDER=auto`, the tuner
+evaluates the legacy SELL geometries and adds at most one column-order
+probe at the fastest eligible SELL geometry. The column candidate must
+beat that row-order score by at least 10% as well as satisfy the existing
+selection margin; all probes retain the original evidence checks and
+setup-cost amortization. Auto without `sell-tune` uses row order.
+Unset, `row`, or unrecognized values preserve the legacy order.
 
 Within each sigma window, equal-length rows are ordered by mean column
 index, then original row index. This can improve gathered x locality across
@@ -156,7 +161,8 @@ order and original output indices are preserved. No additional packing
 allocation, hardware cache reservation, global vector permutation or
 kernel ABI change is introduced. Packing adds an opt-in column scan and
 local sort. The policy is captured at state initialization, included in
-persistent SELL layout and SELL tuning keys, and does not change CPU
+persistent SELL layout keys (actual order) and SELL tuning keys (request and
+selected order), and does not change CPU
 fallback or independent residual certification.
 
 Compare `row` versus `column` with identical C, sigma, precision, solver,
