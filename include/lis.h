@@ -2093,6 +2093,19 @@ extern void lis_gesolve_matrix_session_destroy(
 	extern double lis_wtime(void);
 	extern void CHKERR(LIS_INT err);
 	extern LIS_INT lis_debug_trace_func(LIS_INT flag, char *func);
+    /* Process-local budget for requested payload bytes of tracked lis_malloc,
+     * lis_calloc and tracked lis_realloc allocations (including in-flight
+     * reservations and both blocks during realloc). Zero disables the limit.
+     * Raw malloc/realloc, tracker overhead, MPI/GPU and application storage
+     * are excluded. This is not a process RSS or per-session limit.
+     * Set/reset at quiescent points, before starting numerical work.
+     * Budget rejection returns NULL through the normal OOM path.
+     * Query includes reserved bytes and the high-water reservation count.
+     * Peak and rejection count reset to current/zero on successful set.
+     */
+    extern LIS_INT lis_memory_set_payload_limit(size_t limit);
+    extern LIS_INT lis_memory_get_payload_stats(size_t *reserved,
+        size_t *peak,size_t *limit,size_t *rejections);
 	extern void *lis_malloc( size_t size, char *tag );
 	extern void *lis_calloc( size_t size, char *tag );
 	extern void *lis_realloc( void *p, size_t size );

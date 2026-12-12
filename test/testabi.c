@@ -11,6 +11,38 @@
 #include <stdio.h>
 #include <string.h>
 
+static int check_payload_budget(void)
+{
+    size_t base,used,peak,limit,rejected;
+    unsigned char *p=NULL,*q=NULL;
+    int fail=1;
+    if(lis_memory_get_payload_stats(&base,NULL,NULL,NULL) ||
+       base>SIZE_MAX-64 || lis_memory_set_payload_limit(base+64))goto done;
+    p=lis_malloc(32,"payload budget test");
+    if(!p)goto done;
+    p[0]=42;
+    q=lis_calloc(16,"payload budget test");
+    if(!q || q[0]!=0)goto done;
+    if(lis_malloc(17,"budget rejection"))goto done;
+    if(lis_realloc(p,17)!=NULL || p[0]!=42)goto done;
+    if(lis_memory_get_payload_stats(&used,&peak,&limit,&rejected) ||
+       used!=base+48 || peak!=base+48 || limit!=base+64 || rejected!=2)goto done;
+    if(lis_memory_set_payload_limit(base+47)!=LIS_OUT_OF_MEMORY)goto done;
+    lis_free(q);q=NULL;
+    q=lis_realloc(p,32);
+    if(!q)goto done;
+    p=q;q=NULL;
+    if(p[0]!=42 || lis_memory_get_payload_stats(&used,&peak,NULL,NULL) ||
+       used!=base+32 || peak!=base+64)goto done;
+    fail=0;
+done:
+    lis_free(q);
+    lis_free(p);
+    if(lis_memory_get_payload_stats(&used,NULL,NULL,NULL) || used!=base)fail=1;
+    if(lis_memory_set_payload_limit(0))fail=1;
+    return fail;
+}
+
 int main(void)
 {
     LIS_ABI_INFO info,old,client;
@@ -126,6 +158,7 @@ int main(void)
        (features & expected)!=expected ||
        (features & UINT64_C(0xff))!=expected)
         fail=1;
+    if(check_payload_budget())fail=1;
     printf("LIS_ABI_INFO=%s\n",fail?"FAIL":"PASS");
     return fail;
 }
