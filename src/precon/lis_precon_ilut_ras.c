@@ -11,6 +11,7 @@
 #include <math.h>
 #include <stdint.h>
 #include <string.h>
+#include <stdlib.h>
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -43,12 +44,14 @@ struct LIS_ILUT_RAS_PART {
     LIS_SOLVER solver;
     LIS_PRECON pc;
     LIS_VECTOR b,x;
+    LIS_SCALAR *direct_work; /* local factor-order scratch */
     LIS_INT parallel_error; /* one writer per domain, read after OMP barrier */
 };
 
 struct LIS_ILUT_RAS_STRUCT {
     LIS_MATRIX A;            /* borrowed outer serial CSR */
     LIS_INT n,ndomains,overlap;
+    int direct_view;
     struct LIS_ILUT_RAS_PART *parts;
     LIS_INT *owner;
     LIS_INT *gamma,*gamma_of,*pivots;
@@ -75,6 +78,7 @@ void lis_precon_ilut_ras_destroy(struct LIS_ILUT_RAS_STRUCT *s)
         if(p->x) lis_vector_destroy(p->x);
         if(p->A) lis_matrix_destroy(p->A);
         lis_free(p->global);
+        lis_free(p->direct_work);
     }
     lis_free(s->parts);
     lis_free(s->owner);
@@ -98,9 +102,17 @@ lis_ilut_ras_make_subdomain(LIS_SOLVER outer, struct LIS_ILUT_RAS_STRUCT *s,
     LIS_INT *selected=NULL,*local=NULL;
     LIS_INT new_start=p->start,new_end=p->end;
 
+    if(s->direct_view && s->overlap==0) {
+        /* No whole-matrix selection/lookup arrays for a contiguous core. */
+        p->nlocal=new_end-new_start;
+        p->global=(LIS_INT *)lis_malloc((size_t)p->nlocal*sizeof(LIS_INT),"RAS direct core map");
+        if(!p->global) { err=LIS_OUT_OF_MEMORY; goto done; }
+        for(i=0;i<p->nlocal;i++) p->global[i]=new_start+i;
+    } else {
     selected=(LIS_INT *)lis_malloc((size_t)n*sizeof(LIS_INT),"RAS selection");
-    local=(LIS_INT *)lis_malloc((size_t)n*sizeof(LIS_INT),"RAS global lookup");
-    if(!selected || !local) { err=LIS_OUT_OF_MEMORY; goto done; }
+    if(!s->direct_view)
+        local=(LIS_INT *)lis_malloc((size_t)n*sizeof(LIS_INT),"RAS global lookup");
+    if(!selected || (!s->direct_view && !local)) { err=LIS_OUT_OF_MEMORY; goto done; }
     memset(selected,0,(size_t)n*sizeof(LIS_INT));
     for(i=new_start;i<new_end;i++) selected[i]=1;
     for(depth=1;depth<=s->overlap;depth++)
@@ -122,8 +134,23 @@ lis_ilut_ras_make_subdomain(LIS_SOLVER outer, struct LIS_ILUT_RAS_STRUCT *s,
     count=0;
     for(i=0;i<n;i++)
     {
-        local[i]=-1;
-        if(selected[i]) { local[i]=count; p->global[count++]=i; }
+        if(local) local[i]=-1;
+        if(selected[i]) { if(local) local[i]=count; p->global[count++]=i; }
+    }
+
+    }
+
+    if(s->direct_view) {
+        p->pc=(LIS_PRECON)lis_malloc(sizeof(*p->pc),"RAS direct factor state");
+        if(!p->pc) { err=LIS_OUT_OF_MEMORY; goto done; }
+        lis_precon_init(p->pc);
+        p->pc->precon_type=LIS_PRECON_TYPE_ILUT;
+        err=lis_precon_create_ilutp_view(outer,p->pc,p->global,p->nlocal);
+        if(err) goto done;
+        p->direct_work=(LIS_SCALAR *)lis_malloc(
+            (size_t)p->nlocal*sizeof(LIS_SCALAR),"RAS direct apply workspace");
+        if(!p->direct_work) { err=LIS_OUT_OF_MEMORY; goto done; }
+        goto done;
     }
 
     err=lis_matrix_create(LIS_COMM_WORLD,&p->A);
@@ -411,6 +438,18 @@ lis_precon_create_ilut_ras(LIS_SOLVER solver, LIS_PRECON precon)
     precon->ilut_ras=s; /* generic preconditioner destruction owns cleanup */
     s->A=A; s->n=n; s->ndomains=solver->ilut_ras_domains;
     s->overlap=solver->ilut_ras_overlap;
+#if !defined(USE_MPI)
+    /* Experimental opt-in, not a change to the established RAS policy. */
+    {
+        const char *view=getenv("LIS_ILUTP_RAS_VIEW");
+        s->direct_view=view && !strcmp(view,"1") &&
+            solver->ilutp_enabled==LIS_ILUTP_FP64 &&
+            (solver->ilutp_full || solver->ilutp_threshold>0.0) &&
+            !solver->ilut_rcm && !solver->ilut_row_scale && !solver->ilut_equil &&
+            !solver->ilutp_symbolic && !solver->ilutp_md && !solver->ilutp_reuse &&
+            !solver->ilut_schur && solver->precon_half_mode==LIS_PRECON_HALF_OFF;
+    }
+#endif
     s->owner=(LIS_INT *)lis_malloc((size_t)n*sizeof(LIS_INT),"RAS owners");
     s->parts=(struct LIS_ILUT_RAS_PART *)lis_malloc(
         (size_t)s->ndomains*sizeof(*s->parts),"RAS subdomains");
@@ -481,6 +520,33 @@ lis_precon_create_ilut_ras(LIS_SOLVER solver, LIS_PRECON precon)
     return LIS_SUCCESS;
 }
 
+/* Apply A_D Q ~= LU without child solver, CSR copy or local vectors.
+ * The column permutation maps factor-space output back to domain rows. */
+static LIS_INT lis_ilut_ras_apply_direct(struct LIS_ILUT_RAS_PART *p,
+    LIS_VECTOR B,LIS_VECTOR X)
+{
+    LIS_INT i,j,g,n=p->nlocal;
+    LIS_SCALAR *w=p->direct_work;
+    LIS_PRECON pc=p->pc;
+    LIS_MATRIX_ILU L=pc->L,U=pc->U;
+    for(i=0;i<n;i++) w[i]=B->value[p->global[i]];
+    for(i=0;i<n;i++)
+        for(j=0;j<L->nnz[i];j++)
+            w[i]-=L->value[i][j]*w[L->index[i][j]];
+    for(i=n;i-->0;) {
+        for(j=0;j<U->nnz[i];j++)
+            w[i]-=U->value[i][j]*w[U->index[i][j]];
+        w[i]*=pc->D->value[i];
+    }
+    for(i=0;i<n;i++)
+        if(!isfinite((double)w[i])) return LIS_BREAKDOWN;
+    for(i=0;i<n;i++) {
+        g=p->global[pc->ilutp_colperm[i]];
+        if(g>=p->start && g<p->end) X->value[g]=w[i];
+    }
+    return LIS_SUCCESS;
+}
+
 LIS_INT
 lis_psolve_ilut_ras(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 {
@@ -492,6 +558,8 @@ lis_psolve_ilut_ras(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
 #endif
     if(!s || !B || !X || B->n!=s->n || X->n!=s->n)
         return LIS_ERR_ILL_ARG;
+    if(s->direct_view && (B->precision!=LIS_PRECISION_DEFAULT ||
+       X->precision!=LIS_PRECISION_DEFAULT)) return LIS_ERR_NOT_IMPLEMENTED;
     err=lis_vector_set_all((LIS_SCALAR)0.0,X);
     if(err) return err;
     /* The owner cores are disjoint, so each worker writes a separate
@@ -509,6 +577,13 @@ lis_psolve_ilut_ras(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
         int previous_threads=omp_get_max_threads();
         omp_set_num_threads(1);
 #endif
+        if(p->direct_work) {
+            p->parallel_error=lis_ilut_ras_apply_direct(p,B,X);
+#ifdef _OPENMP
+            omp_set_num_threads(previous_threads);
+#endif
+            continue;
+        }
         for(i=0;i<p->nlocal;i++)
             p->b->value[i]=B->value[p->global[i]];
         err=lis_psolve(p->solver,p->b,p->x);
