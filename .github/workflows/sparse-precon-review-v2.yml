@@ -36,19 +36,26 @@ jobs:
           esac
           ./configure --enable-test --enable-oom-tests --disable-fortran --disable-f90 --disable-saamg --disable-shared --enable-static $extra CFLAGS="$flags" LDFLAGS="$flags $link"
           make -j2
+          if [[ '${{ matrix.profile }}' != mpi && '${{ matrix.profile }}' != complex ]]; then
+            # topk is a standalone upstream CI fixture, not an Automake target.
+            omp_link=''
+            if [[ '${{ matrix.profile }}' != serial ]]; then omp_link='-fopenmp'; fi
+            cc $flags $link $omp_link -DHAVE_CONFIG_H -Iinclude test/testiluctopk.c src/.libs/liblis.a -lm -o test/testiluctopk
+            # OOM executables are check_PROGRAMS, not all targets.
+            make -C test -j2 testoomilu
+          fi
       - name: Targeted regressions
         if: matrix.profile != 'mpi' && matrix.profile != 'complex'
         run: |
           set -euo pipefail
-          ./test/testoperatorrowprecon
-          ./test/testiluctopk
-          ./test/testoomilu
-          ./test/testilutp
-          ./test/testmfamggalerkin
-          ./test/testmfamg
-          ./test/testmfamgvcycle
-          ./test/testca_mfamg_profiles.sh
+          rc=0
+          for name in testoperatorrowprecon testiluctopk testoomilu testilutp testmfamggalerkin testmfamg testmfamgvcycle testca_mfamg_profiles.sh; do
+            echo "=== $name ==="
+            ./test/"$name" || { echo "FAILED: $name"; rc=1; }
+          done
+          exit "$rc"
       - name: Full regression suite
+        if: success() || failure()
         run: make -j2 check
   benchmark:
     runs-on: ubuntu-24.04
