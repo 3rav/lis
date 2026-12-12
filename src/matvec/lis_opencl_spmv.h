@@ -133,7 +133,7 @@ static inline int lis_opencl_sell_cache_restore(lis_opencl_state *s,int n,size_t
     size_t j;int i;
     if(!c->bytes)return 0;
     if(!lis_opencl_sell_cache_requested(s) || c->n!=n || c->c!=s->sell_c ||
-       c->sigma!=s->sell_sigma || !c->map || !c->values || c->slots<=0)goto miss;
+       c->sigma!=s->sell_sigma || c->column_order!=s->sell_column_order || !c->map || !c->values || c->slots<=0)goto miss;
     for(i=0;i<2;++i)if(!c->key[i] || c->sizes[i]!=s->sizes[i] ||
        memcmp(c->key[i],s->shadow[i],c->sizes[i]))goto miss;
     for(i=0;i<4;++i)if(!c->buffers[i])goto miss;
@@ -180,9 +180,10 @@ static int lis_opencl_sell_prepare(lis_opencl_state *s,int n)
         return 1;
     }
     s->sell_attempted=1;
-    if(!lis_sell_pack(&m,n,(int)nnz,(const int *)s->shadow[0],
+    if(!lis_sell_pack_ordered(&m,n,(int)nnz,(const int *)s->shadow[0],
                       (const int *)s->shadow[1],(const double *)s->shadow[2],
-                      s->sell_c,s->sell_sigma)) return 0;
+                      s->sell_c,s->sell_sigma,s->sell_column_order)) return 0;
+    if(s->sell_column_order && lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: FP64 SELL column order prepared C=%d sigma=%d\n",s->sell_c,s->sell_sigma);
     if(!lis_opencl_sell_kernel_prepare(s))goto fail;
     bytes[0]=((size_t)m.nslices+1)*sizeof(int);
     bytes[1]=(size_t)n*sizeof(int);
@@ -370,14 +371,15 @@ static inline void lis_opencl_sell_tune_no_evidence(lis_opencl_state *s)
 static int lis_opencl_sell_tune(lis_opencl_state *s,int n,cl_mem x,cl_mem y)
 {
     static const int cs[]={16,32,64,32},sigmas[]={64,256,256,1024};
-    double *ref=NULL,*got=NULL,baseline=0.,best=0.,score;
-    int i,r,mode,ok=1;
+    double *ref=NULL,*got=NULL,baseline=0.,best=0.,score,best_sell=0.;
+    int i,r,mode,ok=1,best_c=0,best_sigma=0;
+    int initial_order=s->sell_order_request==LIS_SELL_ORDER_COLUMN,selected_order=initial_order;
     size_t scalar=s->spmv_scalar_calls,group=s->spmv_group_calls,
            vector=s->spmv_vector_calls,sell=s->sell_calls,candidates=0;
     if(s->sell_tune_n!=n || s->sell_tune_uploads!=s->matrix_uploads)s->sell_tune_attempts=0;
     s->sell_tune_done=1;s->sell_tune_n=n;s->sell_tune_uploads=s->matrix_uploads;s->sell_tune_valid=0;
     s->sell_tune_mode=0;s->sell_tune_c=s->sell_tune_sigma=0;
-    lis_opencl_sell_invalidate(s);
+    lis_opencl_sell_invalidate(s);s->sell_column_order=initial_order;
     if((uint64_t)n*2*sizeof(double)>UINT64_C(16)*1024*1024){
         if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: FP64 SELL tune skipped: 16 MiB host scratch limit (rows=%d); scalar CSR retained\n",n);
         return 1;
@@ -407,20 +409,42 @@ static int lis_opencl_sell_tune(lis_opencl_state *s,int n,cl_mem x,cl_mem y)
         if(r<0)goto fail;
         if(r){
             ++candidates;
+            if(!best_c || score<best_sell){
+                best_sell=score;best_c=s->sell_c;best_sigma=s->sell_sigma;
+            }
             if(score<best && score<.9*baseline){
                 best=score;s->sell_tune_mode=4;s->sell_tune_c=s->sell_c;s->sell_tune_sigma=s->sell_sigma;
             }
         }
     }
+    /* One extra layout probe at most, at the best legacy SELL geometry.
+     * Require a 10% margin over that geometry as well as the CSR baseline. */
+    if(s->sell_order_request==LIS_SELL_ORDER_AUTO && best_c){
+        lis_opencl_sell_invalidate(s);
+        s->sell_c=best_c;s->sell_sigma=best_sigma;s->sell_column_order=LIS_SELL_ORDER_COLUMN;
+        r=lis_opencl_sell_tune_probe(s,n,x,y,4,ref,got,&score);
+        if(r<0)goto fail;
+        if(r){
+            ++candidates;
+            if(score<.9*best_sell && score<best && score<.9*baseline){
+                best=score;s->sell_tune_mode=4;s->sell_tune_c=best_c;s->sell_tune_sigma=best_sigma;
+                selected_order=LIS_SELL_ORDER_COLUMN;
+            }
+        }
+    }
 done:
     s->sell_tune_valid=ok && baseline>0. && best>0. && isfinite(best);
-    if(s->sell_tune_mode!=4 || s->sell_c!=s->sell_tune_c || s->sell_sigma!=s->sell_tune_sigma)
-        lis_opencl_sell_invalidate(s);
+    if(s->sell_tune_mode!=4 || s->sell_c!=s->sell_tune_c || s->sell_sigma!=s->sell_tune_sigma ||
+       s->sell_column_order!=selected_order)lis_opencl_sell_invalidate(s);
+    s->sell_column_order=selected_order;
     if(s->sell_tune_mode==4){s->sell_c=s->sell_tune_c;s->sell_sigma=s->sell_tune_sigma;}
     else{s->sell_c=s->sell_tune_requested_c;s->sell_sigma=s->sell_tune_requested_sigma;}
     if(lis_opencl_verbose() && baseline>0.)
         fprintf(stderr,"LIS OpenCL: FP64 SELL tune baseline_s=%.9g selected_s=%.9g choice=%d C=%d sigma=%d candidates=%zu\n",
             baseline,best,s->sell_tune_mode,s->sell_tune_c,s->sell_tune_sigma,candidates);
+    if(s->sell_order_request==LIS_SELL_ORDER_AUTO && lis_opencl_verbose() && baseline>0.)
+        fprintf(stderr,"LIS OpenCL: FP64 SELL order tune selected=%s\n",
+            s->sell_tune_mode!=4?"csr":s->sell_column_order?"column":"row");
     s->sell_tune_candidates+=candidates;
     /* Launch counts are actual solve calls; setup counts include probes. */
     s->spmv_scalar_calls=scalar;s->spmv_group_calls=group;s->spmv_vector_calls=vector;s->sell_calls=sell;
@@ -437,7 +461,8 @@ static inline int lis_opencl_sell_tune_restore(lis_opencl_state *s,int n)
     int mode=t->mode;
     if(!on || strcmp(on,"1") || s->sell_tune_done ||
        !lis_opencl_tune_snapshot_match(s,0,3) ||
-       t->sell_explicit!=s->sell_tune_explicit ||
+       t->sell_explicit!=s->sell_tune_explicit || t->sell_order_request!=s->sell_order_request ||
+       !lis_sell_order_matches(t->sell_order_request,t->sell_column_order) ||
        t->sell_request_c!=s->sell_tune_requested_c || t->sell_request_sigma!=s->sell_tune_requested_sigma ||
        (mode!=0 && mode!=1 && mode!=3 && mode!=4))return 0;
     if(mode==4 && ((t->sell_c!=16 && t->sell_c!=32 && t->sell_c!=64) ||
@@ -447,6 +472,9 @@ static inline int lis_opencl_sell_tune_restore(lis_opencl_state *s,int n)
        (size_t)n>(SIZE_MAX-(s->spmv_vector_local-1))/s->spmv_vector_lanes))return 0;
     s->sell_tune_done=s->sell_tune_valid=1;s->sell_tune_n=n;s->sell_tune_uploads=s->matrix_uploads;
     s->sell_tune_mode=mode;s->sell_tune_c=t->sell_c;s->sell_tune_sigma=t->sell_sigma;
+    if(mode!=4 || s->sell_c!=t->sell_c || s->sell_sigma!=t->sell_sigma ||
+       s->sell_column_order!=t->sell_column_order)lis_opencl_sell_invalidate(s);
+    s->sell_column_order=t->sell_column_order;
     if(mode==4){s->sell_c=t->sell_c;s->sell_sigma=t->sell_sigma;}
     return 1;
 }
@@ -471,6 +499,9 @@ static inline int lis_opencl_spmv_device_event(lis_opencl_state *s,int n,
             if(lis_opencl_verbose())fprintf(stderr,"LIS OpenCL: FP64 SELL tune cache hit choice=%d C=%d sigma=%d\n",
                 s->sell_tune_mode,s->sell_tune_mode==4?s->sell_tune_c:0,
                 s->sell_tune_mode==4?s->sell_tune_sigma:0);
+            if(s->sell_order_request==LIS_SELL_ORDER_AUTO && lis_opencl_verbose())
+                fprintf(stderr,"LIS OpenCL: FP64 SELL order tune cache hit selected=%s\n",
+                    s->sell_tune_mode!=4?"csr":s->sell_column_order?"column":"row");
         }
         return 1;
     }

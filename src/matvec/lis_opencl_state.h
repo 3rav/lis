@@ -162,7 +162,7 @@ typedef struct {
     unsigned char *shadow[3];
     size_t sizes[3];
     int valid, fused, subgroup, mode, key_mode;
-    int sell_explicit,sell_request_c,sell_request_sigma,sell_c,sell_sigma;
+    int sell_explicit,sell_request_c,sell_request_sigma,sell_c,sell_sigma,sell_column_order,sell_order_request;
 } lis_opencl_tune_snapshot;
 
 static inline void lis_opencl_tune_snapshot_free(lis_opencl_tune_snapshot *t)
@@ -180,7 +180,7 @@ typedef struct {
     cl_mem buffers[4];
     int *map;
     double *values;
-    int n,c,sigma,slots;
+    int n,c,sigma,slots,column_order;
 } lis_opencl_sell_cache;
 static inline void lis_opencl_sell_cache_release(lis_cl_api *cl,lis_opencl_sell_cache *c)
 {
@@ -210,7 +210,7 @@ typedef struct {
     int optional_checked,optional_enqueued;
     cl_kernel kernel, spmv_group, spmv_vector, sell_kernel;
     cl_mem sell_buffers[4]; /* offsets, row map, columns, values */
-    int sell_attempted,sell_c,sell_sigma,sell_slots,sell_values_dirty;
+    int sell_attempted,sell_c,sell_sigma,sell_slots,sell_values_dirty,sell_column_order,sell_order_request;
     int *sell_csr_to_slot;
     double *sell_host_values;
     size_t sell_calls,sell_builds,sell_refreshes,sell_fallbacks,sell_local,sell_cache_hits;
