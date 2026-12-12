@@ -5,7 +5,8 @@ else
 endif
 SUBDIRS = include src $(MAYBE_TEST)
 
-EXTRA_DIST = doc/affine2-auto-session.md \
+EXTRA_DIST = test/bench_tracked_allocator.c \
+             doc/affine2-auto-session.md \
              doc/amg-rigid-body-metadata.md \
              doc/auto-session-real64.md \
              doc/embedding-build-preflight.md \
