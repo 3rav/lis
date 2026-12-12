@@ -192,12 +192,45 @@ static int check_payload_fault_injection(void)
     return 0;
 }
 
+/* Exercise both the assembly and direct destruction of row work storage.
+ * All tracker entries, including bulk frees, must balance payload bytes. */
+static int check_payload_matrix_lifecycle(void)
+{
+    size_t base,used,live;
+    LIS_MATRIX A=NULL;
+    LIS_INT i,assembled;
+    live=lis_test_oom_live();
+    CHECK(!lis_memory_get_payload_stats(&base,NULL,NULL,NULL));
+    for(assembled=0;assembled<2;assembled++)
+    {
+        CHECK(!lis_matrix_create(LIS_COMM_WORLD,&A));
+        CHECK(!lis_matrix_set_size(A,0,4));
+        for(i=0;i<A->n;i++)
+        {
+            CHECK(!lis_matrix_set_value(LIS_INS_VALUE,i+A->is,i+A->is,
+                                        (LIS_SCALAR)2,A));
+        }
+        if(assembled)
+        {
+            CHECK(!lis_matrix_set_type(A,LIS_MATRIX_CSR));
+            CHECK(!lis_matrix_assemble(A));
+        }
+        CHECK(!lis_matrix_destroy(A));
+        A=NULL;
+        CHECK(lis_test_oom_live()==live);
+        CHECK(!lis_memory_get_payload_stats(&used,NULL,NULL,NULL) && used==base);
+    }
+    puts("PAYLOAD_MATRIX_LIFECYCLE PASS");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     size_t base;
     if( lis_initialize(&argc,&argv)!=LIS_SUCCESS ) return 1;
     base=lis_test_oom_live();
     if(check_payload_fault_injection()!=0)return 1;
+    if(check_payload_matrix_lifecycle()!=0)return 1;
     if( check_block("BSR",lis_matrix_malloc_bsr,base)!=0 ) return 1;
     if( check_block("BSC",lis_matrix_malloc_bsc,base)!=0 ) return 1;
     if( check_vbr(base)!=0 ) return 1;

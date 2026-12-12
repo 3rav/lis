@@ -27,3 +27,5 @@ base/candidate order; compare matching worker counts. This microbenchmark
 alternates malloc/calloc and frees immediately, so it measures contention
 rather than solver throughput or long-lived allocation pressure. Supplement it
 with timed representative CCX workloads. No measured overhead is claimed yet.
+
+The registry uses one matching reservation for every tracked malloc/calloc entry; tracked realloc reserves the replacement and releases the previous payload. Bulk matrix work-storage frees already execute inside `lis_memory_registry`. All release paths use a checked locked helper. If an impossible accounting underflow occurs, the budget is disabled and the telemetry/configuration APIs fail with `LIS_ERR_ILL_ARG` until finalization; ordinary allocation proceeds rather than failing every request or publishing a false count. The OOM regression checks both assembled and unassembled matrix destruction against the original tracked byte and entry counts.

@@ -85,9 +85,14 @@ static size_t malloc_address_count = 0;
  * only after its storage has been freed (or its allocation failed). */
 static size_t lis_payload_reserved=0,lis_payload_peak=0;
 static size_t lis_payload_limit=0,lis_payload_rejections=0;
+static int lis_payload_invalid=0;
 
 static int lis_payload_reserve_locked(size_t size)
 {
+    /* A broken accounting invariant must never veto all allocations.
+     * Disable telemetry/limits until finalize; retain ordinary allocator
+     * semantics rather than publishing an invented saturated byte count. */
+    if(lis_payload_invalid)return 1;
     if(size>SIZE_MAX-lis_payload_reserved ||
        (lis_payload_limit && size>lis_payload_limit-lis_payload_reserved))
     {
@@ -110,12 +115,24 @@ static int lis_payload_reserve(size_t size)
     return ok;
 }
 
+static void lis_payload_release_locked(size_t size)
+{
+    if(lis_payload_invalid)return;
+    if(size>lis_payload_reserved)
+    {
+        lis_payload_invalid=1;
+        lis_payload_limit=0;
+        return;
+    }
+    lis_payload_reserved-=size;
+}
+
 static void lis_payload_release(size_t size)
 {
 #ifdef _OPENMP
 #pragma omp critical(lis_memory_registry)
 #endif
-    {lis_payload_reserved-=size;}
+    {lis_payload_release_locked(size);}
 }
 
 LIS_INT lis_memory_set_payload_limit(size_t limit)
@@ -125,7 +142,8 @@ LIS_INT lis_memory_set_payload_limit(size_t limit)
 #pragma omp critical(lis_memory_registry)
 #endif
     {
-        if(limit && limit<lis_payload_reserved)err=LIS_OUT_OF_MEMORY;
+        if(lis_payload_invalid)err=LIS_ERR_ILL_ARG;
+        else if(limit && limit<lis_payload_reserved)err=LIS_OUT_OF_MEMORY;
         else
         {
             lis_payload_limit=limit;
@@ -139,17 +157,22 @@ LIS_INT lis_memory_set_payload_limit(size_t limit)
 LIS_INT lis_memory_get_payload_stats(size_t *reserved,size_t *peak,
     size_t *limit,size_t *rejections)
 {
+    LIS_INT err=LIS_SUCCESS;
     if(!reserved && !peak && !limit && !rejections)return LIS_ERR_ILL_ARG;
 #ifdef _OPENMP
 #pragma omp critical(lis_memory_registry)
 #endif
     {
-        if(reserved)*reserved=lis_payload_reserved;
-        if(peak)*peak=lis_payload_peak;
-        if(limit)*limit=lis_payload_limit;
-        if(rejections)*rejections=lis_payload_rejections;
+        if(lis_payload_invalid)err=LIS_ERR_ILL_ARG;
+        else
+        {
+            if(reserved)*reserved=lis_payload_reserved;
+            if(peak)*peak=lis_payload_peak;
+            if(limit)*limit=lis_payload_limit;
+            if(rejections)*rejections=lis_payload_rejections;
+        }
     }
-    return LIS_SUCCESS;
+    return err;
 }
 
 
@@ -647,7 +670,7 @@ static void * lis_realloc_tracked_body(void *p, size_t size)
 		addr.ptr       = malloc(size + 16);
 		if( addr.ptr==NULL )
 		{
-            lis_payload_reserved-=size;
+            lis_payload_release_locked(size);
 			return NULL;
 		}
 		real_address   = addr.ptr;
@@ -658,7 +681,7 @@ static void * lis_realloc_tracked_body(void *p, size_t size)
 		memcpy(address,p,old_size<size ? old_size : size);
 		lis_malloc_address_hash_remove(ma);
 		free(ma->real_address);
-        lis_payload_reserved-=old_size;
+        lis_payload_release_locked(old_size);
 
 		ma->address      = address;
 		ma->real_address = real_address;
@@ -744,7 +767,7 @@ static void lis_free_mat_tracked_body(LIS_MATRIX A)
 			ma->prev->next = ma->next;
 			ma_bak         = ma->next;
 			free(ma->real_address);
-            lis_payload_reserved-=ma->size;
+            lis_payload_release_locked(ma->size);
 			#ifdef USE_MALLOC_TAG
 				free(ma->tag);
 			#endif
@@ -765,7 +788,7 @@ static void lis_free_mat_tracked_body(LIS_MATRIX A)
 			ma->prev->next = ma->next;
 			ma_bak         = ma->next;
 			free(ma->real_address);
-            lis_payload_reserved-=ma->size;
+            lis_payload_release_locked(ma->size);
 			#ifdef USE_MALLOC_TAG
 				free(ma->tag);
 			#endif
@@ -831,6 +854,7 @@ void lis_free_all()
 	malloc_address_top.size         = 0;
 	lis_malloc_address_hash_reset();
     lis_payload_reserved=lis_payload_peak=lis_payload_limit=lis_payload_rejections=0;
+    lis_payload_invalid=0;
 	return;
 }
 
