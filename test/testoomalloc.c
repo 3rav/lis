@@ -3,6 +3,8 @@
 #include "lis_config.h"
 #endif
 #include "lislib.h"
+#include "lis_matrix_materialize.h"
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -224,6 +226,135 @@ static int check_payload_matrix_lifecycle(void)
     return 0;
 }
 
+static int check_managed_embedding_oom(void)
+{
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
+    return 0;
+#else
+    const int32_t p[4]={0,0,0,0},p2[3]={0,0,0};
+    const int32_t rp[4]={0,1,2,3},idx[3]={0,1,2};
+    const double diag[3]={2,3,4};
+    const double rhs[3]={2,6,12};
+    LIS_SPARSE_REAL64_DESC desc={0};
+    size_t base=lis_test_oom_live(),bytes,used,k,calls,live;
+    LIS_INT err,success;
+    LIS_MATRIX A=NULL,old=NULL,now=NULL;
+    LIS_SPLIT_AUTO_SESSION split=NULL;
+    LIS_SPARSE_REAL64_VIEW view=NULL;
+    LIS_SPARSE_AUTO_SESSION sparse=NULL;
+    LIS_AUTO_CERTIFIED_REPORT report;
+    double x[3];
+    if(sizeof(LIS_SCALAR)!=sizeof(double))
+        return 0;
+    CHECK(!lis_memory_get_payload_stats(&bytes,NULL,NULL,NULL));
+    desc.struct_size=sizeof(desc);
+    desc.version=LIS_SPARSE_REAL64_DESC_VERSION;
+    desc.format=LIS_SPARSE_REAL64_CSR;
+    desc.index_bytes=4;
+    desc.n=desc.nnz=3;
+    desc.ptr=rp;
+    desc.index=idx;
+    desc.values=diag;
+    /* All allocation ordinals, through the first non-injected success. */
+    for(k=1;k<=256;k++)
+    {
+        lis_test_oom_begin(k);
+        err=lis_sparse_real64_view_create(&desc,&view,&A);
+        calls=lis_test_oom_calls();
+        lis_test_oom_end();
+        if(err)
+        {
+            CHECK(view==NULL && A==NULL);
+        }
+        else
+        {
+            CHECK(view && A);
+            lis_sparse_real64_view_destroy(view);
+        }
+        view=NULL;A=NULL;
+        CHECK(lis_test_oom_live()==base);
+        CHECK(!lis_memory_get_payload_stats(&used,NULL,NULL,NULL) && used==bytes);
+        if(calls<k){CHECK(!err);break;}
+    }
+    CHECK(k<=256);
+
+    /* Rebind from a functioning two-row session to a three-row one.
+     * Each failed bind must preserve the previous matrix identity and
+     * usable old numerical coefficients. The numerical solve itself is
+     * intentionally outside injection here. */
+    for(k=1;k<=256;k++)
+    {
+        CHECK(!lis_split_auto_session_create(&split));
+        CHECK(!lis_split_auto_session_configure_class(split,LIS_AUTO_CLASS_SPD,1e-12,30,3));
+        CHECK(!lis_split_auto_session_bind_i32(split,2,0,p2,NULL,0,diag,NULL,NULL));
+        CHECK(!lis_split_auto_session_get_matrix(split,&old));
+        lis_test_oom_begin(k);
+        err=lis_split_auto_session_bind_i32(split,3,0,p,NULL,0,diag,NULL,NULL);
+        calls=lis_test_oom_calls();
+        lis_test_oom_end();
+        if(err)
+        {
+            CHECK(!lis_split_auto_session_get_matrix(split,&now) && now==old);
+            CHECK(!lis_split_auto_session_solve(split,rhs,x,2));
+            CHECK(fabs(x[0]-1)<1e-8 && fabs(x[1]-2)<1e-8);
+        }
+        else
+        {
+            CHECK(!lis_split_auto_session_solve(split,rhs,x,3));
+            CHECK(fabs(x[2]-3)<1e-8);
+        }
+        lis_split_auto_session_destroy(split);split=NULL;
+        CHECK(lis_test_oom_live()==base);
+        CHECK(!lis_memory_get_payload_stats(&used,NULL,NULL,NULL) && used==bytes);
+        if(calls<k){CHECK(!err);break;}
+    }
+    CHECK(k<=256);
+
+    /* First four allocations in certified solve are two temporary
+     * default-precision vectors (struct and payload each). */
+    CHECK(!lis_sparse_auto_session_create(&sparse));
+    CHECK(!lis_sparse_auto_session_configure_class(sparse,LIS_AUTO_CLASS_SPD,1e-12,30,3));
+    CHECK(!lis_sparse_auto_session_bind(sparse,&desc));
+    live=lis_test_oom_live();
+    CHECK(!lis_memory_get_payload_stats(&used,NULL,NULL,NULL));
+    for(k=1;k<=4;k++)
+    {
+        size_t after;
+        x[0]=x[1]=x[2]=-99;
+        lis_test_oom_begin(k);
+        err=lis_sparse_auto_session_solve_certified(sparse,rhs,x,3,1e-10,
+                    0,NULL,0,&report);
+        lis_test_oom_end();
+        CHECK(err==LIS_OUT_OF_MEMORY);
+        CHECK(x[0]==-99 && x[1]==-99 && x[2]==-99);
+        CHECK(lis_test_oom_live()==live);
+        CHECK(!lis_memory_get_payload_stats(&after,NULL,NULL,NULL) && after==used);
+    }
+    /* First four allocations of the ordinary solve are its two owned
+     * array vectors. Failed preparation must not publish either vector. */
+    for(k=1;k<=4;k++)
+    {
+        size_t after;
+        x[0]=x[1]=x[2]=-99;
+        lis_test_oom_begin(k);
+        err=lis_sparse_auto_session_solve(sparse,rhs,x,3);
+        lis_test_oom_end();
+        CHECK(err==LIS_OUT_OF_MEMORY);
+        CHECK(x[0]==-99 && x[1]==-99 && x[2]==-99);
+        CHECK(lis_test_oom_live()==live);
+        CHECK(!lis_memory_get_payload_stats(&after,NULL,NULL,NULL) && after==used);
+    }
+    success=lis_sparse_auto_session_solve_certified(sparse,rhs,x,3,1e-10,
+                0,NULL,0,&report)==LIS_SUCCESS;
+    CHECK(success && fabs(x[2]-3)<1e-8);
+    lis_sparse_auto_session_destroy(sparse);
+    CHECK(lis_test_oom_live()==base);
+    CHECK(!lis_memory_get_payload_stats(&used,NULL,NULL,NULL) && used==bytes);
+    puts("MANAGED_EMBEDDING_OOM PASS");
+    return 0;
+#endif
+}
+
 int main(int argc, char **argv)
 {
     size_t base;
@@ -231,6 +362,7 @@ int main(int argc, char **argv)
     base=lis_test_oom_live();
     if(check_payload_fault_injection()!=0)return 1;
     if(check_payload_matrix_lifecycle()!=0)return 1;
+    if(check_managed_embedding_oom()!=0)return 1;
     if( check_block("BSR",lis_matrix_malloc_bsr,base)!=0 ) return 1;
     if( check_block("BSC",lis_matrix_malloc_bsc,base)!=0 ) return 1;
     if( check_vbr(base)!=0 ) return 1;

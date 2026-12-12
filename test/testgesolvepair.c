@@ -9,6 +9,9 @@
 #include <string.h>
 #include "lis.h"
 #include "lis_matrix_materialize.h"
+#ifdef LIS_TEST_OOM
+#include "lislib.h"
+#endif
 
 typedef struct {
     LIS_INT n,fail_row,dense,reads;
@@ -140,6 +143,40 @@ static int check_typed_krylov_buckling(void)
         memcpy(e->evector[1]->value,saved_vector,sizeof(saved_vector));
         if(i!=LIS_BREAKDOWN || memcmp(saved,vectors,sizeof(saved)))goto done;
     }
+#ifdef LIS_TEST_OOM
+    /* Every export allocation (selection array and two work vectors).
+     * The committed modes and all output arrays must survive failure. */
+    {
+        size_t fail_at,calls,live=lis_test_oom_live();
+        double saved_values[2],saved_residuals[2];
+        LIS_INT err;
+        memcpy(saved_values,values,sizeof(saved_values));
+        memcpy(saved_residuals,resid,sizeof(saved_residuals));
+        for(fail_at=1;fail_at<=64;fail_at++)
+        {
+            lis_test_oom_begin(fail_at);
+            err=lis_gesolve_matrix_session_export_metric_real64(s,K,G,2,6,7,
+                LIS_GESOLVE_EXPORT_POSITIVE|LIS_GESOLVE_EXPORT_ASCENDING,
+                1e-6,0,LIS_GESOLVE_METRIC_A,1e-6,1,
+                values,vectors,resid,&available);
+            calls=lis_test_oom_calls();
+            lis_test_oom_end();
+            if(lis_test_oom_live()!=live ||
+               lis_gesolve_matrix_session_get_nev(s,&nev) || nev!=2)
+                goto done;
+            if(err && (memcmp(saved,vectors,sizeof(saved)) ||
+                       memcmp(saved_values,values,sizeof(saved_values)) ||
+                       memcmp(saved_residuals,resid,sizeof(saved_residuals))))
+                goto done;
+            if(calls<fail_at)
+            {
+                if(err)goto done;
+                break;
+            }
+        }
+        if(fail_at>64)goto done;
+    }
+#endif
     /* Mutate the explicitly supplied physical operator: stored results
      * must not pass re-certification of the changed pencil. */
     for(i=0;i<6;i++)K->value[i]*=2;
