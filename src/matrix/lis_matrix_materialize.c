@@ -986,6 +986,9 @@ struct LIS_MATRIX_AUTO_SESSION_STRUCT
     uint64_t precon_csr_epoch;
     LIS_INT paired;
     LIS_VECTOR array_b, array_x; /* owned by the session */
+    size_t array_bytes,array_limit;
+    LIS_INT array_has_report,trial_active;
+    LIS_AUTO_REAL64_REPORT array_report;
 };
 
 #undef __FUNC__
@@ -1256,69 +1259,163 @@ lis_matrix_auto_session_solve_real64(
     const double *rhs,double *solution,LIS_INT length,
     LIS_INT *policy,LIS_INT *action)
 {
-#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
-    (void)session; (void)source; (void)rhs; (void)solution;
-    (void)length; (void)policy; (void)action;
-    return LIS_ERR_NOT_IMPLEMENTED;
-#else
+    LIS_AUTO_REAL64_REPORT *r;
+    LIS_INT err;
+#if !defined(USE_MPI) && !defined(_COMPLEX) && !defined(USE_COMPLEX) && !defined(_LONG__DOUBLE)
     LIS_VECTOR b=NULL,x=NULL;
-    LIS_INT err,status,chosen_policy,chosen_action;
+    LIS_INT status,chosen_policy,chosen_action;
     LIS_SOLVER solver;
+    size_t need;
+    uintmax_t slots;
+#endif
 
-    if(!session || !session->solver || !source || !rhs || !solution ||
+    if(!session || !session->solver)return LIS_ERR_ILL_ARG;
+    r=&session->array_report;
+    memset(r,0,sizeof(*r));
+    r->struct_size=(uint32_t)sizeof(*r);
+    r->version=LIS_AUTO_REAL64_REPORT_VERSION;
+    r->stage=LIS_AUTO_REAL64_STAGE_PREFLIGHT;
+    r->policy=r->action=-2;
+    session->array_has_report=LIS_TRUE;
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
+    (void)source; (void)rhs; (void)solution;
+    (void)length; (void)policy; (void)action;
+    err=LIS_ERR_NOT_IMPLEMENTED;
+#else
+    err=LIS_ERR_ILL_ARG;
+    if(!source || !rhs || !solution ||
        source->label!=LIS_LABEL_MATRIX || length<=0 ||
-       source->n!=length || source->gn!=length)
-        return LIS_ERR_ILL_ARG;
+       source->n!=length || source->gn!=length ||
+       source->np<length || source->pad<0)
+        goto done;
     solver=session->solver;
     if(sizeof(LIS_SCALAR)!=sizeof(double) || source->nprocs!=1 ||
        source->is_scaled || solver->setup ||
        solver->options[LIS_OPTIONS_SCALE]!=LIS_SCALE_NONE ||
        solver->options[LIS_OPTIONS_PRECISION]!=LIS_PRECISION_DEFAULT)
-        return LIS_ERR_NOT_IMPLEMENTED;
-
-    /* Allocate replacements before retiring the old borrowed references. */
-    if(!session->array_b || !session->array_x ||
-       session->array_b->n!=length || session->array_x->n!=length)
     {
+        err=LIS_ERR_NOT_IMPLEMENTED;
+        goto done;
+    }
+
+    /* Duplicate() allocates np+pad default-precision slots per vector. */
+    slots=(uintmax_t)source->np+(uintmax_t)source->pad;
+    if(slots>(sizeof(LIS_INT)==4?(uintmax_t)INT_MAX:(uintmax_t)LLONG_MAX) ||
+       slots>(SIZE_MAX/2-sizeof(struct LIS_VECTOR_STRUCT))/sizeof(LIS_SCALAR))
+        goto done;
+    need=2*(sizeof(struct LIS_VECTOR_STRUCT)+(size_t)slots*sizeof(LIS_SCALAR));
+    r->stage=LIS_AUTO_REAL64_STAGE_PREPARE;
+    if(!session->array_b || !session->array_x ||
+       session->array_b->n!=length || session->array_x->n!=length ||
+       session->array_b->np!=source->np || session->array_x->np!=source->np ||
+       session->array_b->pad!=source->pad || session->array_x->pad!=source->pad)
+    {
+        if(session->array_limit &&
+           (need>session->array_limit ||
+            session->array_bytes>session->array_limit-need))
+        {
+            err=LIS_OUT_OF_MEMORY;
+            goto done;
+        }
         err=lis_vector_duplicate(source,&b);
-        if(err) goto fail;
+        if(err) goto done;
         err=lis_vector_duplicate(source,&x);
-        if(err) goto fail;
+        if(err) goto done;
         if(session->array_b || session->array_x)
         {
             err=lis_matrix_auto_session_reset(session);
-            if(err) goto fail;
+            if(err) goto done;
         }
         if(session->array_b) lis_vector_destroy(session->array_b);
         if(session->array_x) lis_vector_destroy(session->array_x);
         session->array_b=b;
         session->array_x=x;
+        session->array_bytes=need;
         b=x=NULL;
     }
 
-    /* Copy the entire RHS before writing any application output. */
     err=lis_vector_import_real64(session->array_b,rhs,length,1);
-    if(err) return err;
+    if(err) goto done;
     err=lis_vector_set_all((LIS_SCALAR)0,session->array_x);
-    if(err) return err;
+    if(err) goto done;
+    r->stage=LIS_AUTO_REAL64_STAGE_SOLVE;
+    r->solver_called=LIS_TRUE;
     err=lis_matrix_auto_session_solve(session,source,
         session->array_b,session->array_x,&chosen_policy,&chosen_action);
-    if(err) return err;
+    r->api_return=err;
+    if(err) goto done;
+    r->policy=chosen_policy;r->action=chosen_action;
+    if(!lis_solver_get_report(solver,&r->solver) &&
+       !lis_solver_get_sequence_diagnostics(solver,&r->sequence))
+        r->diagnostics_available=LIS_TRUE;
     err=lis_solver_get_status(solver,&status);
-    if(err) return err;
-    if(status!=LIS_SUCCESS) return status;
+    if(err) goto done;
+    if(status!=LIS_SUCCESS){err=status;goto done;}
+    r->stage=LIS_AUTO_REAL64_STAGE_EXPORT;
     err=lis_vector_export_real64(session->array_x,solution,length,1,
         LIS_VECTOR_REAL64_REJECT_LOSS);
-    if(err) return err;
+    if(err) goto done;
     if(policy) *policy=chosen_policy;
     if(action) *action=chosen_action;
-    return LIS_SUCCESS;
-
-fail:
+    r->stage=LIS_AUTO_REAL64_STAGE_COMPLETE;
+    r->output_committed=LIS_TRUE;
+done:
     if(b) lis_vector_destroy(b);
     if(x) lis_vector_destroy(x);
-    return err;
 #endif
+    r->return_code=err;
+    return err;
+}
+
+LIS_INT lis_matrix_auto_session_get_real64_report(
+    LIS_MATRIX_AUTO_SESSION s,LIS_AUTO_REAL64_REPORT *report,size_t size)
+{
+    if(!s || !s->array_has_report || !report || size<LIS_AUTO_REAL64_REPORT_V1_SIZE)
+        return LIS_ERR_ILL_ARG;
+    if(size>sizeof(*report))size=sizeof(*report);
+    memcpy(report,&s->array_report,size);
+    return LIS_SUCCESS;
+}
+
+LIS_INT lis_matrix_auto_session_set_array_workspace_limit(
+    LIS_MATRIX_AUTO_SESSION s,size_t bytes)
+{
+    if(!s)return LIS_ERR_ILL_ARG;
+    if(bytes && bytes<s->array_bytes)return LIS_OUT_OF_MEMORY;
+    s->array_limit=bytes;
+    return LIS_SUCCESS;
+}
+
+LIS_INT lis_matrix_auto_session_get_array_workspace(
+    LIS_MATRIX_AUTO_SESSION s,size_t *owned_bytes,size_t *limit_bytes)
+{
+    if(!s || (!owned_bytes && !limit_bytes))return LIS_ERR_ILL_ARG;
+    if(owned_bytes)*owned_bytes=s->array_bytes;
+    if(limit_bytes)*limit_bytes=s->array_limit;
+    return LIS_SUCCESS;
+}
+
+LIS_INT lis_matrix_auto_session_begin_trial(LIS_MATRIX_AUTO_SESSION s)
+{
+    if(!s || s->trial_active)return LIS_ERR_ILL_ARG;
+    s->trial_active=LIS_TRUE;
+    return LIS_SUCCESS;
+}
+
+LIS_INT lis_matrix_auto_session_commit_trial(LIS_MATRIX_AUTO_SESSION s)
+{
+    if(!s || !s->trial_active)return LIS_ERR_ILL_ARG;
+    s->trial_active=LIS_FALSE;
+    return LIS_SUCCESS;
+}
+
+LIS_INT lis_matrix_auto_session_rollback_trial(LIS_MATRIX_AUTO_SESSION s)
+{
+    LIS_INT err;
+    if(!s || !s->trial_active)return LIS_ERR_ILL_ARG;
+    err=lis_matrix_auto_session_reset(s);
+    if(!err)s->trial_active=LIS_FALSE;
+    return err;
 }
 
 #undef __FUNC__

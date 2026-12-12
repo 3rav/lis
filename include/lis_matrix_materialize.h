@@ -3,6 +3,7 @@
 #define LIS_MATRIX_MATERIALIZE_H
 
 #include "lis.h"
+#include "lis_solver_options.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -171,6 +172,49 @@ LIS_INT lis_matrix_auto_session_solve_real64(
     LIS_MATRIX_AUTO_SESSION session, LIS_MATRIX source,
     const double *rhs, double *solution, LIS_INT length,
     LIS_INT *policy, LIS_INT *action);
+
+/* Last real64-array attempt: distinguish wrapper/API/status/export failure.
+ * Diagnostics are snapshots, not a physical certificate. They are valid
+ * only when diagnostics_available is true. Policy/action are meaningful
+ * only after the underlying AUTO solve API succeeded. The report remains
+ * historical across reset/rollback and is replaced by the next array call.
+ */
+#define LIS_AUTO_REAL64_REPORT_VERSION 1u
+#define LIS_AUTO_REAL64_STAGE_PREFLIGHT 1
+#define LIS_AUTO_REAL64_STAGE_PREPARE   2
+#define LIS_AUTO_REAL64_STAGE_SOLVE     3
+#define LIS_AUTO_REAL64_STAGE_EXPORT    4
+#define LIS_AUTO_REAL64_STAGE_COMPLETE  5
+typedef struct {
+    uint32_t struct_size,version;
+    LIS_INT stage,return_code,solver_called,api_return;
+    LIS_INT diagnostics_available,output_committed;
+    LIS_INT policy,action;
+    LIS_SOLVE_REPORT solver;
+    LIS_SEQUENCE_DIAGNOSTICS sequence;
+} LIS_AUTO_REAL64_REPORT;
+#define LIS_AUTO_REAL64_REPORT_V1_SIZE \
+    (offsetof(LIS_AUTO_REAL64_REPORT,sequence)+sizeof(LIS_SEQUENCE_DIAGNOSTICS))
+LIS_INT lis_matrix_auto_session_get_real64_report(
+    LIS_MATRIX_AUTO_SESSION session,LIS_AUTO_REAL64_REPORT *report,size_t size);
+
+/* Limit only the two owned default-precision array work vectors, including
+ * their struct/payload bytes. Zero means unlimited. During resize both old
+ * and replacement payloads count toward the limit. No global memory cap:
+ * matrix, solver work, preconditioner, other allocations and allocator
+ * overhead are excluded. Lowering below current owned bytes is rejected. */
+LIS_INT lis_matrix_auto_session_set_array_workspace_limit(
+    LIS_MATRIX_AUTO_SESSION session,size_t bytes);
+LIS_INT lis_matrix_auto_session_get_array_workspace(
+    LIS_MATRIX_AUTO_SESSION session,size_t *owned_bytes,size_t *limit_bytes);
+
+/* Optional non-nesting trial lifecycle. Commit retains sequence state;
+ * rollback conservatively resets solver/cache state, not application
+ * matrices, vectors or solver options. The application must restore its
+ * physical state and publish matrix generations before retrying. */
+LIS_INT lis_matrix_auto_session_begin_trial(LIS_MATRIX_AUTO_SESSION session);
+LIS_INT lis_matrix_auto_session_commit_trial(LIS_MATRIX_AUTO_SESSION session);
+LIS_INT lis_matrix_auto_session_rollback_trial(LIS_MATRIX_AUTO_SESSION session);
 
 /*
  * Separate physical operator and preconditioning matrix. For distinct
