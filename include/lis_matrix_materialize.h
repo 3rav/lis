@@ -5,6 +5,7 @@
 #include "lis.h"
 #include "lis_solver_options.h"
 #include "lis_matrix_split_view.h"
+#include "lis_nullspace_candidates.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -422,6 +423,77 @@ LIS_INT lis_split_auto_session_solve_certified(
     LIS_INT length,LIS_REAL physical_tol,LIS_INT count,
     const LIS_FALLBACK_STAGE *stages,LIS_INT fallback_budget,
     LIS_AUTO_CERTIFIED_REPORT *report);
+
+/* Managed generic sparse session, owning view, matrix and AUTO state.
+ * Bind creates a new topology; update changes only borrowed values.
+ * A failed bind preserves the previous bound matrix. A dimension change
+ * with incompatible installed layout metadata is rejected. Before any
+ * equation renumbering (even same dimension), clear/rebuild that metadata.
+ * External dependent spectral/affine sessions must be reset before bind,
+ * reset or destroy. The matrix and solver accessors are borrowed.
+ */
+typedef struct LIS_SPARSE_AUTO_SESSION_STRUCT *LIS_SPARSE_AUTO_SESSION;
+LIS_INT lis_sparse_auto_session_create(LIS_SPARSE_AUTO_SESSION *session);
+LIS_INT lis_sparse_auto_session_bind(LIS_SPARSE_AUTO_SESSION session,
+    const LIS_SPARSE_REAL64_DESC *desc);
+LIS_INT lis_sparse_auto_session_update(LIS_SPARSE_AUTO_SESSION session,
+    const double *values,const double *diagonal,const double *upper);
+LIS_INT lis_sparse_auto_session_get_matrix(LIS_SPARSE_AUTO_SESSION session,LIS_MATRIX *matrix);
+LIS_INT lis_sparse_auto_session_get_solver(LIS_SPARSE_AUTO_SESSION session,LIS_SOLVER *solver);
+LIS_INT lis_sparse_auto_session_configure_class(LIS_SPARSE_AUTO_SESSION session,
+    LIS_INT matrix_class,LIS_REAL tolerance,LIS_INT maxiter,LIS_INT restart);
+LIS_INT lis_sparse_auto_session_solve(LIS_SPARSE_AUTO_SESSION session,
+    const double *rhs,double *solution,LIS_INT length);
+LIS_INT lis_sparse_auto_session_solve_many(LIS_SPARSE_AUTO_SESSION session,
+    const double *rhs,size_t ldb,double *solution,size_t ldx,
+    LIS_INT length,LIS_INT nrhs,LIS_INT *completed);
+LIS_INT lis_sparse_auto_session_solve_certified(LIS_SPARSE_AUTO_SESSION session,
+    const double *rhs,double *solution,LIS_INT length,LIS_REAL physical_tol,
+    LIS_INT count,const LIS_FALLBACK_STAGE *stages,LIS_INT fallback_budget,
+    LIS_AUTO_CERTIFIED_REPORT *report);
+LIS_INT lis_sparse_auto_session_get_report(LIS_SPARSE_AUTO_SESSION session,
+    LIS_AUTO_REAL64_REPORT *report,size_t size);
+LIS_INT lis_sparse_auto_session_set_workspace_limit(LIS_SPARSE_AUTO_SESSION session,size_t bytes);
+LIS_INT lis_sparse_auto_session_begin_trial(LIS_SPARSE_AUTO_SESSION session);
+LIS_INT lis_sparse_auto_session_commit_trial(LIS_SPARSE_AUTO_SESSION session);
+LIS_INT lis_sparse_auto_session_rollback_trial(LIS_SPARSE_AUTO_SESSION session);
+LIS_INT lis_sparse_auto_session_reset(LIS_SPARSE_AUTO_SESSION session);
+void lis_sparse_auto_session_destroy(LIS_SPARSE_AUTO_SESSION session);
+
+/* Geometry and contact metadata for either managed session. Metadata
+ * input is copied/prepared by LIS; no pointers are retained. The equation
+ * node indices are zero-based, signed 32/64-bit. DOF classes follow
+ * lis_nullspace_candidates.h. Coordinates are interleaved XYZ.
+ * The application must map constraints, numbering and coordinate frames.
+ * A partition update compares labels before replacing solver state.
+ * A NULL partition with count=0 clears the partition.
+ */
+#define LIS_FEA_GEOMETRY_DESC_VERSION 1u
+typedef struct {
+    uint32_t struct_size,version,index_bytes,reserved;
+    int64_t equation_count,node_count;
+    const void *equation_node;
+    const int32_t *dof_class;
+    const double *xyz,*reference_xyz;
+    LIS_REAL relative_tolerance;
+} LIS_FEA_GEOMETRY_DESC;
+#define LIS_FEA_GEOMETRY_DESC_V1_SIZE \
+    (offsetof(LIS_FEA_GEOMETRY_DESC,relative_tolerance)+sizeof(LIS_REAL))
+LIS_INT lis_sparse_auto_session_prepare_geometry(LIS_SPARSE_AUTO_SESSION session,
+    const LIS_FEA_GEOMETRY_DESC *geometry,LIS_AMG_BASIS_DIAGNOSTICS *diagnostics);
+LIS_INT lis_split_auto_session_prepare_geometry(LIS_SPLIT_AUTO_SESSION session,
+    const LIS_FEA_GEOMETRY_DESC *geometry,LIS_AMG_BASIS_DIAGNOSTICS *diagnostics);
+LIS_INT lis_sparse_auto_session_set_partition(LIS_SPARSE_AUTO_SESSION session,
+    int64_t count,uint32_t index_bytes,const void *labels);
+LIS_INT lis_split_auto_session_set_partition(LIS_SPLIT_AUTO_SESSION session,
+    int64_t count,uint32_t index_bytes,const void *labels);
+/* Clear equation-layout-dependent exact/left/near bases, AMG basis and
+ * contact labels before renumbering. This is a conservative invalidation,
+ * not a transactional restoration of prior metadata. Other solver options
+ * remain configured. Reinstall required metadata before the next solve. */
+LIS_INT lis_sparse_auto_session_clear_layout(LIS_SPARSE_AUTO_SESSION session);
+LIS_INT lis_split_auto_session_clear_layout(LIS_SPLIT_AUTO_SESSION session);
+LIS_INT lis_split_auto_session_get_matrix(LIS_SPLIT_AUTO_SESSION session,LIS_MATRIX *matrix);
 
 #ifdef __cplusplus
 }

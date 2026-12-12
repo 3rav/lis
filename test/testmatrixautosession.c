@@ -566,6 +566,63 @@ done:
 #endif
 }
 
+static int check_managed_generic_metadata(void)
+{
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX) || defined(_LONG__DOUBLE)
+    return 0;
+#else
+    LIS_SPARSE_AUTO_SESSION s=NULL;
+    LIS_SPARSE_REAL64_DESC d={0};
+    LIS_FEA_GEOMETRY_DESC g={0};
+    LIS_AUTO_CERTIFIED_REPORT report;
+    LIS_AMG_BASIS_DIAGNOSTICS basis;
+    LIS_MATRIX A=NULL,old=NULL;
+    LIS_SOLVER solver=NULL;
+    const int32_t p[4]={0,1,2,3},idx[3]={0,1,2},map[3]={0,0,0},axes[3]={0,1,2};
+    const int32_t smallp[3]={0,1,2},smallidx[2]={0,1};
+    const int64_t part[3]={4,4,8};
+    const double v[3]={2,3,4},v2[3]={4,6,8},xyz[3]={0,0,0};
+    double b[3]={2,6,12};
+    LIS_INT dim;
+    int failed=1;
+    if(sizeof(LIS_SCALAR)!=sizeof(double))return 0;
+    d.struct_size=sizeof(d);d.version=LIS_SPARSE_REAL64_DESC_VERSION;
+    d.format=LIS_SPARSE_REAL64_CSR;d.index_bytes=4;d.n=d.nnz=3;
+    d.ptr=p;d.index=idx;d.values=v;
+    if(lis_sparse_auto_session_create(&s) ||
+       lis_sparse_auto_session_bind(s,&d) ||
+       lis_sparse_auto_session_get_matrix(s,&old) ||
+       lis_sparse_auto_session_get_solver(s,&solver) ||
+       lis_sparse_auto_session_configure_class(s,LIS_AUTO_CLASS_SPD,1e-12,30,3) ||
+       lis_sparse_auto_session_solve_certified(s,b,b,3,1e-10,0,NULL,0,&report) ||
+       fabs(b[0]-1)>1e-8 || fabs(b[1]-2)>1e-8 || fabs(b[2]-3)>1e-8)
+        goto done;
+    g.struct_size=sizeof(g);g.version=LIS_FEA_GEOMETRY_DESC_VERSION;
+    g.index_bytes=4;g.equation_count=3;g.node_count=1;g.equation_node=map;
+    g.dof_class=axes;g.xyz=xyz;g.relative_tolerance=1e-12;
+    if(lis_sparse_auto_session_prepare_geometry(s,&g,&basis) ||
+       basis.accepted_count!=3 ||
+       lis_sparse_auto_session_set_partition(s,3,8,part) ||
+       lis_sparse_auto_session_set_partition(s,3,8,part) ||
+       lis_solver_get_amg_coarse_basis_dim(solver,&dim) || dim!=3)goto done;
+    d.n=d.nnz=2;d.ptr=smallp;d.index=smallidx;
+    if(lis_sparse_auto_session_bind(s,&d)!=LIS_ERR_ILL_ARG ||
+       lis_sparse_auto_session_get_matrix(s,&A) || A!=old)goto done;
+    if(lis_sparse_auto_session_update(s,v2,NULL,NULL) ||
+       lis_sparse_auto_session_clear_layout(s) ||
+       lis_solver_get_amg_coarse_basis_dim(solver,&dim) || dim!=0 ||
+       lis_sparse_auto_session_bind(s,&d))goto done;
+    b[0]=2;b[1]=6;
+    if(lis_sparse_auto_session_solve(s,b,b,2) ||
+       fabs(b[0]-1)>1e-8 || fabs(b[1]-2)>1e-8)goto done;
+    failed=0;
+done:
+    lis_sparse_auto_session_destroy(s);
+    printf("MANAGED_GENERIC_METADATA %s\n",failed?"FAIL":"PASS");
+    return failed;
+#endif
+}
+
 int main(int argc,char **argv)
 {
     TEST_CONTEXT ctx={1.0,0,-1,NULL,0},ctx2={2.0,0,-1,NULL,0};
@@ -582,7 +639,7 @@ int main(int argc,char **argv)
 
     err=lis_initialize(&argc,&argv);
     if(err) return 1;
-    if(check_final_recovery_status() || check_real64_arrays() || check_affine2_arrays() || check_managed_split_arrays() || check_generic_sparse_view() || check_certified_auto())goto done;
+    if(check_final_recovery_status() || check_real64_arrays() || check_affine2_arrays() || check_managed_split_arrays() || check_generic_sparse_view() || check_certified_auto() || check_managed_generic_metadata())goto done;
 
     err=test_make_user(&ctx,&A);if(err)goto done;
     err=test_make_user(&ctx2,&B);if(err)goto done;
