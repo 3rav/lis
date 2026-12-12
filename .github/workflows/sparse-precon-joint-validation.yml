@@ -1,7 +1,7 @@
-name: V4 and PR 314 integration qualification
+name: V4 + PR314 + SELL integration qualification
 on:
   push:
-    branches: ['review/sparse-precon-v4-with-314']
+    branches: ['review/sparse-precon-v4-with-314-sell']
   workflow_dispatch:
 permissions:
   contents: read

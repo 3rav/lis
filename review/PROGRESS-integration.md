@@ -17,3 +17,7 @@
 - Physical GPU, large SuiteSparse runs, MFAMG numeric-refresh benchmark and independent final review remain open.
 
 No upstream PR has been opened or merged. Keep one cumulative upstream submission; integration branches are validation-only.
+
+## SELL integration candidate
+
+The new branch integrates PR #316 (`75e5e538`, includes #315) on top of `fe5d4ec0`. Preserve the direct-RAS export and both its certified/fallback tests while adding the FP64/FP32 SELL cache and autotuning tests. Trigger the two original OpenCL workflows plus the V4 qualification workflow on this validation branch. Not yet qualified; the underlying V4+314 branch remains independent.
