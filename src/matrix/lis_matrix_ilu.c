@@ -240,9 +240,11 @@ LIS_INT lis_matrix_ilu_arena_row(LIS_MATRIX_ILU A,
     if(!A || !cursor || A->bs!=1 || A->bsz || A->nnz_ma ||
        !A->nnz || !A->index || !A->value || row<0 || row>=A->n ||
        count<0 || count>A->n || A->nnz[row] || A->index[row] ||
-       A->value[row] || cursor->used>cursor->capacity)
+       A->value[row] || cursor->used>cursor->capacity ||
+       (cursor->owner && cursor->owner!=A))
         return LIS_ERR_ILL_ARG;
     if(count==0) return LIS_SUCCESS;
+    cursor->owner=A;
 
     if(!cursor->values || (size_t)count>cursor->capacity-cursor->used)
     {
@@ -263,11 +265,17 @@ LIS_INT lis_matrix_ilu_arena_row(LIS_MATRIX_ILU A,
             return LIS_OUT_OF_MEMORY;
         }
         raw=(char *)chunk;
-        /* Different cursors may allocate for disjoint rows of one factor. */
+        if(cursor->deferred) {
+            chunk->next=cursor->head;
+            if(!cursor->head) cursor->tail=chunk;
+            cursor->head=chunk;
+        } else {
+            /* Compatibility mode: factor owns every chunk immediately. */
 #ifdef _OPENMP
-        #pragma omp critical(lis_ilu_arena_chain)
+            #pragma omp critical(lis_ilu_arena_chain)
 #endif
-        { chunk->next=A->chunk; A->chunk=chunk; }
+            { chunk->next=A->chunk; A->chunk=chunk; }
+        }
         cursor->values=(LIS_SCALAR *)(raw+sizeof(*chunk));
         cursor->indices=(LIS_INT *)(raw+offset);
         cursor->capacity=slots;
@@ -281,6 +289,22 @@ LIS_INT lis_matrix_ilu_arena_row(LIS_MATRIX_ILU A,
     return LIS_SUCCESS;
 }
 
+/* Attach once per private cursor rather than once per allocated chunk.
+ * The chain has the same first-pointer layout as PR #314. */
+void lis_matrix_ilu_arena_finish(LIS_ILU_ARENA_CURSOR *cursor)
+{
+    if(!cursor) return;
+    if(cursor->head) {
+#ifdef _OPENMP
+        #pragma omp critical(lis_ilu_arena_chain)
+#endif
+        {
+            ((LIS_ILU_ARENA_HEADER *)cursor->tail)->next=cursor->owner->chunk;
+            cursor->owner->chunk=cursor->head;
+        }
+    }
+    memset(cursor,0,sizeof(*cursor));
+}
 
 void lis_matrix_ilu_export_destroy(LIS_ILU_CSR_EXPORT *out)
 {
