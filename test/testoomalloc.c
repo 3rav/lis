@@ -170,11 +170,34 @@ static int check_bsr_transpose_oom(size_t base)
     return 0;
 }
 
+static int check_payload_fault_injection(void)
+{
+    size_t base,used;
+    void *p;
+    CHECK(!lis_memory_get_payload_stats(&base,NULL,NULL,NULL));
+    lis_test_oom_begin(1);
+    p=lis_malloc(32,"budget OOM injection");
+    lis_test_oom_end();
+    CHECK(p==NULL);
+    CHECK(!lis_memory_get_payload_stats(&used,NULL,NULL,NULL) && used==base);
+    p=lis_malloc(32,"budget OOM realloc");
+    CHECK(p!=NULL);
+    lis_test_oom_begin(1);
+    CHECK(lis_realloc(p,64)==NULL);
+    lis_test_oom_end();
+    CHECK(!lis_memory_get_payload_stats(&used,NULL,NULL,NULL) && used==base+32);
+    lis_free(p);
+    CHECK(!lis_memory_get_payload_stats(&used,NULL,NULL,NULL) && used==base);
+    puts("PAYLOAD_BUDGET_FAULT_INJECTION PASS");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     size_t base;
     if( lis_initialize(&argc,&argv)!=LIS_SUCCESS ) return 1;
     base=lis_test_oom_live();
+    if(check_payload_fault_injection()!=0)return 1;
     if( check_block("BSR",lis_matrix_malloc_bsr,base)!=0 ) return 1;
     if( check_block("BSC",lis_matrix_malloc_bsc,base)!=0 ) return 1;
     if( check_vbr(base)!=0 ) return 1;
