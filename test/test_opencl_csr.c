@@ -2727,6 +2727,15 @@ done:
     return ok;
 }
 
+static int test_spmv_sell_both_orders(lis_opencl_state *s)
+{
+    int saved=s->sell_column_order,ok;
+    s->sell_column_order=0;ok=test_spmv_sell(s);
+    s->sell_column_order=1;if(ok)ok=test_spmv_sell(s);
+    s->sell_column_order=saved;
+    return ok;
+}
+
 static int test_sell_host_refresh(void)
 {
     enum { N=258, NP=N+2, MAXNNZ=N*12 };
@@ -2799,7 +2808,7 @@ done:
  * are intentional; use both the typed and layout-only interfaces. */
 static int test_sell_column_locality(void)
 {
-    enum { N=67, NP=1024, CAP=N*4 };
+    enum { N=131, NP=1024, CAP=N*4 };
     lis_sell legacy={0},m={0},layout={0};
     int ptr[N+1],idx[CAP],i,j,nnz=0,c,sigma,ok=0;
     double val[CAP],x[NP];
@@ -2833,7 +2842,7 @@ static int test_sell_column_locality(void)
             }
             if(sum!=ref)goto done;
         }
-        if(sigma>=2*c && c<=32){
+        if(sigma>=2*c){
             /* First slice is exclusively high-column rows; the legacy
              * layout alternates clusters, so touches both in that slice. */
             for(i=0;i<c;++i)if(m.row[i]%2!=1)goto done;
@@ -3338,7 +3347,7 @@ static int test_sell_faults(lis_opencl_state *s)
     enum { N=32 };
     int ptr[N+1],idx[N],i,fail,ok=0;
     int previous=s->spmv_policy,old_c=s->sell_c,old_sigma=s->sell_sigma;
-    int accepted=s->profile.accepted,allowed=s->cache_allowed;
+    int accepted=s->profile.accepted,allowed=s->cache_allowed,old_order=s->sell_column_order;
     double val[N],x[N],ref[N],y[N];
     size_t builds,refreshes,calls,falls,scalar,hits;
     clCreateBuffer_t *create=s->cl.clCreateBuffer;
@@ -3403,14 +3412,26 @@ static int test_sell_faults(lis_opencl_state *s)
        s->sell_builds!=builds+1 || s->sell_calls!=calls+1 ||
        s->cl.clEnqueueReadBuffer(s->queue,s->buffers[4],CL_TRUE,0,sizeof(y),
                   y,0,NULL,NULL)!=CL_SUCCESS || !matches(y,ref,N))goto done;
+    /* A cached mirror is valid only for the order that built it. */
+    if(s->cl.clFinish(s->queue)!=CL_SUCCESS)goto done;
+    lis_opencl_sell_cache_publish(s,1);
+    if(!s->sell_cache.bytes || s->sell_cache.column_order!=s->sell_column_order)goto done;
+    lis_opencl_sell_invalidate(s);
+    s->sell_column_order=!old_order;
+    builds=s->sell_builds;hits=s->sell_cache_hits;
+    if(!lis_opencl_spmv_device(s,N,s->buffers[3],s->buffers[4]) ||
+       s->sell_builds!=builds+1 || s->sell_cache_hits!=hits ||
+       s->cl.clEnqueueReadBuffer(s->queue,s->buffers[4],CL_TRUE,0,sizeof(y),
+                  y,0,NULL,NULL)!=CL_SUCCESS || !matches(y,ref,N))goto done;
     puts("PASS: SELL four allocation failures and cached refresh-write rollback");
+    puts("PASS: SELL cache order mismatch rebuild");
     ok=1;
 done:
     s->cl.clCreateBuffer=create;s->cl.clEnqueueWriteBuffer=write;
     lis_opencl_sell_invalidate(s);
     lis_opencl_sell_cache_release(&s->cl,&s->sell_cache);
     s->profile.accepted=accepted;s->cache_allowed=allowed;
-    s->spmv_policy=previous;s->sell_c=old_c;s->sell_sigma=old_sigma;
+    s->spmv_policy=previous;s->sell_c=old_c;s->sell_sigma=old_sigma;s->sell_column_order=old_order;
     return ok;
 }
 
@@ -3641,7 +3662,7 @@ int main(int argc, char **argv)
         CHECK(test_sell_faults(&s));rc=0;goto done;
     }
     if(argc==2 && (!strcmp(argv[1],"--sell-only") || !strcmp(argv[1],"--sell"))) {
-        CHECK(test_spmv_sell(&s));rc=0;goto done;
+        CHECK(test_spmv_sell_both_orders(&s));rc=0;goto done;
     }
     printf("OpenCL runtime %d.%d, kernel language %s\n",
            s.api_version / 100, (s.api_version % 100) / 10,
@@ -3732,7 +3753,7 @@ int main(int argc, char **argv)
     CHECK(test_recycle_resize(&s));
     CHECK(test_gmres_update(&s));
     CHECK(test_cgs2(&s));
-    CHECK(test_spmv_sell(&s));
+    CHECK(test_spmv_sell_both_orders(&s));
     { double before[4];size_t uploads=s.matrix_uploads;
       memcpy(before,y,sizeof(y));
       s.cl.clGetEventInfo=failed_spmv_event_status;
