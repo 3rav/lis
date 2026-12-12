@@ -2479,6 +2479,47 @@ static cl_int CL_API_CALL mock_cache_release_context(cl_context c)
 { if(c) ++mock_cache_context_releases;return CL_SUCCESS; }
 static cl_int CL_API_CALL mock_cache_release_program(cl_program p)
 { if(p) ++mock_cache_program_releases;return CL_SUCCESS; }
+/* Synthetic accounting: no large allocation or actual ICD needed. */
+static int test_joint_idle_cache(void)
+{
+    const size_t mib=1024u*1024u;
+    lis_opencl_state s={0};
+    int i,ok=0;
+    lis_opencl_cache_clear();
+    mock_cache_context_releases=mock_cache_program_releases=mock_cache_mem_releases=0;
+    s.context=(cl_context)(uintptr_t)1;s.program=(cl_program)(uintptr_t)2;
+    s.cl.clReleaseContext=mock_cache_release_context;s.cl.clReleaseProgram=mock_cache_release_program;
+    s.cl.clReleaseMemObject=mock_cache_release_mem;
+    s.profile.accepted=1;s.tune_cached=1;
+    s.isai_cache.key=malloc(1);s.sell_cache.key[0]=malloc(1);
+    if(!s.isai_cache.key || !s.sell_cache.key[0])goto done;
+    s.isai_cache.bytes=16*mib;s.isai_cache.payload[0]=48*mib;
+    s.isai_cache.csr[0][0]=(cl_mem)(uintptr_t)3;
+    s.sell_cache.bytes=64*mib;s.sell_cache.buffers[0]=(cl_mem)(uintptr_t)4;
+    for(i=0;i<3;++i){
+        s.shadow[i]=malloc(1);if(!s.shadow[i])goto done;
+        s.sizes[i]=1;s.valid[i]=1;
+    }
+    lis_opencl_cache_put_impl(&s,1,1);
+    if(s.context || lis_opencl_idle.sell.bytes || !lis_opencl_idle.isai.key ||
+       !lis_opencl_idle.tune.valid || mock_cache_mem_releases!=1)goto done;
+    if(!lis_opencl_cache_take_impl(&s,1) || !s.isai_cache.key || s.sell_cache.bytes)goto done;
+    for(i=0;i<3;++i){
+        s.shadow[i]=malloc(1);if(!s.shadow[i])goto done;
+        s.sizes[i]=i?1:80*mib;s.valid[i]=1;
+    }
+    lis_opencl_cache_put_impl(&s,1,1);
+    if(s.context || !lis_opencl_idle.isai.key || lis_opencl_idle.tune.valid ||
+       !s.shadow[0] || mock_cache_mem_releases!=1)goto done;
+    lis_opencl_cache_clear();
+    if(mock_cache_mem_releases!=2 || mock_cache_context_releases!=1 ||
+       mock_cache_program_releases!=1)goto done;
+    puts("PASS: combined idle SELL/inverse/tuning budget and ownership");
+    ok=1;
+done:
+    s.profile.accepted=0;
+    lis_opencl_state_destroy(&s);lis_opencl_cache_clear();return ok;
+}
 static int test_context_cache(void)
 {
     lis_opencl_state a={0},b={0},c={0};
@@ -4557,6 +4598,7 @@ int main(int argc, char **argv)
     CHECK(test_profile_accounting());
 #ifdef LIS_CL_CONTEXT_CACHE
     CHECK(test_context_cache());
+    CHECK(test_joint_idle_cache());
     puts("PASS: exclusive context ownership and exact/structural tuning cache invalidation (mock)");
 #endif
     puts("PASS: optional host phase profiling accounting");

@@ -350,7 +350,8 @@ static void lis_opencl_state_destroy(lis_opencl_state *s)
             s->sell_calls,s->sell_builds,s->sell_refreshes,s->sell_fallbacks,s->sell_cache_hits);
     if(lis_opencl_verbose() && s->sell_llc_budget && s->sell_calls)
         fprintf(stderr,"LIS OpenCL: SELL tiles precision=fp32 budget_bytes=%llu tiled_calls=%zu tile_launches=%zu\n",
-            (unsigned long long)s->sell_llc_budget,s->sell_tiled_calls,s->sell_tile_launches);
+            (unsigned long long)(s->sell_tile_tune?s->sell_tile_selected_budget:s->sell_llc_budget),
+            s->sell_tiled_calls,s->sell_tile_launches);
     if(lis_opencl_verbose() && finished && s->cache_accepted && s->sell_calls){
         const char *policy=getenv("LIS_OPENCL_FP32_SPMV");
         if(policy && !strcmp(policy,"sell"))

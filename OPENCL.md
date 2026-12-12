@@ -1123,3 +1123,26 @@ solves are unchanged. No map persists across solves. The existing native
 MPI Krylov backend supports only identity/Jacobi, which has no sparse
 factor row traversal to optimize; advanced distributed preconditioner
 support is not provided by this option.
+
+### Combined locality integration and hardware qualification
+
+This integration combines the optional SELL, block SELL and explicit
+factor paths. The FP64 idle context has a joint 128 MiB retention cap
+for inverse snapshots, SELL mirrors and tuning shadows; certified
+inverse snapshots take precedence. Solve-local plans are not retained.
+With tile tuning enabled the SELL tile witness reports the selected
+budget (zero for a monolithic decision), not the initial hint.
+
+Before enabling a locality policy by default, qualify on physical AMD,
+NVIDIA and Intel GPUs with the same operator, RHS, solver, precision,
+tolerance and geometry. Record exact device/driver identity, binary and
+input hashes, cold and warm timings, iterations and independent residual.
+Run ordinary row/column and forced monolithic/tiled comparisons in
+separate output directories, including A/A controls, cache on/off,
+FP64 and mixed where supported, and representative real FEA matrices
+below and above the reported cache size. Treat a rejected tile witness
+as no valid comparison, not as speedup evidence. Run block and factor
+correctness tests before measuring their full certified solve times.
+Software OpenCL CI proves execution/correctness only, not hardware
+cache hits, effective LLC capacity or performance. Native distributed
+sparse preconditioning and upstream integration remain separate gates.

@@ -154,7 +154,8 @@ static void lis_opencl_report_spmv(const lis_opencl_state *state)
             state->sell_c,state->sell_sigma,state->sell_slots,state->sell_cache_hits);
     if(lis_opencl_verbose() && state->sell_llc_budget && state->sell_calls)
         fprintf(stderr,"LIS OpenCL: SELL tiles precision=fp64 budget_bytes=%llu tiled_calls=%zu tile_launches=%zu\n",
-            (unsigned long long)state->sell_llc_budget,state->sell_tiled_calls,state->sell_tile_launches);
+            (unsigned long long)(state->sell_tile_tune?state->sell_tile_selected_budget:state->sell_llc_budget),
+            state->sell_tiled_calls,state->sell_tile_launches);
     if(lis_opencl_verbose() && state->profile.accepted && state->spmv_policy==4 && state->sell_calls)
         fprintf(stderr,"LIS OpenCL: SELL order witness precision=fp64 order=%s launches=%zu fallback=%zu\n",
             state->sell_column_order?"column":"row",state->sell_calls,state->sell_fallbacks);
