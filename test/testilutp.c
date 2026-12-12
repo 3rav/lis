@@ -1523,6 +1523,20 @@ static int check_ras_domain_export(int view,int scaled,int full)
                !v.factor_epoch || v.factor_epoch==previous_epoch ||
                (d && v.factor_epoch!=epoch)) goto done;
             epoch=v.factor_epoch;
+            {
+                int reach[M]={0},old[M],depth,expected_count=0;
+                for(i=v.core_begin;i<v.core_end;i++) reach[i]=1;
+                for(depth=0;depth<overlap;depth++) {
+                    memcpy(old,reach,sizeof(reach));
+                    for(i=0;i<M;i++) if(old[i])
+                        for(j=0;j<M;j++) if(mat[i][j]!=0.0) reach[j]=1;
+                }
+                for(i=0;i<M;i++) if(reach[i]) {
+                    if(expected_count>=v.n || v.global[expected_count]!=i) goto done;
+                    expected_count++;
+                }
+                if(expected_count!=v.n) goto done;
+            }
             for(i=0;i<v.n;i++) {
                 for(j=0;j<v.n;j++) dense[i][j]=mat[v.global[i]][v.global[j]];
                 dense[i][v.n]=(double)b->value[v.global[i]];
@@ -1627,6 +1641,65 @@ done:
     printf("ILUTP RAS domain snapshot direct=%d %s\n",expect_direct,fail?"FAIL":"PASS");
     return fail;
 }
+static int check_many_direct_domains(void)
+{
+    enum { N=67,D=32 };
+    LIS_MATRIX A=NULL;
+    LIS_SOLVER s=NULL;
+    LIS_PRECON pc=NULL;
+    LIS_VECTOR b=NULL,x=NULL;
+    LIS_ILUTP_BLOCK_EXPORT v={0};
+    LIS_INT i,d,overlap,rc;
+    int fail=1;
+    char opt[256];
+    if(sizeof(LIS_SCALAR)!=sizeof(double))return 0;
+    if(lis_matrix_create(LIS_COMM_WORLD,&A) || lis_matrix_set_size(A,0,N))
+        goto done;
+    for(i=0;i<N;i++) {
+        if(lis_matrix_set_value(LIS_INS_VALUE,i,i,4.0,A))goto done;
+        if(i>0 && lis_matrix_set_value(LIS_INS_VALUE,i,i-1,-1.0,A))goto done;
+        if(i+1<N && lis_matrix_set_value(LIS_INS_VALUE,i,i+1,-0.5,A))goto done;
+    }
+    if(lis_matrix_set_type(A,LIS_MATRIX_CSR) || lis_matrix_assemble(A) ||
+       lis_vector_duplicate(A,&b) || lis_vector_duplicate(A,&x) ||
+       lis_vector_set_all(1.0,b)) goto done;
+    for(overlap=0;overlap<=2;overlap++) {
+        if(lis_solver_create(&s) || lis_solver_set_matrix(A,s)) goto done;
+        snprintf(opt,sizeof(opt),"-i fgmres -p ilut -scale none -ilutp 1 "
+            "-ilutp_full 1 -ilutp_threshold 1 -ilut_ras_domains %d "
+            "-ilut_ras_overlap %d -ilut_ras_view 1",D,(int)overlap);
+        if(lis_solver_set_option(opt,s) || lis_precon_create(s,&pc))goto done;
+        s->precon=pc;
+        for(d=0;d<D;d++) {
+            LIS_INT start=d*N/D,end=(d+1)*N/D;
+            LIS_INT lo=start>overlap?start-overlap:0;
+            LIS_INT hi=end+overlap<N?end+overlap:N;
+            if(lis_ilutp_ras_export_domain(s,d,&v) || !v.direct ||
+               v.domains!=D || v.core_begin!=start || v.core_end!=end ||
+               v.n!=hi-lo) goto done;
+            for(i=0;i<v.n;i++) if(v.global[i]!=lo+i)goto done;
+            lis_ilutp_ras_export_destroy(&v);
+        }
+        if(lis_psolve_dispatch(s,b,x) || lis_psolveh_dispatch(s,b,x))goto done;
+        s->precon=NULL;lis_precon_destroy(pc);pc=NULL;
+        if(lis_solver_set_option("-ilut_ras_view 0",s))goto done;
+        rc=lis_precon_create(s,&pc);
+        if(rc!=LIS_ERR_NOT_IMPLEMENTED || pc)goto done;
+        lis_solver_destroy(s);s=NULL;
+    }
+    fail=0;
+done:
+    lis_ilutp_ras_export_destroy(&v);
+    if(s)s->precon=NULL;
+    if(pc)lis_precon_destroy(pc);
+    if(s)lis_solver_destroy(s);
+    if(b)lis_vector_destroy(b);
+    if(x)lis_vector_destroy(x);
+    if(A)lis_matrix_destroy(A);
+    printf("32 direct RAS domains with overlap 0..2 %s\n",fail?"FAIL":"PASS");
+    return fail;
+}
+
 #endif
 
 int main(int argc,char **argv)
@@ -1666,6 +1739,7 @@ int main(int argc,char **argv)
     failed|=check_ras_domain_export(1,1,1);
     failed|=check_ras_domain_export(0,0,0);
     failed|=check_ras_domain_export(1,0,0);
+    failed|=check_many_direct_domains();
 #endif
     failed|=check_no_swap_kernel();
     failed|=check_option_replace();
