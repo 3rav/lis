@@ -3270,6 +3270,9 @@ static int test_spmv_sell_tune(void)
         if(!matches(y,ref,N) || s.spmv_policy!=5 || !s.sell_tune_done ||
            s.sell_tune_runs!=(size_t)(pass>=3?3:pass>=2?2:1) ||
            s.sell_tune_uploads!=s.matrix_uploads || s.sell_cache_hits ||
+           !lis_sell_order_matches(s.sell_order_request,s.sell_column_order) ||
+           s.sell_tune_candidates>s.sell_tune_runs*(size_t)(2+(s.sell_tune_explicit?1:4)+
+                (s.sell_order_request==LIS_SELL_ORDER_AUTO?1:0)) ||
            s.spmv_scalar_calls+s.spmv_group_calls+s.spmv_vector_calls+s.sell_calls!=(size_t)pass+1)goto done;
     }
     if(!s.sell_tune_candidates)goto done;
@@ -3588,7 +3591,7 @@ int main(int argc, char **argv)
     puts("PASS: FP64 SELL tuning scale, cancellation, zero and nonfinite evidence");
     CHECK(test_sell_host_refresh());
     CHECK(test_sell_column_locality());
-    puts("PASS: host SELL numeric refresh equals fresh packing (54 updates)");
+    puts("PASS: host SELL numeric refresh equals fresh packing (108 updates)");
     CHECK(test_isai_rows());
     CHECK(test_command_policy());
     CHECK(test_multi_policy());

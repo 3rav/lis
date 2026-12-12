@@ -93,6 +93,10 @@ jobs:
           grep -Eq 'FP64 SELL tune .*choice=[0134] .*candidates=[1-9][0-9]*$' /tmp/fp64-sell-tune.log
           LIS_OPENCL_SPMV=sell-tune LIS_OPENCL_SELL_C=16 LIS_OPENCL_SELL_SIGMA=64 /tmp/opencl-csr --sell-tune-only >/tmp/fp64-sell-tune-fixed.log 2>&1 || { cat /tmp/fp64-sell-tune-fixed.log; exit 1; }
           grep -q '^PASS: measured FP64 CSR/SELL tuning' /tmp/fp64-sell-tune-fixed.log
+          LIS_OPENCL_SPMV=sell-tune LIS_OPENCL_SELL_ORDER=auto /tmp/opencl-csr --sell-tune-only >/tmp/fp64-sell-order.log 2>&1 || { cat /tmp/fp64-sell-order.log; exit 1; }
+          cat /tmp/fp64-sell-order.log
+          grep -q '^PASS: measured FP64 CSR/SELL tuning' /tmp/fp64-sell-order.log
+          grep -Eq 'FP64 SELL order tune selected=(csr|row|column)$' /tmp/fp64-sell-order.log
           LIS_OPENCL_SPMV=sell-tune /tmp/opencl-cg --sell --require-resident >/tmp/fp64-sell-tune-solve.log 2>&1 || { cat /tmp/fp64-sell-tune-solve.log; exit 1; }
           cat /tmp/fp64-sell-tune-solve.log
           grep -q '^Resident SELL certifications: 2/2$' /tmp/fp64-sell-tune-solve.log
@@ -102,6 +106,11 @@ jobs:
           grep -q '^Resident SELL certifications: 5/5$' /tmp/fp64-tune-cache.log
           test "$(grep -c 'FP64 SELL tune baseline_s=' /tmp/fp64-tune-cache.log)" = 3
           test "$(grep -c 'FP64 SELL tune cache hit choice=' /tmp/fp64-tune-cache.log)" = 2
+          LIS_OPENCL_SPMV=sell-tune LIS_OPENCL_SELL_ORDER=auto LIS_OPENCL_SELL_TUNE_CACHE=1 LIS_OPENCL_CONTEXT_CACHE=1 /tmp/opencl-cg --sell-cache --require-resident >/tmp/fp64-order-cache.log 2>&1 || { cat /tmp/fp64-order-cache.log; exit 1; }
+          cat /tmp/fp64-order-cache.log
+          grep -q '^Resident SELL certifications: 5/5$' /tmp/fp64-order-cache.log
+          test "$(grep -c 'FP64 SELL order tune selected=' /tmp/fp64-order-cache.log)" = 3
+          test "$(grep -c 'FP64 SELL order tune cache hit selected=' /tmp/fp64-order-cache.log)" = 2
           LIS_OPENCL_SPMV=sell-tune LIS_OPENCL_SELL_TUNE_CACHE=1 LIS_OPENCL_CONTEXT_CACHE=1 /tmp/opencl-cg --sell-tune-layout-cache --require-resident >/tmp/fp64-tune-layout.log 2>&1 || { cat /tmp/fp64-tune-layout.log; exit 1; }
           cat /tmp/fp64-tune-layout.log
           grep -q '^Resident SELL layout-cache certifications: 11/11$' /tmp/fp64-tune-layout.log
@@ -120,6 +129,7 @@ jobs:
           LIS_OPENCL_SELL_CACHE=1 LIS_OPENCL_CONTEXT_CACHE=1 /tmp/opencl-csr --sell-faults >/tmp/fp64-sell-faults.log 2>&1 || { cat /tmp/fp64-sell-faults.log; exit 1; }
           cat /tmp/fp64-sell-faults.log
           grep -q '^PASS: SELL four allocation failures and cached refresh-write rollback' /tmp/fp64-sell-faults.log
+          grep -q '^PASS: SELL cache order mismatch rebuild' /tmp/fp64-sell-faults.log
           cc -std=c11 -O0 -g -fsanitize=address,undefined -fno-omit-frame-pointer -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/opencl-csr-asan
           ASAN_OPTIONS=detect_leaks=1 /tmp/opencl-csr-asan --policy-only
           # Software ICDs may retain process-lifetime allocations. Keep
