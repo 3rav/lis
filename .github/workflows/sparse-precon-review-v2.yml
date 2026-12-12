@@ -82,3 +82,41 @@ jobs:
         with:
           name: native-benchmark-raw-results
           path: ${{ runner.temp }}/benchmark
+
+  opencl-ras:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install software OpenCL runtime (CI only)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ocl-icd-libopencl1 pocl-opencl-icd
+      - name: Build native OpenCL
+        run: |
+          set -euo pipefail
+          CPPFLAGS=-DLIS_OPENCL_TEST_CPU_DEVICE sh configure-opencl.sh --enable-omp --disable-shared
+          make -C src -j2
+          cc -std=c11 -O2 -fopenmp -DHAVE_CONFIG_H -Iinclude test/test_opencl_cg.c src/.libs/liblis.a -ldl -lm -o /tmp/opencl-ras
+      - name: Require actual certified direct RAS solves, preserve overlap fallback
+        env:
+          OMP_NUM_THREADS: '2'
+          OMP_DYNAMIC: 'FALSE'
+          LIS_OPENCL: '1'
+          LIS_OPENCL_GMRES: '1'
+          LIS_OPENCL_DEVICE: '0'
+          LIS_OPENCL_ADAPTIVE: '0'
+          LIS_OPENCL_VERBOSE: '1'
+        run: |
+          set -euo pipefail
+          for precision in fp64 fp32 mixed; do
+            LIS_OPENCL_PRECISION=$precision /tmp/opencl-ras --ras-view --require-resident 2>&1 | tee /tmp/ras-$precision.log
+            grep -q 'DIRECT_RAS_OPENCL overlap=0 certification=1 .*PASS' /tmp/ras-$precision.log
+            grep -q 'DIRECT_RAS_OPENCL overlap=1 certification=0 .*PASS' /tmp/ras-$precision.log
+          done
+          LIS_OPENCL=0 /tmp/opencl-ras --ras-view
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: direct-ras-opencl-evidence
+          path: /tmp/ras-*.log

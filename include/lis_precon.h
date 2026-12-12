@@ -263,6 +263,20 @@ extern void lis_precon_operator_row_source_destroy(
 	extern LIS_INT lis_ilutp_ras_export_domain(LIS_SOLVER solver,LIS_INT domain,
 	    LIS_ILUTP_BLOCK_EXPORT *out);
 	extern void lis_ilutp_ras_export_destroy(LIS_ILUTP_BLOCK_EXPORT *out);
+	/* Owned, block-diagonal triangular factors for existing resident
+	 * device adapters. Only zero overlap, full disjoint coverage, no
+	 * Schur. Permutations use global factor ordering, not physical order.
+	 * Rebuild for each trial; do not cache by matrix generation alone. */
+	typedef struct {
+		LIS_INT n,domains;
+		uint64_t factor_epoch;
+		LIS_MATRIX_ILU L,U;
+		LIS_INT *perm,*colperm;
+		LIS_SCALAR *diag,*row_scale,*col_scale;
+	} LIS_ILUTP_DISJOINT_EXPORT;
+	extern LIS_INT lis_ilutp_ras_export_disjoint(LIS_SOLVER solver,
+	    LIS_ILUTP_DISJOINT_EXPORT *out);
+	extern void lis_ilutp_ras_export_disjoint_destroy(LIS_ILUTP_DISJOINT_EXPORT *out);
 	extern LIS_INT lis_psolve_ilut_ras(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X);
 	extern LIS_INT lis_psolveh_ilut_ras(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X);
 	extern void lis_precon_ilut_ras_destroy(struct LIS_ILUT_RAS_STRUCT *ras);

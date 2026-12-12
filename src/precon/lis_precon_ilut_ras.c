@@ -944,3 +944,97 @@ done:
 }
 
 #endif /* real-valued ILUT RAS implementation */
+
+/* The existing triangular device kernels can apply disjoint domains as
+ * one block diagonal factor, including pivot and scaling maps. No solver
+ * or factor pointer is retained by the owned snapshot. */
+void lis_ilutp_ras_export_disjoint_destroy(LIS_ILUTP_DISJOINT_EXPORT *out)
+{
+    if(!out) return;
+    lis_matrix_ilu_destroy(out->L);
+    lis_matrix_ilu_destroy(out->U);
+    lis_free(out->perm);lis_free(out->colperm);
+    lis_free(out->diag);lis_free(out->row_scale);lis_free(out->col_scale);
+    memset(out,0,sizeof(*out));
+}
+
+LIS_INT lis_ilutp_ras_export_disjoint(LIS_SOLVER solver,LIS_ILUTP_DISJOINT_EXPORT *out)
+{
+#if defined(_COMPLEX) || defined(USE_COMPLEX) || defined(USE_MPI)
+    (void)solver;(void)out;
+    return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_ILUTP_DISJOINT_EXPORT p={0};
+    LIS_ILUTP_BLOCK_EXPORT v={0};
+    LIS_ILU_ARENA_CURSOR cursors[2]={{0}};
+    struct LIS_ILUT_RAS_STRUCT *s;
+    LIS_INT rc=LIS_ERR_ILL_ARG,i,j,d,offset=0,row,count,k;
+    size_t n;
+    if(!out || out->n || out->L || out->U || out->diag || out->perm ||
+       out->colperm || out->row_scale || out->col_scale || !solver ||
+       !solver->precon || !(s=solver->precon->ilut_ras) ||
+       s->overlap!=0 || s->ngamma || solver->ilut_schur || !s->factor_epoch ||
+       !s->direct_view || s->n<=0 || sizeof(LIS_SCALAR)!=sizeof(double))
+        return LIS_ERR_NOT_IMPLEMENTED;
+    n=(size_t)s->n;
+    if(n>SIZE_MAX/sizeof(LIS_INT) || n>SIZE_MAX/sizeof(LIS_SCALAR))
+        return LIS_OUT_OF_MEMORY;
+    p.n=s->n;p.domains=s->ndomains;p.factor_epoch=s->factor_epoch;
+    p.perm=(LIS_INT *)lis_malloc(n*sizeof(LIS_INT),"RAS block export row permutation");
+    p.colperm=(LIS_INT *)lis_malloc(n*sizeof(LIS_INT),"RAS block export column permutation");
+    p.diag=(LIS_SCALAR *)lis_malloc(n*sizeof(LIS_SCALAR),"RAS block export diagonal");
+    p.row_scale=(LIS_SCALAR *)lis_malloc(n*sizeof(LIS_SCALAR),"RAS block export row scale");
+    p.col_scale=(LIS_SCALAR *)lis_malloc(n*sizeof(LIS_SCALAR),"RAS block export column scale");
+    if(!p.perm || !p.colperm || !p.diag || !p.row_scale || !p.col_scale) {
+        rc=LIS_OUT_OF_MEMORY;goto done;
+    }
+    rc=lis_matrix_ilu_create(p.n,1,&p.L);if(rc)goto done;
+    rc=lis_matrix_ilu_create(p.n,1,&p.U);if(rc)goto done;
+    rc=lis_matrix_ilu_setCR(p.L);if(rc)goto done;
+    rc=lis_matrix_ilu_setCR(p.U);if(rc)goto done;
+    cursors[0].target=cursors[1].target=n<4096?n:4096;
+    cursors[0].deferred=cursors[1].deferred=1;
+    for(d=0;d<s->ndomains;d++) {
+        rc=lis_ilutp_ras_export_domain(solver,d,&v);
+        if(rc)goto done;
+        rc=LIS_ERR_ILL_ARG;
+        if(!v.direct || v.factor_epoch!=p.factor_epoch || v.overlap ||
+           v.global_n!=p.n || v.domains!=p.domains || v.core_begin!=offset ||
+           v.n!=v.core_end-offset || v.n>p.n-offset || v.n<=0)goto done;
+        for(i=0;i<v.n;i++) if(v.global[i]!=offset+i)goto done;
+        for(i=0;i<v.n;i++) {
+            row=offset+i;
+            p.perm[row]=offset+v.row_perm[i];
+            p.colperm[row]=offset+v.col_perm[i];
+            p.diag[row]=v.diag[i];p.row_scale[row]=v.row_scale[i];
+            p.col_scale[row]=v.col_scale[i];
+            for(k=0;k<2;k++) {
+                LIS_ILU_CSR_EXPORT *from=k?&v.U:&v.L;
+                LIS_MATRIX_ILU to=k?p.U:p.L;
+                count=from->ptr[i+1]-from->ptr[i];
+                rc=lis_matrix_ilu_arena_row(to,&cursors[k],row,count);
+                if(rc)goto done;
+                for(j=0;j<count;j++) {
+                    to->index[row][j]=offset+from->index[from->ptr[i]+j];
+                    to->value[row][j]=from->value[from->ptr[i]+j];
+                }
+            }
+        }
+        offset+=v.n;
+        lis_ilutp_ras_export_destroy(&v);
+    }
+    if(offset!=p.n) {rc=LIS_ERR_ILL_ARG;goto done;}
+    lis_matrix_ilu_arena_finish(&cursors[0]);
+    lis_matrix_ilu_arena_finish(&cursors[1]);
+    *out=p;
+    memset(&p,0,sizeof(p));
+    rc=LIS_SUCCESS;
+done:
+    lis_matrix_ilu_arena_finish(&cursors[0]);
+    lis_matrix_ilu_arena_finish(&cursors[1]);
+    lis_ilutp_ras_export_destroy(&v);
+    lis_ilutp_ras_export_disjoint_destroy(&p);
+    return rc;
+#endif
+}
+
