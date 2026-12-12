@@ -1461,7 +1461,7 @@ static int check_ras_domain_export(int view,int scaled,int full)
 {
     enum { M=9 };
     LIS_MATRIX A=NULL;
-    LIS_VECTOR b=NULL,x=NULL;
+    LIS_VECTOR b=NULL,x=NULL,adj=NULL,unit=NULL;
     LIS_SOLVER solver=NULL;
     LIS_PRECON pc=NULL;
     LIS_ILUTP_BLOCK_EXPORT v={0},reference[3]={{0}};
@@ -1495,7 +1495,8 @@ static int check_ras_domain_export(int view,int scaled,int full)
     if(lis_matrix_set_csr(nz,ptr,ind,val,A)) goto done;
     ptr=NULL;ind=NULL;val=NULL;
     if(lis_matrix_assemble(A) || lis_vector_duplicate(A,&b) ||
-       lis_vector_duplicate(A,&x)) goto done;
+       lis_vector_duplicate(A,&x) || lis_vector_duplicate(A,&adj) ||
+       lis_vector_duplicate(A,&unit)) goto done;
     for(i=0;i<M;i++) b->value[i]=(LIS_SCALAR)(1.0+0.2*i);
 
     for(overlap=0;overlap<=2;overlap++) {
@@ -1569,6 +1570,20 @@ static int check_ras_domain_export(int view,int scaled,int full)
                (full && (!isfinite(expected[i]) || fabs(expected[i]-(double)x->value[i])>1e-10)) ||
                fabs(packed[i]-(double)x->value[i])>1e-12)
                 goto done;
+        if(expect_direct) {
+            /* Explicit transpose of the actual forward action, not an
+             * independently repeated implementation of the adjoint kernel. */
+            if(lis_psolveh_dispatch(solver,b,adj)) goto done;
+            for(j=0;j<M;j++) {
+                tmp=0;
+                for(i=0;i<M;i++) unit->value[i]=(LIS_SCALAR)(i==j);
+                if(lis_psolve_dispatch(solver,unit,x)) goto done;
+                for(i=0;i<M;i++) tmp+=(double)x->value[i]*(double)b->value[i];
+                if(fabs(tmp-(double)adj->value[j])>1e-12*(1+fabs(tmp))) goto done;
+            }
+            if(lis_vector_copy(b,unit) || lis_psolveh_dispatch(solver,unit,unit)) goto done;
+            for(i=0;i<M;i++) if(unit->value[i]!=adj->value[i]) goto done;
+        } else if(lis_psolveh_ilut_ras(solver,b,adj)!=LIS_ERR_NOT_IMPLEMENTED) goto done;
         if(expect_direct && !full) {
             /* Rebuild on the exact same matrix with the legacy architecture.
              * A new factor epoch is required even if every byte agrees. */
@@ -1600,6 +1615,8 @@ done:
     if(solver) solver->precon=NULL;
     if(pc) lis_precon_destroy(pc);
     if(solver) lis_solver_destroy(solver);
+    if(unit) lis_vector_destroy(unit);
+    if(adj) lis_vector_destroy(adj);
     if(x) lis_vector_destroy(x);
     if(b) lis_vector_destroy(b);
     if(A) lis_matrix_destroy(A);

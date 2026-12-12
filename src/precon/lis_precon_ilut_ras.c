@@ -45,6 +45,11 @@ LIS_INT lis_psolve_ilut_ras(LIS_SOLVER solver,LIS_VECTOR b,LIS_VECTOR x)
     (void)solver; (void)b; (void)x;
     return LIS_ERR_NOT_IMPLEMENTED;
 }
+LIS_INT lis_psolveh_ilut_ras(LIS_SOLVER solver,LIS_VECTOR b,LIS_VECTOR x)
+{
+    (void)solver; (void)b; (void)x;
+    return LIS_ERR_NOT_IMPLEMENTED;
+}
 void lis_precon_ilut_ras_destroy(struct LIS_ILUT_RAS_STRUCT *s)
 {
     (void)s;
@@ -603,6 +608,80 @@ static LIS_INT lis_ilut_ras_apply_direct(struct LIS_ILUT_RAS_PART *p,
     }
     return LIS_SUCCESS;
 }
+
+/* M = sum R_core^T Q U^-1 L^-1 R_domain.
+ * M^T restricts RHS to core, solves U^T then L^T, and scatters
+ * the complete domain. Overlaps are accumulated in fixed domain order
+ * after the parallel local solves, avoiding races and nondeterminism. */
+static LIS_INT lis_ilut_ras_adjoint_direct(struct LIS_ILUT_RAS_PART *p,LIS_VECTOR B)
+{
+    LIS_INT i,j,g,n=p->nlocal;
+    LIS_SCALAR *w=p->direct_work;
+    LIS_PRECON pc=p->pc;
+    LIS_MATRIX_ILU L=pc->L,U=pc->U;
+    for(i=0;i<n;i++) {
+        g=p->global[pc->ilutp_colperm[i]];
+        w[i]=(g>=p->start && g<p->end)?B->value[g]:0;
+    }
+    for(i=0;i<n;i++) {
+        w[i]*=pc->D->value[i];
+        for(j=0;j<U->nnz[i];j++)
+            w[U->index[i][j]]-=U->value[i][j]*w[i];
+    }
+    for(i=n;i-->0;)
+        for(j=0;j<L->nnz[i];j++)
+            w[L->index[i][j]]-=L->value[i][j]*w[i];
+    for(i=0;i<n;i++)
+        if(!isfinite((double)w[i])) return LIS_BREAKDOWN;
+    return LIS_SUCCESS;
+}
+
+LIS_INT lis_psolveh_ilut_ras(LIS_SOLVER solver,LIS_VECTOR B,LIS_VECTOR X)
+{
+    struct LIS_ILUT_RAS_STRUCT *s;
+    LIS_INT d,i,err;
+#ifdef _OPENMP
+    int workers;
+#endif
+    if(!solver || !solver->precon || !(s=solver->precon->ilut_ras) ||
+       !B || !X || !B->value || !X->value || B->n!=s->n || X->n!=s->n)
+        return LIS_ERR_ILL_ARG;
+    if(!s->direct_view || s->ngamma || B->precision!=LIS_PRECISION_DEFAULT ||
+       X->precision!=LIS_PRECISION_DEFAULT) return LIS_ERR_NOT_IMPLEMENTED;
+#ifdef _OPENMP
+    workers=omp_get_max_threads();
+    if(workers>s->ndomains) workers=(int)s->ndomains;
+    #pragma omp parallel for schedule(static) num_threads(workers) if(workers>1)
+#endif
+    for(d=0;d<s->ndomains;d++)
+        s->parts[d].parallel_error=lis_ilut_ras_adjoint_direct(&s->parts[d],B);
+    for(d=0;d<s->ndomains;d++)
+        if(s->parts[d].parallel_error) return s->parts[d].parallel_error;
+    /* All reads of B completed: aliased input/output is safe here. */
+    err=lis_vector_set_all((LIS_SCALAR)0.0,X);
+    if(err) return err;
+    if(s->overlap==0) {
+        /* No duplicate destinations. Keep the zero-overlap scatter parallel. */
+#ifdef _OPENMP
+        #pragma omp parallel for private(i) schedule(static) num_threads(workers) if(workers>1)
+#endif
+        for(d=0;d<s->ndomains;d++) {
+            struct LIS_ILUT_RAS_PART *p=&s->parts[d];
+            for(i=0;i<p->nlocal;i++) X->value[p->global[i]]=p->direct_work[i];
+        }
+    } else {
+        for(d=0;d<s->ndomains;d++) {
+            struct LIS_ILUT_RAS_PART *p=&s->parts[d];
+            for(i=0;i<p->nlocal;i++) {
+                LIS_INT g=p->global[i];
+                X->value[g]+=p->direct_work[i];
+                if(!isfinite((double)X->value[g])) return LIS_BREAKDOWN;
+            }
+        }
+    }
+    return LIS_SUCCESS;
+}
+
 
 LIS_INT
 lis_psolve_ilut_ras(LIS_SOLVER solver, LIS_VECTOR B, LIS_VECTOR X)
