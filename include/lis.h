@@ -2032,6 +2032,8 @@ extern LIS_INT lis_gesolve_matrix_session_get_eigenpair(
     LIS_SCALAR *eigenvalue,LIS_VECTOR eigenvector_out);
 /* C embedding helper: copy a real64 seed (NULL means all ones) into a
  * session-owned vector. The seed array is never modified or retained.
+ * A non-NULL seed overrides initx_ones for this call only; the surviving
+ * eigensolver configuration is restored even on solve failure.
  * On preflight/import failure no solve is attempted and the previous
  * report/results are unchanged. Once invoked, solve() has its usual
  * report and result invalidation rules. Non-MPI real-double only.
