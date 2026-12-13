@@ -1,0 +1,18 @@
+name: Package public direct solver runtime
+on:
+  push:
+    branches: [benchmark/lis-220-direct-runtime]
+permissions:
+  contents: read
+jobs:
+  packages:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          mkdir -p packages
+          docker run --rm -v "$PWD/packages:/out" debian:13-slim sh -ec 'apt-get update; apt-get install -y --download-only --no-install-recommends libmumps-seq-dev libsuitesparse-dev; cp /var/cache/apt/archives/*.deb /out/'
+          tar -czf direct-solvers-debian13.tar.gz -C packages .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: direct-solvers-debian13
+          path: direct-solvers-debian13.tar.gz
