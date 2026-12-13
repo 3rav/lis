@@ -192,10 +192,20 @@ static LIS_INT fea_pair_apply(LIS_SOLVER solver, LIS_VECTOR b, LIS_VECTOR x)
     if (structure!=p->structure || values!=p->values) return LIS_ERR_ILL_ARG;
     for (i=0; i<p->n; ++i) {
         fea_pair_row r=p->row[i];
-        long double v=b->value[i], w=b->value[r.mate];
-        if (!isfinite(v) || !isfinite(w) ||
-            !fea_pair_double(fmal(r.diag,v,(long double)r.cross*w),&p->work[i]))
-            return LIS_BREAKDOWN;
+        double v=b->value[i];
+        if (!isfinite(v)) return LIS_BREAKDOWN;
+        if (r.mate==i) {
+            double y=r.diag*v;
+            if (!isfinite(y)) return LIS_BREAKDOWN;
+            p->work[i]=y;
+        } else {
+            double w=b->value[r.mate];
+            long double y;
+            if (!isfinite(w)) return LIS_BREAKDOWN;
+            y=(long double)r.diag*v+(long double)r.cross*w;
+            if (!isfinite(y) || fabsl(y)>DBL_MAX) return LIS_BREAKDOWN;
+            p->work[i]=(double)y;
+        }
     }
     memcpy(x->value,p->work,(size_t)p->n*sizeof *p->work);
     return LIS_SUCCESS;

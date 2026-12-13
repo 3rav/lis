@@ -38,3 +38,22 @@ Regression covers a nonadjacent indefinite 2x2 pair, scalar negative pivots,
 coupled blocks, GMRES/FGMRES, independent residual, alias-safe application,
 stale generations, nonfinite RHS, singular local blocks, extreme scales,
 nonsymmetry and unsupported options. No private FEA inputs are distributed.
+
+## Scope of contact evidence
+
+A local pilot replayed two difficult private symmetric CalculiX contact matrices
+(60,265 equations each) with FGMRES, restart 80, 100-iteration budget,
+no scaling, and tolerance 1e-8. Independent original-system residuals:
+
+| Snapshot | Selected pairs | Pair-block residual | Scalar Jacobi residual |
+|---|---:|---:|---:|
+| 2 | 68 | 0.376 | 0.377 |
+| 3 | 5792 | 0.562 | 0.0762 |
+
+Both configurations reached the iteration limit in both cases. The USERDEF
+reported residual was NaN at the iteration limit, so only the independently
+computed finite residuals are shown. This example is **not** an effective
+standalone contact recovery profile on these inputs. It demonstrates bounded
+local pivot arithmetic for later composition with stronger preconditioners;
+no contact speedup or robustness improvement is claimed. Private matrices
+are not distributed. The reproducible regression above is the acceptance test.
