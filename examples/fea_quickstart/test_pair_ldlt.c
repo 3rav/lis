@@ -2,6 +2,7 @@
 #include "lis_config.h"
 #endif
 #include "fea_pair_ldlt.h"
+#include "lislib.h" /* Internal lifecycle regression only. */
 #include <stdio.h>
 
 #define CHECK(c) do { if (!(c)) { fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#c); return 1; } } while (0)

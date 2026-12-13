@@ -136,7 +136,7 @@ static LIS_INT fea_pair_create(LIS_SOLVER solver, LIS_PRECON precon)
     for (pass=0; pass<2; ++pass) {
         for (i=0; i<p->n; ++i) {
             LIS_INT best=-1;
-            double strength=0, inv[3], chosen[3];
+            double strength=0, inv[3], chosen[3]={0,0,0};
             if (p->row[i].mate>=0 || ((diag[i]==0) != (pass==0))) continue;
             for (k=A->ptr[i]; k<A->ptr[i+1]; ++k) {
                 double edge=A->value[k], mag=fabs(edge);
