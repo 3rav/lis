@@ -1,0 +1,73 @@
+name: LIS 2.2.0 OpenCL independent validation
+on:
+  push:
+    branches: [benchmark/lis-220-opencl]
+permissions:
+  contents: read
+jobs:
+  pocl:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      OMP_NUM_THREADS: '1'
+      POCL_MAX_PTHREAD_COUNT: '2'
+      LIS_OPENCL: '1'
+      LIS_OPENCL_CG: '1'
+      LIS_OPENCL_BICGSTAB: '1'
+      LIS_OPENCL_GMRES: '1'
+      LIS_OPENCL_VERBOSE: '1'
+      LIS_OPENCL_DEVICE: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 1a100e3ec70c2f1c143352891cd0c2905cfd2159
+      - name: Build exact release with software OpenCL
+        run: |
+          set -eux
+          test "$(git rev-parse HEAD)" = "1a100e3ec70c2f1c143352891cd0c2905cfd2159"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pocl-opencl-icd ocl-icd-libopencl1 clinfo
+          clinfo -l
+          CPPFLAGS=-DLIS_OPENCL_TEST_CPU_DEVICE CFLAGS="-O3 -DNDEBUG" sh configure-opencl.sh --enable-omp --enable-half --disable-shared
+          make -C src -j2
+          cc -std=c11 -O2 -DLIS_OPENCL_TEST_CPU_DEVICE -Isrc/matvec/opencl_headers test/test_opencl_csr.c -ldl -lm -o /tmp/csr
+          cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/test_opencl_cg.c src/.libs/liblis.a -ldl -lm -o /tmp/cg
+          cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/test_opencl_fp32_krylov_native.c src/.libs/liblis.a -ldl -lm -o /tmp/fp32
+          cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/bench_opencl_native.c src/.libs/liblis.a -ldl -lm -o /tmp/bench
+      - name: Strict FP64 and SELL certificates
+        run: |
+          set -eo pipefail
+          mkdir -p logs
+          /tmp/csr 2>&1 | tee logs/csr.log
+          /tmp/cg --require-resident 2>&1 | tee logs/fp64.log
+          LIS_OPENCL_SPMV=sell /tmp/cg --sell --require-resident 2>&1 | tee logs/sell.log
+          LIS_OPENCL_SPMV=sell LIS_OPENCL_SELL_CACHE=1 LIS_OPENCL_CONTEXT_CACHE=1 /tmp/cg --sell-cache --require-resident 2>&1 | tee logs/sell-cache.log
+      - name: Strict FP32 and mixed
+        run: |
+          set -eo pipefail
+          for p in fp32 mixed; do
+            LIS_OPENCL_PRECISION=$p /tmp/fp32 --require-resident 2>&1 | tee logs/$p.log
+          done
+      - name: Missing-device fallback
+        run: |
+          set -eo pipefail
+          LIS_OPENCL_DEVICE=999999 /tmp/cg 2>&1 | tee logs/fallback.log
+          if LIS_OPENCL_DEVICE=999999 /tmp/cg --require-resident; then exit 1; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: opencl-validation-logs
+          path: logs/
+  debian-runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Package Debian 13 software OpenCL runtime for local private-data testing
+        run: |
+          mkdir -p packages
+          docker run --rm -v "$PWD/packages:/out" debian:13-slim sh -ec 'apt-get update; apt-get install -y --download-only --no-install-recommends pocl-opencl-icd ocl-icd-libopencl1; cp /var/cache/apt/archives/*.deb /out/'
+          tar -czf debian13-pocl-packages.tar.gz -C packages .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: debian13-pocl-packages
+          path: debian13-pocl-packages.tar.gz
