@@ -14,12 +14,15 @@ jobs:
       LIS_OPENCL: '0'
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
       - name: Record environment and build exact release
         run: |
           set -eux
           lscpu
           gcc --version
-          test "$(git rev-parse HEAD^)" = "1a100e3ec70c2f1c143352891cd0c2905cfd2159"
+          test "$(git rev-parse HEAD~2)" = "1a100e3ec70c2f1c143352891cd0c2905cfd2159"
+          git diff --exit-code 1a100e3ec70c2f1c143352891cd0c2905cfd2159 HEAD -- src include configure Makefile.am Makefile.in
           ./configure --enable-omp --disable-shared CFLAGS="-O3 -DNDEBUG"
           make -j2
       - name: Compile independent public API harness
