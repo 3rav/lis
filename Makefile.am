@@ -31,9 +31,9 @@ EXTRA_DIST = test/bench_tracked_allocator.c \
              doc/vector-mfamg.md \
              examples/fea_quickstart/ADVANCED.md \
              examples/fea_quickstart/CONTACT.md \
-             examples/fea_quickstart/PAIR_LDLT.md \
-             examples/fea_quickstart/fea_pair_ldlt.h \
-             examples/fea_quickstart/test_pair_ldlt.c \
+             examples/fea_quickstart/PAIR_JACOBI.md \
+             examples/fea_quickstart/fea_pair_jacobi.h \
+             examples/fea_quickstart/test_pair_jacobi.c \
              examples/fea_quickstart/README.md \
              examples/fea_quickstart/bench_ilutp_levels.c \
              examples/fea_quickstart/bench_ilutp_matrix.py \

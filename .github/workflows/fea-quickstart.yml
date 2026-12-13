@@ -5,6 +5,7 @@ on:
     paths:
       - 'examples/fea_quickstart/**'
       - 'src/solver/lis_solver_cg.c'
+      - 'src/solver/lis_solver_gmres.c'
       - 'src/solver/lis_solver.c'
       - 'src/precon/lis_precon_kkt.inc'
       - 'src/precon/lis_precon_ilut.c'
@@ -23,6 +24,7 @@ on:
     paths:
       - 'examples/fea_quickstart/**'
       - 'src/solver/lis_solver_cg.c'
+      - 'src/solver/lis_solver_gmres.c'
       - 'src/solver/lis_solver.c'
       - 'src/precon/lis_precon_kkt.inc'
       - 'src/precon/lis_precon_ilut.c'
@@ -73,10 +75,10 @@ jobs:
           make -j2
       - name: Bounded symmetric pair-block USERDEF regression
         run: |
-          ./libtool --tag=CC --mode=link cc -std=c99 -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra -Werror examples/fea_quickstart/test_pair_ldlt.c src/liblis.la -lm -o /tmp/test_pair_ldlt
-          /tmp/test_pair_ldlt
-          ./libtool --tag=CC --mode=link cc -std=c99 -DHAVE_CONFIG_H -I. -Iinclude -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer examples/fea_quickstart/test_pair_ldlt.c src/liblis.la -lm -o /tmp/test_pair_ldlt_asan
-          /tmp/test_pair_ldlt_asan
+          ./libtool --tag=CC --mode=link cc -std=c99 -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra -Werror examples/fea_quickstart/test_pair_jacobi.c src/liblis.la -lm -o /tmp/test_pair_jacobi
+          /tmp/test_pair_jacobi
+          ./libtool --tag=CC --mode=link cc -std=c99 -DHAVE_CONFIG_H -I. -Iinclude -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer examples/fea_quickstart/test_pair_jacobi.c src/liblis.la -lm -o /tmp/test_pair_jacobi_asan
+          /tmp/test_pair_jacobi_asan
       - name: Optional native examples without experimental APIs
         run: |
           ./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra -Werror examples/fea_quickstart/fea_next.c src/liblis.la -lm -o examples/fea_quickstart/fea_next
@@ -137,6 +139,10 @@ jobs:
         run: |
           ./configure --enable-omp --disable-mpi --disable-fortran --disable-f90 --disable-saamg CFLAGS="-O2 -g"
           make -j2
+      - name: Bounded pair-Jacobi USERDEF regression under OpenMP
+        run: |
+          ./libtool --tag=CC --mode=link cc -fopenmp -std=c99 -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra -Werror examples/fea_quickstart/test_pair_jacobi.c src/liblis.la -lm -o /tmp/test_pair_jacobi_omp
+          /tmp/test_pair_jacobi_omp
       - name: Integrate advertised optional APIs under OpenMP
         run: bash examples/fea_quickstart/test_next_features.sh -fopenmp
       - name: Compare triangular level and serial applications

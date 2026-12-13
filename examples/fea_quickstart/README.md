@@ -148,9 +148,11 @@ substituting another.
 
 ## Optional symmetric pair-block USERDEF example
 
-[PAIR_LDLT.md](PAIR_LDLT.md) describes a bounded 1x1/2x2 block-Jacobi
+[PAIR_JACOBI.md](PAIR_JACOBI.md) describes a bounded 1x1/2x2 block-Jacobi
 example for real symmetric indefinite CSR systems. It uses only local pivot
 arithmetic from RFC #269 and is not a built-in solver or a global LDLT engine.
+It is not a qualified contact solver profile; the public coupled-pair test
+and the limitations of private contact replay are documented there.
 
 ## Profiles
 
