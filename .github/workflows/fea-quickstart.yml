@@ -71,6 +71,12 @@ jobs:
         run: |
           ./configure --enable-test --disable-mpi --disable-fortran --disable-f90 --disable-saamg CFLAGS="-O2 -g"
           make -j2
+      - name: Bounded symmetric pair-block USERDEF regression
+        run: |
+          ./libtool --tag=CC --mode=link cc -std=c99 -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra -Werror examples/fea_quickstart/test_pair_ldlt.c src/liblis.la -lm -o /tmp/test_pair_ldlt
+          /tmp/test_pair_ldlt
+          ./libtool --tag=CC --mode=link cc -std=c99 -DHAVE_CONFIG_H -I. -Iinclude -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer examples/fea_quickstart/test_pair_ldlt.c src/liblis.la -lm -o /tmp/test_pair_ldlt_asan
+          /tmp/test_pair_ldlt_asan
       - name: Optional native examples without experimental APIs
         run: |
           ./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra -Werror examples/fea_quickstart/fea_next.c src/liblis.la -lm -o examples/fea_quickstart/fea_next
