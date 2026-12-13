@@ -1,0 +1,20 @@
+name: Export pinned public LIS source for local benchmark
+on:
+  push:
+    branches: [benchmark/lis-220-local-source]
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 1a100e3ec70c2f1c143352891cd0c2905cfd2159
+      - run: |
+          test "$(git rev-parse HEAD)" = "1a100e3ec70c2f1c143352891cd0c2905cfd2159"
+          git archive --format=tar.gz --prefix=lis-2.2.0/ HEAD > lis-2.2.0.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lis-220-public-source
+          path: lis-2.2.0.tar.gz
