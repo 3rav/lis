@@ -76,3 +76,6 @@ rather than the private pilot, is the reproducible acceptance test. No
 contact speedup or robustness improvement over established preconditioners
 is claimed. Further work on composition or incomplete factorization needs
 independent qualification before a contact solver profile is proposed.
+
+For actual sparse incomplete factorization and bounded dynamic local pivoting,
+see [BLOCK_ILDL.md](BLOCK_ILDL.md). Pair Jacobi remains the baseline example.

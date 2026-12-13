@@ -154,6 +154,11 @@ arithmetic from RFC #269 and is not a built-in solver or a global LDLT engine.
 It is not a qualified contact solver profile; the public coupled-pair test
 and the limitations of private contact replay are documented there.
 
+[BLOCK_ILDL.md](BLOCK_ILDL.md) describes the bounded sparse threshold ILDL
+and local dynamic Bunch-Kaufman/overlapping Schwarz USERDEF examples.
+They recover more of RFC #269 without a global direct solver; they are
+experimental examples, not qualified contact solver defaults.
+
 ## Profiles
 
 | Name | Algorithm | Assumptions |

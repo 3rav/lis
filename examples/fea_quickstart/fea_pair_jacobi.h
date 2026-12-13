@@ -93,32 +93,46 @@ static LIS_INT fea_pair_find(LIS_MATRIX A, LIS_INT i, LIS_INT j)
     return lo < A->ptr[i+1] && A->index[lo] == j ? lo : -1;
 }
 
+static LIS_INT fea_pair_validate_csr(LIS_MATRIX A)
+{
+    LIS_INT i,j,k,q;
+    if (!A || A->matrix_type!=LIS_MATRIX_CSR || A->is_splited ||
+        A->is_scaled || A->n<=0 || A->n!=A->gn || A->is!=0 ||
+        A->nnz<0 || !A->ptr || (A->nnz && (!A->index || !A->value)))
+        return LIS_ERR_ILL_ARG;
+    if ((uintmax_t)A->n > SIZE_MAX/sizeof(fea_pair_row) ||
+        (uintmax_t)A->n > SIZE_MAX/sizeof(double)) return LIS_ERR_ILL_ARG;
+    /* Check every row boundary and index before doing any binary searches. */
+    if (A->ptr[0] != 0 || A->ptr[A->n] != A->nnz) return LIS_ERR_ILL_ARG;
+    for (i=0; i<A->n; ++i) {
+        if (A->ptr[i] < 0 || A->ptr[i] > A->ptr[i+1] ||
+            A->ptr[i+1] > A->nnz) return LIS_ERR_ILL_ARG;
+        for (k=A->ptr[i]; k<A->ptr[i+1]; ++k) {
+            j=A->index[k];
+            if (j<0 || j>=A->n || !isfinite(A->value[k]) ||
+                (k>A->ptr[i] && A->index[k-1]>=j)) return LIS_ERR_ILL_ARG;
+        }
+    }
+    for(i=0;i<A->n;i++) for(k=A->ptr[i];k<A->ptr[i+1];k++) {
+        j=A->index[k];if(j==i)continue;
+        q=fea_pair_find(A,j,i);
+        if(q<0||A->value[k]!=A->value[q])return LIS_ERR_ILL_ARG;
+    }
+    return LIS_SUCCESS;
+}
+
 /* Keep numeric setup independently testable without internal LIS headers. */
 static LIS_INT fea_pair_build(LIS_MATRIX A, fea_pair_context **out)
 {
     fea_pair_context *p=NULL;
     double *diag=NULL,*rowmax=NULL;
-    LIS_INT i,j,k,q,pass,rc=LIS_ERR_ILL_ARG;
+    LIS_INT i,j,k,pass,rc=LIS_ERR_ILL_ARG;
     const double alpha=(1+sqrt(17.0))/8;
     if (!out) return rc;
     *out=NULL;
-    if (!A || A->matrix_type!=LIS_MATRIX_CSR || A->is_splited ||
-        A->is_scaled || A->n<=0 || A->n!=A->gn || A->is!=0 ||
-        A->nnz<0 || !A->ptr || (A->nnz && (!A->index || !A->value)))
-        return rc;
-    if ((uintmax_t)A->n > SIZE_MAX/sizeof(fea_pair_row) ||
-        (uintmax_t)A->n > SIZE_MAX/sizeof(double)) return rc;
-    /* Check every row boundary and index before doing any binary searches. */
-    if (A->ptr[0] != 0 || A->ptr[A->n] != A->nnz) return rc;
-    for (i=0; i<A->n; ++i) {
-        if (A->ptr[i] < 0 || A->ptr[i] > A->ptr[i+1] ||
-            A->ptr[i+1] > A->nnz) return rc;
-        for (k=A->ptr[i]; k<A->ptr[i+1]; ++k) {
-            j=A->index[k];
-            if (j<0 || j>=A->n || !isfinite(A->value[k]) ||
-                (k>A->ptr[i] && A->index[k-1]>=j)) return rc;
-        }
-    }
+    rc=fea_pair_validate_csr(A);
+    if(rc)return rc;
+    rc=LIS_ERR_ILL_ARG;
     p = calloc(1,sizeof *p);
     if (!p) return LIS_OUT_OF_MEMORY;
     p->A=A; p->n=A->n;
@@ -133,8 +147,6 @@ static LIS_INT fea_pair_build(LIS_MATRIX A, fea_pair_context **out)
             j=A->index[k];
             if (j==i) { diag[i]=A->value[k]; continue; }
             rowmax[i]=fmax(rowmax[i],fabs(A->value[k]));
-            q=fea_pair_find(A,j,i);
-            if (q<0 || A->value[k]!=A->value[q]) goto fail;
         }
     }
     /* Prefer zero-zero pairs before letting zero-diagonal rows consume
