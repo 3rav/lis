@@ -125,6 +125,72 @@ cleanup:
     return failed;
 }
 
+/* Application-linked USERDEF callbacks. The setup and apply must not be
+ * retried merely to report the final residual. */
+static int limit_calls,limit_fail;
+static LIS_INT limit_create(LIS_SOLVER solver,LIS_PRECON pc)
+{
+    (void)solver;
+    (void)pc;
+    return LIS_SUCCESS;
+}
+static LIS_INT limit_apply(LIS_SOLVER solver,LIS_VECTOR b,LIS_VECTOR x)
+{
+    (void)solver;
+    ++limit_calls;
+    if(limit_fail) return LIS_MAXITER;
+    return lis_vector_copy(b,x);
+}
+static int run_limit_case(LIS_MATRIX A,LIS_VECTOR b,LIS_VECTOR x,
+                          LIS_VECTOR work,int warm,int fail)
+{
+    LIS_SOLVER solver=NULL;
+    LIS_INT rc,status,it;
+    LIS_REAL reported,actual,initialnorm;
+    int failed=1;
+#define CHECK(call) do { rc=(call); if(rc!=LIS_SUCCESS) { \
+    fprintf(stderr,"%s failed (%d)\n",#call,(int)rc); goto cleanup; \
+} } while(0)
+    CHECK(lis_vector_set_all(1.0,b));
+    CHECK(lis_vector_set_all(0.0,x));
+    if(warm) CHECK(lis_vector_set_value(LIS_INS_VALUE,1,0.01,x));
+    CHECK(lis_matvec(A,x,work));
+    CHECK(lis_vector_xpay(b,-1.0,work));
+    CHECK(lis_vector_nrm2(work,&initialnorm));
+    CHECK(lis_solver_create(&solver));
+    CHECK(lis_solver_set_option("-i fgmres -p limitusr -scale none -print none "
+        "-tol 1e-14 -maxiter 1 -restart 2 -conv_cond nrm2_r -initx_zeros false",solver));
+    limit_calls=0;
+    limit_fail=fail;
+    (void)lis_solve(A,b,x,solver);
+    CHECK(lis_solver_get_status(solver,&status));
+    CHECK(lis_solver_get_iter(solver,&it));
+    CHECK(lis_solver_get_residualnorm(solver,&reported));
+    if(status!=LIS_MAXITER || limit_calls!=1) {
+        fprintf(stderr,"MAXITER/callback count mismatch status=%d calls=%d\n",(int)status,limit_calls);
+        goto cleanup;
+    }
+    if(!fail) {
+        CHECK(lis_matvec(A,x,work));
+        CHECK(lis_vector_xpay(b,-1.0,work));
+        CHECK(lis_vector_nrm2(work,&actual));
+        actual/=initialnorm;
+        if(it!=1 || !isfinite(reported) || fabs(reported-actual)>1e-12) {
+            fprintf(stderr,"MAXITER mismatch warm=%d iter=%d reported=%.12g actual=%.12g\n",
+                warm,(int)it,(double)reported,(double)actual);
+            goto cleanup;
+        }
+        printf("FGMRES_LIMIT_PASSED warm=%d iter=%d residual=%.12g\n",warm,(int)it,(double)reported);
+    } else {
+        puts("FGMRES_CALLBACK_FAILURE_PASSED calls=1");
+    }
+    failed=0;
+cleanup:
+    if(solver) lis_solver_destroy(solver);
+    return failed;
+#undef CHECK
+}
+
 int main(int argc, char **argv)
 {
     LIS_MATRIX A=NULL;
@@ -162,6 +228,9 @@ int main(int argc, char **argv)
                 if(run_case(A,b,x,work,scales[i],warm,quad))
                     goto cleanup;
     }
+    CHECK(lis_precon_register("limitusr",limit_create,limit_apply,limit_apply));
+    if(run_limit_case(A,b,x,work,0,0) || run_limit_case(A,b,x,work,1,0) ||
+       run_limit_case(A,b,x,work,0,1)) goto cleanup;
     failed=0;
 cleanup:
     if(work) lis_vector_destroy(work);

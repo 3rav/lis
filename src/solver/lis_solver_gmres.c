@@ -1847,6 +1847,9 @@ LIS_INT lis_fgmres_with_stop(LIS_SOLVER solver,LIS_FGMRES_STOP stop,void *data)
 		if(err) goto callback_failure;
 		lis_vector_xpay(b,-1.0,v[0]);
 		lis_vector_nrm2(v[0],&rnorm);
+		/* At an ordinary iteration limit the explicit residual has already
+		 * been formed. Publish it without reentering either callback. */
+		if( !candidate && iter>=maxiter ) nrm2 = rnorm * solver->bnrm;
 
 		if( candidate )
 		{
@@ -1897,8 +1900,9 @@ LIS_INT lis_fgmres_with_stop(LIS_SOLVER solver,LIS_FGMRES_STOP stop,void *data)
 	}
 
 	solver->retcode   = LIS_MAXITER;
-	solver->iter      = iter+1;
+	solver->iter      = iter;
 	solver->resid     = nrm2;
+	solver->ptime     = ptime;
 	lis_free(h);
 	LIS_DEBUG_FUNC_OUT;
 	return LIS_MAXITER;
