@@ -146,6 +146,12 @@ select these two candidates. For unsupported builds/layouts or incomplete
 metadata, the example refuses the requested profile rather than silently
 substituting another.
 
+## Optional symmetric pair-block USERDEF example
+
+[PAIR_LDLT.md](PAIR_LDLT.md) describes a bounded 1x1/2x2 block-Jacobi
+example for real symmetric indefinite CSR systems. It uses only local pivot
+arithmetic from RFC #269 and is not a built-in solver or a global LDLT engine.
+
 ## Profiles
 
 | Name | Algorithm | Assumptions |
