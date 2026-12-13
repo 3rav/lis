@@ -1,0 +1,43 @@
+name: LIS 2.2.0 independent A-P benchmark
+on:
+  push:
+    branches: [benchmark/lis-2.2.0-ap-20261213]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      OMP_NUM_THREADS: '1'
+      LIS_OPENCL: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Record environment and build exact release
+        run: |
+          set -eux
+          lscpu
+          gcc --version
+          test "$(git rev-parse HEAD^)" = "1a100e3ec70c2f1c143352891cd0c2905cfd2159"
+          ./configure --enable-omp --disable-shared CFLAGS="-O3 -DNDEBUG"
+          make -j2
+      - name: Compile independent public API harness
+        run: |
+          ./libtool --tag=CC --mode=link gcc -std=c99 -O3 -Wall -Wextra -Werror -fopenmp -Iinclude benchmark/ap220.c src/liblis.la -lm -o benchmark/ap220
+      - name: Benchmark matched sequences
+        run: |
+          set -euo pipefail
+          for size in 32 64 128; do
+            for rep in 0 1 2; do
+              for offset in 0 1 2 3; do
+                mode=$(( (offset+rep)%4 ))
+                ./benchmark/ap220 "$size" "$mode" "$rep" | tee -a results.csv
+              done
+            done
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ap220-results
+          path: results.csv
