@@ -64,10 +64,11 @@ struct LIS_ILUTBLK_STRUCT
 	LIS_REAL pivot_tol;
 	LIS_INT n,nprocs,nmax,lfil;
 	LIS_INT bad;
+	int bounded_topk;
 	LIS_INT *perm,*pos,*bptr,*bpos;
 	LIS_ILU_ARENA_CURSOR *la,*ua;
 	LIS_SCALAR *w,*wn;
-	LIS_INT *jbuf,*iw;
+	LIS_INT *jbuf,*iw,*heap;
 };
 
 static LIS_INT lis_ilutblk_bfs(
@@ -334,11 +335,84 @@ static LIS_INT lis_ilutblk_ring(
 	return keep;
 }
 
+/* Worst-at-root heap over candidate positions. Equal magnitudes prefer
+ * the earlier position; the legacy sorter does not define a tie policy.
+ * Scratch is worker-private and already allocated by the factor kernel. */
+static int lis_ilutblk_x_better(const LIS_SCALAR *v,LIS_INT a,LIS_INT b)
+{
+    LIS_REAL x=fabs(v[a]),y=fabs(v[b]);
+    return x>y || (x==y && a<b);
+}
+
+static void lis_ilutblk_x_heap_down(const LIS_SCALAR *v,LIS_INT *idx,LIS_INT n,LIS_INT root)
+{
+    LIS_INT held=idx[root],child;
+    while(root<n/2)
+    {
+        child=2*root+1;
+        if(child+1<n && lis_ilutblk_x_better(v,idx[child],idx[child+1])) child++;
+        if(!lis_ilutblk_x_better(v,held,idx[child])) break;
+        idx[root]=idx[child];root=child;
+    }
+    idx[root]=held;
+}
+
+/* Retain k largest absolute coefficients in O(m log k), then sort the
+ * retained positions to preserve the factor kernel's traversal order.
+ * Reject nonfinite candidates before ranking, including those dropped. */
+static LIS_INT lis_ilutblk_x_topk(const LIS_SCALAR *v,LIS_INT first,LIS_INT m,
+    LIS_INT k,LIS_INT *idx)
+{
+    LIS_INT i;
+    for(i=0;i<m;i++) if(!isfinite((double)fabs(v[first+i]))) return LIS_BREAKDOWN;
+    if(k==0)return LIS_SUCCESS;
+    for(i=0;i<k;i++)idx[i]=first+i;
+    if(k<m)
+    {
+        for(i=k/2;i>0;i--)lis_ilutblk_x_heap_down(v,idx,k,i-1);
+        for(i=k;i<m;i++) if(lis_ilutblk_x_better(v,first+i,idx[0]))
+        {
+            idx[0]=first+i;
+            lis_ilutblk_x_heap_down(v,idx,k,0);
+        }
+        lis_sort_i(0,k-1,idx);
+    }
+    return LIS_SUCCESS;
+}
+
+/* Column min-heap: new lower fill enters during elimination, so a
+ * one-time sort of input columns is not sufficient. */
+static void lis_ilutblk_x_col_push(LIS_INT *heap,LIS_INT *count,LIS_INT col)
+{
+    LIS_INT i=(*count)++;
+    while(i>0 && heap[(i-1)/2]>col)
+    {
+        heap[i]=heap[(i-1)/2];i=(i-1)/2;
+    }
+    heap[i]=col;
+}
+
+static LIS_INT lis_ilutblk_x_col_pop(LIS_INT *heap,LIS_INT *count)
+{
+    LIS_INT first=heap[0],last=heap[--*count],i=0,child,n=*count;
+    if(!n)return first;
+    while(i<n/2)
+    {
+        child=2*i+1;
+        if(child+1<n && heap[child+1]<heap[child])child++;
+        if(heap[child]>=last)break;
+        heap[i]=heap[child];i=child;
+    }
+    heap[i]=last;
+    return first;
+}
+
 static LIS_INT lis_ilutblk_factor(struct LIS_ILUTBLK_STRUCT *f, LIS_INT p)
 {
 	LIS_INT err;
 	LIS_INT j,k,l,g,is,ie,ro,nl,col,len,lenu,lenl,jpos,jrow,upos,unz;
 	LIS_INT n,lfil,nmax,*perm,*pos,*E,*uidx,*tj,*ti,*cp,*inv;
+	LIS_INT *heap=NULL,heap_count=0;
 	LIS_SCALAR t,tol,fact,lxu,*tw,*twn,*diag,*urow;
 	LIS_REAL tnorm,tolnorm,row_scale,rt,pivot_tol;
 	LIS_MATRIX A;
@@ -360,7 +434,8 @@ static LIS_INT lis_ilutblk_factor(struct LIS_ILUTBLK_STRUCT *f, LIS_INT p)
 	nl  = f->bptr[p+1]-ro;
 	E   = f->bpos ? &f->bpos[ro] : NULL;
 	tw  = &f->w[(size_t)p*((size_t)nmax+1)];
-	twn = &f->wn[(size_t)p*nmax];
+    twn = f->wn ? &f->wn[(size_t)p*nmax] : NULL;
+    heap = f->heap ? &f->heap[(size_t)p*nmax] : NULL;
 	tj  = &f->jbuf[(size_t)p*nmax];
 	ti  = &f->iw[(size_t)p*nmax];
 	cp  = f->cp ? &f->cp[2*(size_t)p*nmax] : NULL;
@@ -429,12 +504,27 @@ static LIS_INT lis_ilutblk_factor(struct LIS_ILUTBLK_STRUCT *f, LIS_INT p)
 		}
 		tnorm   = k ? tnorm / (double)k : 0.0;
 		tolnorm = tol * tnorm;
+        if(heap)
+        {
+            if(!isfinite((double)tolnorm))return LIS_BREAKDOWN;
+            heap_count=0;
+            for(k=0;k<lenl;k++)lis_ilutblk_x_col_push(heap,&heap_count,tj[k]);
+        }
 
 		j = -1;
 		len = 0;
 
 		while( ++j < lenl )
 		{
+            if(heap)
+            {
+                if(heap_count<=0)return LIS_ERR_ILL_ARG;
+                jrow=lis_ilutblk_x_col_pop(heap,&heap_count);
+                jpos=ti[jrow];
+                if(jpos<j || jpos>=lenl)return LIS_ERR_ILL_ARG;
+            }
+            else
+            {
 			jrow = tj[j];
 			jpos = j;
 			for(k=j+1;k<lenl;k++)
@@ -445,6 +535,7 @@ static LIS_INT lis_ilutblk_factor(struct LIS_ILUTBLK_STRUCT *f, LIS_INT p)
 					jpos = k;
 				}
 			}
+            }
 			if( jpos!=j )
 			{
 				col = tj[j];
@@ -457,6 +548,7 @@ static LIS_INT lis_ilutblk_factor(struct LIS_ILUTBLK_STRUCT *f, LIS_INT p)
 				tw[jpos] = t;
 			}
 			fact = tw[j] * diag[ro+jrow];
+            if(heap && !isfinite((double)fabs(fact)))return LIS_BREAKDOWN;
 			tw[j] = fact;
 			ti[jrow] = -1;
 
@@ -469,6 +561,8 @@ static LIS_INT lis_ilutblk_factor(struct LIS_ILUTBLK_STRUCT *f, LIS_INT p)
 				if(cp) col=inv[col];
 				jpos = ti[col];
 				lxu = -fact * urow[k];
+                if(heap && (col<=jrow || col>=nl))return LIS_ERR_ILL_ARG;
+                if(heap && !isfinite((double)fabs(lxu)))return LIS_BREAKDOWN;
 
 				if( fabs(lxu) < tolnorm && jpos==-1 ) continue;
 				if( col >= l )
@@ -494,6 +588,7 @@ static LIS_INT lis_ilutblk_factor(struct LIS_ILUTBLK_STRUCT *f, LIS_INT p)
 						ti[col] = lenl;
 						tw[lenl] = lxu;
 						lenl++;
+                        if(heap)lis_ilutblk_x_col_push(heap,&heap_count,col);
 					}
 					else
 					{
@@ -550,6 +645,13 @@ static LIS_INT lis_ilutblk_factor(struct LIS_ILUTBLK_STRUCT *f, LIS_INT p)
 		}
 
 		len = _min(lfil,lenl);
+        if(f->bounded_topk)
+        {
+            err=lis_ilutblk_x_topk(tw,0,lenl,len,ti);
+            if(err)return err;
+        }
+        else
+        {
 		for(j=0;j<lenl;j++)
 		{
 			twn[j] = -fabs(tw[j]);
@@ -557,6 +659,7 @@ static LIS_INT lis_ilutblk_factor(struct LIS_ILUTBLK_STRUCT *f, LIS_INT p)
 		}
 		lis_sort_di(0,lenl-1,twn,ti);
 		lis_sort_i(0,len-1,ti);
+        }
 		err = lis_matrix_ilu_arena_row(L,&f->la[p],ro+l,len);
 		if( err ) return err;
 		for(j=0;j<len;j++)
@@ -568,6 +671,13 @@ static LIS_INT lis_ilutblk_factor(struct LIS_ILUTBLK_STRUCT *f, LIS_INT p)
 		for(j=0;j<lenl;j++) ti[j] = -1;
 
 		len = _min(lfil,lenu);
+        if(f->bounded_topk)
+        {
+            err=lis_ilutblk_x_topk(tw,l+1,lenu,len,ti);
+            if(err)return err;
+        }
+        else
+        {
 		for(j=0;j<lenu;j++)
 		{
 			twn[j] = -fabs(tw[l+j+1]);
@@ -575,6 +685,7 @@ static LIS_INT lis_ilutblk_factor(struct LIS_ILUTBLK_STRUCT *f, LIS_INT p)
 		}
 		lis_sort_di(0,lenu-1,twn,ti);
 		lis_sort_i(0,len-1,ti);
+        }
 		err = lis_matrix_ilu_arena_row(U,&f->ua[p],ro+l,len);
 		if( err ) return err;
 		for(j=0;j<len;j++)
@@ -596,7 +707,7 @@ static LIS_INT lis_ilutblk_factor(struct LIS_ILUTBLK_STRUCT *f, LIS_INT p)
 
 #undef __FUNC__
 #define __FUNC__ "lis_precon_create_ilutblk"
-LIS_INT lis_precon_create_ilutblk(LIS_SOLVER solver, LIS_PRECON precon, LIS_REAL budget)
+static LIS_INT lis_precon_create_ilutblk_impl(LIS_SOLVER solver, LIS_PRECON precon, LIS_REAL budget, int bounded_topk)
 {
 	LIS_INT	err;
 	LIS_INT	i,j,k,p,g,is,ie,nl,nprocs,nmax,ntot,n,lfil,csz;
@@ -606,7 +717,7 @@ LIS_INT lis_precon_create_ilutblk(LIS_SOLVER solver, LIS_PRECON precon, LIS_REAL
 	LIS_VECTOR D=NULL,temp=NULL;
 	LIS_INT *bptr=NULL,*bpos=NULL,*rptr=NULL,*rindex=NULL,*fill=NULL,**ring=NULL,*perm=NULL;
 	struct LIS_ILUTBLK_STRUCT f;
-	size_t work_stride,work_bytes;
+	size_t work_stride,work_bytes,column_bytes,slots;
 	double requested_fill;
 	int advanced;
 	LIS_REAL mx,weight;
@@ -614,6 +725,7 @@ LIS_INT lis_precon_create_ilutblk(LIS_SOLVER solver, LIS_PRECON precon, LIS_REAL
 	LIS_DEBUG_FUNC_IN;
 
 	memset(&f,0,sizeof(f));
+	f.bounded_topk=bounded_topk;
 	A      = solver->A;
 	n      = A->n;
 	f.A    = A;
@@ -834,18 +946,28 @@ LIS_INT lis_precon_create_ilutblk(LIS_SOLVER solver, LIS_PRECON precon, LIS_REAL
 		f.la[p].deferred=1;
 	}
 
-	/* Check scratch sizing before multiplication; cursors handle long rows. */
-	if((size_t)nmax>(SIZE_MAX-sizeof(LIS_SCALAR))/(2*(sizeof(LIS_SCALAR)+sizeof(LIS_INT)))) {
+    /* X replaces the magnitude-sort array with a column heap. Keep
+     * scalar and integer regions separate and worker-private. */
+    column_bytes=bounded_topk ? sizeof(LIS_SCALAR)+3*sizeof(LIS_INT) :
+                               2*(sizeof(LIS_SCALAR)+sizeof(LIS_INT));
+	if((size_t)nmax>(SIZE_MAX-sizeof(LIS_SCALAR))/column_bytes) {
 		err=LIS_OUT_OF_MEMORY; goto fail;
 	}
-	work_stride=sizeof(LIS_SCALAR)+2*(size_t)nmax*(sizeof(LIS_SCALAR)+sizeof(LIS_INT));
+	work_stride=sizeof(LIS_SCALAR)+(size_t)nmax*column_bytes;
 	if((size_t)nprocs>SIZE_MAX/work_stride) { err=LIS_OUT_OF_MEMORY; goto fail; }
 	work_bytes=(size_t)nprocs*work_stride;
 	f.w=(LIS_SCALAR *)lis_malloc(work_bytes,"lis_precon_create_ilutblk::w");
 	if(f.w==NULL) { LIS_SETERR_MEM(work_bytes); err=LIS_OUT_OF_MEMORY; goto fail; }
-	f.wn   = f.w + (size_t)nprocs*((size_t)nmax+1);
-	f.jbuf = (LIS_INT *)(f.wn + (size_t)nprocs*nmax);
-	f.iw   = f.jbuf + (size_t)nprocs*nmax;
+    slots=(size_t)nprocs*nmax;
+    if(bounded_topk)
+        f.jbuf=(LIS_INT *)(f.w+slots+(size_t)nprocs);
+    else
+    {
+        f.wn=f.w+slots+(size_t)nprocs;
+        f.jbuf=(LIS_INT *)(f.wn+slots);
+    }
+    f.iw=f.jbuf+slots;
+    if(bounded_topk)f.heap=f.iw+slots;
 	if(advanced && solver->ilutp_enabled) {
 		if((size_t)nmax>SIZE_MAX/(2*sizeof(LIS_INT))/(size_t)nprocs) { err=LIS_OUT_OF_MEMORY; goto fail; }
 		f.cp=(LIS_INT *)lis_malloc(2*(size_t)nprocs*nmax*sizeof(*f.cp),"ILUT block pivot scratch");
@@ -933,6 +1055,50 @@ fail:
 	lis_vector_destroy(D);
 	lis_vector_destroy(temp);
 	return err;
+}
+
+LIS_INT lis_precon_create_ilutblk(LIS_SOLVER solver,LIS_PRECON precon,LIS_REAL budget)
+{
+    return lis_precon_create_ilutblk_impl(solver,precon,budget,0);
+}
+
+#undef __FUNC__
+#define __FUNC__ "lis_precon_create_ilutp_x"
+LIS_INT lis_precon_create_ilutp_x(LIS_SOLVER solver,LIS_PRECON *out)
+{
+    if(!out)return LIS_ERR_ILL_ARG;
+    *out=NULL;
+#if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX)
+    (void)solver;
+    return LIS_ERR_NOT_IMPLEMENTED;
+#else
+    LIS_MATRIX A;
+    LIS_PRECON pc;
+    LIS_INT err;
+    if(!solver || !(A=solver->A))return LIS_ERR_ILL_ARG;
+    if(sizeof(LIS_SCALAR)!=8 || A->nprocs!=1 || A->n!=A->gn || A->is!=0 ||
+       A->matrix_type!=LIS_MATRIX_CSR || A->is_splited || A->is_scaled ||
+       solver->options[LIS_OPTIONS_PRECON]!=LIS_PRECON_TYPE_ILUT ||
+       solver->options[LIS_OPTIONS_PRECISION]!=LIS_PRECISION_DOUBLE ||
+       solver->options[LIS_OPTIONS_SCALE]!=LIS_SCALE_NONE ||
+       solver->options[LIS_OPTIONS_ADDS] || solver->precon_half_mode!=LIS_PRECON_HALF_OFF ||
+       solver->ilutp_enabled!=LIS_ILUTP_FP64 || solver->ilutp_full ||
+       solver->ilutp_full_limit || solver->ilutp_symbolic || solver->ilutp_md || solver->ilutp_reuse ||
+       solver->ilut_ras_overlap>=0 || solver->ilut_schur)
+        return LIS_ERR_NOT_IMPLEMENTED;
+    if(!isfinite((double)solver->ilutp_threshold) || solver->ilutp_threshold<=0 ||
+       solver->ilutp_threshold>1 ||
+       !isfinite((double)solver->params[LIS_PARAMS_DROP-LIS_OPTIONS_LEN]) ||
+       solver->params[LIS_PARAMS_DROP-LIS_OPTIONS_LEN]<0)
+        return LIS_ERR_ILL_ARG;
+    pc=lis_malloc(sizeof(*pc),"ILUTP-X preconditioner");
+    if(!pc)return LIS_OUT_OF_MEMORY;
+    lis_precon_init(pc);pc->precon_type=LIS_PRECON_TYPE_ILUT;
+    err=lis_precon_create_ilutblk_impl(solver,pc,0.0,1);
+    if(err){lis_precon_destroy(pc);return err;}
+    *out=pc;
+    return LIS_SUCCESS;
+#endif
 }
 
 #undef __FUNC__

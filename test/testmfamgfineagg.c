@@ -361,7 +361,7 @@ static int run_grouped_case(void)
     LIS_SOLVER solver=NULL;
     LIS_PRECON pc=NULL;
     LIS_VECTOR basis[2]={NULL,NULL},b=NULL,x=NULL,truth=NULL,r=NULL;
-    LIS_INT groups[N],levels[TEST_LEVEL_CAP],owned[TEST_LEVEL_CAP];
+    LIS_INT groups[N],parts[N],levels[TEST_LEVEL_CAP],owned[TEST_LEVEL_CAP];
     LIS_INT i,j,k,nlevels,coarse_n,checked,violations,status,type,width,count,fallback;
     LIS_REAL rn,bn;
     LIS_VECTOR too_many[17];
@@ -447,6 +447,33 @@ static int run_grouped_case(void)
                 !lis_vector_nrm2(r,&rn) && !lis_vector_nrm2(b,&bn) && rn/bn<=1e-10);
     printf("VECTOR_MFAMG_GROUPED levels=%d first_coarse=%d checked=%d violations=%d residual=%.9e PASS\n",
            (int)nlevels,(int)levels[1],(int)checked,(int)violations,(double)(rn/bn));
+    /* X is explicit: retain grouped nodes and contact barriers, even
+     * with component-major numbering and an edge across the partition. */
+    solver->precon=NULL;lis_precon_destroy(pc);pc=NULL;
+    GROUP_CHECK(lis_precon_create_camfamg_x(solver,NODES,groups,2,&pc)==LIS_ERR_NOT_IMPLEMENTED && !pc);
+    GROUP_CHECK(!lis_solver_set_option("-mfamg_contact_aware 1",solver));
+    for(i=0;i<N;i++)parts[i]=(i%NODES)<NODES/2?0:1;
+    parts[NODES]=1; /* split node zero across the two partitions */
+    GROUP_CHECK(!lis_solver_set_mfamg_contact_partition(solver,N,parts));
+    GROUP_CHECK(!lis_solver_set_matrix(A,solver));
+    GROUP_CHECK(lis_precon_create_camfamg_x(solver,NODES,groups,2,&pc)==LIS_ERR_ILL_ARG && !pc);
+    parts[NODES]=0;
+    GROUP_CHECK(!lis_solver_set_mfamg_contact_partition(solver,N,parts));
+    GROUP_CHECK(!lis_solver_set_matrix(A,solver));
+    GROUP_CHECK(!lis_precon_create_camfamg_x(solver,NODES,groups,2,&pc));
+    GROUP_CHECK(!lis_precon_mfamg_get_hierarchy_info(pc,TEST_LEVEL_CAP,&nlevels,&coarse_n,levels,owned));
+    GROUP_CHECK(!lis_precon_mfamg_get_grouped_info(pc,NODES,groups,&checked,&violations));
+    GROUP_CHECK(checked==nlevels-1 && checked>0 && violations==0);
+    GROUP_CHECK(!lis_precon_mfamg_get_contact_partition_info(pc,&checked,&violations));
+    GROUP_CHECK(checked==nlevels-1 && violations==0);
+    GROUP_CHECK(!lis_vector_set_all(0,x));
+    solver->precon=pc;
+    GROUP_CHECK(!lis_solve_kernel(A,b,x,solver,pc));
+    GROUP_CHECK(!lis_solver_get_status(solver,&status) && status==LIS_SUCCESS);
+    GROUP_CHECK(!lis_matvec(A,x,r) && !lis_vector_axpy(-1,b,r) &&
+                !lis_vector_nrm2(r,&rn) && rn/bn<=1e-10);
+    printf("CAMFAMG_X levels=%d partition_violations=%d residual=%.9e PASS\n",
+           (int)nlevels,(int)violations,(double)(rn/bn));
     fail=0;
 done:
     if(solver){solver->precon=NULL;lis_solver_destroy(solver);}

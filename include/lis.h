@@ -1918,6 +1918,18 @@ extern LIS_INT lis_vector_export_real64_tolerant(
     extern LIS_INT lis_precon_create_mfamg_grouped(LIS_SOLVER solver,
         LIS_INT group_count,const LIS_INT group_id[],LIS_INT group_target,
         LIS_PRECON *precon);
+    /* Experimental CA-MFAMG-X: grouped setup with explicit contact labels.
+     * Each group must be wholly within one partition; coarse transfers
+     * preserve both invariants. Same lifecycle as grouped MFAMG above. */
+    extern LIS_INT lis_precon_create_camfamg_x(LIS_SOLVER solver,
+        LIS_INT group_count,const LIS_INT group_id[],LIS_INT group_target,
+        LIS_PRECON *precon);
+    /* Experimental ILUTP-X: heap-based lower elimination and bounded
+     * deterministic selection in block-parallel FP64 ILUTP. Configure
+     * -p ilut -ilutp 1 -scale none, set the CSR matrix, then use
+     * solve_kernel (e.g. FGMRES). Cold setup only; no PSD/sequence reuse.
+     * The caller owns the preconditioner. Non-MPI real double only. */
+    extern LIS_INT lis_precon_create_ilutp_x(LIS_SOLVER solver,LIS_PRECON *precon);
 
 	extern LIS_PRECON_REGISTER *precon_register_top;
 	extern LIS_INT precon_register_type;

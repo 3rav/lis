@@ -11,3 +11,24 @@ Use the returned preconditioner with the advanced `lis_solve_kernel` workflow; d
 The regression adds a 256-equation coupled SPD vector chain with component-major numbering, two independent basis vectors, at least four levels, first coarse dimension 128, no split groups across every transfer, rejected invalid labels and target, and a native FGMRES solve with independently checked physical residual. Existing fine aggregation and CA-MFAMG tests still run.
 
 Grouped setup requires 2..16 basis vectors and finite nonzero diagonals on all levels (negative diagonals are not rejected by sign alone). Saddle-point/zero-diagonal contact systems are not supported by this path. Grouped numeric update explicitly returns NOT_IMPLEMENTED; rebuild with the original grouping. A stored CA partition or enabled CA-MFAMG is rejected. The mixed-width hierarchy test covers widths 1,2,3,16 and target 8, an isolated zero-rank group, and the smoother test covers singular-block fallback.
+
+## Experimental CA-MFAMG-X: contact-constrained groups
+
+`lis_precon_create_camfamg_x(solver, group_count, group_id, group_target, &precon)`
+combines explicit grouped multivector aggregation and contact partitions. Set
+`-p ca-mfamg -scale none -i fgmres`, the AMG basis and the local contact
+partition through `lis_solver_set_mfamg_contact_partition`, then set the
+assembled matrix with `lis_solver_set_matrix` before setup. A partition must
+cover every local row. A group that spans two partitions is rejected. Aggregate
+growth ignores graph edges crossing a partition, but the Galerkin operator
+retains all physical cross-partition couplings. Coarse QR groups inherit their
+contact labels at each transfer. Existing grouped smoothing is reused.
+
+The legacy grouped API still rejects CA settings. X is explicit, uses the
+same caller-owned `lis_solve_kernel` lifecycle and int32 real-double non-MPI
+CSR restrictions, and is not a numeric-refresh or sequence API. It does not
+introduce a new CLI preconditioner alias. Grouped setup still requires nonzero
+diagonals; this is not a multiplier saddle-point or frictional contact solver.
+`testmfamgfineagg` checks component-major groups, a cross-partition graph edge,
+rejection of a split group, zero group/partition violations throughout the
+hierarchy and convergence on the original system.

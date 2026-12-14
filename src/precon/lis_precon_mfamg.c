@@ -4368,6 +4368,13 @@ lis_mfamg_build_grouped_aggregates(struct LIS_MFAMG_LEVEL *level,
     {
         i--;g=group_id[i];
         if(g<0 || g>=group_count || ++width[g]>16)goto done;
+        /* A physical group must lie wholly inside one contact partition. */
+        if(level->contact_partition && head[g]>=0 &&
+           level->contact_partition[i]!=level->contact_partition[head[g]])
+        {
+            LIS_SETERR(LIS_ERR_ILL_ARG,"Grouped CA-MFAMG: group crosses contact partitions\n");
+            goto done;
+        }
         next[i]=head[g];head[g]=i;
     }
     for(g=0;g<group_count;g++)if(!width[g])goto done;
@@ -4403,6 +4410,9 @@ lis_mfamg_build_grouped_aggregates(struct LIS_MFAMG_LEVEL *level,
                     {
                         j=A->index[k];q=group_id[j];
                         if(assignment[q]>=0)continue;
+                        if(level->contact_partition &&
+                           level->contact_partition[i]!=level->contact_partition[j])
+                            continue;
                         v=fabs((double)A->value[k]);
                         if(v==0)continue;
                         score=(v/fmax(diag[i],diag[j]))/fmin(diag[i],diag[j]);
@@ -15116,12 +15126,12 @@ LIS_INT lis_precon_create_mfamg(LIS_SOLVER solver,LIS_PRECON precon)
 #define __FUNC__ "lis_precon_create_mfamg_grouped"
 static LIS_INT lis_precon_create_mfamg_grouped_impl(LIS_SOLVER solver,
     LIS_INT group_count,const LIS_INT group_id[],LIS_INT group_target,
-    LIS_INT block_smoothing,LIS_PRECON *out)
+    LIS_INT block_smoothing,LIS_INT contact,LIS_PRECON *out)
 {
     if(!out)return LIS_ERR_ILL_ARG;
     *out=NULL;
 #if defined(USE_MPI) || defined(_COMPLEX) || defined(USE_COMPLEX)
-    (void)solver;(void)group_count;(void)group_id;(void)group_target;(void)block_smoothing;
+    (void)solver;(void)group_count;(void)group_id;(void)group_target;(void)block_smoothing;(void)contact;
     return LIS_ERR_NOT_IMPLEMENTED;
 #else
     LIS_PRECON pc;
@@ -15131,8 +15141,10 @@ static LIS_INT lis_precon_create_mfamg_grouped_impl(LIS_SOLVER solver,
        group_count>solver->A->n || group_target<2 || group_target>8)
         return LIS_ERR_ILL_ARG;
     if(solver->options[LIS_OPTIONS_PRECON]!=LIS_PRECON_TYPE_MFAMG ||
-       solver->options[LIS_OPTIONS_ADDS] || solver->mfamg_contact_aware ||
-       solver->mfamg_contact_partition_n ||
+       solver->options[LIS_OPTIONS_ADDS] ||
+       (contact ? (!solver->mfamg_contact_aware || !solver->mfamg_contact_partition ||
+                   solver->mfamg_contact_partition_n!=solver->A->n) :
+                  (solver->mfamg_contact_aware || solver->mfamg_contact_partition_n)) ||
        solver->mfamg_deep_sibling_merge || solver->mfamg_block_size!=1 ||
        solver->precon_half_mode!=LIS_PRECON_HALF_OFF ||
        lis_solver_amg_basis_dim(solver)<2 ||
@@ -15152,7 +15164,14 @@ static LIS_INT lis_precon_create_mfamg_grouped_impl(LIS_SOLVER solver,
 LIS_INT lis_precon_create_mfamg_grouped(LIS_SOLVER solver,
     LIS_INT group_count,const LIS_INT group_id[],LIS_INT group_target,LIS_PRECON *out)
 {
-    return lis_precon_create_mfamg_grouped_impl(solver,group_count,group_id,group_target,1,out);
+    return lis_precon_create_mfamg_grouped_impl(solver,group_count,group_id,group_target,1,0,out);
+}
+
+/* Experimental contact-aware grouped transfer; legacy grouped API remains unchanged. */
+LIS_INT lis_precon_create_camfamg_x(LIS_SOLVER solver,
+    LIS_INT group_count,const LIS_INT group_id[],LIS_INT group_target,LIS_PRECON *out)
+{
+    return lis_precon_create_mfamg_grouped_impl(solver,group_count,group_id,group_target,1,1,out);
 }
 
 /* Internal benchmark reference: same groups and QR transfers, scalar
@@ -15160,7 +15179,7 @@ LIS_INT lis_precon_create_mfamg_grouped(LIS_SOLVER solver,
 LIS_INT lis_precon_create_mfamg_grouped_scalar_for_test(LIS_SOLVER solver,
     LIS_INT group_count,const LIS_INT group_id[],LIS_INT group_target,LIS_PRECON *out)
 {
-    return lis_precon_create_mfamg_grouped_impl(solver,group_count,group_id,group_target,0,out);
+    return lis_precon_create_mfamg_grouped_impl(solver,group_count,group_id,group_target,0,0,out);
 }
 
 /* Internal benchmark diagnostic, not part of the public API. */

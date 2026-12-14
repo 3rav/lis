@@ -3,6 +3,7 @@
 #endif
 #include "lislib.h"
 #include "lis_solver_options.h"
+#include "lis_omp_capacity.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1737,6 +1738,122 @@ done:
     return fail;
 }
 
+/* Exercise the bounded kernel with a real pivot, tied magnitudes and
+ * truncation at k. Check the original-system residual independently. */
+static int check_ilutp_x(void)
+{
+    enum { ROWS=64 };
+    LIS_MATRIX A=NULL;
+    LIS_SOLVER s=NULL;
+    LIS_PRECON pc=NULL;
+    LIS_VECTOR b=NULL,x=NULL;
+    LIS_INT i,j,k,threads,mode,status,fill,iterations,best;
+    int wanted[ROWS];
+    double v,rs,bs,res,expected,score;
+    int fail=1,nt=1;
+#ifdef _OPENMP
+    int old_threads=omp_get_max_threads(),old_dynamic=omp_get_dynamic();
+    omp_set_dynamic(0);nt=4;
+#endif
+    if(sizeof(LIS_SCALAR)!=8) {fail=0;goto done;}
+#define XCHECK(e) do{if(!(e)){fprintf(stderr,"ILUTP_X line %d: %s\n",__LINE__,#e);goto done;}}while(0)
+    XCHECK(!lis_matrix_create(LIS_COMM_WORLD,&A) && !lis_matrix_set_size(A,0,ROWS));
+    for(i=0;i<ROWS;i++)for(j=0;j<ROWS;j++)
+    {
+        /* Dense, diagonally dominant away from the first two rows.
+         * Permute the first two columns of the original system. */
+        k=j==0?1:j==1?0:j;
+        v=i==k?10.0:0.01*(1+(i+3*k)%7);
+        XCHECK(!lis_matrix_set_value(LIS_INS_VALUE,i,j,v,A));
+    }
+    XCHECK(!lis_matrix_set_type(A,LIS_MATRIX_CSR) && !lis_matrix_assemble(A));
+    XCHECK(!lis_vector_duplicate(A,&b) && !lis_vector_duplicate(A,&x));
+    bs=0;
+    for(i=0;i<ROWS;i++)
+    {
+        v=0;
+        for(k=A->ptr[i];k<A->ptr[i+1];k++)
+            v+=A->value[k]*(1.0+0.01*A->index[k]);
+        b->value[i]=v;bs+=v*v;
+    }
+    for(threads=1;threads<=nt;threads*=2)
+    {
+#ifdef _OPENMP
+        omp_set_num_threads(threads);
+#endif
+        for(mode=0;mode<2;mode++)
+        {
+            char opt[256];
+            XCHECK(!lis_solver_create(&s));
+            snprintf(opt,sizeof(opt),"-i fgmres -p ilut -scale none -ilutp 1 -ilutp_threshold 0.5 -ilut_rate 0.125 -ilut_drop 0.001 -tol 1e-10 -maxiter 200 -restart 30 -omp_num_threads %d",(int)threads);
+            XCHECK(!lis_solver_set_option(opt,s) && !lis_solver_set_matrix(A,s));
+            if(mode)
+            {
+                XCHECK(!lis_solver_set_option("-ilutp_full 1",s));
+                XCHECK(lis_precon_create_ilutp_x(s,&pc)==LIS_ERR_NOT_IMPLEMENTED && !pc);
+                XCHECK(!lis_solver_set_option("-ilutp_full 0",s));
+                XCHECK(!lis_precon_create_ilutp_x(s,&pc));
+                /* First row pivots into column one; among equal upper
+                 * magnitudes, the earliest original candidates win. */
+                XCHECK(pc->ilutp_colperm && pc->ilutp_colperm[0]==1);
+                XCHECK(pc->L->nnz[0]==0 && pc->U->nnz[0]==4);
+                memset(wanted,0,sizeof(wanted));
+                for(i=0;i<4;i++)
+                {
+                    best=-1;score=-1;
+                    for(j=0;j<ROWS/threads;j++)if(j!=1 && !wanted[j])
+                    {
+                        v=0.01*(1+3*(j==0?1:j)%7);
+                        if(v>score){score=v;best=j;}
+                    }
+                    XCHECK(best>=0);wanted[best]=1;
+                }
+                for(i=0;i<4;i++)
+                {
+                    j=pc->ilutp_colperm[pc->U->index[0][i]];
+                    XCHECK(j>=0 && j<ROWS && wanted[j]);wanted[j]=0;
+                }
+                for(i=0;i<ROWS;i++)
+                    XCHECK(pc->L->nnz[i]<=4 && pc->U->nnz[i]<=4);
+            }
+            else XCHECK(!lis_precon_create(s,&pc));
+            XCHECK(!lis_vector_set_all(0,x));
+            s->precon=pc;
+            XCHECK(!lis_solve_kernel(A,b,x,s,pc));
+            XCHECK(!lis_solver_get_status(s,&status) && status==LIS_SUCCESS);
+            XCHECK(!lis_solver_get_iter(s,&iterations));
+            rs=0;fill=0;
+            for(i=0;i<ROWS;i++)
+            {
+                v=b->value[i];
+                for(k=A->ptr[i];k<A->ptr[i+1];k++)v-=A->value[k]*x->value[A->index[k]];
+                rs+=v*v;
+                fill+=pc->L->nnz[i]+pc->U->nnz[i];
+                expected=1.0+0.01*i;
+                XCHECK(fabs(x->value[i]-expected)<1e-8);
+            }
+            res=sqrt(rs/bs);
+            XCHECK(isfinite(res) && res<=1e-10);
+            printf("ILUTP_X mode=%d threads=%d fill=%d iterations=%d residual=%.9e PASS\n",
+                (int)mode,(int)threads,(int)fill,(int)iterations,res);
+            s->precon=NULL;lis_precon_destroy(pc);pc=NULL;lis_solver_destroy(s);s=NULL;
+        }
+    }
+    fail=0;
+done:
+    if(s)s->precon=NULL;
+    if(pc)lis_precon_destroy(pc);
+    if(s)lis_solver_destroy(s);
+    if(x)lis_vector_destroy(x);
+    if(b)lis_vector_destroy(b);
+    if(A)lis_matrix_destroy(A);
+#ifdef _OPENMP
+    omp_set_num_threads(old_threads);omp_set_dynamic(old_dynamic);
+#endif
+    return fail;
+#undef XCHECK
+}
+
 #endif
 
 int main(int argc,char **argv)
@@ -1747,6 +1864,8 @@ int main(int argc,char **argv)
     LIS_INT rcm,scale,equil;
     err=lis_initialize(&argc,&argv);if(err)return 1;
 #ifdef _OPENMP
+    /* Tests vary the team after initialization, including with OMP_NUM_THREADS=1. */
+    if(lis_omp_ensure_thread_capacity(4)){lis_finalize();return 1;}
     omp_set_num_threads(1);
 #endif
     /* Full-fill mode is independently tested with Equil and with RCM. */
@@ -1777,6 +1896,7 @@ int main(int argc,char **argv)
     failed|=check_ras_domain_export(0,0,0);
     failed|=check_ras_domain_export(1,0,0);
     failed|=check_many_direct_domains();
+    failed|=check_ilutp_x();
 #endif
     failed|=check_no_swap_kernel();
     failed|=check_option_replace();

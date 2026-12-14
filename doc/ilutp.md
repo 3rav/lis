@@ -246,3 +246,35 @@ Reviewers should still inspect the option-replacement and partial
 allocation cleanup paths. The original 256-spring experiment and
 end-to-end nonlinear CCX validation remain outstanding; neither
 success should be claimed at review time.
+
+## Experimental ILUTP-X: bounded heap-based block factorization
+
+`lis_precon_create_ilutp_x(solver, &precon)` is an explicit advanced setup API
+for the native block-parallel FP64 incomplete pivoted ILUT kernel. Configure
+`-i fgmres -p ilut -ilutp 1 -scale none` and set the assembled CSR matrix with
+`lis_solver_set_matrix`. Use the caller-owned preconditioner with
+`lis_solve_kernel`, clear the borrowed solver preconditioner reference, and
+call `lis_precon_destroy` before releasing the matrix.
+
+The opt-in path processes dynamically discovered lower columns through a
+min-heap rather than repeatedly scanning all pending columns. It also retains
+only the largest `k` magnitudes with a worst-at-root heap, in O(m log(k+1))
+selection work for m candidates, then sorts the retained positions in traversal
+order. Equal magnitudes prefer the earlier candidate position. These changes
+preserve the existing pivot policy and per-row fill cap, but ties need not
+produce the same factor as the legacy sorter. Nonfinite candidates are rejected.
+Scratch is worker-private; the scalar magnitude-sort array is replaced by an
+integer heap. This does not change standard `lis_solve` or legacy ILUTP.
+
+Supported initially: real-double, non-MPI, unsplit/unscaled local CSR, incomplete
+FP64 ILUTP with positive pivot threshold, no additive Schwarz, RAS, Schur, half,
+full fill, symbolic factorization or numeric reuse. The advanced caller must
+establish sufficient LIS OpenMP reduction scratch capacity before increasing
+the thread count after initialization (see `lis_omp_capacity.h`). No automatic
+thread resizing, global pivoting across blocks, multilevel ILU or GPU support
+is added here. Rebuild the preconditioner after matrix changes.
+
+The existing `testilutp` suite adds an original-system residual check on a
+pivoted, tied-magnitude matrix with limited fill, at one, two and four threads
+when OpenMP is enabled. Setup speedup is workload-dependent; this is not a
+claim of improved convergence or a production replacement.
