@@ -629,3 +629,9 @@ See [ARC_LENGTH.md](ARC_LENGTH.md) for spherical and plane pseudo-arclength
 continuation, exact-fold tests and guided truss arrays with approximate
 bordered Schur preconditioning. This independent application-side driver
 is a qualification example, not a production nonlinear FE solver.
+
+### Sparse terminal SPAI correction (experimental)
+
+See [TERMINAL_SPAI.md](TERMINAL_SPAI.md) for an opt-in residual-qualified
+local SPAI correction in the sparse CA-MFAMG terminal with flexible FGMRES.
+The ordinary dense and star terminal behavior remains unchanged.
