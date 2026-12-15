@@ -83,6 +83,15 @@ jobs:
           /tmp/test_block_ildl
           ./libtool --tag=CC --mode=link cc -std=c99 -DHAVE_CONFIG_H -I. -Iinclude -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer examples/fea_quickstart/test_block_ildl.c src/liblis.la -lm -o /tmp/test_block_ildl_asan
           /tmp/test_block_ildl_asan
+      - name: Experimental sparse-terminal SPAI regression
+        run: |
+          cc -std=c99 -O2 -Wall -Wextra -Werror -Wno-misleading-indentation -pedantic -Isrc/precon examples/fea_quickstart/test_terminal_spai.c -lm -o /tmp/test_terminal_spai
+          /tmp/test_terminal_spai
+          cc -std=c99 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc/precon examples/fea_quickstart/test_terminal_spai.c -lm -o /tmp/test_terminal_spai_asan
+          /tmp/test_terminal_spai_asan
+          ./libtool --tag=CC --mode=link cc -std=c99 -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra -Werror examples/fea_quickstart/test_terminal_spai_native.c src/liblis.la -lm -o /tmp/test_terminal_spai_native
+          LIS_MFAMG_TERMINAL_SPAI=0 /tmp/test_terminal_spai_native
+          LIS_MFAMG_TERMINAL_SPAI=1 /tmp/test_terminal_spai_native
       - name: Optional native examples without experimental APIs
         run: |
           ./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra -Werror examples/fea_quickstart/fea_next.c src/liblis.la -lm -o examples/fea_quickstart/fea_next
