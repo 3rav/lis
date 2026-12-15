@@ -83,6 +83,14 @@ jobs:
           /tmp/test_block_ildl
           ./libtool --tag=CC --mode=link cc -std=c99 -DHAVE_CONFIG_H -I. -Iinclude -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer examples/fea_quickstart/test_block_ildl.c src/liblis.la -lm -o /tmp/test_block_ildl_asan
           /tmp/test_block_ildl_asan
+      - name: Bounded signed Schur reduction and native FGCRO-DR regression
+        run: |
+          cc -std=c99 -O2 -Wall -Wextra -Werror -pedantic examples/fea_quickstart/fea_signed_reduce.c examples/fea_quickstart/test_signed_reduce.c -lm -o /tmp/test_signed_reduce
+          /tmp/test_signed_reduce
+          cc -std=c99 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer examples/fea_quickstart/fea_signed_reduce.c examples/fea_quickstart/test_signed_reduce.c -lm -o /tmp/test_signed_reduce_asan
+          /tmp/test_signed_reduce_asan
+          ./libtool --tag=CC --mode=link cc -std=c99 -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra -Werror examples/fea_quickstart/fea_signed_reduce.c examples/fea_quickstart/test_signed_reduce_native.c src/liblis.la -lm -o /tmp/test_signed_reduce_native
+          /tmp/test_signed_reduce_native
       - name: Optional native examples without experimental APIs
         run: |
           ./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra -Werror examples/fea_quickstart/fea_next.c src/liblis.la -lm -o examples/fea_quickstart/fea_next
