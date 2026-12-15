@@ -426,6 +426,9 @@ EXTRA_DIST = test/bench_tracked_allocator.c \
 	examples/fea_quickstart/fea_block_ildl.h \
 	examples/fea_quickstart/fea_local_bk.h \
 	examples/fea_quickstart/test_block_ildl.c \
+	examples/fea_quickstart/TERMINAL_SPAI.md \
+	examples/fea_quickstart/test_terminal_spai.c \
+	examples/fea_quickstart/test_terminal_spai_native.c \
 	examples/fea_quickstart/README.md \
 	examples/fea_quickstart/bench_ilutp_levels.c \
 	examples/fea_quickstart/bench_ilutp_matrix.py \
