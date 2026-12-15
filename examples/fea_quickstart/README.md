@@ -629,3 +629,10 @@ See [ARC_LENGTH.md](ARC_LENGTH.md) for spherical and plane pseudo-arclength
 continuation, exact-fold tests and guided truss arrays with approximate
 bordered Schur preconditioning. This independent application-side driver
 is a qualification example, not a production nonlinear FE solver.
+
+### Bounded contact block congruence (experimental)
+
+See [CONTACT_BLOCK_CONGRUENCE.md](CONTACT_BLOCK_CONGRUENCE.md) for Gram and
+absolute-value block transformations using the USER matrix interface with MINRES.
+They preserve the original contact equations and require independent physical
+residual certification. No defaults or core preconditioner IDs are changed.
