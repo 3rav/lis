@@ -18,18 +18,18 @@ int main(void)
         CHECK(!build95(&s,8,0,&m,&mean,&def,&used));
         CHECK(isfinite(mean)&&mean<=.25&&used==N);
         unsigned long products=0;
-        CHECK(spai_flex_direction(&s,&m,r,d,h,&products)&&products==1);
+        CHECK(spai_flex_direction(&s,&m,r,d,h,&products,NULL)&&products==1);
         apply95(&s,d,q);long double before=0,after=0;
         for(int i=0;i<N;i++){long double e=(long double)r[i]-q[i];before+=(long double)r[i]*r[i];after+=e*e;}
         double rr=(double)sqrtl(after/before);worst=fmax(worst,rr);
         CHECK(rr<.9999);total+=products;
         /* Zero input: no product. Invalid input: no product. */
-        memset(r,0,sizeof r);CHECK(!spai_flex_direction(&s,&m,r,d,h,&products)&&products==1);
-        r[0]=NAN;CHECK(!spai_flex_direction(&s,&m,r,d,h,&products)&&products==1);
+        memset(r,0,sizeof r);CHECK(!spai_flex_direction(&s,&m,r,d,h,&products,NULL)&&products==1);
+        r[0]=NAN;CHECK(!spai_flex_direction(&s,&m,r,d,h,&products,NULL)&&products==1);
         /* Force a zero direction, which consumes one trial product. */
         for(int i=0;i<N;i++)r[i]=1;
         for(int k=0;k<m.nnz;k++)m.a[k]=0;
-        CHECK(!spai_flex_direction(&s,&m,r,d,h,&products)&&products==2);
+        CHECK(!spai_flex_direction(&s,&m,r,d,h,&products,NULL)&&products==2);
         free95(&m);
     }
     printf("SIGNED_FLEX_SPAI PASS cases=64 accepted_products=%lu rejections=192 worst_relative_residual=%.17g\n",total,worst);
