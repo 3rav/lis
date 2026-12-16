@@ -44,6 +44,11 @@ EXTRA_DIST = test/bench_tracked_allocator.c \
              examples/fea_quickstart/test_contact_block.c \
              examples/fea_quickstart/test_contact_block_minres.c \
              examples/fea_quickstart/test_contact_block_reference.py \
+             examples/fea_quickstart/MINRES_CONTINUE.md \
+             examples/fea_quickstart/fea_minres_continue.h \
+             examples/fea_quickstart/fea_minres_continue.c \
+             examples/fea_quickstart/test_minres_continue.c \
+             examples/fea_quickstart/test_minres_continue_reference.py \
              examples/fea_quickstart/README.md \
              examples/fea_quickstart/bench_ilutp_levels.c \
              examples/fea_quickstart/bench_ilutp_matrix.py \
