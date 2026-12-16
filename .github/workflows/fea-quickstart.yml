@@ -91,6 +91,12 @@ jobs:
           /tmp/test_contact_block_asan
           ./libtool --tag=CC --mode=link cc -std=c99 -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra -Werror examples/fea_quickstart/fea_contact_block.c examples/fea_quickstart/test_contact_block_minres.c src/liblis.la -lm -o /tmp/test_contact_block_minres
           /tmp/test_contact_block_minres
+      - name: Continuous congruence MINRES recurrence regression
+        run: |
+          cc -std=c99 -O2 -Wall -Wextra -Werror -pedantic examples/fea_quickstart/fea_contact_block.c examples/fea_quickstart/fea_minres_continue.c examples/fea_quickstart/test_minres_continue.c -lm -o /tmp/test_minres_continue
+          /tmp/test_minres_continue
+          cc -std=c99 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer examples/fea_quickstart/fea_contact_block.c examples/fea_quickstart/fea_minres_continue.c examples/fea_quickstart/test_minres_continue.c -lm -o /tmp/test_minres_continue_asan
+          ASAN_OPTIONS=detect_leaks=1 /tmp/test_minres_continue_asan
       - name: Optional native examples without experimental APIs
         run: |
           ./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra -Werror examples/fea_quickstart/fea_next.c src/liblis.la -lm -o examples/fea_quickstart/fea_next
