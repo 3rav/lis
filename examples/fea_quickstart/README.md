@@ -647,3 +647,9 @@ FGCRO-DR on the signed retained matrix. Physical equations and defaults remain u
 See [SIGNED_FLEX_SPAI.md](SIGNED_FLEX_SPAI.md) for a separate, qualified
 SPAI direction on alternating flexible applications of native FGCRO-DR.
 The ordinary signedca path and core defaults are unchanged.
+
+### Two-direction physical residual enrichment (experimental)
+
+See [PAIR_ENRICH.md](PAIR_ENRICH.md) for a simultaneous initial minimization
+on the full signed matrix using a lifted Schur CA direction and independent
+full-space SPAI before native FGCRO-DR. The Arnoldi core is unchanged.
