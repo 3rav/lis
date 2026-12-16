@@ -11,6 +11,7 @@
 #error "Requires non-MPI real FP64 int32 non-OpenCL LIS."
 #endif
 #include "fea_signed_flex_spai.inc"
+#include "fea_signed_adapt.h"
 #define STEPS 4
 typedef struct {
     LIS_MATRIX s,h;
@@ -21,7 +22,8 @@ typedef struct {
     unsigned long cycles,applications;
     Spai95 spai;
     unsigned long spai_trials,spai_accepts,ca_directions,signed_products;
-    int spai_requested;
+    int spai_requested; /* 0 CA, 1 alternating, 2 adaptive */
+    fsa_policy policy;
 } context;
 #define TRY(e) do{rc=(e);if(rc)goto done;}while(0)
 static void release(context *c)
@@ -93,6 +95,7 @@ done:
 }
 static LIS_INT create(LIS_SOLVER s,LIS_PRECON pc){return create_common(s,pc,0);}
 static LIS_INT create_spai(LIS_SOLVER s,LIS_PRECON pc){return create_common(s,pc,1);}
+static LIS_INT create_adapt(LIS_SOLVER s,LIS_PRECON pc){return create_common(s,pc,2);}
 static LIS_INT destroy(LIS_PRECON pc)
 {
     void *data=NULL;LIS_INT rc=lis_precon_get_user_data(pc,&data);
@@ -102,6 +105,7 @@ static LIS_INT destroy(LIS_PRECON pc)
 static LIS_INT apply(LIS_SOLVER s,LIS_VECTOR b,LIS_VECTOR x)
 {
     void *data=NULL;context *c;LIS_INT rc;LIS_UNSIGNED_INT st,va;double n0,nr;
+    bool rejected=false;
     if(!s||!s->precon||!b||!x||!b->value||!x->value)return LIS_ERR_ILL_ARG;
     TRY(lis_precon_get_user_data(s->precon,&data));c=data;
     if(!c||s->A!=c->s||s->options[LIS_OPTIONS_SOLVER]!=LIS_SOLVER_FGCRODR||
@@ -113,15 +117,22 @@ static LIS_INT apply(LIS_SOLVER s,LIS_VECTOR b,LIS_VECTOR x)
     TRY(lis_vector_copy(b,c->r));TRY(lis_vector_set_all(0,c->y));
     TRY(lis_vector_nrm2(c->r,&n0));if(!isfinite(n0)){rc=LIS_BREAKDOWN;goto done;}
     if(n0>0){
-        /* Deterministic alternation of outer flexible applications. On
-         * a rejected SPAI trial, take the unchanged CA path instead. */
-        if(c->spai_requested&&c->spai.n&&c->applications%2==1){
+        /* Fixed alternation or opt-in quality-based scheduling. Neither
+         * changes the native Arnoldi or harmonic extraction equations. */
+        bool adaptive=c->spai_requested==2;
+        if(c->spai.n&&((c->spai_requested==1&&c->applications%2==1)||
+                        (adaptive&&fsa_due(&c->policy)))){
             Spai95 aview={c->s->n,c->s->nnz,c->s->ptr,c->s->index,c->s->value};
+            double ratio=INFINITY;
             c->spai_trials++;
-            if(spai_flex_direction(&aview,&c->spai,b->value,c->y->value,c->w->value,&c->signed_products)){
+            if(spai_flex_direction(&aview,&c->spai,b->value,c->y->value,c->w->value,
+                                   &c->signed_products,adaptive?&ratio:NULL)&&
+               (!adaptive||fsa_accept(&c->policy,ratio))){
+                if(adaptive)fsa_spai_success(&c->policy);
                 c->spai_accepts++;
                 goto publish;
             }
+            rejected=true;
             TRY(lis_vector_set_all(0,c->y));
         }
         for(int k=0;k<STEPS;k++){
@@ -151,6 +162,7 @@ static LIS_INT apply(LIS_SOLVER s,LIS_VECTOR b,LIS_VECTOR x)
             c->r->value[i]=b->value[i]-c->w->value[i];
         }
         TRY(lis_vector_nrm2(c->r,&nr));if(!isfinite(nr)||!(nr<n0)){rc=LIS_BREAKDOWN;goto done;}
+        if(c->spai_requested==2)fsa_ca_success(&c->policy,nr/n0,rejected);
     }
     c->ca_directions++;
 publish:
@@ -161,7 +173,9 @@ done:return rc;
 LIS_INT fsca_register(void){
     LIS_INT rc=lis_precon_register_ex("signedca",create,apply,NULL,destroy);
     if(rc)return rc;
-    return lis_precon_register_ex("sgncaspai",create_spai,apply,NULL,destroy);
+    rc=lis_precon_register_ex("sgncaspai",create_spai,apply,NULL,destroy);
+    if(rc)return rc;
+    return lis_precon_register_ex("sgncaadapt",create_adapt,apply,NULL,destroy);
 }
 LIS_INT fsca_spai_info(LIS_PRECON pc,int *active,unsigned long *trials,
                        unsigned long *accepted,unsigned long *ca,
