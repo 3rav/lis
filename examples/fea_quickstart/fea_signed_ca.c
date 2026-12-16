@@ -117,8 +117,8 @@ static LIS_INT apply(LIS_SOLVER s,LIS_VECTOR b,LIS_VECTOR x)
          * a rejected SPAI trial, take the unchanged CA path instead. */
         if(c->spai_requested&&c->spai.n&&c->applications%2==1){
             Spai95 aview={c->s->n,c->s->nnz,c->s->ptr,c->s->index,c->s->value};
-            c->spai_trials++;c->signed_products++;
-            if(spai_flex_direction(&aview,&c->spai,b->value,c->y->value,c->w->value)){
+            c->spai_trials++;
+            if(spai_flex_direction(&aview,&c->spai,b->value,c->y->value,c->w->value,&c->signed_products)){
                 c->spai_accepts++;
                 goto publish;
             }
