@@ -10,6 +10,7 @@
 #if defined(USE_MPI)||defined(_COMPLEX)||defined(USE_COMPLEX)||defined(_LONG__DOUBLE)||defined(_LONG__LONG)||defined(LIS_ENABLE_OPENCL)
 #error "Requires non-MPI real FP64 int32 non-OpenCL LIS."
 #endif
+#include "fea_signed_flex_spai.inc"
 #define STEPS 4
 typedef struct {
     LIS_MATRIX s,h;
@@ -18,6 +19,9 @@ typedef struct {
     LIS_VECTOR r,w,y,p[STEPS],q[STEPS];
     LIS_UNSIGNED_INT structure,values;
     unsigned long cycles,applications;
+    Spai95 spai;
+    unsigned long spai_trials,spai_accepts,ca_directions,signed_products;
+    int spai_requested;
 } context;
 #define TRY(e) do{rc=(e);if(rc)goto done;}while(0)
 static void release(context *c)
@@ -34,9 +38,10 @@ static void release(context *c)
         if(c->q[k])lis_vector_destroy(c->q[k]);
     }
     if(c->h)lis_matrix_destroy(c->h);
+    free95(&c->spai);
     free(c);
 }
-static LIS_INT create(LIS_SOLVER s,LIS_PRECON pc)
+static LIS_INT create_common(LIS_SOLVER s,LIS_PRECON pc,int spai_requested)
 {
     context *c=NULL;fsr_csr h={0};LIS_INT rc=LIS_ERR_ILL_ARG;
     LIS_INT *p=NULL,*j=NULL;LIS_SCALAR *a=NULL;
@@ -54,9 +59,17 @@ static LIS_INT create(LIS_SOLVER s,LIS_PRECON pc)
         for(int i=0;i<v->n;i++)if(!isfinite(v->value[i]))return rc;
     }
     c=calloc(1,sizeof *c);if(!c)return LIS_OUT_OF_MEMORY;
-    c->s=s->A;
+    c->s=s->A;c->spai_requested=spai_requested;
     TRY(lis_matrix_get_generation(c->s,&c->structure,&c->values));
     fsr_csr view={c->s->n,c->s->nnz,c->s->ptr,c->s->index,c->s->value};
+    if(spai_requested){
+        Spai95 aview={view.n,view.nnz,view.p,view.j,view.a};
+        double mean=1,worst=1;int used=0;
+        if(!build95(&aview,8,0,&c->spai,&mean,&worst,&used)){
+            if(!isfinite(mean)||mean<0||mean>.25||used!=view.n)
+                free95(&c->spai);
+        }else free95(&c->spai);
+    }
     int err=fsn_build(&view,&h);
     if(err){rc=err==2?LIS_OUT_OF_MEMORY:LIS_ERR_ILL_ARG;goto done;}
     TRY(lis_matrix_create(LIS_COMM_WORLD,&c->h));TRY(lis_matrix_set_size(c->h,0,h.n));
@@ -78,6 +91,8 @@ done:
     if(a)lis_free(a);
     fsr_csr_free(&h);release(c);return rc;
 }
+static LIS_INT create(LIS_SOLVER s,LIS_PRECON pc){return create_common(s,pc,0);}
+static LIS_INT create_spai(LIS_SOLVER s,LIS_PRECON pc){return create_common(s,pc,1);}
 static LIS_INT destroy(LIS_PRECON pc)
 {
     void *data=NULL;LIS_INT rc=lis_precon_get_user_data(pc,&data);
@@ -98,12 +113,23 @@ static LIS_INT apply(LIS_SOLVER s,LIS_VECTOR b,LIS_VECTOR x)
     TRY(lis_vector_copy(b,c->r));TRY(lis_vector_set_all(0,c->y));
     TRY(lis_vector_nrm2(c->r,&n0));if(!isfinite(n0)){rc=LIS_BREAKDOWN;goto done;}
     if(n0>0){
+        /* Deterministic alternation of outer flexible applications. On
+         * a rejected SPAI trial, take the unchanged CA path instead. */
+        if(c->spai_requested&&c->spai.n&&c->applications%2==1){
+            Spai95 aview={c->s->n,c->s->nnz,c->s->ptr,c->s->index,c->s->value};
+            c->spai_trials++;c->signed_products++;
+            if(spai_flex_direction(&aview,&c->spai,b->value,c->y->value,c->w->value)){
+                c->spai_accepts++;
+                goto publish;
+            }
+            TRY(lis_vector_set_all(0,c->y));
+        }
         for(int k=0;k<STEPS;k++){
             double raw,alpha;
-            TRY(lis_matvec(c->s,c->r,c->w));
+            c->signed_products++;TRY(lis_matvec(c->s,c->r,c->w));
             TRY(lis_vector_set_all(0,c->p[k]));
             TRY(lis_psolve(c->inner,c->w,c->p[k]));c->cycles++;
-            TRY(lis_matvec(c->s,c->p[k],c->q[k]));TRY(lis_vector_nrm2(c->q[k],&raw));
+            c->signed_products++;TRY(lis_matvec(c->s,c->p[k],c->q[k]));TRY(lis_vector_nrm2(c->q[k],&raw));
             if(!isfinite(raw)){rc=LIS_BREAKDOWN;goto done;}
             /* Orthogonalize the images and apply the same transforms to directions. */
             for(int pass=0;pass<2;pass++)for(int j=0;j<k;j++){
@@ -119,18 +145,36 @@ static LIS_INT apply(LIS_SOLVER s,LIS_VECTOR b,LIS_VECTOR x)
             if(nr<=.3*n0)break;
         }
         /* Independent signed residual before publication, not H residual. */
-        TRY(lis_matvec(c->s,c->y,c->w));
+        c->signed_products++;TRY(lis_matvec(c->s,c->y,c->w));
         for(int i=0;i<b->n;i++){
             if(!isfinite(c->y->value[i])||!isfinite(c->w->value[i]))return LIS_BREAKDOWN;
             c->r->value[i]=b->value[i]-c->w->value[i];
         }
         TRY(lis_vector_nrm2(c->r,&nr));if(!isfinite(nr)||!(nr<n0)){rc=LIS_BREAKDOWN;goto done;}
     }
+    c->ca_directions++;
+publish:
     /* Alias-safe publication, no output changes on earlier failures. */
     memcpy(x->value,c->y->value,(size_t)b->n*sizeof *x->value);c->applications++;rc=LIS_SUCCESS;
 done:return rc;
 }
-LIS_INT fsca_register(void){return lis_precon_register_ex("signedca",create,apply,NULL,destroy);}
+LIS_INT fsca_register(void){
+    LIS_INT rc=lis_precon_register_ex("signedca",create,apply,NULL,destroy);
+    if(rc)return rc;
+    return lis_precon_register_ex("signedcaspai",create_spai,apply,NULL,destroy);
+}
+LIS_INT fsca_spai_info(LIS_PRECON pc,int *active,unsigned long *trials,
+                       unsigned long *accepted,unsigned long *ca,
+                       unsigned long *products)
+{
+    void *data=NULL;
+    if(!active||!trials||!accepted||!ca||!products)return LIS_ERR_ILL_ARG;
+    LIS_INT rc=lis_precon_get_user_data(pc,&data);context *c=data;
+    if(rc)return rc;
+    if(!c)return LIS_ERR_ILL_ARG;
+    *active=c->spai.n>0;*trials=c->spai_trials;*accepted=c->spai_accepts;
+    *ca=c->ca_directions;*products=c->signed_products;return LIS_SUCCESS;
+}
 LIS_INT fsca_info(LIS_PRECON pc,int *normal_nnz,unsigned long *cycles,unsigned long *applications)
 {
     void *data=NULL;if(!normal_nnz||!cycles||!applications)return LIS_ERR_ILL_ARG;
