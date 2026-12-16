@@ -31,7 +31,7 @@ static int native(const fsr_csr *S,const double *r,double *xc,int mode,LIS_INT *
     CHECK(!lis_matrix_set_csr(S->nnz,p,j,a,A));p=NULL;j=NULL;a=NULL;
     CHECK(!lis_matrix_assemble(A));CHECK(!lis_vector_duplicate(A,&b));CHECK(!lis_vector_duplicate(A,&y));
     memcpy(b->value,r,(size_t)n*sizeof *r);CHECK(!lis_vector_set_all(0,y));CHECK(!lis_solver_create(&s));
-    CHECK(!lis_solver_set_option(mode==2?"-i fgcrodr -p signedcaspai -scale none -initx_zeros false -restart 24 -maxiter 600 -tol 1e-12 -print none":mode?"-i fgcrodr -p signedca -scale none -initx_zeros false -restart 24 -maxiter 600 -tol 1e-12 -print none":"-i fgcrodr -p none -scale none -initx_zeros false -restart 24 -maxiter 600 -tol 1e-12 -print none",s));
+    CHECK(!lis_solver_set_option(mode==2?"-i fgcrodr -p sgncaspai -scale none -initx_zeros false -restart 24 -maxiter 600 -tol 1e-12 -print none":mode?"-i fgcrodr -p signedca -scale none -initx_zeros false -restart 24 -maxiter 600 -tol 1e-12 -print none":"-i fgcrodr -p none -scale none -initx_zeros false -restart 24 -maxiter 600 -tol 1e-12 -print none",s));
     if(mode){
         labels=malloc((size_t)n*sizeof *labels);CHECK(labels);CHECK(!lis_vector_duplicate(A,&v));
         CHECK(!lis_vector_duplicate(A,&alias));
