@@ -48,7 +48,8 @@ static void apply95(const Spai95*m,const double*r,double*d){
  * Return 1 on acceptance. Caller owns scratch d,h, each n entries.
  * One S SpMV per trial; the outer Arnoldi solver computes its own image. */
 static int spai_flex_direction(const Spai95 *s,const Spai95 *m,
-                               const double *r,double *d,double *h)
+                               const double *r,double *d,double *h,
+                               unsigned long *products)
 {
     long double old=0,num=0,den=0,after=0;
     int n=s->n;
@@ -57,7 +58,9 @@ static int spai_flex_direction(const Spai95 *s,const Spai95 *m,
         old+=(long double)r[i]*r[i];
     }
     if(!(old>0)||!isfinite(old))return 0;
-    apply95(m,r,d);apply95(s,d,h);
+    apply95(m,r,d);
+    for(int i=0;i<n;i++)if(!isfinite(d[i]))return 0;
+    (*products)++;apply95(s,d,h);
     for(int i=0;i<n;i++){
         if(!isfinite(d[i])||!isfinite(h[i]))return 0;
         num+=(long double)r[i]*h[i];den+=(long double)h[i]*h[i];
