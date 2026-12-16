@@ -38,6 +38,46 @@ EXTRA_DIST = test/bench_tracked_allocator.c \
              examples/fea_quickstart/fea_block_ildl.h \
              examples/fea_quickstart/fea_local_bk.h \
              examples/fea_quickstart/test_block_ildl.c \
+             examples/fea_quickstart/CONTACT_BLOCK_CONGRUENCE.md \
+             examples/fea_quickstart/CONTACT_EXTENSIONS.md \
+             examples/fea_quickstart/fea_contact_block.h \
+             examples/fea_quickstart/fea_contact_block.c \
+             examples/fea_quickstart/test_contact_block.c \
+             examples/fea_quickstart/test_csr_contract.c \
+             examples/fea_quickstart/test_contact_block_minres.c \
+             examples/fea_quickstart/test_contact_block_reference.py \
+             examples/fea_quickstart/MINRES_CONTINUE.md \
+             examples/fea_quickstart/fea_minres_continue.h \
+             examples/fea_quickstart/fea_minres_continue.c \
+             examples/fea_quickstart/test_minres_continue.c \
+             examples/fea_quickstart/test_minres_continue_reference.py \
+             examples/fea_quickstart/TERMINAL_SPAI.md \
+             examples/fea_quickstart/test_terminal_spai.c \
+             examples/fea_quickstart/test_terminal_spai_native.c \
+             examples/fea_quickstart/SIGNED_REDUCTION.md \
+             examples/fea_quickstart/fea_signed_reduce.h \
+             examples/fea_quickstart/fea_signed_reduce.c \
+             examples/fea_quickstart/test_signed_reduce.c \
+             examples/fea_quickstart/test_signed_reduce_native.c \
+             examples/fea_quickstart/test_signed_reduce_reference.py \
+             examples/fea_quickstart/SIGNED_CA_NORMAL.md \
+             examples/fea_quickstart/fea_signed_normal.h \
+             examples/fea_quickstart/fea_signed_normal.c \
+             examples/fea_quickstart/test_signed_normal.c \
+             examples/fea_quickstart/fea_signed_ca.h \
+             examples/fea_quickstart/fea_signed_ca.c \
+             examples/fea_quickstart/test_signed_ca_native.c \
+             examples/fea_quickstart/SIGNED_FLEX_SPAI.md \
+             examples/fea_quickstart/test_signed_flex_spai.c \
+             examples/fea_quickstart/SIGNED_ADAPT.md \
+             examples/fea_quickstart/fea_signed_adapt.h \
+             examples/fea_quickstart/test_signed_adapt.c \
+             examples/fea_quickstart/test_signed_adapt_native.c \
+             examples/fea_quickstart/PAIR_ENRICH.md \
+             examples/fea_quickstart/fea_pair_enrich.h \
+             examples/fea_quickstart/fea_pair_enrich.c \
+             examples/fea_quickstart/test_pair_enrich.c \
+             examples/fea_quickstart/test_pair_enrich_native.c \
              examples/fea_quickstart/README.md \
              examples/fea_quickstart/bench_ilutp_levels.c \
              examples/fea_quickstart/bench_ilutp_matrix.py \
