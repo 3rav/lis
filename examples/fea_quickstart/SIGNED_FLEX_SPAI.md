@@ -2,7 +2,7 @@
 
 This stacked example extends SIGNED_CA_NORMAL.md without modifying the
 FGCRO-DR core. The application-linked preconditioner registered as
-`signedcaspai` alternates successful nonzero flexible applications between
+`sgncaspai` alternates successful nonzero flexible applications between
 the existing `signedca` path and a candidate sparse approximate inverse
 direction. At every other successful application, try a separate direction
 `d=M v` with M fitted directly to S M approximately I, not to the normal
@@ -23,7 +23,7 @@ one separate outer column, not the sum of CA and SPAI directions and not a
 block Arnoldi step with two columns for the same residual. This is reduced
 operator SPAI, not yet the historical independently lifted full-system SPAI.
 
-Opt in with `-i fgcrodr -p signedcaspai -scale none`; ordinary
+Opt in with `-i fgcrodr -p sgncaspai -scale none`; ordinary
 `signedca` remains unchanged. Same real FP64 int32 CSR, generation,
 partition/mode and nonconcurrent context requirements as signedca.
 Alternation is per context and successful application (zero applications
@@ -39,7 +39,7 @@ setup and total runtime. No total-SpMV or time speedup is implied.
 
 Portable regression covers 64 signed tridiagonal matrices, independent
 actual residual check and 192 rejection cases (zero/nonfinite input and
-zero direction); native regression compares none, signedca and signedcaspai
+zero direction); native regression compares none, signedca and sgncaspai
 on identical reduced 256/1152-row manufactured models, checks activation,
 separate accepted directions, failed input/generation rollback, and reports
 inner work and original residual. Tests and ASan/UBSan are added to CI.
