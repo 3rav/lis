@@ -635,3 +635,9 @@ is a qualification example, not a production nonlinear FE solver.
 See [SIGNED_REDUCTION.md](SIGNED_REDUCTION.md) for application-owned partial
 signed elimination, native FGCRO-DR on the retained operator and original-system
 residual certification. No global direct solver or core default is changed.
+
+### Signed Schur normal CA-MFAMG (experimental)
+
+See [SIGNED_CA_NORMAL.md](SIGNED_CA_NORMAL.md) for a bounded normal operator
+used solely inside an application-linked CA-MFAMG preconditioner for native
+FGCRO-DR on the signed retained matrix. Physical equations and defaults remain unchanged.
