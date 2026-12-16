@@ -49,7 +49,7 @@ static void apply95(const Spai95*m,const double*r,double*d){
  * One S SpMV per trial; the outer Arnoldi solver computes its own image. */
 static int spai_flex_direction(const Spai95 *s,const Spai95 *m,
                                const double *r,double *d,double *h,
-                               unsigned long *products)
+                               unsigned long *products,double *ratio)
 {
     long double old=0,num=0,den=0,after=0;
     int n=s->n;
@@ -76,6 +76,8 @@ static int spai_flex_direction(const Spai95 *s,const Spai95 *m,
     }
     /* Reject negligible alignment. Predicted residual only: actual
      * outer Arnoldi image is recomputed by LIS from the returned d. */
-    return isfinite(after)&&after<old*(1-1e-4L);
+    if(!isfinite(after)||!(after<old*(1-1e-4L)))return 0;
+    if(ratio)*ratio=(double)sqrtl(after/old);
+    return 1;
 }
 #endif
