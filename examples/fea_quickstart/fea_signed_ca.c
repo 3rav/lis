@@ -161,7 +161,7 @@ done:return rc;
 LIS_INT fsca_register(void){
     LIS_INT rc=lis_precon_register_ex("signedca",create,apply,NULL,destroy);
     if(rc)return rc;
-    return lis_precon_register_ex("signedcaspai",create_spai,apply,NULL,destroy);
+    return lis_precon_register_ex("sgncaspai",create_spai,apply,NULL,destroy);
 }
 LIS_INT fsca_spai_info(LIS_PRECON pc,int *active,unsigned long *trials,
                        unsigned long *accepted,unsigned long *ca,
