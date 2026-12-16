@@ -647,3 +647,9 @@ FGCRO-DR on the signed retained matrix. Physical equations and defaults remain u
 See [SIGNED_FLEX_SPAI.md](SIGNED_FLEX_SPAI.md) for a separate, qualified
 SPAI direction on alternating flexible applications of native FGCRO-DR.
 The ordinary signedca path and core defaults are unchanged.
+
+### Adaptive signed SPAI direction scheduling (experimental)
+
+See [SIGNED_ADAPT.md](SIGNED_ADAPT.md) for quality-based scheduling of separate
+flexible SPAI directions and a larger native comparison including setup and
+solve time. No changes to the ordinary signedca or sgncaspai policy.
