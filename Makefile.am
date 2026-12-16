@@ -44,6 +44,13 @@ EXTRA_DIST = test/bench_tracked_allocator.c \
              examples/fea_quickstart/test_signed_reduce.c \
              examples/fea_quickstart/test_signed_reduce_native.c \
              examples/fea_quickstart/test_signed_reduce_reference.py \
+             examples/fea_quickstart/SIGNED_CA_NORMAL.md \
+             examples/fea_quickstart/fea_signed_normal.h \
+             examples/fea_quickstart/fea_signed_normal.c \
+             examples/fea_quickstart/test_signed_normal.c \
+             examples/fea_quickstart/fea_signed_ca.h \
+             examples/fea_quickstart/fea_signed_ca.c \
+             examples/fea_quickstart/test_signed_ca_native.c \
              examples/fea_quickstart/README.md \
              examples/fea_quickstart/bench_ilutp_levels.c \
              examples/fea_quickstart/bench_ilutp_matrix.py \
