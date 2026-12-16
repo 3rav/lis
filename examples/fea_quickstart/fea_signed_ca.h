@@ -7,4 +7,9 @@
 LIS_INT fsca_register(void);
 /* Diagnostics for a live USERDEF context. */
 LIS_INT fsca_info(LIS_PRECON pc,int *normal_nnz,unsigned long *cycles,unsigned long *applications);
+/* Cumulative signed-operator products inside the preconditioner only;
+ * outer Arnoldi and true-residual products are not counted here. */
+LIS_INT fsca_spai_info(LIS_PRECON pc,int *active,unsigned long *trials,
+                       unsigned long *accepted,unsigned long *ca,
+                       unsigned long *products);
 #endif
