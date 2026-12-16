@@ -636,3 +636,9 @@ See [CONTACT_BLOCK_CONGRUENCE.md](CONTACT_BLOCK_CONGRUENCE.md) for Gram and
 absolute-value block transformations using the USER matrix interface with MINRES.
 They preserve the original contact equations and require independent physical
 residual certification. No defaults or core preconditioner IDs are changed.
+
+### Continuous congruence MINRES (experimental)
+
+See [MINRES_CONTINUE.md](MINRES_CONTINUE.md) for a standalone application-owned
+short recurrence with complete checkpoint/restore and original residual audit.
+No change to the native LIS solver or ABI.
