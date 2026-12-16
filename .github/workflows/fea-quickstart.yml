@@ -13,6 +13,7 @@ on:
       - 'test/testcondense_lis.c'
       - 'doc/kkt-schur.md'
       - 'include/lis.h'
+      - 'include/lis_precon.h'
       - 'include/lis_matrix_split_view.h'
       - 'src/matrix/lis_matrix_csr.c'
       - 'src/matrix/lis_matrix_split_view_i64.c'
@@ -33,6 +34,7 @@ on:
       - 'test/testcondense_lis.c'
       - 'doc/kkt-schur.md'
       - 'include/lis.h'
+      - 'include/lis_precon.h'
       - 'include/lis_matrix_split_view.h'
       - 'src/matrix/lis_matrix_csr.c'
       - 'src/matrix/lis_matrix_split_view_i64.c'
@@ -87,12 +89,14 @@ jobs:
           /tmp/test_block_ildl
           ./libtool --tag=CC --mode=link cc -std=c99 -DHAVE_CONFIG_H -I. -Iinclude -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer examples/fea_quickstart/test_block_ildl.c src/liblis.la -lm -o /tmp/test_block_ildl_asan
           /tmp/test_block_ildl_asan
-      - name: Bounded contact Gram and absolute-value congruence regression
+      - name: Shared real64 CSR contract regression
         run: |
           cc -std=c99 -O2 -Wall -Wextra -Werror -pedantic examples/fea_quickstart/test_csr_contract.c -lm -o /tmp/test_csr_contract
           /tmp/test_csr_contract
           cc -std=c99 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer examples/fea_quickstart/test_csr_contract.c -lm -o /tmp/test_csr_contract_asan
           /tmp/test_csr_contract_asan
+      - name: Bounded contact Gram and absolute-value congruence regression
+        run: |
           cc -std=c99 -O2 -Wall -Wextra -Werror -pedantic examples/fea_quickstart/fea_contact_block.c examples/fea_quickstart/test_contact_block.c -lm -o /tmp/test_contact_block
           /tmp/test_contact_block
           cc -std=c99 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer examples/fea_quickstart/fea_contact_block.c examples/fea_quickstart/test_contact_block.c -lm -o /tmp/test_contact_block_asan

@@ -11,11 +11,9 @@
     defined(_LONG__DOUBLE) || defined(_LONG__LONG) || defined(LIS_ENABLE_OPENCL)
 #error "Requires non-MPI, real FP64 int32, non-OpenCL LIS"
 #endif
-extern LIS_INT lis_mfamg_terminal_spai_info_for_test(LIS_PRECON,int *,unsigned long *,unsigned long *);
 #define CHECK(x) do { if(!(x)){fprintf(stderr,"FAIL %d: %s\n",__LINE__,#x);goto cleanup;} } while(0)
-static int run(int expected,LIS_INT *iterations)
+static int run(int n,int part,int requested,int expected,LIS_INT *iterations)
 {
-    const int n=1152,part=8;
     int i,k=0,rc=1,active=0;
     unsigned long attempts=0,accepted=0;
     LIS_MATRIX A=NULL;
@@ -45,7 +43,7 @@ static int run(int expected,LIS_INT *iterations)
     for(i=0;i<n;i++){b->value[i]=1+.125*(i%7);v->value[i]=1;}
     CHECK(!lis_solver_create(&s));
     CHECK(!lis_solver_set_option("-i fgmres -p ca-mfamg -scale none -print none -tol 1e-10 -maxiter 300 -restart 40 -mfamg_fine_agg_factor 2 -mfamg_vcycle_smooth_steps 2 -mfamg_block_size 1",s));
-    CHECK(!lis_solver_set_option(expected?"-mfamg_terminal_spai 1":"-mfamg_terminal_spai 0",s));
+    CHECK(!lis_solver_set_option(requested?"-mfamg_terminal_spai 1":"-mfamg_terminal_spai 0",s));
     CHECK(!lis_solver_set_amg_coarse_basis(s,1,&v));
     CHECK(!lis_solver_set_mfamg_contact_partition(s,n,labels));
     CHECK(!lis_solver_set_matrix(A,s));CHECK(!lis_precon_create(s,&pc));
@@ -58,18 +56,18 @@ static int run(int expected,LIS_INT *iterations)
     CHECK(!memcmp(x->value,alias->value,(size_t)n*sizeof(double)));
     /* Changing the per-solver policy on an attached hierarchy is rejected
      * before output publication. It does not silently use the old factor. */
-    CHECK(!lis_solver_set_option(expected?"-mfamg_terminal_spai 0":"-mfamg_terminal_spai 1",s));
+    CHECK(!lis_solver_set_option(requested?"-mfamg_terminal_spai 0":"-mfamg_terminal_spai 1",s));
     CHECK(lis_psolve(s,b,x)==LIS_ERR_ILL_ARG);
     CHECK(!memcmp(x->value,alias->value,(size_t)n*sizeof(double)));
-    CHECK(!lis_solver_set_option(expected?"-mfamg_terminal_spai 1":"-mfamg_terminal_spai 0",s));
-    if(expected){
+    CHECK(!lis_solver_set_option(requested?"-mfamg_terminal_spai 1":"-mfamg_terminal_spai 0",s));
+    if(requested){
         CHECK(!lis_solver_set_option("-i cg",s));
         CHECK(lis_psolve(s,b,x)==LIS_ERR_ILL_ARG);
         CHECK(!memcmp(x->value,alias->value,(size_t)n*sizeof(double)));
         CHECK(!lis_solver_set_option("-i fgmres",s));
     }
     s->precon=NULL;CHECK(!lis_precon_destroy(pc));pc=NULL;
-    if(expected){
+    if(requested){
         /* Unsupported solver is rejected at setup, not only in apply. */
         CHECK(!lis_solver_set_option("-i cg",s));
         CHECK(lis_precon_create(s,&pc)!=LIS_SUCCESS && pc==NULL);
@@ -88,8 +86,8 @@ static int run(int expected,LIS_INT *iterations)
         for(k=A->ptr[i];k<A->ptr[i+1];k++)e-=(long double)A->value[k]*x->value[A->index[k]];
         rr+=e*e;bb+=(long double)b->value[i]*b->value[i];
     }
-    printf("TERMINAL_SPAI active=%d attempts=%lu accepted=%lu status=%d iterations=%d physical_residual=%.17Lg\n",
-           active,attempts,accepted,(int)status,(int)it,sqrtl(rr/bb));
+    printf("TERMINAL_SPAI n=%d partition=%d requested=%d active=%d attempts=%lu accepted=%lu status=%d iterations=%d physical_residual=%.17Lg\n",
+           n,part,requested,active,attempts,accepted,(int)status,(int)it,sqrtl(rr/bb));
     CHECK(status==LIS_SUCCESS&&isfinite(rr)&&bb>0&&sqrtl(rr/bb)<1e-8L);
     *iterations=it;rc=0;
 cleanup:
@@ -115,13 +113,24 @@ int main(int argc,char **argv)
     CHECK(invalid->mfamg_terminal_spai==0);
     CHECK(lis_solver_set_option("-mfamg_terminal_spai 2",invalid)==LIS_ERR_ILL_ARG);
     CHECK(invalid->mfamg_terminal_spai==0);
-    CHECK(!run(0,&off));
-    CHECK(!run(1,&on));
+    CHECK(!run(1152,8,0,0,&off));
+    CHECK(!run(1152,8,1,1,&on));
     CHECK(invalid->mfamg_terminal_spai==0);
     printf("TERMINAL_SPAI_COMPARE off=%d on=%d\n",(int)off,(int)on);
     /* This fixed manufactured fixture demonstrated 29 -> 20 in prior CI.
      * Enforce its direction of improvement, not an exact count or timing. */
     CHECK(on<off);
+    /* Broaden hierarchy coverage. A 256-row chain with eight-row contact
+     * partitions can coarsen to the ordinary <=64-row dense terminal.
+     * Requesting SPAI must not activate it there. The larger chain stalls
+     * above the dense limit and exercises a different sparse terminal size.
+     * These cases certify correctness, not a required iteration speedup. */
+    CHECK(!run(256,8,0,0,&off));
+    CHECK(!run(256,8,1,0,&on));
+    printf("TERMINAL_SPAI_HIERARCHY n=256 off=%d on=%d\n",(int)off,(int)on);
+    CHECK(!run(1536,8,0,0,&off));
+    CHECK(!run(1536,8,1,1,&on));
+    printf("TERMINAL_SPAI_HIERARCHY n=1536 off=%d on=%d\n",(int)off,(int)on);
     rc=0;
 cleanup:
     if(invalid)lis_solver_destroy(invalid);

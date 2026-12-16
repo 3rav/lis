@@ -48,7 +48,13 @@ The prior native CI on the manufactured 1152-row stalled hierarchy reported
 options in one process, verifies actual solve activation, rejects incompatible
 solver and option changes, checks aliasing and physical residual, and requires
 fewer iterations on this particular fixture. It is not a universal speed or
-iteration guarantee. Native CI of the combined refactored patch is required.
+iteration guarantee. The combined refactored patch passed all 38 workflow
+runs at commit 05039b800d8a9781e2da4575c051e48f74c4030d; its native serial
+FEA quickstart recorded 29 versus 20 iterations, with 20 accepted SPAI
+corrections during the enabled solve. The expanded native regression also
+checks requested-but-inactive dense and a different sparse hierarchy;
+those additional cases require fresh CI. The internal diagnostic prototype
+is declared in the non-installed lis_precon.h header.
 
 A previous 16384-row fixture had equal outer iteration counts, and the sparse
 terminal hook was inactive on a previously examined real contact hierarchy.
