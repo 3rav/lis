@@ -97,8 +97,12 @@ jobs:
           /tmp/test_signed_normal
           cc -std=c99 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer examples/fea_quickstart/fea_signed_reduce.c examples/fea_quickstart/fea_signed_normal.c examples/fea_quickstart/test_signed_normal.c -lm -o /tmp/test_signed_normal_asan
           /tmp/test_signed_normal_asan
-          ./libtool --tag=CC --mode=link cc -std=c99 -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra -Werror examples/fea_quickstart/fea_signed_reduce.c examples/fea_quickstart/fea_signed_normal.c examples/fea_quickstart/fea_signed_ca.c examples/fea_quickstart/test_signed_ca_native.c src/liblis.la -lm -o /tmp/test_signed_ca_native
+          ./libtool --tag=CC --mode=link cc -std=c99 -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra -Werror -Wno-misleading-indentation examples/fea_quickstart/fea_signed_reduce.c examples/fea_quickstart/fea_signed_normal.c examples/fea_quickstart/fea_signed_ca.c examples/fea_quickstart/test_signed_ca_native.c src/liblis.la -lm -o /tmp/test_signed_ca_native
           /tmp/test_signed_ca_native
+          cc -std=c99 -O2 -Wall -Wextra -Werror -Wno-misleading-indentation -pedantic examples/fea_quickstart/test_signed_flex_spai.c -lm -o /tmp/test_signed_flex_spai
+          /tmp/test_signed_flex_spai
+          cc -std=c99 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer examples/fea_quickstart/test_signed_flex_spai.c -lm -o /tmp/test_signed_flex_spai_asan
+          /tmp/test_signed_flex_spai_asan
       - name: Optional native examples without experimental APIs
         run: |
           ./libtool --tag=CC --mode=link cc -DHAVE_CONFIG_H -I. -Iinclude -O2 -g -Wall -Wextra -Werror examples/fea_quickstart/fea_next.c src/liblis.la -lm -o examples/fea_quickstart/fea_next
