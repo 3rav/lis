@@ -641,3 +641,9 @@ residual certification. No global direct solver or core default is changed.
 See [SIGNED_CA_NORMAL.md](SIGNED_CA_NORMAL.md) for a bounded normal operator
 used solely inside an application-linked CA-MFAMG preconditioner for native
 FGCRO-DR on the signed retained matrix. Physical equations and defaults remain unchanged.
+
+### Independent flexible SPAI directions (experimental)
+
+See [SIGNED_FLEX_SPAI.md](SIGNED_FLEX_SPAI.md) for a separate, qualified
+SPAI direction on alternating flexible applications of native FGCRO-DR.
+The ordinary signedca path and core defaults are unchanged.
