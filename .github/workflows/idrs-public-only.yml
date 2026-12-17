@@ -1,0 +1,31 @@
+name: IDRS public Fortran source
+on:
+  push:
+    branches: [external/idrs-fortran-public-only-20261217]
+    paths: [.github/workflows/idrs-public-only.yml]
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Fetch and identify public source
+        run: |
+          set -euo pipefail
+          mkdir public
+          git clone --depth 1 --filter=blob:none --no-checkout https://github.com/mbvangijzen/IDRS-package.git upstream
+          cd upstream
+          git rev-parse HEAD > ../public/commit.txt
+          git ls-tree -r --name-only HEAD > ../public/tree.txt
+          # Keep code and build metadata only; no example matrix datasets.
+          git ls-tree -r --name-only HEAD | grep -Ei '([.]f(90|95|03|08|18|or)?$|[.]inc$|[.]md$|[.]txt$|makefile$|license$|[.]sh$|[.]cmake$|[.]toml$)' > /tmp/paths
+          mkdir ../public/code
+          while IFS= read -r p; do mkdir -p "../public/code/$(dirname "$p")"; git show "HEAD:$p" > "../public/code/$p"; done < /tmp/paths
+          cd ../public
+          find code -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: idrs-fortran-public-source
+          path: public/
+          retention-days: 7
