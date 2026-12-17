@@ -1,0 +1,46 @@
+name: Ginkgo public source acquisition
+on:
+  push:
+    branches: [external/ginkgo-source-only-20261217]
+    paths: [.github/workflows/ginkgo-source-only.yml]
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Fetch public Ginkgo v1.11.0
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p public-source
+          cd public-source
+          curl --fail --location --retry 2 --connect-timeout 20 --max-time 180 https://codeload.github.com/ginkgo-project/ginkgo/tar.gz/refs/tags/v1.11.0 -o ginkgo-v1.11.0.tar.gz
+          tar -tzf ginkgo-v1.11.0.tar.gz > inventory.txt
+          grep -q '^ginkgo-1.11.0/CMakeLists.txt$' inventory.txt
+          sha256sum ginkgo-v1.11.0.tar.gz > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ginkgo-v1.11.0-public-source
+          path: public-source/
+          retention-days: 7
+          compression-level: 0
+  wheel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Fetch public pyGinkgo CPU wheel
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p public-wheel
+          python3 -m pip download --pre --no-deps --only-binary=:all: --python-version 3.13 --implementation cp --abi cp313 --platform manylinux_2_28_x86_64 --platform manylinux_2_27_x86_64 --dest public-wheel pyginkgo==0.1.0rc1
+          cd public-wheel
+          sha256sum *.whl > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pyginkgo-cpu-public-wheel
+          path: public-wheel/
+          retention-days: 7
+          compression-level: 0
