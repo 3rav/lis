@@ -1,0 +1,35 @@
+name: Krylov.jl public offline runtime
+on:
+  push:
+    branches: [external/krylovjl-public-only-20261217]
+    paths: [.github/workflows/krylovjl-public-only.yml]
+permissions:
+  contents: read
+jobs:
+  public:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Fetch Julia and Krylov.jl
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir public
+          cd public
+          curl -fL --retry 2 --max-time 240 https://julialang-s3.julialang.org/bin/linux/x64/1.10/julia-1.10.10-linux-x86_64.tar.gz -o julia.tar.gz
+          curl -fL --retry 2 --max-time 60 https://julialang-s3.julialang.org/bin/checksums/julia-1.10.10.sha256 -o julia-official.sha256
+          grep 'julia-1.10.10-linux-x86_64.tar.gz$' julia-official.sha256 | awk '{print $1 "  julia.tar.gz"}' | sha256sum -c -
+          curl -fL --retry 2 --max-time 120 https://codeload.github.com/JuliaSmoothOptimizers/Krylov.jl/tar.gz/refs/tags/v0.10.12 -o krylov.tar.gz
+          tar xzf julia.tar.gz
+          tar xzf krylov.tar.gz
+          export JULIA_LOAD_PATH="$PWD/Krylov.jl-0.10.12:@stdlib"
+          export JULIA_DEPOT_PATH="$PWD/depot"
+          julia-1.10.10/bin/julia --startup-file=no -e 'using Krylov, LinearAlgebra; @show VERSION pkgversion(Krylov); A=[4.0 1.0 0.0;1.0 -2.0 0.0;0.0 0.0 3.0]; b=A*[1.,2.,3.]; for f in (minres,minares,car); x,s=f(A,b;itmax=100,atol=1e-13,rtol=1e-13); r=norm(b-A*x)/norm(b); @show f s.niter r; @assert r<1e-10; end' | tee smoke.log
+          sha256sum julia.tar.gz krylov.tar.gz > SHA256SUMS
+          rm -rf julia-1.10.10 Krylov.jl-0.10.12 depot
+      - uses: actions/upload-artifact@v4
+        with:
+          name: julia-1.10.10-krylov-0.10.12-public
+          path: public/
+          retention-days: 7
+          compression-level: 0
