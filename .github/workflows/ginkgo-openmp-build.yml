@@ -1,0 +1,93 @@
+name: Ginkgo 1.11.0 public OpenMP build
+on:
+  push:
+    branches: [external/ginkgo-source-only-20261217]
+    paths: [.github/workflows/ginkgo-openmp-build.yml]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      OMP_NUM_THREADS: "4"
+      OMP_DYNAMIC: "FALSE"
+    steps:
+      - name: Fetch and verify public release
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 2 --max-time 180 https://codeload.github.com/ginkgo-project/ginkgo/tar.gz/refs/tags/v1.11.0 -o ginkgo.tar.gz
+          echo '8052c3d5994e1c996ebabe50a169deb565965da4f1c6c02e814ff0c7146c0378  ginkgo.tar.gz' | sha256sum -c -
+          tar xzf ginkgo.tar.gz
+      - name: Compile and install native CPU library
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S ginkgo-1.11.0 -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PWD/install" -DGINKGO_BUILD_OMP=ON -DGINKGO_BUILD_REFERENCE=ON -DGINKGO_BUILD_CUDA=OFF -DGINKGO_BUILD_HIP=OFF -DGINKGO_BUILD_SYCL=OFF -DGINKGO_BUILD_MPI=OFF -DGINKGO_BUILD_TESTS=OFF -DGINKGO_BUILD_EXAMPLES=OFF -DGINKGO_BUILD_BENCHMARKS=OFF -DGINKGO_BUILD_HWLOC=OFF -DGINKGO_ENABLE_HALF=OFF -DGINKGO_ENABLE_BFLOAT16=OFF 2>&1 | tee configure.log
+          grep -q '^GINKGO_BUILD_OMP:BOOL=ON$' build/CMakeCache.txt
+          cmake --build build --parallel 3 2>&1 | tee build.log
+          cmake --install build
+      - name: Native OpenMP MINRES smoke test on public synthetic matrix
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir smoke
+          cat > smoke/CMakeLists.txt <<'EOF'
+          cmake_minimum_required(VERSION 3.16)
+          project(smoke LANGUAGES CXX)
+          find_package(Ginkgo 1.11.0 EXACT REQUIRED)
+          find_package(OpenMP REQUIRED)
+          add_executable(smoke smoke.cpp)
+          target_link_libraries(smoke PRIVATE Ginkgo::ginkgo OpenMP::OpenMP_CXX)
+          EOF
+          cat > smoke/smoke.cpp <<'EOF'
+          #include <ginkgo/ginkgo.hpp>
+          #include <cmath>
+          #include <iostream>
+          #include <sstream>
+          #include <omp.h>
+          int main() {
+              using M = gko::matrix::Csr<double,int>;
+              using V = gko::matrix::Dense<double>;
+              auto e = gko::OmpExecutor::create();
+              std::istringstream input("%%MatrixMarket matrix coordinate real general\n3 3 5\n1 1 4\n1 2 1\n2 1 1\n2 2 -2\n3 3 3\n");
+              auto a = gko::share(gko::read<M>(input,e));
+              auto b = gko::initialize<V>({{6.0},{-3.0},{9.0}},e);
+              auto x = V::create(e,gko::dim<2>{3,1});
+              x->fill(0.0);
+              auto s = gko::solver::Minres<double>::build().with_criteria(
+                  gko::stop::Iteration::build().with_max_iters(100u),
+                  gko::stop::ResidualNorm<double>::build().with_reduction_factor(1e-13)
+              ).on(e)->generate(a);
+              s->apply(b,x);
+              double u=x->at(0,0),v=x->at(1,0),w=x->at(2,0);
+              double residual=std::sqrt(std::pow(6-4*u-v,2)+std::pow(-3-u+2*v,2)+std::pow(9-3*w,2))/std::sqrt(126.0);
+              int threads=0;
+              #pragma omp parallel
+              {
+                  #pragma omp single
+                  threads=omp_get_num_threads();
+              }
+              std::cout << gko::version_info::get() << "\nthreads=" << threads << " physical=" << residual << "\n";
+              return !(threads==4 && std::isfinite(residual) && residual<=1e-12);
+          }
+          EOF
+          cmake -S smoke -B smoke-build -G Ninja -DCMAKE_PREFIX_PATH="$PWD/install"
+          cmake --build smoke-build
+          ./smoke-build/smoke | tee smoke.log
+      - name: Package verified public library
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir artifact
+          tar czf artifact/ginkgo-1.11.0-omp-linux-x86_64.tar.gz -C install .
+          cp configure.log build.log smoke.log artifact/
+          { uname -a; c++ --version; ldd --version; } > artifact/toolchain.txt
+          (cd artifact && sha256sum ginkgo-1.11.0-omp-linux-x86_64.tar.gz > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ginkgo-1.11.0-omp-linux-x86_64
+          path: artifact/
+          retention-days: 7
+          compression-level: 0
