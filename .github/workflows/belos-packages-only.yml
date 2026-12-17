@@ -1,0 +1,42 @@
+name: Belos public Debian 13 packages
+on:
+  push:
+    branches: [external/belos-packages-only-20261217]
+    paths: [.github/workflows/belos-packages-only.yml]
+permissions:
+  contents: read
+jobs:
+  packages:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Fetch signed Debian packages and dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p public-belos/debs
+          docker run --rm --platform linux/amd64 -v "$PWD/public-belos:/out" debian:13-slim bash -euxc '
+            export DEBIAN_FRONTEND=noninteractive
+            rm -f /etc/apt/apt.conf.d/docker-clean
+            apt-get update
+            dpkg-query -W > /out/base-packages.tsv
+            apt-get install -y --no-install-recommends --download-only libtrilinos-belos-dev libtrilinos-tpetra-dev libtrilinos-teuchos-dev libtrilinos-kokkos-dev libtrilinos-kokkos-kernels-dev libtrilinos-epetra-dev libtrilinos-epetraext-dev libtrilinos-triutils-dev libopenmpi-dev openmpi-bin libblas-dev liblapack-dev
+            cp /var/cache/apt/archives/*.deb /out/debs/
+            apt-cache policy libtrilinos-belos-dev libtrilinos-tpetra-dev libopenmpi-dev > /out/versions.txt
+            for f in /out/debs/*.deb; do dpkg-deb -f "$f" Package Version Architecture; done > /out/package-inventory.txt
+            apt-get install -y --no-install-recommends --no-download libtrilinos-belos-dev libtrilinos-tpetra-dev libtrilinos-teuchos-dev libtrilinos-kokkos-dev libtrilinos-kokkos-kernels-dev libtrilinos-epetra-dev libtrilinos-epetraext-dev libtrilinos-triutils-dev libopenmpi-dev openmpi-bin libblas-dev liblapack-dev
+            dpkg-query -W > /out/installed-packages.tsv
+            test -f /usr/include/trilinos/BelosGCRODRSolMgr.hpp
+            test -f /usr/include/trilinos/BelosMinresSolMgr.hpp
+            test -f /usr/include/trilinos/BelosTpetraAdapter.hpp
+            test -f /usr/include/trilinos/Tpetra_CrsMatrix.hpp
+            find /usr/lib -name "libtrilinos_belos*.so*" > /out/belos-libraries.txt
+            test -s /out/belos-libraries.txt
+            (cd /out && sha256sum debs/*.deb > SHA256SUMS && sha256sum -c SHA256SUMS)
+          '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: belos-debian13-amd64-offline-packages
+          path: public-belos/
+          retention-days: 7
+          compression-level: 0
