@@ -1,0 +1,39 @@
+name: OpenCL lazy basis proof of concept
+on:
+  push:
+    branches: ['poc/opencl-lazy-contact']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  poc:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Install software OpenCL runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ocl-icd-libopencl1 pocl-opencl-icd clinfo time
+          clinfo -l
+          lscpu
+      - name: Build FP64 OpenCL LIS and public benchmark
+        run: |
+          CPPFLAGS=-DLIS_OPENCL_TEST_CPU_DEVICE sh configure-opencl.sh --enable-omp --disable-shared
+          make -C src -j2
+          cc -std=c11 -O2 -fopenmp -Iinclude -DHAVE_CONFIG_H test/bench_opencl_native.c src/.libs/liblis.a -ldl -lm -o /tmp/opencl-bench
+      - name: Synthetic spring model eager/lazy qualification
+        env:
+          POC_REPS: "3"
+          POC_DIR: /tmp/lis-lazy-poc
+        run: python3 tools/poc_lazy_opencl.py /tmp/opencl-bench
+      - name: Save reproducible results and runtime logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: lazy-opencl-poc-results
+          path: |
+            /tmp/lis-lazy-poc/*.csv
+            /tmp/lis-lazy-poc/*.json
+            /tmp/lis-lazy-poc/*.log
+          if-no-files-found: warn
