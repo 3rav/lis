@@ -527,7 +527,70 @@ static void test_parallel_blocks(void){
 }
 #endif
 
+/* Groups of 24 shared physical rows and 9 internal unknowns per block.
+ * Vary the pivot permutations by lane, leave an incomplete batch and
+ * check the Schur action against the original, nonsymmetric system. */
+static void test_lu9(void){
+    enum { B=131,G=33,U=24*G,N=U+9*B,NZ=U+B*(24*9+9*33) };
+    size_t bp[B+1],bd[9*B],rp[N+1],*ci=calloc(NZ,sizeof(*ci));
+    double *v=calloc(NZ,sizeof(*v)),x[N],rhs[N],u[U],su[U],g[U],out[N];
+    lis_sc_blocks blocks={B,bp,bd};
+    lis_sc_plan *p=NULL;
+    size_t b,i,j,k=0,step;
+    if(!ci || !v)exit(2);
+    for(i=0;i<N;i++)x[i]=sin(0.13*(i+1));
+    for(i=0;i<U;i++){
+        rp[i]=k;u[i]=x[i];ci[k]=i;v[k++]=32;
+        for(b=i/24;b<B;b+=G)for(j=0;j<9;j++){
+            ci[k]=U+9*b+j;
+            v[k++]=((int)((i+j+b)%11)-5)*0.03;
+        }
+    }
+    for(b=0;b<B;b++){
+        bp[b]=9*b;
+        for(i=0;i<9;i++){
+            size_t row=U+9*b+i;
+            rp[row]=k;bd[9*b+i]=row;
+            for(j=0;j<24;j++){
+                ci[k]=(b%G)*24+j;
+                v[k++]=((int)((i+3*j+b)%13)-6)*0.02;
+            }
+            for(j=0;j<9;j++){
+                ci[k]=U+9*b+j;
+                v[k++]=j==(i+b)%9?12.0+(i+2*b)%9:0.01*(1+i+j);
+            }
+        }
+    }
+    bp[B]=9*B;rp[N]=k;
+    CHECK(k==NZ);
+    lis_sc_csr A={N,k,rp,ci,v};
+    for(step=0;step<4;step++){
+        v[rp[U+9*5]+3]+=0.125;
+        CHECK(lis_sc_build(&p,&A,&blocks,step?LIS_SC_NUMERIC:LIS_SC_FULL,1e-13)==LIS_SC_OK);
+        if(!p)break;
+        matvec(&A,x,rhs);
+        CHECK(lis_sc_rhs(p,rhs,g)==LIS_SC_OK);
+        matvec(lis_sc_matrix(p),u,su);
+        CHECK(relative(su,g,U)<1e-12);
+        CHECK(lis_sc_reconstruct(p,u,rhs,out)==LIS_SC_OK);
+        CHECK(relative(out,x,N)<1e-12);
+    }
+    if(p){
+        lis_sc_plan *old=p;
+        size_t pos=rp[U+9*5]+24;
+        double saved[9];
+        memcpy(saved,v+pos,sizeof(saved));
+        memset(v+pos,0,sizeof(saved));
+        CHECK(lis_sc_build(&p,&A,&blocks,LIS_SC_NUMERIC,1e-13)==LIS_SC_SINGULAR_BLOCK);
+        CHECK(p==old);
+        memcpy(v+pos,saved,sizeof(saved));
+        CHECK(lis_sc_build(&p,&A,&blocks,LIS_SC_NUMERIC,1e-13)==LIS_SC_OK);
+    }
+    lis_sc_free(p);free(v);free(ci);
+}
+
 int main(void){
+    test_lu9();
 #ifdef _OPENMP
     test_parallel_blocks();
 #endif

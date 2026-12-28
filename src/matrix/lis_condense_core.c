@@ -393,21 +393,46 @@ static scatter_map *prepare_map(const lis_sc_plan *base){
     return map;
 }
 
-/* One block owns a disjoint LU and pivot slice. Parallel callers also
- * provide disjoint scratch, position slices and physical Schur rows. */
-static lis_sc_status numeric_block(lis_sc_plan *p,size_t b,double *kuq,
-                                   size_t entries,size_t mmax,
-                                   const uint32_t *read_pos,uint32_t *write_pos){
-    double *kqu=kuq+entries,*w=kqu+entries,*rhs=w+entries;
-    double *sol=rhs+mmax,*work=sol+mmax,*row=work+mmax;
-    size_t i,j,k;
-    lis_sc_status st;
-    size_t start=p->block_ptr[b],m=p->block_ptr[b+1]-start;
+/* Apply the same 9x9 complete-pivoting LU to all neighbor columns together.
+ * pc maps a triangular row directly to its final output row. Each column
+ * follows the subtraction order of solve_gecp, with no horizontal reduction. */
+static lis_sc_status solve9_many(const double *lu,const size_t *pr,const size_t *pc,
+                                 const double *rhs,double *out,size_t cols){
+    size_t i,j,c;
+    for(i=0;i<9;i++){
+        double *dst=out+pc[i]*cols;
+        memcpy(dst,rhs+pr[i]*cols,cols*sizeof(*dst));
+        for(j=0;j<i;j++){
+            const double *src=out+pc[j]*cols;
+            double f=lu[9*i+j];
+#if defined(_OPENMP) && _OPENMP >= 201307
+#pragma omp simd
+#endif
+            for(c=0;c<cols;c++)dst[c]-=f*src[c];
+        }
+    }
+    for(i=9;i>0;){
+        double *dst=out+pc[--i]*cols;
+        for(j=i+1;j<9;j++){
+            const double *src=out+pc[j]*cols;
+            double f=lu[9*i+j];
+#if defined(_OPENMP) && _OPENMP >= 201307
+#pragma omp simd
+#endif
+            for(c=0;c<cols;c++)dst[c]-=f*src[c];
+        }
+        for(c=0;c<cols;c++)dst[c]/=lu[9*i+i];
+        for(c=0;c<cols;c++)if(!isfinite(dst[c]))return LIS_SC_NONFINITE;
+    }
+    return LIS_SC_OK;
+}
+
+static lis_sc_status gather_block(lis_sc_plan *p,size_t b,double *kqu){
+    size_t i,k,start=p->block_ptr[b],m=p->block_ptr[b+1]-start;
     size_t from=p->neighbors_ptr[b],nu=p->neighbors_ptr[b+1]-from;
     const size_t *nb=p->neighbors+from;
     double *lu=p->lu+p->lu_ptr[b];
-    size_t *pr=p->piv_r+start,*pc=p->piv_c+start;
-    memset(kuq,0,m*nu*sizeof(double));memset(kqu,0,m*nu*sizeof(double));
+    memset(kqu,0,m*nu*sizeof(double));
     /* Columns of a row and neighbors both ascend: walk them together. */
     for(i=0;i<m;i++){
         size_t full=p->block_dof[start+i],off=0;
@@ -422,8 +447,31 @@ static lis_sc_status numeric_block(lis_sc_plan *p,size_t b,double *kuq,
             }
         }
     }
-    st=factor_gecp(m,lu,pr,pc,p->pivot_tol);
-    if(st!=LIS_SC_OK)return st;
+    return LIS_SC_OK;
+}
+
+/* One block owns a disjoint LU and pivot slice. Parallel callers also
+ * provide disjoint scratch, position slices and physical Schur rows. */
+static lis_sc_status numeric_block(lis_sc_plan *p,size_t b,double *kuq,
+                                   size_t entries,size_t mmax,double *prepared,
+                                   const uint32_t *read_pos,uint32_t *write_pos){
+    double *kqu=kuq+entries,*w=kqu+entries,*rhs=w+entries;
+    double *sol=rhs+mmax,*work=sol+mmax,*row=work+mmax;
+    size_t i,j,k;
+    lis_sc_status st;
+    size_t start=p->block_ptr[b],m=p->block_ptr[b+1]-start;
+    size_t from=p->neighbors_ptr[b],nu=p->neighbors_ptr[b+1]-from;
+    const size_t *nb=p->neighbors+from;
+    double *lu=p->lu+p->lu_ptr[b];
+    size_t *pr=p->piv_r+start,*pc=p->piv_c+start;
+    memset(kuq,0,m*nu*sizeof(double));
+    if(prepared)kqu=prepared;
+    else{
+        st=gather_block(p,b,kqu);
+        if(st!=LIS_SC_OK)return st;
+        st=factor_gecp(m,lu,pr,pc,p->pivot_tol);
+        if(st!=LIS_SC_OK)return st;
+    }
     /* Build Kuq independently, handling structurally nonsymmetric matrices. */
     if(read_pos){
         for(i=0;i<nu*m;i++){
@@ -439,7 +487,10 @@ static lis_sc_status numeric_block(lis_sc_plan *p,size_t b,double *kuq,
         }
     }
     /* w = inverse(Kqq)*Kqu, by columns, then S -= Kuq*w by rows. */
-    for(j=0;j<nu;j++){
+    if(m==9 && nu>=4){
+        st=solve9_many(lu,pr,pc,kqu,w,nu);
+        if(st!=LIS_SC_OK)return st;
+    }else for(j=0;j<nu;j++){
         for(i=0;i<m;i++)rhs[i]=kqu[i*nu+j];
         st=solve_gecp(m,lu,pr,pc,rhs,sol,work);
         if(st!=LIS_SC_OK)return st;
@@ -471,6 +522,112 @@ static lis_sc_status numeric_block(lis_sc_plan *p,size_t b,double *kuq,
             if(!isfinite(row[j]))return LIS_SC_NONFINITE;
             ((double*)p->s.values)[pos]-=row[j];
             if(!isfinite(p->s.values[pos]))return LIS_SC_NONFINITE;
+        }
+    }
+    return LIS_SC_OK;
+}
+
+#define SC_LANES 8
+
+/* Factor eight independent blocks across SIMD lanes. Each lane selects
+ * its own first maximum in row-major order. Leave input LU untouched on
+ * failure so the scalar path can report the original error in block order. */
+static int batch9(lis_sc_plan *p,const size_t *blocks){
+    double tol=p->pivot_tol;
+    size_t r[9*SC_LANES],c[9*SC_LANES];
+    double a[81][SC_LANES],scale[SC_LANES]={0};
+    for(int l=0;l<SC_LANES;l++){
+        for(int i=0;i<81;i++)a[i][l]=p->lu[p->lu_ptr[blocks[l]]+i];
+        for(int i=0;i<9;i++)r[9*l+i]=c[9*l+i]=i;
+    }
+    for(int k=0;k<9;k++){
+        double best[SC_LANES]={0};int pos[SC_LANES]={0};
+        for(int i=k;i<9;i++)for(int j=k;j<9;j++){
+#if defined(_OPENMP) && _OPENMP >= 201307
+#pragma omp simd
+#endif
+            for(int l=0;l<SC_LANES;l++){
+                double v=fabs(a[i*9+j][l]);
+                if(v>best[l]){best[l]=v;pos[l]=i*9+j;}
+            }
+        }
+        for(int l=0;l<SC_LANES;l++){
+            if(!k)scale[l]=best[l];
+            if(!isfinite(best[l])||best[l]==0||best[l]/scale[l]<=tol)return 0;
+            int pi=pos[l]/9,pj=pos[l]%9;
+            if(pi!=k){
+                size_t t=r[9*l+k];r[9*l+k]=r[9*l+pi];r[9*l+pi]=t;
+                for(int j=0;j<9;j++){double x=a[k*9+j][l];a[k*9+j][l]=a[pi*9+j][l];a[pi*9+j][l]=x;}
+            }
+            if(pj!=k){
+                size_t t=c[9*l+k];c[9*l+k]=c[9*l+pj];c[9*l+pj]=t;
+                for(int j=0;j<9;j++){double x=a[j*9+k][l];a[j*9+k][l]=a[j*9+pj][l];a[j*9+pj][l]=x;}
+            }
+        }
+        for(int i=k+1;i<9;i++){
+#if defined(_OPENMP) && _OPENMP >= 201307
+#pragma omp simd
+#endif
+            for(int l=0;l<SC_LANES;l++)a[i*9+k][l]/=a[k*9+k][l];
+            for(int j=k+1;j<9;j++){
+#if defined(_OPENMP) && _OPENMP >= 201307
+#pragma omp simd
+#endif
+                for(int l=0;l<SC_LANES;l++)a[i*9+j][l]-=a[i*9+k][l]*a[k*9+j][l];
+            }
+        }
+    }
+    for(int i=0;i<81;i++)for(int l=0;l<SC_LANES;l++)
+        if(!isfinite(a[i][l]))return 0;
+    for(int l=0;l<SC_LANES;l++){
+        size_t start=p->block_ptr[blocks[l]];
+        memcpy(p->piv_r+start,r+9*l,9*sizeof(size_t));
+        memcpy(p->piv_c+start,c+9*l,9*sizeof(size_t));
+        for(int i=0;i<81;i++)p->lu[p->lu_ptr[blocks[l]]+i]=a[i][l];
+    }
+    return 1;
+}
+
+/* This fixed-size batch needs no heap allocations. */
+static int prepare9(lis_sc_plan *p,const size_t *blocks,double kqu[][9*24]){
+    for(int l=0;l<SC_LANES;l++){
+        size_t b=blocks[l];
+        if(p->block_ptr[b+1]-p->block_ptr[b]!=9 ||
+           p->neighbors_ptr[b+1]-p->neighbors_ptr[b]!=24)return 0;
+    }
+    for(int l=0;l<SC_LANES;l++)
+        if(gather_block(p,blocks[l],kqu[l])!=LIS_SC_OK)return 0;
+    return batch9(p,blocks);
+}
+
+/* A range is either a serial run or one worker's slice of a single color.
+ * The two orders share the same position map indexed by original block. */
+static lis_sc_status numeric_range(lis_sc_plan *p,size_t begin,size_t end,
+        const size_t *order,const size_t *offset,double *scratch,
+        size_t entries,size_t mmax,const uint32_t *read_pos,uint32_t *write_pos,
+        size_t *failed){
+    double packed[SC_LANES][9*24];
+    size_t idx,at=0,left=0;
+    for(idx=begin;idx<end;idx++){
+        size_t b=order?order[idx]:idx;
+        double *ready=NULL;
+        lis_sc_status st;
+        if(!left && end-idx>=SC_LANES && p->block_ptr[b+1]-p->block_ptr[b]==9){
+            size_t blocks[SC_LANES];
+            for(size_t l=0;l<SC_LANES;l++)blocks[l]=order?order[idx+l]:idx+l;
+            if(prepare9(p,blocks,packed))left=SC_LANES;
+        }
+        if(left){
+            ready=packed[SC_LANES-left];
+            left--;
+        }
+        if(offset)at=offset[b];
+        st=numeric_block(p,b,scratch,entries,mmax,ready,
+                         read_pos?read_pos+at:NULL,write_pos?write_pos+at:NULL);
+        if(st!=LIS_SC_OK){*failed=b;return st;}
+        if(!offset && (read_pos || write_pos)){
+            size_t nu=p->neighbors_ptr[b+1]-p->neighbors_ptr[b];
+            at+=nu*(nu+(p->block_ptr[b+1]-p->block_ptr[b]));
         }
     }
     return LIS_SC_OK;
@@ -529,20 +686,20 @@ static int parallel_blocks(lis_sc_plan *p,double *first,size_t stride,size_t ent
         int tid=omp_get_thread_num();
         double *local=tid?scratch+stride*(size_t)(tid-1):first;
         for(level=0;level<colors;level++){
-            size_t idx;
-#pragma omp for schedule(static)
-            for(idx=ptr[level];idx<ptr[level+1];idx++){
-                size_t block=order[idx],off=offset[block];
-                lis_sc_status status=numeric_block(p,block,local,entries,mmax,
-                    read_pos?read_pos+off:NULL,write_pos?write_pos+off:NULL);
-                if(status!=LIS_SC_OK){
-                    /* Report the earliest failing block in serial order. */
+            size_t team=(size_t)omp_get_num_threads(),width=ptr[level+1]-ptr[level];
+            size_t each=width/team,rem=width%team,id=(size_t)tid,failed;
+            size_t begin=ptr[level]+each*id+(id<rem?id:rem);
+            size_t end=begin+each+(id<rem);
+            lis_sc_status status=numeric_range(p,begin,end,order,offset,local,
+                                               entries,mmax,read_pos,write_pos,&failed);
+            if(status!=LIS_SC_OK){
+                /* Buckets are sorted by block, so each range reports its first failure. */
 #pragma omp critical(lis_sc_numeric_error)
-                    {
-                        if(block<first_error){first_error=block;*result=status;}
-                    }
+                {
+                    if(failed<first_error){first_error=failed;*result=status;}
                 }
-            } /* implicit barrier before any dependent row is updated */
+            }
+#pragma omp barrier
         }
     }
     free(scratch);
@@ -608,17 +765,7 @@ static lis_sc_status build_numeric(lis_sc_plan *p,const lis_sc_plan *base){
         return st;
     }
 #endif
-    st=LIS_SC_OK;
-    for(b=0;b<p->nb;b++){
-        st=numeric_block(p,b,kuq,entries,mmax,read_pos,write_pos);
-        if(st!=LIS_SC_OK)break;
-        if(read_pos || write_pos){
-            size_t nu=p->neighbors_ptr[b+1]-p->neighbors_ptr[b];
-            size_t length=nu*(nu+(p->block_ptr[b+1]-p->block_ptr[b]));
-            if(read_pos)read_pos+=length;
-            if(write_pos)write_pos+=length;
-        }
-    }
+    st=numeric_range(p,0,p->nb,NULL,NULL,kuq,entries,mmax,read_pos,write_pos,&b);
     free(kuq);
     return st;
 }
