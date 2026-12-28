@@ -2,6 +2,9 @@
  * With OpenMP, large numeric builds use the current OpenMP team limit.
  * Conflicting blocks retain their serial order. Small and highly coupled
  * block sets, nested calls and unavailable parallel scratch use serial blocks.
+ * For 9 internal unknowns, four or more RHS columns are solved together.
+ * Runs of eight such blocks with 24 neighbors also use batched complete
+ * pivoting with independent permutations and scalar retry on failure.
  * No dependency on LIS, SuperLU, BLAS, LAPACK or other numerical libraries.
  * All sparse rows must contain strictly ascending, unique column indices.
  */
